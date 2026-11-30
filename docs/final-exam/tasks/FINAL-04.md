@@ -15,3 +15,5 @@ Show the linked evidence and identify its test environment before presenting the
 Reconcile the decimal upload ceiling with Gleb’s storage migration and confirm the CI head with Yerassyl.
 
 Codex assisted with implementation, checks and evidence preparation. Human effort and independent confirmation remain unknown.
+
+EV-FINAL-04-01 · GitHub verified backend pytest and frontend build/browser checks at `6f5f3754a8ee4932f02d03d7e090aa8694794b5d` in [run 46459621982](https://github.com/yerassyl-clou/SmartCampus/actions/runs/46459621982). The planned active owner estimate is 115 minutes; actual human time is unknown.

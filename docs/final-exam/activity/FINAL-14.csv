@@ -1,0 +1,2 @@
+local_date,stable_id,owner,started_at,ended_at,planned_minutes,hands_on_minutes_or_null,effort_type,from_status,to_status,blocker,source
+2026-11-30,FINAL-14,Ratislav,,2026-11-30T21:21:24+05:00,135,,AI-assisted preparation,in progress,in progress,Yerassyl supplies a pinned stage manifest and approved QA access after Gleb and Danaya hand over the integrated dependencies.,"quality/cases.csv, quality/TEST_PLAN.md, quality/TESTING_REPORT.md and risk/ISSUE_LOG.md document T01–T16."
