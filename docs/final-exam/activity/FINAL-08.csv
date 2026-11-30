@@ -1,0 +1,2 @@
+local_date,stable_id,owner,started_at,ended_at,planned_minutes,hands_on_minutes_or_null,effort_type,from_status,to_status,blocker,source
+2026-11-30,FINAL-08,Ratislav,,2026-11-30T21:16:39+05:00,180,,AI-assisted preparation,in progress,in progress,Gleb and Yerassyl must confirm Supabase storage/schema and controlled live Auth before workspace readiness.,quality/WORKSPACE_API_QA.md documents the mounted API and its fixture-only storage adapter.
