@@ -1,0 +1,3 @@
+# Offline baseline
+
+At main 6c328b24f77e54f4e4efc0d520d1ce973510ac78, Python 3.12 ran `python -m pytest backend/tests -q`: 129 passed with one Starlette deprecation warning. The test suite's socket guard remains active. The frontend uses npm ci, npm run build, Chromium and npm test, including the guest replay. Installation requires package network access. No Groq secret or Auth project is supplied to either job. The two existing PR jobs retain their check names; the workflow also covers reviews against stacked final-exam branches. CI results for the proposed revision are recorded in GitHub Checks.
