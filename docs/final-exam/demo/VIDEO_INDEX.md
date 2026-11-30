@@ -5,3 +5,5 @@
 Offline copy supplied to Ratislav. The same MP4 was attached to the [permissioned ClickUp task](https://app.clickup.com/t/z8q7hby8e3), attachment ID `d529b5ba-d0cc-445f-9d2c-dda7f6e7f531.mp4`. Team reviewer should check instructor-equivalent access before hand-in. No video binary or access token is stored in public Git.
 
 A real browser operated the merged frontend against localhost with non-local requests blocked. Playback is lightly slowed for captions. The sample answer is an authored replay. Personal upload, live provider inference, retained private chats and real accounts are held. FFmpeg decoded the entire MP4 locally. EV-FINAL-20-01 is the checksum above.
+
+Authenticated attachment verification: downloaded the ClickUp attachment using the connected task account. Its bytes matched the offline MP4 SHA-256 above. Exact encoded duration: 141.64 seconds. Instructor-equivalent access is still pending.

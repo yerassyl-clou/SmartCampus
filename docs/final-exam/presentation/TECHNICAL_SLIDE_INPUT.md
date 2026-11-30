@@ -4,7 +4,7 @@
 
 **How are private requests handled?** The backend candidate derives the actor server-side and keeps persistence behind an adapter. The fixture demonstrates consent, owner-scoped writes and duplicate request behavior. Gleb’s hosted schema and policy acceptance remain requirements before enabling personal data.
 
-**What did the tests cover?** The FINAL-14 local run passed 140 backend and 85 Playwright tests. Its 16-case release matrix identifies the gaps. The coordinator’s release status remains separate from these counts.
+**What did the tests cover?** The FINAL-14 local run passed 142 backend and 85 Playwright tests. Its 16-case release matrix identifies the gaps. The coordinator’s release status remains separate from these counts.
 
 **When would a Groq call be permitted?** Only after authenticated course ownership, verified source retrieval and a transactional budget reservation. The current guest replay spends no provider tokens. Never present an authored reply as a model inference.
 
