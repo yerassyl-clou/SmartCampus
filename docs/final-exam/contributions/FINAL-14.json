@@ -1,0 +1,21 @@
+{
+  "id": "FINAL-14",
+  "role": "backend / technical evidence",
+  "owner": "Ratislav",
+  "work_items": [
+    "quality/cases.csv, quality/TEST_PLAN.md, quality/TESTING_REPORT.md and risk/ISSUE_LOG.md document T01\u2013T16."
+  ],
+  "proof": "140 backend and 85 frontend browser tests passed in local fixture mode. Recommendation: HOLD public release.",
+  "estimated_minutes": 135,
+  "actual_minutes": null,
+  "method": "observed local checks",
+  "date": "2026-11-30T21:21:24+05:00",
+  "ai_tools": [
+    "Codex: implementation and verification"
+  ],
+  "slide_summary": "140 backend and 85 frontend browser tests passed in local fixture mode. Recommendation: HOLD public release.",
+  "speaker_notes": "Yerassyl supplies a pinned stage manifest and approved QA access after Gleb and Danaya hand over the integrated dependencies.",
+  "visual": "quality/cases.csv, quality/TEST_PLAN.md, quality/TESTING_REPORT.md and risk/ISSUE_LOG.md document T01\u2013T16.",
+  "confirmed_by": null,
+  "confirmed_at": null
+}
