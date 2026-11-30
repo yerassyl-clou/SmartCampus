@@ -54,6 +54,8 @@ class FixtureStore:
             CREATE TABLE IF NOT EXISTS threads(id TEXT PRIMARY KEY,course_id TEXT REFERENCES courses(id) ON DELETE CASCADE);
             CREATE TABLE IF NOT EXISTS decisions(id TEXT PRIMARY KEY,owner TEXT NOT NULL,source TEXT NOT NULL);
             CREATE TABLE IF NOT EXISTS chunks(chunk_id TEXT PRIMARY KEY,document_id TEXT,course_id TEXT REFERENCES courses(id) ON DELETE CASCADE,page_or_section TEXT,quote TEXT);
+            CREATE TABLE IF NOT EXISTS sends(owner TEXT, key TEXT, thread_id TEXT REFERENCES threads(id) ON DELETE CASCADE,
+                question TEXT, locale TEXT, started_at INTEGER, result TEXT, failure INTEGER, PRIMARY KEY(owner,key));
             CREATE TABLE IF NOT EXISTS messages(seq INTEGER PRIMARY KEY,thread_id TEXT REFERENCES threads(id) ON DELETE CASCADE,payload TEXT NOT NULL);
             CREATE TABLE IF NOT EXISTS requests(owner TEXT, key TEXT, digest TEXT, result TEXT, PRIMARY KEY(owner,key));
             """)
