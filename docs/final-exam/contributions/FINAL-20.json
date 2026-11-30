@@ -1,0 +1,21 @@
+{
+  "id": "FINAL-20",
+  "role": "backend / technical evidence",
+  "owner": "Ratislav",
+  "work_items": [
+    "demo/VIDEO_INDEX.md links the permissioned MP4 and checksum; demo/TRANSCRIPT.md, product/DEMO_SCRIPT.md and presentation/TECHNICAL_SLIDE_INPUT.md support playback."
+  ],
+  "proof": "A real local browser exercised the synthetic guest UI. English captions are burned in. The clip decoded from beginning to end.",
+  "estimated_minutes": 130,
+  "actual_minutes": null,
+  "method": "observed local checks",
+  "date": "2026-11-30T21:23:08+05:00",
+  "ai_tools": [
+    "Codex: implementation and verification"
+  ],
+  "slide_summary": "A real local browser exercised the synthetic guest UI. English captions are burned in. The clip decoded from beginning to end.",
+  "speaker_notes": "Verify instructor-equivalent access and play the backup on the actual defense computer with the team.",
+  "visual": "demo/VIDEO_INDEX.md links the permissioned MP4 and checksum; demo/TRANSCRIPT.md, product/DEMO_SCRIPT.md and presentation/TECHNICAL_SLIDE_INPUT.md support playback.",
+  "confirmed_by": null,
+  "confirmed_at": null
+}
