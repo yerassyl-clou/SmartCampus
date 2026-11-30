@@ -1,0 +1,21 @@
+{
+  "id": "FINAL-08",
+  "role": "backend / technical evidence",
+  "owner": "Ratislav",
+  "work_items": [
+    "quality/WORKSPACE_API_QA.md documents the mounted API and its fixture-only storage adapter."
+  ],
+  "proof": "131 backend tests passed; the two-actor fixture exercised consent, CRUD, retries, isolation and cascading manual deadlines.",
+  "estimated_minutes": 100,
+  "actual_minutes": null,
+  "method": "observed local checks",
+  "date": "2026-11-30T21:16:39+05:00",
+  "ai_tools": [
+    "Codex: implementation and verification"
+  ],
+  "slide_summary": "131 backend tests passed; the two-actor fixture exercised consent, CRUD, retries, isolation and cascading manual deadlines.",
+  "speaker_notes": "Gleb and Yerassyl must confirm Supabase storage/schema and controlled live Auth before workspace readiness.",
+  "visual": "quality/WORKSPACE_API_QA.md documents the mounted API and its fixture-only storage adapter.",
+  "confirmed_by": null,
+  "confirmed_at": null
+}
