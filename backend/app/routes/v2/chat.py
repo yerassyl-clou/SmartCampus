@@ -87,13 +87,47 @@ def history(request:Request,ident:UUID,cursor:int=Query(0,ge=0),limit:int=Query(
 
 @router.post("/threads/{ident}/messages")
 def send(request:Request,ident:UUID,body:Question,key:Key,actor=Depends(consented),source=Depends(store),select=Depends(selector)):
+    import time
+    now = int(time.time())
     with source.connection() as db:
-        def save():
-            t=owned_thread(db,actor,ident)
-            chunks=db.execute("SELECT document_id,chunk_id,page_or_section,quote FROM chunks WHERE course_id=? ORDER BY chunk_id LIMIT 4",(t["course_id"],))
-            result=answer(body.question,body.locale,[dict(c) for c in chunks],select)
-            result["id"]=str(uuid4())
-            for msg in ({"id":str(uuid4()),"role":"user","text":body.question},dict(result,role="assistant")):
-                db.execute("INSERT INTO messages(thread_id,payload) VALUES (?,?)",(str(ident),json.dumps(msg)))
-            return result
-        return response(request,mutate(db,request,actor,key,body.model_dump(),save))
+        db.execute("BEGIN IMMEDIATE")
+        thread = owned_thread(db, actor, ident)
+        old = db.execute("SELECT * FROM sends WHERE owner=? AND key=?", (actor,str(key))).fetchone()
+        if old:
+            if (old["thread_id"],old["question"],old["locale"]) != (str(ident),body.question,body.locale):
+                raise HTTPException(409,"idempotency_conflict")
+            if old["failure"]:
+                raise HTTPException(old["failure"],json.loads(old["result"]))
+            if old["result"] is None:
+                raise HTTPException(409,"send_pending")
+            return response(request,json.loads(old["result"]))
+        # These limits govern only the injected, shared-file synthetic fixture.
+        # Distributed deployments require G09's independent transactional ledger.
+        recent = db.execute("SELECT count(*) FROM sends WHERE owner=? AND started_at>?",
+                            (actor,now-86400)).fetchone()[0]
+        minute = db.execute("SELECT count(*) FROM sends WHERE started_at>?",(now-60,)).fetchone()[0]
+        active = db.execute("SELECT count(*) FROM sends WHERE result IS NULL AND started_at>?",(now-60,)).fetchone()[0]
+        if recent>=6 or minute>=4 or active>=2:
+            raise HTTPException(429,"chat_limit")
+        db.execute("INSERT INTO sends(owner,key,thread_id,question,locale,started_at) VALUES (?,?,?,?,?,?)",
+                   (actor,str(key),str(ident),body.question,body.locale,now))
+        chunks = [dict(r) for r in db.execute(
+            "SELECT document_id,chunk_id,page_or_section,quote FROM chunks WHERE course_id=? ORDER BY chunk_id LIMIT 4",
+            (thread["course_id"],))]
+    try:
+        result = answer(body.question,body.locale,chunks,select)
+    except HTTPException as exc:
+        code = exc.detail if exc.detail in ("provider_rate_limit","provider_timeout","provider_unavailable") else "provider_unavailable"
+        status = 429 if code=="provider_rate_limit" else 503
+        with source.connection() as db:
+            db.execute("UPDATE sends SET result=?,failure=? WHERE owner=? AND key=?",
+                       (json.dumps(code),status,actor,str(key)))
+        raise HTTPException(status,code) from None
+    result["id"] = str(uuid4())
+    with source.connection() as db:
+        db.execute("BEGIN IMMEDIATE")
+        owned_thread(db,actor,ident)
+        for msg in ({"id":str(uuid4()),"role":"user","text":body.question},dict(result,role="assistant")):
+            db.execute("INSERT INTO messages(thread_id,payload) VALUES (?,?)",(str(ident),json.dumps(msg)))
+        db.execute("UPDATE sends SET result=? WHERE owner=? AND key=?",(json.dumps(result),actor,str(key)))
+    return response(request,result)

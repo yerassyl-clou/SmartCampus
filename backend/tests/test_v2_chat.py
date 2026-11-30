@@ -42,3 +42,45 @@ def test_history_and_retry(workspace):
 
 def test_unmatched_source_yields_localized_fallback():
     assert answer("When?", "kk", [{"chunk_id":"a","quote":"Source text"}], lambda *args:"unknown")["kind"]=="insufficient"
+
+
+def test_groq_protocol_uses_one_bounded_request_and_validates_selection():
+    import httpx
+    from openai import OpenAI
+    import json
+    from backend.app.services.chat_v2 import groq_selector
+    calls=[]
+    def transport(request):
+        payload=json.loads(request.content)
+        calls.append(payload)
+        return httpx.Response(200,json={"id":"fixture","object":"chat.completion","created":0,
+            "model":payload["model"],"choices":[{"index":0,"finish_reason":"stop","message":{
+            "role":"assistant","content":'{"chunk_id":"chunk-1"}'}}]})
+    with OpenAI(api_key="synthetic",base_url="https://provider.invalid/v1",
+                http_client=httpx.Client(transport=httpx.MockTransport(transport))) as client:
+        source={"chunk_id":"chunk-1","quote":"Submit on 2026-11-30."}
+        select=groq_selector(client)
+        assert answer("When?","ru",[source],select)["citations"]==[source]
+        assert select("x"*1400,"en",[source]) is None
+    assert len(calls)==1 and calls[0]["max_completion_tokens"]==300
+    assert calls[0]["model"]=="openai/gpt-oss-20b"
+
+
+def test_timeout_is_terminal_for_the_admitted_request(workspace):
+    from fastapi import HTTPException
+    c,_=workspace
+    consent(c)
+    course=c.post("courses",json={"name":"Methods"},headers=key()).json()["data"]["id"]
+    tid=c.post(f"courses/{course}/threads",headers=key()).json()["data"]["id"]
+    with api.dependency_overrides[store]().connection() as db:
+        db.execute("INSERT INTO chunks VALUES (?,?,?,?,?)",(str(uuid4()),str(uuid4()),course,"p1","Due Monday."))
+    calls=[]
+    def timeout(*args):
+        calls.append(1)
+        raise HTTPException(503,"provider_timeout")
+    api.dependency_overrides[selector]=lambda:timeout
+    h=key()
+    for _ in range(2):
+        r=c.post(f"threads/{tid}/messages",json={"question":"When?"},headers=h)
+        assert r.status_code==503 and r.json()["error"]["code"]=="provider_timeout"
+    assert calls==[1]
