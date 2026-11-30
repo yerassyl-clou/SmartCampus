@@ -1,0 +1,99 @@
+from typing import Literal
+from uuid import UUID, uuid4
+from fastapi import APIRouter, Depends, HTTPException, Query, Request
+from pydantic import Field
+import json
+from .workspace import Payload, Key, consented, require_actor, store, response, mutate, owned_course, page
+from ...services.chat_v2 import answer
+
+router = APIRouter()
+Locale = Literal["en","ru","kk"]
+QUOTE = "Research brief — November 30, 2026. Include your research question and two interview prompts."
+SAMPLE = {"en":"The research brief is due November 30, 2026.",
+          "ru":"План исследования нужно сдать 30 ноября 2026 года.",
+          "kk":"Зерттеу жоспарын 2026 жылғы 30 қарашада тапсыру керек."}
+
+
+class Question(Payload):
+    question: str = Field(min_length=1,max_length=600)
+    locale: Locale = "en"
+
+
+class DemoQuestion(Payload):
+    slug: Literal["research-brief-due"]
+    locale: Locale = "en"
+
+
+def selector():
+    # Bind only after accepted G09 quota reservation and provider approval.
+    raise HTTPException(503,"provider_unavailable")
+
+
+@router.get("/demo")
+def demo(request:Request):
+    return response(request,{"mode":"demo_example","course_slug":"design-research"})
+
+
+@router.post("/demo/chat")
+def demo_chat(request:Request, body:DemoQuestion,key:Key):
+    return response(request,{"mode":"demo_example","kind":"grounded","locale":body.locale,
+        "text":SAMPLE[body.locale],"citations":[{"document_id":"00000000-0000-0000-0000-000000000003",
+        "chunk_id":"00000000-0000-0000-0000-000000000005","page_or_section":"section 3","quote":QUOTE}]})
+
+
+@router.get("/admin/metrics")
+@router.get("/admin/metrics/export")
+def metrics(actor=Depends(require_actor)):
+    raise HTTPException(403,"admin_required")
+
+
+def owned_thread(db,actor,ident):
+    row=db.execute("SELECT t.id,t.course_id FROM threads t JOIN courses c ON c.id=t.course_id WHERE c.owner=? AND t.id=?",(actor,str(ident))).fetchone()
+    if not row:
+        raise HTTPException(404,"resource_missing")
+    return dict(row)
+
+
+@router.post("/courses/{ident}/threads",status_code=201)
+def new_thread(request: Request,ident:UUID,key:Key,actor=Depends(consented),source=Depends(store)):
+    with source.connection() as db:
+        def save():
+            owned_course(db,actor,ident)
+            total=db.execute("SELECT count(*) FROM threads t JOIN courses c ON t.course_id=c.id WHERE c.owner=?",(actor,)).fetchone()[0]
+            if total>=30:
+                raise HTTPException(429,"thread_limit")
+            thread_id=str(uuid4())
+            db.execute("INSERT INTO threads VALUES (?,?)",(thread_id,str(ident)))
+            return owned_thread(db,actor,thread_id)
+        return response(request,mutate(db,request,actor,key,{},save))
+
+
+@router.get("/courses/{ident}/threads")
+def threads(request:Request,ident:UUID,cursor:UUID|None=None,limit:int=Query(20,ge=1,le=50),actor=Depends(consented),source=Depends(store)):
+    with source.connection() as db:
+        owned_course(db,actor,ident)
+        rows=db.execute("SELECT * FROM threads WHERE course_id=? AND id>? ORDER BY id LIMIT ?",(str(ident),str(cursor or ""),limit+1))
+        return response(request,page([dict(r) for r in rows],limit))
+
+
+@router.get("/threads/{ident}/messages")
+def history(request:Request,ident:UUID,cursor:int=Query(0,ge=0),limit:int=Query(20,ge=1,le=50),actor=Depends(consented),source=Depends(store)):
+    with source.connection() as db:
+        owned_thread(db,actor,ident)
+        rows=db.execute("SELECT seq,payload FROM messages WHERE thread_id=? AND seq>? ORDER BY seq LIMIT ?",(str(ident),cursor,limit+1)).fetchall()
+        return response(request,{"items":[json.loads(r["payload"]) for r in rows[:limit]],
+            "next_cursor":str(rows[limit-1]["seq"]) if len(rows)>limit else None})
+
+
+@router.post("/threads/{ident}/messages")
+def send(request:Request,ident:UUID,body:Question,key:Key,actor=Depends(consented),source=Depends(store),select=Depends(selector)):
+    with source.connection() as db:
+        def save():
+            t=owned_thread(db,actor,ident)
+            chunks=db.execute("SELECT document_id,chunk_id,page_or_section,quote FROM chunks WHERE course_id=? ORDER BY chunk_id LIMIT 4",(t["course_id"],))
+            result=answer(body.question,body.locale,[dict(c) for c in chunks],select)
+            result["id"]=str(uuid4())
+            for msg in ({"id":str(uuid4()),"role":"user","text":body.question},dict(result,role="assistant")):
+                db.execute("INSERT INTO messages(thread_id,payload) VALUES (?,?)",(str(ident),json.dumps(msg)))
+            return result
+        return response(request,mutate(db,request,actor,key,body.model_dump(),save))

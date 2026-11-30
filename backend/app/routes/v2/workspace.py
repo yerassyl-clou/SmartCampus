@@ -50,7 +50,11 @@ class FixtureStore:
             CREATE TABLE IF NOT EXISTS consents(owner TEXT PRIMARY KEY);
             CREATE TABLE IF NOT EXISTS courses(id TEXT PRIMARY KEY, owner TEXT NOT NULL, name TEXT NOT NULL);
             CREATE TABLE IF NOT EXISTS deadlines(id TEXT PRIMARY KEY,course_id TEXT REFERENCES courses(id) ON DELETE CASCADE,
-                title TEXT NOT NULL,date TEXT NOT NULL,completed INTEGER NOT NULL DEFAULT 0);
+                title TEXT NOT NULL,date TEXT NOT NULL,completed INTEGER NOT NULL DEFAULT 0,origin TEXT NOT NULL DEFAULT 'manual');
+            CREATE TABLE IF NOT EXISTS threads(id TEXT PRIMARY KEY,course_id TEXT REFERENCES courses(id) ON DELETE CASCADE);
+            CREATE TABLE IF NOT EXISTS decisions(id TEXT PRIMARY KEY,owner TEXT NOT NULL,source TEXT NOT NULL);
+            CREATE TABLE IF NOT EXISTS chunks(chunk_id TEXT PRIMARY KEY,document_id TEXT,course_id TEXT REFERENCES courses(id) ON DELETE CASCADE,page_or_section TEXT,quote TEXT);
+            CREATE TABLE IF NOT EXISTS messages(seq INTEGER PRIMARY KEY,thread_id TEXT REFERENCES threads(id) ON DELETE CASCADE,payload TEXT NOT NULL);
             CREATE TABLE IF NOT EXISTS requests(owner TEXT, key TEXT, digest TEXT, result TEXT, PRIMARY KEY(owner,key));
             """)
 
@@ -184,7 +188,7 @@ def format_deadline(row):
     today = datetime.now(ZoneInfo("Asia/Almaty")).date().isoformat()
     data["state"] = ("completed" if data["completed"] else "overdue" if data["date"]<today
                      else "due_today" if data["date"]==today else "upcoming")
-    data["origin"]="manual"
+    data.setdefault("origin","manual")
     return data
 
 

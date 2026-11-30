@@ -4,10 +4,14 @@ from fastapi import FastAPI, Request
 from fastapi.exceptions import RequestValidationError
 from starlette.exceptions import HTTPException
 from starlette.responses import JSONResponse
+from .documents import router as document_router
+from .chat import router as chat_router
 from .workspace import router, response
 
 api = FastAPI(docs_url=None, redoc_url=None, openapi_url=None)
 api.include_router(router)
+api.include_router(chat_router)
+api.include_router(document_router)
 
 
 def problem(request, status, code):
