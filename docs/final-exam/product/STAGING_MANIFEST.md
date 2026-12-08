@@ -11,7 +11,7 @@
 | [#57](https://github.com/yerassyl-clou/SmartCampus/pull/57) FINAL-11 | `a24ea7cb8d0c234468a0858047fb29c52f15a385` | Ancestor of #58, fixture provider |
 | [#58](https://github.com/yerassyl-clou/SmartCampus/pull/58) FINAL-14 | `fdb250eddc958aa2911a12a9c5cc89cbcb731b33` | QA stack tip and second integration parent |
 | [#43](https://github.com/yerassyl-clou/SmartCampus/pull/43) FINAL-03/07/09 | `90d412440b31710298aa1e2bb22361007c4825cb` | Separate disposable DB rehearsal only. No hosted migration |
-| FINAL-12 | No accepted revision supplied | Excluded |
+| FINAL-12 | Producer branch `a1f34ce` adds the backlog draft and integration acceptance cases only. No accepted runtime revision supplied. | Excluded |
 
 Local merge commit `12266c1197ecb439523e9370e04e56825ca2c75e`, tree `957478668f5d6f4d99de09707736666f13a665c4`. Runtime files were exported from that commit. To reproduce the source in a disposable checkout, fetch the pinned #54 and #58 heads, verify their full SHAs above and run `git merge-tree --write-tree 606ae52a674b57a4c387bd9baf92a902156ae439 fdb250eddc958aa2911a12a9c5cc89cbcb731b33`. The printed tree must match. A detached merge of those parents reproduces that tree even when the local commit timestamp differs. The integration branch was not published. Configuration and operator evidence live in [FINAL-05 PR #52](https://github.com/yerassyl-clou/SmartCampus/pull/52).
 
@@ -22,6 +22,8 @@ Local merge commit `12266c1197ecb439523e9370e04e56825ca2c75e`, tree `957478668f5
 | Previous pair | [Prior frontend](https://smartcampus-frontend-nhusae0yw-yerassyl-clous-projects.vercel.app) · [prior backend](https://smartcampus-backend-hln2gry53-yerassyl-clous-projects.vercel.app/api/health) | Protected legacy smoke only, source recorded as `1171f57c288907e394bded333ac7dd48e9707c6d`. No prior qualified workspace. |
 
 **Access and rollback.** Approved Vercel project viewers open the exact links and sign in to Vercel. Team access is confirmed only for the operator. Ask Yerassyl for individual project access through the normal provider workflow. Use only the built-in guest examples and read-only health endpoints. On a smoke regression, withdraw this pair from the handoff and re-open the two prior immutable links together. Verify the prior health route and the two static Production holds. Follow #52 for callback restoration and the separate database/object recovery procedure. No production alias is involved in switching these test links.
+
+**8 December operator recheck.** The Vercel API returned the recorded candidate metadata on the current pair. Current and prior pairs were Ready and continued to require Vercel Authentication. Verified anonymous protection on callback, health, readiness and session for the applicable current endpoints, and confirmed the Production holding responses. See [the FINAL-05 operator readback](https://github.com/yerassyl-clou/SmartCampus/pull/52) for the observed results. The prior pair is still a protected guest/legacy fallback. A workspace rollback requires a qualified workspace baseline and a separate recovery destination.
 
 ## Service-backed qualification sequence
 
