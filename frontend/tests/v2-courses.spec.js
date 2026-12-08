@@ -1,16 +1,11 @@
 import {expect, test} from '@playwright/test'
 import {almatyDay, deadlineStatus} from '../src/features/courses/fixtureWorkspace.js'
+import {readableUploads} from './fixtures/readable-uploads.mjs'
 
 const origin = 'http://127.0.0.1:5179'
 const course = '/app/courses/academic-writing'
 const eligibility = {verified:true, allowed_mode:'workspace', role:'student'}
 const token = 'fixture-session-access-token'
-const bytes = (size, fill = 0) => {
-  const buffer = Buffer.alloc(size,fill)
-  buffer.write('%PDF-')
-  return buffer
-}
-const pdf = (name, buffer = bytes(64)) => ({name, mimeType:'application/pdf', buffer})
 const dialog = page => page.getByRole('dialog')
 const proof = (page, name) => process.env.FINAL10_CAPTURE_DIR && page.screenshot({
   path: process.env.FINAL10_CAPTURE_DIR + '/' + name + '.jpg', quality:90, fullPage:!name.includes('-source-'),
@@ -74,10 +69,13 @@ test('bounded upload resumes at the chunk offset, hashes and rejects duplicate b
   const pick = page.getByLabel('Choose a syllabus')
   await pick.setInputFiles({name:'notes.txt', mimeType:'text/plain', buffer:Buffer.from('test')})
   await expect(page.getByText('Choose a PDF or DOCX file.')).toBeVisible()
-  await pick.setInputFiles(pdf('oversized.pdf',bytes(10_000_001)))
+  const oversized = readableUploads.oversizedPdf()
+  expect(oversized.buffer.length).toBe(10_000_001)
+  await pick.setInputFiles(oversized)
   await expect(page.getByText('Choose a nonempty file up to 10 MB.')).toBeVisible()
-  const fixture = bytes(10_000_000)
-  await pick.setInputFiles(pdf('fixture-interrupted.pdf', fixture))
+  const fixture = readableUploads.maxPdf()
+  expect(fixture.buffer.length).toBe(10_000_000)
+  await pick.setInputFiles(fixture)
   await page.getByRole('button',{name:'Upload syllabus'}).click()
   await expect(page.getByText('Transfer interrupted.')).toBeVisible()
   await expect(page.getByRole('progressbar')).toHaveAttribute('value','6291456')
@@ -85,7 +83,7 @@ test('bounded upload resumes at the chunk offset, hashes and rejects duplicate b
   await page.getByRole('button',{name:'Retry'}).click()
   const uploaded = page.getByRole('listitem').filter({hasText:'fixture-interrupted.pdf'})
   await expect(uploaded.getByText('Ready · fixture')).toBeVisible()
-  await pick.setInputFiles(pdf('same-bytes.pdf', fixture))
+  await pick.setInputFiles({ ...fixture, name:'same-bytes.pdf' })
   await page.getByRole('button',{name:'Upload syllabus'}).click()
   await expect(page.getByText('An identical document already exists')).toBeVisible()
   await uploaded.getByRole('button',{name:'Delete document'}).click()
@@ -99,18 +97,20 @@ test('cancellation, corrupt and scanned states, and expired reservation retry', 
   await page.goto(course)
   const pick = page.getByLabel('Choose a syllabus')
   const upload = page.getByRole('button',{name:'Upload syllabus'})
-  await pick.setInputFiles(pdf('fixture-expired.pdf'))
+  await pick.setInputFiles(readableUploads.retryPdf())
   await upload.click()
   await page.getByRole('button',{name:'Cancel',exact:true}).click()
   await expect(page.getByText('Upload cancelled.')).toBeVisible()
   await page.getByRole('button',{name:'Retry'}).click()
   await expect(page.getByText('Upload lease expired.')).toBeVisible()
   await page.getByRole('button',{name:'Retry'}).click()
-  await expect(page.getByRole('listitem').filter({hasText:'fixture-expired.pdf'})).toBeVisible()
-  await pick.setInputFiles(pdf('corrupt.pdf', Buffer.from('corrupt')))
+  const uploaded = page.getByRole('listitem').filter({hasText:'fixture-expired.pdf'})
+  await expect(uploaded.getByText('Ready · fixture')).toBeVisible()
+  await pick.setInputFiles({name:'corrupt.pdf', mimeType:'application/pdf', buffer:Buffer.from('corrupt')})
   await upload.click()
   await expect(page.getByText('The file signature could not be read.')).toBeVisible()
-  await pick.setInputFiles(pdf('fixture-scanned.pdf'))
+  // The local scanned-file scenario uses the filename and a PDF signature.
+  await pick.setInputFiles({name:'fixture-scanned.pdf', mimeType:'application/pdf', buffer:Buffer.from('%PDF-')})
   await upload.click()
   await expect(page.getByText('No selectable text in this scanned PDF.')).toBeVisible()
 })
@@ -200,12 +200,10 @@ test('denied eligibility and foreign course never expose local workflow data', a
 test('DOCX fixture stays local', async ({page}) => {
   const escaped = await localSession(page)
   await page.goto(course)
-  await page.getByLabel('Choose a syllabus').setInputFiles({
-    name:'outline.docx', mimeType:'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
-    buffer:Buffer.from([80,75,3,4,0,0]),
-  })
+  await page.getByLabel('Choose a syllabus').setInputFiles(readableUploads.docx())
   await page.getByRole('button',{name:'Upload syllabus'}).click()
-  await expect(page.getByRole('listitem').filter({hasText:'outline.docx'})).toBeVisible()
+  const uploaded = page.getByRole('listitem').filter({hasText:'outline.docx'})
+  await expect(uploaded.getByText('Ready · fixture')).toBeVisible()
   expect(escaped).toEqual([])
 })
 
