@@ -1,10 +1,28 @@
 # FINAL-12 integration QA plan
 
-**Preparation only.** FINAL-10 and FINAL-11 are direct dependencies. The replan identified PR #54 at `606ae52` as a partial delivery. The locally inspected candidate was the earlier `9450bdfb6154fef20725b8d4f68af89af32d0c68`, based on main `6c328b24f77e54f4e4efc0d520d1ce973510ac78`. Producer PRs #55, #56 and #57 still need acceptance. Pin the combined revision and reconcile the accepted FINAL-04 contract, FINAL-08 session/workspace behavior, FINAL-09 metrics definitions and fixtures, and FINAL-11 conversation/candidate/admin interfaces before claiming service coverage. No cases in this plan have run.
+## Evidence at the 8 December code handoff
 
-## Setup
+The chat client accepts the session-scoped call from [FINAL-10 at 81026b1](https://github.com/yerassyl-clou/SmartCampus/commit/81026b1591b94c10915634ee94b87f223e2b4e3b). It uses distinct course and thread IDs and has no dependency on an unmerged module at build time. On the normal routes, verified students can return from held chat history to their course or open a labeled example. Signed-out visitors cannot read a transcript, and a student cannot open analytics. A verified admin sees a localized unavailable state until the aggregate service and reporting window are accepted.
 
-Add cases to the FINAL-12-owned `frontend/tests/v2-chat-admin.spec.js` and register it in `frontend/playwright.config.js`. Follow the mocked PKCE/session pattern in `v2-shell.spec.js`, and the localhost interception and fixture-only evidence pattern in `v2-courses.spec.js`. Intercept only operations supported by the accepted fixtures, abort unexpected API and external requests, and use distinct contexts for two synthetic students and one synthetic admin. Load separate responses for course history, thread messages, source, candidate updates, analytics, and CSV. Hold and release individual responses deterministically to exercise pending and stale states. Use accepted pagination cursors, errors, export columns, and range limits.
+| Verification | Scope and result |
+| --- | --- |
+| Standalone frontend | The full 92-test Playwright suite passed. The build and eight focused browser/contract checks also passed, including session gating, course/thread routing, unavailable analytics, locale/theme behavior and keyboard navigation at 375 and 1440 px. |
+| Local combined HTTP | All five JS operations (list/create threads, list/send messages, retrieve source) ran against #57 at `a24ea7cb8d0c234468a0858047fb29c52f15a385`. The fresh synthetic session recovered the transcript and exact section/quote after a process restart. Pagination, repeat sends with the same key, provider-unavailable 503 and post-course-deletion 404 were exercised. |
+| Chromium transcript | The isolated QA page read the restarted service over loopback, opened the original quotation and section, closed with Escape and restored focus. The response selector and source rows were synthetic. |
+| Hosted and release | #52/#62 supply a protected demo-only Preview. An accepted FINAL-10/11, real session and durable store are required for private integration. #57 currently returns 403 for metrics/export; a matching SQL/API/CSV/UI window, admin success path, removed-source behavior after standalone document deletion and live inference remain open. |
+
+From `frontend`, install the frontend lockfile, Playwright Chromium and the #57 Python requirements. Supply clean checkouts of the pinned producers to the HTTP/Chromium runner:
+
+```sh
+python tests/fixtures/chat_candidate_http.py --candidate-root "$CANDIDATE_57" \
+  --frontend-client src/features/chat/chatClient.js \
+  --workspace-transport "$CANDIDATE_54/frontend/src/features/auth/verifiedWorkspace.js" \
+  --browser-playwright node_modules/playwright/index.mjs
+```
+
+## Acceptance setup
+
+The matrix below describes full service acceptance. The partial local coverage above does not establish hosted completion. Use independent test contexts for two students and a synthetic admin, accepted pagination and versioned error fixtures. Bind SQL, API, CSV and UI to the same permitted reporting window. Verify loading, role changes and stale results using supported producer behavior.
 
 ## Cases
 
