@@ -94,6 +94,10 @@ def common_projection(surface):
             raise ValueError("metric fields differ")
         if metric["availability"] == "unavailable" and metric["value"] is not None:
             raise ValueError("unavailable count must be null")
+        for field in ("value", "denominator"):
+            count = metric[field]
+            if count is not None and (type(count) is not int or count < 0):
+                raise ValueError(f"metric {field} must be a nonnegative integer or null")
         rows.append(metric)
     if len({row["metric"] for row in rows}) != len(rows):
         raise ValueError("duplicate metric in snapshot")
@@ -208,8 +212,16 @@ class MetricsFixtureTests(unittest.TestCase):
             with self.subTest(field=field):
                 changed = deepcopy(baseline)
                 changed["metrics"][0][field] = "mismatched"
-                with self.assertRaisesRegex(ValueError, "differs"):
+                message = "nonnegative integer" if field in ("value", "denominator") else "differs"
+                with self.assertRaisesRegex(ValueError, message):
                     reconcile(baseline, {"surface": changed})
+        for field in ("value", "denominator"):
+            for invalid in (True, float(baseline["metrics"][0][field]), -1):
+                with self.subTest(field=field, invalid=invalid):
+                    changed = deepcopy(baseline)
+                    changed["metrics"][0][field] = invalid
+                    with self.assertRaisesRegex(ValueError, "nonnegative integer"):
+                        reconcile(baseline, {"surface": changed})
 
 
 if __name__ == "__main__":
