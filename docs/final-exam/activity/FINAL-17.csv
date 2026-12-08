@@ -1,0 +1,2 @@
+local_date,stable_id,owner,started_at,end,planned_minutes,hands_on_minutes_or_null,effort_type,from_status,to_status,blocker,source
+2026-12-08,FINAL-17,Yerassyl,,,70,null,agent-assisted,,,"Public release, final product ZIP, verified live and backup links, release ID and operator GO remain pending.",product/RELEASE_MANIFEST.md
