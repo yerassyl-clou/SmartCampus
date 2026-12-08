@@ -1,0 +1,50 @@
+# FINAL-13 · Shared staging manifest
+
+**8 December 2026, Asia/Almaty.** `smartcampus-preview-synthetic-1208` serves the guest workspace on two protected Vercel Hobby deployments. The operator verified the demo and the FastAPI process through the normal Vercel team session. The named build is available for fixture and routing checks. Application sign-in, private files, durable workspace data, live Groq, analytics and release qualification remain held. The coordinated target for the integrated service build is 12 December.
+
+| Input | Revision | Included in this build |
+| --- | --- | --- |
+| Accepted main with FINAL-06 PKCE shell | `6c328b24f77e54f4e4efc0d520d1ce973510ac78` | Common baseline |
+| [#54](https://github.com/yerassyl-clou/SmartCampus/pull/54) FINAL-10 | `606ae52a674b57a4c387bd9baf92a902156ae439` | UI source, fixture course/document adapter |
+| [#55](https://github.com/yerassyl-clou/SmartCampus/pull/55) FINAL-04 | `6167dcce4d7621c3547b4095b95c8c4144c283a8` | Ancestor of #56, fixture contracts |
+| [#56](https://github.com/yerassyl-clou/SmartCampus/pull/56) FINAL-08 | `abb18bf20f2072d2e1005ae20660b3b2f87dfd50` | Ancestor of #57, fixture store |
+| [#57](https://github.com/yerassyl-clou/SmartCampus/pull/57) FINAL-11 | `a24ea7cb8d0c234468a0858047fb29c52f15a385` | Ancestor of #58, fixture provider |
+| [#58](https://github.com/yerassyl-clou/SmartCampus/pull/58) FINAL-14 | `fdb250eddc958aa2911a12a9c5cc89cbcb731b33` | QA stack tip and second integration parent |
+| [#43](https://github.com/yerassyl-clou/SmartCampus/pull/43) FINAL-03/07/09 | `90d412440b31710298aa1e2bb22361007c4825cb` | Separate disposable DB rehearsal only. No hosted migration |
+| FINAL-12 | No accepted revision supplied | Excluded |
+
+Local merge commit `12266c1197ecb439523e9370e04e56825ca2c75e`, tree `957478668f5d6f4d99de09707736666f13a665c4`. Runtime files were exported from that commit. To reproduce the source in a disposable checkout, fetch the pinned #54 and #58 heads, verify their full SHAs above and run `git merge-tree --write-tree 606ae52a674b57a4c387bd9baf92a902156ae439 fdb250eddc958aa2911a12a9c5cc89cbcb731b33`. The printed tree must match. A detached merge of those parents reproduces that tree even when the local commit timestamp differs. The integration branch was not published. Configuration and operator evidence live in [FINAL-05 PR #52](https://github.com/yerassyl-clou/SmartCampus/pull/52).
+
+| Runtime | Immutable endpoint | Operator readback |
+| --- | --- | --- |
+| Vite UI | [Protected frontend](https://smartcampus-frontend-5mg0ugyo1-yerassyl-clous-projects.vercel.app/demo) | Example replay, workspace sign-in paused. The callback with no code showed sign-in unavailable. |
+| FastAPI | [Protected backend readiness](https://smartcampus-backend-2lzhi9t8c-yerassyl-clous-projects.vercel.app/api/v2/ready) | Direct and frontend-proxied health returned ok/public-demo. Readiness returned demo_only/public-demo. |
+| Previous pair | [Prior frontend](https://smartcampus-frontend-nhusae0yw-yerassyl-clous-projects.vercel.app) · [prior backend](https://smartcampus-backend-hln2gry53-yerassyl-clous-projects.vercel.app/api/health) | Protected legacy smoke only, source recorded as `1171f57c288907e394bded333ac7dd48e9707c6d`. No prior qualified workspace. |
+
+**Access and rollback.** Approved Vercel project viewers open the exact links and sign in to Vercel. Team access is confirmed only for the operator. Ask Yerassyl for individual project access through the normal provider workflow. Use only the built-in guest examples and read-only health endpoints. On a smoke regression, withdraw this pair from the handoff and re-open the two prior immutable links together. Verify the prior health route and the two static Production holds. Follow #52 for callback restoration and the separate database/object recovery procedure. No production alias is involved in switching these test links.
+
+## Service-backed qualification sequence
+
+1. Gleb supplies reviewed schema, grants, policies, storage reservation/cleanup, parser and durable metering revisions. The database currently admits 10,485,760 bytes on the reservation table at the #43 pin. The agreed upper bound is 10,000,000 bytes. Record at-limit acceptance and rejection at 10,000,001, plus 10 courses per owner and 5 documents per course.
+2. Ratislav supplies accepted session/course/metrics examples and durable store/provider wiring. Danaya supplies the matching service adapter and FINAL-12 UI revision. Pin both sides and the exact schema before applying reviewed migrations to the isolated project.
+3. Yerassyl verifies project/ref, backup with a restore into isolation, private bucket policy and object recovery, sign-up hold, exact broker and frontend redirects, two authorized Google test identities, budgets and prior deployment pair. Store secrets and test account access outside the handoff.
+4. Deploy the backend Preview first and the protected frontend against its exact origin. Read back anonymous protection and authenticated same-origin health and readiness. Run the cases below against that same candidate. Record expected/observed, SHA, mode and timestamp plus a sanitized evidence pointer for each.
+5. Recover to the previous authorized revision in isolation and repeat login, owned file read, no-session denial, health and quotas. Submit this record to Ratislav for FINAL-14. A changed producer SHA invalidates the affected case until rechecked.
+
+| Journey | Evidence to collect on service-backed staging | Status on 8 Dec |
+| --- | --- | --- |
+| Registration, login, consent, logout and return | New signup held. Approved synthetic returning accounts complete PKCE and reload. Public registration needs separate release authorization. | Held |
+| Create course | Owner creates and reopens its stored course after backend restart | Fixture only |
+| Upload readable PDF and DOCX | Direct private upload with exact bytes, allowed type and scoped reservation | Fixture only |
+| Resume interrupted upload | Same reservation resumes without double charge | Fixture only |
+| Parse document | Actual stored bytes produce terminal status and stable locator | Blocked on parser |
+| Follow source | Open owned page/section from the cited answer | Fixture only |
+| Confirm deadline | Candidate becomes active only after confirmation, exactly once | Fixture only |
+| Reopen course after login | Session and course survive sign-out/reopen | Held |
+| Ask a grounded question | Approved synthetic material, authorized provider, recorded cost class and owned citation | Fixture only |
+| Reopen conversation | Persisted turn read back after a new session and worker restart | Fixture only |
+| Delete owned document | Object, chunks and source access removed with evidenced completion | Blocked |
+| Owner separation | Two approved participants see only their respective authorized records | Hosted check held |
+| Analytics permissions | Authorized aggregate snapshot matches SQL, API, UI and CSV, private account data excluded | Hosted check held |
+
+**Local results.** On the combined tree, `python -m pytest backend/tests -q` passed 142 tests with one Starlette dependency deprecation warning. In frontend, `npm ci`, `npm run build` and `npm test` passed with 94 Chromium tests. The browser suite includes 375px and 1440px fixture cases. The PostgreSQL 16.13 rehearsal in #52 tested only migrations, fixture data and database restoration. The release and independent FINAL-14 service qualification remain on hold.
