@@ -13,3 +13,11 @@ The runner reads migrations 001–004 from commit 90d412440b31710298aa1e2bb22361
 The two clusters use separate private Unix sockets with TCP disabled. The runner supplies a local placeholder for Supabase roles and auth.uid(), then restores a schema-only archive and an archive containing synthetic rows. It verifies schema fingerprints, fixture counts and fingerprints, and catalog metadata after restore. It stops both clusters and deletes the temporary databases and archives on exit.
 
 The result verifies local migration order and PostgreSQL restore mechanics. Hosted recovery, Supabase Auth, RLS behavior and Storage objects remain separate checks. The current SQL reservation limit of 10,485,760 bytes still needs reconciliation with the approved 10,000,000-byte contract before hosted use.
+
+## Profile and grant preflight
+
+Run the access checks against a reviewed immutable migration revision before proposing hosted apply. The command reads the four listed SQL files from that commit, fingerprints them, and applies them to one new Unix-socket-only PostgreSQL cluster. It uses two fictional profile rows and a pre-existing unrelated table and sequence.
+
+    python3 infra/staging/rehearse-postgres.py --preflight-access 90d412440b31710298aa1e2bb22361007c4825cb
+
+The JSON output records whether each authenticated actor sees only its own profile, whether the role can insert or update protected profile columns, and whether existing unrelated grants survive migration. Exit 1 reports a failed check. The current pin returns 1 with PostgreSQL `42P17`, protected-column grants, and unrelated ACL drift. Each later candidate must pass this preflight and the separate Storage, Auth, role and recovery checks listed in [the staging contract](PRIVATE_STORAGE_AND_SESSION.md).

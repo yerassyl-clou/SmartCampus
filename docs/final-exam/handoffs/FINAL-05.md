@@ -2,6 +2,8 @@
 
 **8 December update.** The protected synthetic Preview and restored Free Supabase project are available. The exact callback, deployment pair, permissions, prior revision and outstanding service checks are in the [current operator readback](../evidence/FINAL-05/preview-2026-12-08.md). F05-STAGE-01 remains open. The November observations below describe the previous pair.
 
+**Producer recheck.** Gleb owns the corrected profile RLS, scoped grants, owner relationships and private reservation/Storage revision. Ratislav owns the durable adapter and dependency-aware readiness. Danaya and Yerassyl need to verify deployment authentication on the protected same-origin session path. The [staging contract](../../../infra/staging/PRIVATE_STORAGE_AND_SESSION.md) includes the local preflight, ordered apply and recovery sequence, and dedicated Google client setup. Use the protected direct backend for synthetic health and unauthenticated app-denial checks now.
+
 Version `v2-preliminary.4` · 28 November 2026 · Operator: Yerassyl. Exact revisions are recorded in Git and the FINAL-05 PR. Release acceptance is pending.
 
 | ID | Consumer | State | Original deadline, Almaty | Artifact and next action |

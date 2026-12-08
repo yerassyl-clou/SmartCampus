@@ -7,6 +7,7 @@ from hashlib import sha256
 import json
 import os
 from pathlib import Path
+import re
 import shlex
 import shutil
 import subprocess
@@ -35,10 +36,41 @@ BOOTSTRAP_AUTH = """
 CREATE SCHEMA auth;
 CREATE FUNCTION auth.uid() RETURNS uuid LANGUAGE sql STABLE AS 'SELECT NULL::uuid';
 """
-FIXTURES = """
+ACCESS_FIXTURE = """
+CREATE OR REPLACE FUNCTION auth.uid() RETURNS uuid LANGUAGE sql STABLE AS
+  $$ SELECT nullif(current_setting('request.jwt.claim.sub', true), '')::uuid $$;
+GRANT USAGE ON SCHEMA auth TO authenticated;
+CREATE TABLE public.unrelated_fixture (id bigint GENERATED ALWAYS AS IDENTITY);
+GRANT SELECT ON public.unrelated_fixture TO anon, authenticated, service_role;
+GRANT USAGE ON SEQUENCE public.unrelated_fixture_id_seq TO anon, authenticated;
+"""
+UNRELATED_GRANTS = """
+SELECT json_build_object(
+  'table_select', json_build_array(
+    has_table_privilege('anon', 'public.unrelated_fixture', 'SELECT'),
+    has_table_privilege('authenticated', 'public.unrelated_fixture', 'SELECT'),
+    has_table_privilege('service_role', 'public.unrelated_fixture', 'SELECT')
+  ),
+  'sequence_usage', json_build_array(
+    has_sequence_privilege('anon', 'public.unrelated_fixture_id_seq', 'USAGE'),
+    has_sequence_privilege('authenticated', 'public.unrelated_fixture_id_seq', 'USAGE')
+  )
+);
+"""
+PROFILE_GRANTS = """
+SELECT json_build_object(
+  'is_admin_insert', has_column_privilege('authenticated', 'public.auth_profiles', 'is_admin', 'INSERT'),
+  'is_admin_update', has_column_privilege('authenticated', 'public.auth_profiles', 'is_admin', 'UPDATE'),
+  'verified_consent_insert', has_column_privilege('authenticated', 'public.auth_profiles', 'verified_consent', 'INSERT'),
+  'verified_consent_update', has_column_privilege('authenticated', 'public.auth_profiles', 'verified_consent', 'UPDATE')
+);
+"""
+PROFILE_FIXTURES = """
 INSERT INTO auth_profiles(owner_key, display_name, created_at, updated_at) VALUES
   ('10000000-0000-4000-8000-000000000001', 'Synthetic A', '2026-12-01', '2026-12-01'),
   ('10000000-0000-4000-8000-000000000002', 'Synthetic B', '2026-12-01', '2026-12-01');
+"""
+FIXTURES = PROFILE_FIXTURES + """
 INSERT INTO courses(id, owner_key, title, created_at) VALUES
   ('20000000-0000-4000-8000-000000000001', '10000000-0000-4000-8000-000000000001',
    'Synthetic Course A', '2026-12-01'),
@@ -128,7 +160,7 @@ class LocalCluster:
             run(self.tools["pg_ctl"], "-D", str(self.data), "-m", "fast", "-w", "stop")
 
     def sql(self, database, sql):
-        return run(self.tools["psql"], "-X", "-qAt", "-v", "ON_ERROR_STOP=1", *self.connection,
+        return run(self.tools["psql"], "-X", "-qAt", "-v", "ON_ERROR_STOP=1", "-v", "VERBOSITY=verbose", *self.connection,
                    "-d", database, "--single-transaction", "-f", "-",
                    input_data=sql.encode() if isinstance(sql, str) else sql)
 
@@ -162,11 +194,51 @@ def postgres_tools(bin_dir):
     return tools
 
 
-def migration_files():
+def migration_files(revision=REVISION):
     repo = Path(__file__).resolve().parents[2]
     for name in MIGRATIONS:
-        sql = run("git", "--no-pager", "-C", str(repo), "show", f"{REVISION}:{MIGRATION_ROOT}/{name}")
+        sql = run("git", "--no-pager", "-C", str(repo), "show", f"{revision}:{MIGRATION_ROOT}/{name}")
         yield name, sql
+
+
+def preflight_access(tools, revision):
+    migrations = dict(migration_files(revision))
+    database = "sc_access"
+    with TemporaryDirectory(prefix="sc-pg-", dir="/tmp") as directory, ExitStack() as clean_up:
+        cluster = LocalCluster(tools, Path(directory) / "source")
+        clean_up.callback(cluster.stop)
+        cluster.start()
+        cluster.create_db(database)
+        cluster.sql(database, BOOTSTRAP_AUTH + ACCESS_FIXTURE)
+        before = json.loads(cluster.sql(database, UNRELATED_GRANTS))
+        for sql in migrations.values():
+            cluster.sql(database, sql)
+        after = json.loads(cluster.sql(database, UNRELATED_GRANTS))
+        profile_grants = json.loads(cluster.sql(database, PROFILE_GRANTS))
+        cluster.sql(database, PROFILE_FIXTURES)
+        profiles = {}
+        for suffix, expected in ((1, "Synthetic A"), (2, "Synthetic B")):
+            try:
+                rows = cluster.sql(database, f"""
+                    SET LOCAL ROLE authenticated;
+                    SET LOCAL request.jwt.claim.sub = '10000000-0000-4000-8000-00000000000{suffix}';
+                    SELECT display_name FROM public.auth_profiles ORDER BY display_name;
+                """).decode().splitlines()
+                profiles[expected] = {"rows": rows, "passed": rows == [expected]}
+            except RuntimeError as error:
+                profiles[expected] = {"error": str(error).splitlines()[0], "passed": False}
+
+    grants_preserved = before == after
+    protected_columns_held = not any(profile_grants.values())
+    return {
+        "revision": revision,
+        "migrations": {name: sha256(sql).hexdigest() for name, sql in migrations.items()},
+        "unrelated_grants": {"before": before, "after": after, "passed": grants_preserved},
+        "authenticated_protected_column_grants": profile_grants,
+        "profiles": profiles,
+        "passed": grants_preserved and protected_columns_held
+        and all(profile["passed"] for profile in profiles.values()),
+    }
 
 
 def rehearse(tools):
@@ -222,8 +294,16 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--pg-bin", type=lambda path: Path(path).expanduser().resolve(),
                         help="Directory containing the PostgreSQL server and client executables")
+    parser.add_argument("--preflight-access", metavar="FULL_SHA",
+                        help="Check profile RLS and grant scope on a reviewed migration revision locally")
     args = parser.parse_args()
     try:
+        if args.preflight_access:
+            if not re.fullmatch(r"[0-9a-f]{40}", args.preflight_access):
+                parser.error("--preflight-access requires a full Git commit SHA")
+            result = preflight_access(postgres_tools(args.pg_bin), args.preflight_access)
+            print(json.dumps(result, indent=2))
+            sys.exit(0 if result["passed"] else 1)
         print(json.dumps(rehearse(postgres_tools(args.pg_bin)), indent=2))
     except (OSError, RuntimeError) as error:
         parser.exit(1, f"{error}\n")
