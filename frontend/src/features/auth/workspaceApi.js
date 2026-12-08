@@ -2,6 +2,7 @@ import { authState } from './config.js'
 
 // Internal transport for code-owned V2 paths and the server-verified session.
 export function requestWorkspaceApi(apiOrigin, path, { accessToken, method, body, idempotencyKey, signal }) {
+  const sameOrigin = apiOrigin === '' || (typeof location !== 'undefined' && apiOrigin === location.origin)
   const headers = { Authorization: `Bearer ${accessToken}` }
   if (body !== undefined) headers['Content-Type'] = 'application/json'
   if (idempotencyKey !== undefined) headers['Idempotency-Key'] = idempotencyKey
@@ -10,7 +11,7 @@ export function requestWorkspaceApi(apiOrigin, path, { accessToken, method, body
     headers,
     body: body === undefined ? undefined : JSON.stringify(body),
     cache: 'no-store',
-    credentials: 'omit',
+    credentials: sameOrigin ? 'same-origin' : 'omit',
     redirect: 'error',
     signal,
   })

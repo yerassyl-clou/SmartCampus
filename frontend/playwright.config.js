@@ -36,7 +36,7 @@ export default defineConfig({
     },
     {
       name: 'v2-shell',
-      testMatch: 'v2-shell.spec.js',
+      testMatch: ['v2-shell.spec.js', 'preview-session.spec.js'],
       use: { baseURL: 'http://127.0.0.1:5176', timezoneId: 'Asia/Almaty' },
     },
     {
