@@ -116,6 +116,43 @@ SELECT json_build_object(
   )
 );
 """
+ACL_TRIGGER_FIXTURE = """
+CREATE ROLE postgres LOGIN NOSUPERUSER;
+ALTER SCHEMA public OWNER TO postgres;
+CREATE FUNCTION public.rls_auto_enable() RETURNS event_trigger
+LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog AS $$
+DECLARE
+    relation regclass;
+BEGIN
+    IF current_setting('smartcampus.fixture_disable_auto_rls', true) = 'on' THEN
+        RETURN;
+    END IF;
+    FOR relation IN
+        SELECT objid::regclass FROM pg_event_trigger_ddl_commands()
+        WHERE command_tag = 'CREATE TABLE' AND object_type = 'table' AND schema_name = 'public'
+    LOOP
+        EXECUTE format('ALTER TABLE %s ENABLE ROW LEVEL SECURITY', relation);
+    END LOOP;
+END;
+$$;
+ALTER FUNCTION public.rls_auto_enable() OWNER TO postgres;
+CREATE EVENT TRIGGER ensure_rls ON ddl_command_end WHEN TAG IN ('CREATE TABLE')
+EXECUTE FUNCTION public.rls_auto_enable();
+"""
+ACL_TRIGGER_STATE = """
+SELECT json_build_object(
+    'acl', (SELECT array_agg(entry::text ORDER BY entry::text COLLATE "C")
+            FROM unnest(coalesce(proacl, acldefault('f', proowner))) AS entry),
+    'acl_is_default', proacl IS NULL,
+    'execute', json_build_array(
+        has_function_privilege('anon', oid, 'EXECUTE'),
+        has_function_privilege('authenticated', oid, 'EXECUTE'),
+        has_function_privilege('service_role', oid, 'EXECUTE'),
+        has_function_privilege('postgres', oid, 'EXECUTE')),
+    'probe_absent', to_regclass('public.__smartcampus_final05_rls_probe') IS NULL
+)
+FROM pg_proc WHERE oid = 'public.rls_auto_enable()'::regprocedure;
+"""
 
 
 def run(*args, input_data=None):
@@ -241,6 +278,63 @@ def preflight_access(tools, revision):
     }
 
 
+def rehearse_rls_acl(tools):
+    database = "sc_rls_acl"
+    script = Path(__file__).with_name("rls-auto-enable-acl.sql")
+    report = {
+        "postgres": run(tools["postgres"], "--version").decode().strip(),
+        "execute_role_order": ["anon", "authenticated", "service_role", "postgres"],
+        "checks": {},
+    }
+    with TemporaryDirectory(prefix="sc-pg-", dir="/tmp") as directory, ExitStack() as clean_up:
+        cluster = LocalCluster(tools, Path(directory) / "source")
+        clean_up.callback(cluster.stop)
+        cluster.start()
+        cluster.create_db(database)
+        cluster.sql(database, ACL_TRIGGER_FIXTURE)
+
+        def acl(action, expected_error=None, *psql_options):
+            try:
+                run(tools["psql"], "-Xq", *cluster.connection, "-U", "postgres", "-d", database,
+                    "-v", f"action={action}", *psql_options, "-f", str(script))
+            except RuntimeError as error:
+                if not expected_error or expected_error not in str(error):
+                    raise
+            else:
+                if expected_error:
+                    raise RuntimeError(f"Expected {action} to fail: {expected_error}")
+            return json.loads(cluster.sql(database, ACL_TRIGGER_STATE))
+
+        probe_error = "The probe table did not acquire RLS automatically"
+        disable_fixture_rls = ("-c", "SET smartcampus.fixture_disable_auto_rls = 'on'")
+        original = json.loads(cluster.sql(database, ACL_TRIGGER_STATE))
+        if acl("tighten", probe_error, *disable_fixture_rls) != original:
+            raise RuntimeError("A failing RLS probe did not preserve the original ACL and remove the probe")
+        report["checks"]["failed_tighten_probe_preserved_acl"] = True
+        report["checks"]["default_acl_tighten"] = acl("tighten")
+        narrow = {"acl": ["postgres=X/postgres"], "acl_is_default": False,
+                  "execute": [False, False, False, True], "probe_absent": True}
+        if report["checks"]["default_acl_tighten"] != narrow or acl("verify") != narrow:
+            raise RuntimeError("Narrowed ACL or probe cleanup did not match the expected state")
+        report["checks"]["rollback"] = acl("rollback")
+        if report["checks"]["rollback"] != dict(original, acl_is_default=False):
+            raise RuntimeError("Rollback did not restore exact ACL entries and effective privileges")
+        if acl("tighten") != narrow:
+            raise RuntimeError("Tightening the explicit original ACL failed")
+        report["checks"]["explicit_acl_tighten"] = True
+
+        if acl("rollback", probe_error, *disable_fixture_rls) != narrow:
+            raise RuntimeError("A failing RLS probe did not preserve the narrowed ACL and remove the probe")
+        report["checks"]["failed_rollback_probe_preserved_acl"] = True
+
+        cluster.sql(database, "GRANT EXECUTE ON FUNCTION public.rls_auto_enable() TO authenticated;")
+        drift = json.loads(cluster.sql(database, ACL_TRIGGER_STATE))
+        if acl("rollback", "Unexpected starting ACL") != drift:
+            raise RuntimeError("The script changed an unexpected starting ACL")
+        report["checks"]["unexpected_acl_preserved"] = True
+    return report
+
+
 def rehearse(tools):
     migrations = dict(migration_files())
     report = {
@@ -294,8 +388,11 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--pg-bin", type=lambda path: Path(path).expanduser().resolve(),
                         help="Directory containing the PostgreSQL server and client executables")
-    parser.add_argument("--preflight-access", metavar="FULL_SHA",
-                        help="Check profile RLS and grant scope on a reviewed migration revision locally")
+    operation = parser.add_mutually_exclusive_group()
+    operation.add_argument("--preflight-access", metavar="FULL_SHA",
+                           help="Check profile RLS and grant scope on a reviewed migration revision locally")
+    operation.add_argument("--rehearse-rls-acl", action="store_true",
+                           help="Rehearse the staging event-trigger ACL change and rollback locally")
     args = parser.parse_args()
     try:
         if args.preflight_access:
@@ -304,6 +401,9 @@ def main():
             result = preflight_access(postgres_tools(args.pg_bin), args.preflight_access)
             print(json.dumps(result, indent=2))
             sys.exit(0 if result["passed"] else 1)
+        if args.rehearse_rls_acl:
+            print(json.dumps(rehearse_rls_acl(postgres_tools(args.pg_bin)), indent=2))
+            return
         print(json.dumps(rehearse(postgres_tools(args.pg_bin)), indent=2))
     except (OSError, RuntimeError) as error:
         parser.exit(1, f"{error}\n")

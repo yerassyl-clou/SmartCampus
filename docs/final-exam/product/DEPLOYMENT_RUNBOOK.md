@@ -11,6 +11,20 @@ Current mode is protected legacy infrastructure smoke with local synthetic V2 fi
 3. Keep browser variables limited to the public values in `infra/environment/final-05.env.example`. Scope server variables separately by project and environment. Record configured names and provenance in a restricted manifest; keep secret values in the provider secret store. Unconfigured authorization or provider credentials fail closed. Local replay uses fixture data and no cloud keys.
 4. Use Vercel-supplied HTTPS names initially. Owner may compare Student Pack domain eligibility, renewal and DNS/OAuth rework before later authorization. Keep the default domain during preparation.
 
+### Protected Preview rewrite acceptance
+
+The `smartcampus-frontend` and `smartcampus-backend` projects share the same Hobby team and both use Vercel Authentication. The frontend deployment config routes `/api/*` to the pinned backend Preview before its SPA fallback. The project-level routing readback found no rewrite override. Vercel carries authorization across a protected same-team rewrite when the browser uses normal Vercel Authentication on the frontend and the user has access to the backend. Share links and automation credentials do not exercise this behavior. [Vercel protected rewrites](https://vercel.com/changelog/deployment-protection-now-supports-protected-rewrites) · [Deployment Protection](https://vercel.com/docs/deployment-protection)
+
+Danaya owns the transport change in [F10-PREVIEW-01](https://github.com/yerassyl-clou/SmartCampus/pull/54#issuecomment-7520186851). For the default relative API origin and an explicit URL on the same origin, use `credentials: 'same-origin'`. Keep `omit` for an explicit different origin and Storage/TUS. Preserve the application bearer, `redirect: 'error'`, `cache: 'no-store'`, and destination checks. Five loopback Chromium cases passed on a temporary variant of #54 at `81026b1`. Its unchanged transport omitted the fixture cookie. The proposed variant sent it on a relative session request and a workspace request to the exact current origin. The fixture returned `401 session_required` without the application bearer and observed no cookie at the different origin. These results cover browser transport semantics. The authorized hosted browser was unavailable for this checkpoint.
+
+| Hosted browser check | Required observation |
+| --- | --- |
+| Normal Vercel sign-in, with access to both projects. From the exact frontend Preview, call relative `/api/v2/health` and `/api/v2/ready` using same-origin credentials. | FastAPI JSON. Health returns 200 and the current synthetic readiness returns 200 `demo_only`. An SSO page or cross-origin redirect fails this check. |
+| In the same tab, request relative `/api/v2/session` with `credentials: 'same-origin'`, no application bearer, and redirects rejected. | `401` JSON with `error.code = session_required` and `Cache-Control: no-store`. The Vercel session alone grants no application access. |
+| In a fresh signed-out browser context, visit the frontend and its relative API path. | Vercel Authentication before any FastAPI response. |
+
+If the normally authenticated browser still reaches Vercel SSO, confirm both project permissions and the exact rewrite target first. A fallback is a Preview-only frontend server route with a separately authorized backend Trusted Sources rule for `smartcampus-frontend`, `preview` to `preview` only. Use a fixed backend origin and a short-lived Vercel workload token sent by the server route in `x-vercel-trusted-oidc-idp-token`. Forward the independent application bearer and required JSON or idempotency headers. Keep browser cookies at the frontend, reject redirects, and leave file transfer direct to Storage. The static rewrite does not attach a workload token. Obtain explicit approval before any Trusted Sources change or protected deployment that depends on it. [Vercel Trusted Sources](https://vercel.com/docs/deployment-protection/methods-to-bypass-deployment-protection/trusted-sources)
+
 ## Redirect and scope matrix
 
 | Setting | Controlled preview | Production |
@@ -19,7 +33,7 @@ Current mode is protected legacy infrastructure smoke with local synthetic V2 fi
 | Supabase allowlist and client redirectTo | Preview frontend origin + `/auth/callback` | Production frontend origin + `/auth/callback` |
 | Google authorized callback | Preview Supabase origin + `/auth/v1/callback` | Production Supabase origin + `/auth/v1/callback` |
 | Project, token issuer and worker key | Preview-only | Production-only |
-| Current live value | Signup disabled; Google disabled; exact Site URL `https://smartcampus-frontend-nhusae0yw-yerassyl-clous-projects.vercel.app` and single `/auth/callback` entry | Unprovisioned |
+| November callback snapshot | Signup and Google disabled; Site URL `https://smartcampus-frontend-nhusae0yw-yerassyl-clous-projects.vercel.app` and single `/auth/callback` entry. See the [operator readback](../evidence/FINAL-05/preview-2026-12-08.md) for the December pin. | Unprovisioned |
 
 Preview variables include `VITE_RELEASE_MODE`, `SMARTCAMPUS_RELEASE_MODE`, `GROQ_MODEL` and sensitive backend-only `GROQ_API_KEY`. The model and key were scoped after the pinned backend deployment. The current legacy app does not enforce these proposed V2 flags. Deployment Protection remains the access boundary. Git auto-deployment is held until the first-deploy issue and Production restrictions are resolved.
 
@@ -31,6 +45,8 @@ The preview Supabase origin is `https://tuzspnktaesibhpecrzo.supabase.co`. Its e
 2. Apply forward-compatible migrations to isolated preview after authorization. Confirm schema version, owner-scope denial and private Storage before promoting any application. Check actual raw byte cap at limit and one byte above, TUS interruption/resume and metadata-only Vercel calls. The decimal and binary cap discrepancy remains an open cross-owner decision.
 3. Validate direct and rewritten health, HTTPS, cache policy, app deep links, missing/wrong-project/expired authorization, OAuth cancel and path allowlist, two-user isolation, quota holds and log redaction. Record observations on immutable artifacts before enabling the affected feature.
 4. On failure, stop using the affected Preview URLs, restore the last approved exact callback or clear it if no Preview is approved, and keep Production on the static holds. Hold intake and mode, disable external login/provider processing through the approved control, restore known-good frontend and backend aliases together, and rerun health, route and denial checks. Keep backward-compatible database migrations where safe. For incompatible changes use a reviewed forward repair or verified restore after explicit operator authorization. Preserve evidence and account for data written since the backup before any restore. Fall back to local synthetic replay if hosted recovery is unavailable.
+
+Use the [Free plan recovery procedure](../../../infra/staging/SUPABASE_FREE_RECOVERY.md) for the actual database export, separate private object capture, and restore into a different approved disposable project. See the [automatic RLS ACL procedure](../../../infra/staging/README.md#automatic-rls-trigger-acl) for the original grants, the current narrowed state, and the rollback command.
 
 ## Reproduce the 8 December synthetic Preview
 
