@@ -1,5 +1,7 @@
 # FINAL-05 handoffs
 
+**8 December update.** The protected synthetic Preview and restored Free Supabase project are available. The exact callback, deployment pair, permissions, prior revision and outstanding service checks are in the [current operator readback](../evidence/FINAL-05/preview-2026-12-08.md). F05-STAGE-01 remains open. The November observations below describe the previous pair.
+
 Version `v2-preliminary.4` · 28 November 2026 · Operator: Yerassyl. Exact revisions are recorded in Git and the FINAL-05 PR. Release acceptance is pending.
 
 | ID | Consumer | State | Original deadline, Almaty | Artifact and next action |

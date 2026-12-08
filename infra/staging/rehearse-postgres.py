@@ -1,0 +1,233 @@
+#!/usr/bin/env python3
+"""Restore the pinned SmartCampus schema and synthetic rows in disposable clusters."""
+
+import argparse
+from contextlib import ExitStack
+from hashlib import sha256
+import json
+import os
+from pathlib import Path
+import shlex
+import shutil
+import subprocess
+import sys
+from tempfile import TemporaryDirectory
+from time import monotonic
+
+
+REVISION = "90d412440b31710298aa1e2bb22361007c4825cb"
+MIGRATION_ROOT = "database/supabase/migrations"
+MIGRATIONS = (
+    "001_workspace.sql",
+    "002_grants.sql",
+    "003_uploads.sql",
+    "004_usage_search_cleanup.sql",
+)
+SHELL_ENV = {"PATH": os.environ.get("PATH", os.defpath), "LC_ALL": "C", "TZ": "UTC"}
+PORT = "55443"
+OPERATOR = "smartcampus_rehearsal"
+BOOTSTRAP_ROLES = """
+CREATE ROLE anon NOLOGIN;
+CREATE ROLE authenticated NOLOGIN;
+CREATE ROLE service_role NOLOGIN;
+"""
+BOOTSTRAP_AUTH = """
+CREATE SCHEMA auth;
+CREATE FUNCTION auth.uid() RETURNS uuid LANGUAGE sql STABLE AS 'SELECT NULL::uuid';
+"""
+FIXTURES = """
+INSERT INTO auth_profiles(owner_key, display_name, created_at, updated_at) VALUES
+  ('10000000-0000-4000-8000-000000000001', 'Synthetic A', '2026-12-01', '2026-12-01'),
+  ('10000000-0000-4000-8000-000000000002', 'Synthetic B', '2026-12-01', '2026-12-01');
+INSERT INTO courses(id, owner_key, title, created_at) VALUES
+  ('20000000-0000-4000-8000-000000000001', '10000000-0000-4000-8000-000000000001',
+   'Synthetic Course A', '2026-12-01'),
+  ('20000000-0000-4000-8000-000000000002', '10000000-0000-4000-8000-000000000002',
+   'Synthetic Course B', '2026-12-01');
+INSERT INTO upload_reservations
+  (id, owner_key, object_path, byte_count, status, expires_at, created_at)
+VALUES ('30000000-0000-4000-8000-000000000001', '10000000-0000-4000-8000-000000000001',
+        'synthetic/sample.pdf', 10000000, 'reserved', '2026-12-09', '2026-12-01');
+"""
+INSPECT = """
+SELECT json_build_object(
+  'fixture_counts', json_build_array(
+    (SELECT count(*) FROM public.auth_profiles),
+    (SELECT count(*) FROM public.courses),
+    (SELECT count(*) FROM public.upload_reservations)
+  ),
+  'fixture_fingerprint', (
+    SELECT md5(string_agg(payload, '|' ORDER BY payload)) FROM (
+      SELECT row_to_json(p)::text AS payload FROM public.auth_profiles p
+      UNION ALL SELECT row_to_json(c)::text FROM public.courses c
+      UNION ALL SELECT row_to_json(u)::text FROM public.upload_reservations u
+    ) AS fixtures
+  ),
+  'public_tables', (
+    SELECT count(*) FROM pg_class JOIN pg_namespace ON pg_namespace.oid = relnamespace
+    WHERE nspname = 'public' AND relkind = 'r'
+  ),
+  'rls_enabled_tables', (
+    SELECT count(*) FROM pg_class JOIN pg_namespace ON pg_namespace.oid = relnamespace
+    WHERE nspname = 'public' AND relkind = 'r' AND relrowsecurity
+  ),
+  'public_policies', (SELECT count(*) FROM pg_policies WHERE schemaname = 'public'),
+  'upload_reservation_constraint', (
+    SELECT pg_get_constraintdef(oid) FROM pg_constraint
+    WHERE conrelid = 'public.upload_reservations'::regclass
+        AND conname = 'upload_reservations_byte_count_check'
+  ),
+  'authenticated_select_grants', json_build_object(
+    'courses', has_table_privilege('authenticated', 'public.courses', 'select'),
+    'upload_reservations', has_table_privilege('authenticated', 'public.upload_reservations', 'select'),
+    'ai_usage', has_table_privilege('authenticated', 'public.ai_usage', 'select')
+  )
+);
+"""
+
+
+def run(*args, input_data=None):
+    result = subprocess.run(args, input=input_data, capture_output=True, env=SHELL_ENV)
+    if result.returncode:
+        details = (result.stderr or result.stdout).decode(errors="replace").strip()
+        raise RuntimeError(f"{Path(args[0]).name} exited {result.returncode}: {details}")
+    return result.stdout
+
+
+class LocalCluster:
+    def __init__(self, tools, directory):
+        self.tools = tools
+        directory.mkdir(mode=0o700)
+        self.data = directory / "data"
+        self.socket = directory / "socket"
+        self.socket.mkdir(mode=0o700)
+        self.log = directory / "postgres.log"
+        self.connection = ("-h", str(self.socket), "-p", PORT, "-U", OPERATOR)
+
+    def start(self):
+        run(self.tools["initdb"], "-D", str(self.data), "-U", OPERATOR,
+            "--auth-local=trust", "--auth-host=reject", "--locale=C", "--encoding=UTF8")
+        options = shlex.join(("-c", "listen_addresses=", "-c",
+                             f"unix_socket_directories={self.socket}", "-c",
+                             "unix_socket_permissions=0700", "-p", PORT))
+        try:
+            run(self.tools["pg_ctl"], "-D", str(self.data), "-l", str(self.log),
+                "-o", options, "-w", "start")
+        except RuntimeError as error:
+            if self.log.is_file():
+                raise RuntimeError(f"{error}\n{self.log.read_text(errors='replace')}") from error
+            raise
+        if self.sql("postgres", """
+            SELECT inet_server_addr() IS NULL AND current_setting('listen_addresses') = '';
+        """) != b"t\n":
+            raise RuntimeError("Postgres did not report Unix-socket-only mode")
+        self.sql("postgres", BOOTSTRAP_ROLES)
+
+    def stop(self):
+        if (self.data / "postmaster.pid").is_file():
+            run(self.tools["pg_ctl"], "-D", str(self.data), "-m", "fast", "-w", "stop")
+
+    def sql(self, database, sql):
+        return run(self.tools["psql"], "-X", "-qAt", "-v", "ON_ERROR_STOP=1", *self.connection,
+                   "-d", database, "--single-transaction", "-f", "-",
+                   input_data=sql.encode() if isinstance(sql, str) else sql)
+
+    def create_db(self, name):
+        run(self.tools["createdb"], *self.connection, "--maintenance-db=postgres", name)
+
+    def dump(self, database, *options):
+        return run(self.tools["pg_dump"], *self.connection, *options, database)
+
+    def restore(self, archive, database):
+        self.create_db(database)
+        start = monotonic()
+        run(self.tools["pg_restore"], *self.connection, "--exit-on-error", "--single-transaction",
+            "-d", database, str(archive))
+        return round(monotonic() - start, 3)
+
+    def schema_hash(self, database):
+        dump = self.dump(database, "--schema-only")
+        content = b"".join(line for line in dump.splitlines(keepends=True)
+                           if not line.startswith((b"\\restrict ", b"\\unrestrict ")))
+        return sha256(content).hexdigest()
+
+
+def postgres_tools(bin_dir):
+    tools = {}
+    for name in ("initdb", "pg_ctl", "postgres", "psql", "createdb", "pg_dump", "pg_restore"):
+        executable = shutil.which(name, path=str(bin_dir)) if bin_dir else shutil.which(name)
+        if executable is None:
+            raise RuntimeError(f"Missing PostgreSQL executable {name}. Set PATH or pass --pg-bin.")
+        tools[name] = str(Path(executable).resolve())
+    return tools
+
+
+def migration_files():
+    repo = Path(__file__).resolve().parents[2]
+    for name in MIGRATIONS:
+        sql = run("git", "--no-pager", "-C", str(repo), "show", f"{REVISION}:{MIGRATION_ROOT}/{name}")
+        yield name, sql
+
+
+def rehearse(tools):
+    migrations = dict(migration_files())
+    report = {
+        "revision": REVISION,
+        "postgres": run(tools["postgres"], "--version").decode().strip(),
+        "network": "two private Unix sockets; TCP disabled",
+        "migrations": {name: sha256(sql).hexdigest() for name, sql in migrations.items()},
+        "restores": {},
+    }
+    with TemporaryDirectory(prefix="sc-pg-", dir="/tmp") as directory, ExitStack() as clean_up:
+        source = LocalCluster(tools, Path(directory) / "source")
+        target = LocalCluster(tools, Path(directory) / "target")
+        for cluster in (source, target):
+            clean_up.callback(cluster.stop)
+            cluster.start()
+        source.create_db("sc_source")
+        source.sql("sc_source", BOOTSTRAP_AUTH)
+        for sql in migrations.values():
+            source.sql("sc_source", sql)
+        source.sql("sc_source", FIXTURES)
+        schema_hash = source.schema_hash("sc_source")
+        expected = json.loads(source.sql("sc_source", INSPECT))
+        if expected["fixture_counts"] != [2, 2, 1] or not expected["fixture_fingerprint"]:
+            raise RuntimeError("Source fixture verification failed")
+
+        report["schema_sha256"] = schema_hash
+        report["source_state"] = expected
+        for mode, options in (("schema", ("--schema-only",)), ("synthetic", ())):
+            archive = Path(directory) / f"{mode}.dump"
+            source.dump("sc_source", "--format=custom", "--file", str(archive), *options)
+            database = f"sc_{mode}_restored"
+            seconds = target.restore(archive, database)
+            if target.schema_hash(database) != schema_hash:
+                raise RuntimeError(f"{mode} restore schema fingerprint differs from the source")
+            observed = json.loads(target.sql(database, INSPECT))
+            restore_expected = expected
+            if mode == "schema":
+                restore_expected = dict(expected, fixture_counts=[0, 0, 0], fixture_fingerprint=None)
+            if observed != restore_expected:
+                raise RuntimeError(f"{mode} restore state differs from expected: {observed}")
+            report["restores"][mode] = {
+                "archive_bytes": archive.stat().st_size,
+                "restore_seconds": seconds,
+                "fixture_counts": observed["fixture_counts"],
+                "fixture_fingerprint": observed["fixture_fingerprint"],
+            }
+    return report
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--pg-bin", type=lambda path: Path(path).expanduser().resolve(),
+                        help="Directory containing the PostgreSQL server and client executables")
+    args = parser.parse_args()
+    try:
+        print(json.dumps(rehearse(postgres_tools(args.pg_bin)), indent=2))
+    except (OSError, RuntimeError) as error:
+        parser.exit(1, f"{error}\n")
+
+
+if __name__ == "__main__":
+    main()

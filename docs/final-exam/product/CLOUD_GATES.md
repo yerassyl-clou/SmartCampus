@@ -1,5 +1,7 @@
 # FINAL-05 cloud gates
 
+**8 December update.** The protected synthetic Preview and restored Free Supabase project are available. The exact callback, deployment pair, permissions, prior revision and outstanding service checks are in the [current operator readback](../evidence/FINAL-05/preview-2026-12-08.md). F05-STAGE-01 remains open. The November observations below describe the previous pair.
+
 Provider documentation reviewed 26 November 2026. Selected account values were read from authenticated dashboards on 27–28 November 2026, Asia/Almaty. Yerassyl owns account readback and hosted authorization. Record evidence with observed UTC offset, environment, project owner, plan, region, available headroom, revision and redacted permissioned pointer.
 
 | Proposed provider or mode | Published terms and planned configuration | Account proof and disposition |

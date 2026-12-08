@@ -4,12 +4,15 @@
   "work_items": [
     "Prepared isolated configuration and environment templates",
     "Published provider gates, migration and rollback procedure and infrastructure handoff",
-    "Verified local FastAPI startup and documented hosted checks still pending"
+    "Verified local FastAPI startup and documented hosted checks still pending",
+    "Resumed the approved Free preview, replaced its exact callback, deployed the protected guest and API pair and rehearsed local PostgreSQL recovery"
   ],
   "proof": [
     "tasks/FINAL-05.md",
     "handoffs/FINAL-05.md",
-    "evidence/FINAL-05/checks.json"
+    "evidence/FINAL-05/checks.json",
+    "evidence/FINAL-05/preview-2026-12-08.md",
+    "evidence/FINAL-05/postgres-restore-2026-12-08.json"
   ],
   "estimated_minutes": {
     "active_owner": 125,

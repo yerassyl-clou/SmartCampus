@@ -1,5 +1,7 @@
 # FINAL-05 · $0 deployment, OAuth and release authority
 
+**8 December update.** The protected synthetic Preview and restored Free Supabase project are available. The exact callback, deployment pair, permissions, prior revision and outstanding service checks are in the [current operator readback](../evidence/FINAL-05/preview-2026-12-08.md). F05-STAGE-01 remains open. The November observations below describe the previous pair.
+
 Owner: Yerassyl. Acceptance, reviewer disposition and merge belong to the separate Reviewer session. Scope C05.1, C07.1/3/4 and C08.1/4. See the [ClickUp task](https://app.clickup.com/t/z8q7hby8dm). Approved execution baseline `34275e2a8ffcc0378efb74e5f20200334a1e421c`; FINAL-01 accepted integration `6a5798d1a398b2512b9809e0e3b96fc14377a0b4`. Original owner due 26 November 14:00 Almaty, original acceptance 15:00, both elapsed. Independent preparation resumed after integration on 26 November. Actual human and agent-only minutes are unknown; planned owner effort 125 minutes. Acceptance is pending.
 
 - [Preliminary contract](../product/INFRA_PRELIMINARY.md), [release and account gates](../product/CLOUD_GATES.md), [deployment and rollback runbook](../product/DEPLOYMENT_RUNBOOK.md), [handoffs](../handoffs/FINAL-05.md), [activity](../activity/FINAL-05.csv), [contribution](../contributions/FINAL-05.json).
