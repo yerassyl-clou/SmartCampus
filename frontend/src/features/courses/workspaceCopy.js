@@ -1,5 +1,10 @@
 const copy = {
   fixture: ['Local QA workspace · synthetic data', 'Локальная тестовая среда · синтетические данные', 'Жергілікті сынақ ортасы · синтетикалық деректер'],
+  servicePreview: ['Local service preview', 'Локальная проверка сервиса', 'Қызметті жергілікті тексеру'],
+  serviceLoadError: ['The workspace could not be loaded.', 'Не удалось загрузить рабочую область.', 'Жұмыс аймағы жүктелмеді.'],
+  serviceSaveError: ['The changes could not be confirmed. Try again.', 'Не удалось подтвердить изменения. Повторите попытку.', 'Өзгерістер расталмады. Қайта көріңіз.'],
+  serviceRetrySame: ['Retry with the original values or return to the workspace to check for changes.', 'Повторите попытку с исходными значениями или вернитесь в рабочую область, чтобы проверить изменения.', 'Бастапқы мәндермен қайталаңыз немесе өзгерістерді тексеру үшін жұмыс аймағына оралыңыз.'],
+  serviceLoadMore: ['Load more', 'Загрузить ещё', 'Тағы жүктеу'],
   newCourse: ['New course', 'Новый курс', 'Жаңа курс'],
   courseName: ['Course name', 'Название курса', 'Курс атауы'],
   emptyCourses: ['Create a course to organize syllabuses and deadlines.', 'Создайте курс для силлабусов и сроков.', 'Силлабустар мен мерзімдерді реттеу үшін курс жасаңыз.'],
