@@ -4,7 +4,7 @@
 
 Composed and tested the pinned UI and API, recorded deployment and rollback inputs, and prepared the preliminary English sprint-board PDF.
 
-142 backend tests, 94 Chromium tests and a frontend production build passed on the combined source. The three-page preliminary board PDF was rendered and inspected.
+142 backend tests, 94 Chromium tests and a frontend production build passed on the combined source. The [two-page sprint board](../submission/04-sprint-backlog-and-task-board.pdf) uses the reviewer’s 8 December after-replan readback. It covers all 21 FINAL tasks, six reopened historical checks, and documented deadlines and remaining owner-hour estimates. Both pages were rendered and inspected. The authenticated board screenshot remains outstanding.
 
 Accepted schema and adapters, authorized identities, hosted recovery, current board evidence and independent FINAL-14 qualification remain open. [Operator packet](../product/STAGING_MANIFEST.md) · [Handoff](../handoffs/FINAL-13.md).
 
