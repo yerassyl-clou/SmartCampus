@@ -19,3 +19,4 @@ Drafted 8 December 2026, Asia/Almaty. The private editable PowerPoint is named *
 
 **Evidence freeze.** On 19 December, review the [ten-file submission index](../management/SUBMISSION_SOURCE_INDEX.md), open all ten files, check links with instructor-equivalent access and verify the Teams cutoff. Each team member uploads all ten files individually before the exam. Keep individual receipts private.
 
+The draft was re-imported and all 20 slides were rendered in LibreOffice. The slide and speaker-note counts both matched 20. The four-person timed rehearsal remains pending.
