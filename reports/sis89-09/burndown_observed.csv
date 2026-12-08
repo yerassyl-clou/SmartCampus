@@ -1,0 +1,7 @@
+checkpoint,date_almaty,cutoff_almaty,evidence_state,planned_remaining_sp,observed_accepted_cumulative_sp,observed_remaining_sp,remaining_minus_plan_sp,notes
+baseline,2026-10-30,start,baseline,8,0,8,0,Original 8-SP development scope
+day_1,2026-10-30,EOD,observed,6,0,8,2,No accepted development closures recorded at this cutoff
+day_2,2026-11-02,EOD,observed,4,1,7,3,SIS89-01 closed Oct 31 and was first credited at this working checkpoint
+day_3,2026-11-03,EOD,observed,2,8,0,-2,Seven new closures corroborated by merged PRs 1/3/4/5
+day_4_interim,2026-11-04,12:42,interim,0,8,0,0,Development scope only. SIS89-09 was In Progress. Planned value is the day 4 target
+day_4_close,2026-11-04,EOD,unknown,0,,,,End-of-day acceptance snapshot unavailable
