@@ -4,6 +4,8 @@
 
 **Producer recheck.** Gleb owns the corrected profile RLS, scoped grants, owner relationships and private reservation/Storage revision. Ratislav owns the durable adapter and dependency-aware readiness. Danaya and Yerassyl need to verify deployment authentication on the protected same-origin session path. The [staging contract](../../../infra/staging/PRIVATE_STORAGE_AND_SESSION.md) includes the local preflight, ordered apply and recovery sequence, and dedicated Google client setup. Use the protected direct backend for synthetic health and unauthenticated app-denial checks now.
 
+**Hosted checkpoint.** The Supabase Free target is authorized and has zero application migrations, users, sessions and Storage objects. Its automatic RLS trigger is active with execution removed from public API roles. Google and signup remain disabled. The [operator readback](../evidence/FINAL-05/preview-2026-12-08.md#authorized-supabase-checkpoint-1901-almaty) records the remaining schema, Auth, readiness and backup gates.
+
 Version `v2-preliminary.4` · 28 November 2026 · Operator: Yerassyl. Exact revisions are recorded in Git and the FINAL-05 PR. Release acceptance is pending.
 
 | ID | Consumer | State | Original deadline, Almaty | Artifact and next action |
