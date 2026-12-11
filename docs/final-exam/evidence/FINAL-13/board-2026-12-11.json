@@ -344,5 +344,19 @@
       "decision_url": "https://app.clickup.com/t/z8q7hbpzm1#comment-1100310000250993"
     }
   ],
-  "readback_basis": "Authenticated 97-task connector read and same-day targeted verification of the five recorded transitions."
+  "readback_basis": "Authenticated 97-task connector read and same-day targeted verification of the five recorded transitions.",
+  "screenshot": {
+    "file": "clickup-board-2026-12-11.png",
+    "captured_on": "2026-12-11",
+    "timezone": "Asia/Almaty",
+    "source_sha256": "56840b33b078eaad6b9ddaf9b81bed30657cd7206cfaf88b2f1934c08c9f4af3",
+    "crop_sha256": "b333f67740d6bfb8f8b31afb791a0a37f593b44e04bb2d8137e77597072c5c80",
+    "crop_pixels": [
+      588,
+      216,
+      3015,
+      1510
+    ],
+    "caption": "Captured 11 December 2026 (Asia/Almaty) from the authenticated SmartCampus Board in Chrome. The browser displayed Offline mode. The visible column totals matched the separately verified ClickUp readback. The crop omits private sidebar and account controls."
+  }
 }
