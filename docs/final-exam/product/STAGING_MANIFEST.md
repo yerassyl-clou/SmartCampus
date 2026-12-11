@@ -1,5 +1,24 @@
 # FINAL-13 · Shared staging manifest
 
+## 11 December 2026 · Current protected routing candidate
+
+`smartcampus-preview-synthetic-1211` is the protected synthetic routing candidate. The 8 December pair below remains the synthetic fallback. A service-backed candidate still requires independent acceptance of FINAL-05 and FINAL-12.
+
+| Component | Exact pin |
+| --- | --- |
+| Frontend source | [FINAL-10 #54](https://github.com/yerassyl-clou/SmartCampus/pull/54) `8b226658f1470b53ce75b96f2327a37b5ff28449` |
+| API and QA stack | [FINAL-14 #58](https://github.com/yerassyl-clou/SmartCampus/pull/58) `fdb250eddc958aa2911a12a9c5cc89cbcb731b33` |
+| Local integrated source | `686055f27b0b4878506396199f2a56be7ffb57ae`, tree `69dbf5157ec3b7b83ce7630b36af9e757464074f`. Reproduce the tree by running `git merge-tree --write-tree` on the pinned frontend and API revisions, in that order. |
+| Frontend Preview | [Synthetic demo](https://smartcampus-frontend-ce3j7g8b9-yerassyl-clous-projects.vercel.app/demo) · `dpl_DUuLPun9wmUeSdhzQEoRtBTGhQrw`. The routing config has SHA-256 `2d27d474e72cd43d4c70c1f92bf7cb088c321c2872af88d4775983727bacc8c6`. Vercel reported Ready, no aliases and 74/74 matching source digests. |
+| Backend Preview | [Pinned readiness endpoint](https://smartcampus-backend-2lzhi9t8c-yerassyl-clous-projects.vercel.app/api/v2/ready) · `dpl_nRM9E482eht9KLkwPvLcuBhtQHYP`. Subtree `fa86d322b3e2589fdb47c0f7047f861f190bbcb7` matches the 8 December candidate byte for byte. |
+| FINAL-12 | Producer branch `f296b23a481762a6561826a494a7062fd8e334db`. Its existing local-composition checks are recorded below. No accepted service revision is available. |
+
+**Observed routing.** Ordinary Chrome with the operator's Vercel session received FastAPI JSON over all three relative paths: health returned `200 ok`, readiness returned `200 demo_only`, and session without an application bearer returned `401 session_required`. Clean Chromium navigations reached Vercel login. The local cross-origin cookie regression, 22 frontend service tests and TUS runs at 375 and 1440 px passed. The two existing offline session checks passed on the byte-identical backend subtree. They observed a verified fixture actor and a session `503 storage_unavailable` with readiness `demo_only`. [Exact FINAL-05 evidence](https://github.com/yerassyl-clou/SmartCampus/blob/fda790a19454ea8886e555ef26c8b4b007637443/docs/final-exam/evidence/FINAL-05/protected-routing-2026-12-11.md)
+
+**Synthetic rollback.** Withdraw the 11 December frontend link from the handoff and use the 8 December frontend and the shared pinned backend below. In ordinary authorized Chrome, recheck relative health, readiness and session denial and validate signed-out protection from a separate browser context. A no-cookie readback on 11 December confirmed HTTP 302 on the fallback frontend and shared backend. The switch uses immutable Preview URLs. The hosted data restore and service rollback procedure below still requires a separate authorized recovery destination, accepted producer revisions and an isolated end-to-end verification.
+
+## 8 December 2026 · Prior synthetic pair and fixture results
+
 **8 December 2026, Asia/Almaty.** `smartcampus-preview-synthetic-1208` serves the guest workspace on two protected Vercel Hobby deployments. The operator verified the demo and the FastAPI process through the normal Vercel team session. The named build is available for fixture and routing checks. Application sign-in, private files, durable workspace data, live Groq, analytics and release qualification remain held. The coordinated target for the integrated service build is 12 December.
 
 | Input | Revision | Included in this build |
