@@ -24,3 +24,14 @@ Install and build passed, targeted Chromium passed 9/9, and the full frontend su
 - Record any required fixes against the current head. Record direct TUS smoke as held until FINAL-07/08, infrastructure and the designated QA account are authorized.
 
 Codex assisted with implementation, translations, tests, evidence and drafting. Browser proof was generated against the running Vite app. Human hands-on minutes and independent acceptance are pending owner/reviewer entry.
+
+## 11 December verification
+
+The accepted main baseline is `6c328b24f77e54f4e4efc0d520d1ce973510ac78`. The tested FINAL-10 frontend revision is `8b226658f1470b53ce75b96f2327a37b5ff28449`. This checkpoint retains the historical fixture results and adds local verification against FINAL-12 `f296b23a481762a6561826a494a7062fd8e334db`.
+
+- The production build and 22 service tests passed. The published Chromium regression passed for relative, explicit same-origin and separate API origins, verifying the synthetic deployment cookie, app bearer and unauthenticated 401 at the HTTP boundary.
+- Chromium restored the same 10,000,000-byte readable PDF after resuming at byte 6,291,456 at both 375 and 1440 CSS px. SHA-256 `29a563b3a13644f630624e29501dc24f27b5eb9b0a0146cc99a846306c2dd519`. The byte-limit suite rejected 10,000,001 bytes before Storage IO.
+- Nine document/provenance exchanges matched the pinned [FINAL-04 catalog](https://github.com/yerassyl-clou/SmartCampus/pull/55). Normal Vite session verification passed against local synthetic FastAPI. The normal course screen displayed the integration hold. The separately tested service component awaits the accepted producer.
+- The protected build named by [FINAL-13](https://github.com/yerassyl-clou/SmartCampus/pull/62) pins an older FINAL-10 revision. The [coordinator request](https://github.com/yerassyl-clou/SmartCampus/pull/54#issuecomment-7613907572) lists the exact Preview prerequisites. F10-PREVIEW-01 still needs ordinary signed-in FastAPI health JSON and application 401 on that corrected pair, and signed-out Vercel Authentication.
+
+F10-ADAPTER-01 still needs the accepted hosted schema, private Storage and parser, fresh sign-in persistence, and real-source and date-provenance verification. Use historical fixture visuals with an explicit synthetic label. Human effort and independent acceptance remain unrecorded.
