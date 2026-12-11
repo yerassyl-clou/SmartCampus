@@ -1,0 +1,51 @@
+{
+  "revision": "90d412440b31710298aa1e2bb22361007c4825cb",
+  "postgres": "postgres (PostgreSQL) 16.13 (Homebrew)",
+  "network": "two private Unix sockets; TCP disabled",
+  "migrations": {
+    "001_workspace.sql": "88224e75a34304b2f20eaed373073fb37b6c1e65d23d23cca2a605178ac9d5de",
+    "002_grants.sql": "b44cdcc71b1443a56d08eedbe9948ba216c939a7711db042a1b64fe97238e695",
+    "003_uploads.sql": "78fc6f80d31d16cb7ab31d7260518f12b453c645b6b5bbd26ac9056fbf98e33a",
+    "004_usage_search_cleanup.sql": "12151950132ff73ead90ad0248a69fae2ac875d58b114ed993bfaab5d55df694"
+  },
+  "restores": {
+    "schema": {
+      "archive_bytes": 31670,
+      "restore_seconds": 0.042,
+      "fixture_counts": [
+        0,
+        0,
+        0
+      ],
+      "fixture_fingerprint": null
+    },
+    "synthetic": {
+      "archive_bytes": 35269,
+      "restore_seconds": 0.043,
+      "fixture_counts": [
+        2,
+        2,
+        1
+      ],
+      "fixture_fingerprint": "8d42be555c46ff71a9ba9e04250c6b4d"
+    }
+  },
+  "schema_sha256": "a29cd4a2c358f1981da75197e34d7e03ae2d6df18678a75340c7ed9d3acb0602",
+  "source_state": {
+    "fixture_counts": [
+      2,
+      2,
+      1
+    ],
+    "fixture_fingerprint": "8d42be555c46ff71a9ba9e04250c6b4d",
+    "public_tables": 12,
+    "rls_enabled_tables": 12,
+    "public_policies": 11,
+    "upload_reservation_constraint": "CHECK (((byte_count >= 1) AND (byte_count <= 10485760)))",
+    "authenticated_select_grants": {
+      "courses": true,
+      "upload_reservations": false,
+      "ai_usage": false
+    }
+  }
+}
