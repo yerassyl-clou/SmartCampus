@@ -1,0 +1,30 @@
+{
+  "id": "FINAL-12",
+  "role": "UI/UX Designer and Frontend Developer",
+  "work_items": [
+    "Verified normal app route guards against synthetic FastAPI at both widths",
+    "Checked exam file 02 against all 12 approved stories"
+  ],
+  "proof": [
+    "quality/UX_INTEGRATION_QA.md",
+    "submission/02-product-backlog-and-user-stories.pdf"
+  ],
+  "estimated_minutes": null,
+  "actual_minutes": {
+    "human": null,
+    "agent_only": null
+  },
+  "method": "AI-assisted preparation and verification. Human time and independent sign-off await owner/reviewer confirmation.",
+  "date": "2026-12-11",
+  "ai_tools": [
+    {
+      "name": "Codex",
+      "purpose": "Evidence reconciliation, verification and handoff drafting"
+    }
+  ],
+  "slide_summary": "Course and thread navigation preserve separate IDs.",
+  "speaker_notes": "Demonstrate keyboard recovery and disclose the held persisted transcript and live analytics.",
+  "approved_visuals": [],
+  "confirmed_by": null,
+  "confirmed_at": null
+}
