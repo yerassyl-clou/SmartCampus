@@ -1,0 +1,106 @@
+import { authState, safeOrigin } from './config.js'
+import { requestWorkspaceApi, verifySession } from './workspaceApi.js'
+
+const uuidSegment = '[0-9a-fA-F]{8}-(?:[0-9a-fA-F]{4}-){3}[0-9a-fA-F]{12}'
+const uuidPattern = new RegExp('^' + uuidSegment + '$')
+
+export class WorkspaceApiError extends Error {
+  constructor(code, { status, messageKey, requestId, retryAfterSeconds } = {}) {
+    super('Workspace API request failed')
+    this.name = 'WorkspaceApiError'
+    this.code = code
+    this.status = status
+    this.messageKey = messageKey
+    this.requestId = requestId
+    this.retryAfterSeconds = retryAfterSeconds
+  }
+}
+
+export function requireWorkspaceUuid(value) {
+  if (typeof value !== 'string' || value.length !== 36 || !uuidPattern.test(value)) {
+    throw new WorkspaceApiError('invalid-input')
+  }
+  return value
+}
+
+// Each feature constructs its path from these resources. IDs and pagination
+// are validated by feature callers, and the transport owns the API prefix.
+const routes = [
+  ['/courses', ['GET', 'POST']],
+  ['/courses/' + uuidSegment, ['GET', 'PATCH', 'DELETE']],
+  ['/courses/' + uuidSegment + '/(documents|candidates)', ['GET']],
+  ['/courses/' + uuidSegment + '/(deadlines|uploads)', ['POST']],
+  ['/courses/' + uuidSegment + '/threads', ['GET', 'POST']],
+  ['/deadlines', ['GET']],
+  ['/deadlines/' + uuidSegment, ['PATCH', 'DELETE']],
+  ['/documents/' + uuidSegment, ['DELETE']],
+  ['/documents/' + uuidSegment + '/source', ['GET']],
+  ['/documents/' + uuidSegment + '/(finalize|retry)', ['POST']],
+  ['/candidates/' + uuidSegment + '/(confirm|reject)', ['POST']],
+  ['/threads/' + uuidSegment + '/messages', ['GET', 'POST']],
+].map(([path, methods]) => [new RegExp('^' + path + '$'), methods])
+
+function requireOwnedPath(method, path) {
+  if (typeof path !== 'string' || /[^!-~]|#/.test(path)) {
+    throw new WorkspaceApiError('invalid-input')
+  }
+  const [pathname] = path.split('?', 1)
+  if (!routes.some(([route, methods]) => methods.includes(method) && route.test(pathname))) {
+    throw new WorkspaceApiError('invalid-input')
+  }
+}
+
+async function readEnvelope(response, signal) {
+  const payload = await response.json().catch(() => null)
+  signal?.throwIfAborted()
+  const requestId = typeof payload?.request_id === 'string' && payload.request_id ? payload.request_id : undefined
+  if (!response.ok) {
+    const error = payload?.error
+    const code = typeof error?.code === 'string' && error.code ? error.code : 'http'
+    throw new WorkspaceApiError(code, {
+      status: response.status,
+      requestId,
+      messageKey: typeof error?.message_key === 'string' ? error.message_key : undefined,
+      retryAfterSeconds: Number.isInteger(error?.retry_after_seconds) && error.retry_after_seconds >= 0
+        ? error.retry_after_seconds : undefined,
+    })
+  }
+  if (!requestId || !Object.hasOwn(payload, 'data')) {
+    throw new WorkspaceApiError('protocol', { status: response.status })
+  }
+  return payload
+}
+
+/** Open the code-owned V2 JSON transport for one verified session. */
+export async function openWorkspaceTransport(config, session, { signal: lifetime } = {}) {
+  const apiOrigin = config?.apiOrigin
+  if (apiOrigin !== '' && (typeof apiOrigin !== 'string' || safeOrigin(apiOrigin) !== apiOrigin)) {
+    throw new WorkspaceApiError('invalid-config')
+  }
+  const accessToken = session?.access_token
+  const verificationSignal = lifetime ?? new AbortController().signal
+  lifetime?.throwIfAborted()
+  const eligibility = await verifySession({ apiOrigin }, { access_token: accessToken }, verificationSignal)
+  lifetime?.throwIfAborted()
+  if (eligibility.state !== authState.verified) {
+    throw new WorkspaceApiError(eligibility.state === authState.unavailable ? 'unavailable' : 'denied')
+  }
+
+  return async function call(method, path, { body, idempotencyKey, signal } = {}) {
+    const requestSignal = lifetime && signal ? AbortSignal.any([lifetime, signal]) : lifetime ?? signal
+    requestSignal?.throwIfAborted()
+    requireOwnedPath(method, path)
+    const key = method === 'GET' ? undefined : requireWorkspaceUuid(idempotencyKey)
+    let response
+    try {
+      response = await requestWorkspaceApi(apiOrigin, path, {
+        method, accessToken, body, signal: requestSignal, idempotencyKey: key,
+      })
+    } catch {
+      requestSignal?.throwIfAborted()
+      throw new WorkspaceApiError('network')
+    }
+    requestSignal?.throwIfAborted()
+    return readEnvelope(response, requestSignal)
+  }
+}

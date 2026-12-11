@@ -4,7 +4,7 @@ export const authState = Object.freeze({
   denied: 'denied', unavailable: 'authUnavailable', verified: 'verified',
 })
 
-function safeOrigin(value) {
+export function safeOrigin(value) {
   try {
     const url = new URL(value)
     if (url.href !== url.origin + '/' || url.username || url.password) return null

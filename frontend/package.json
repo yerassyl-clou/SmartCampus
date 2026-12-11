@@ -7,7 +7,9 @@
     "dev": "vite --host 0.0.0.0",
     "build": "vite build",
     "preview": "vite preview",
-    "test": "playwright test"
+    "test": "playwright test",
+    "pretest": "npm run test:services",
+    "test:services": "node --test http-tests/*.test.mjs"
   },
   "dependencies": {
     "@supabase/supabase-js": "2.119.2",
