@@ -1,0 +1,22 @@
+{
+  "id": "FINAL-13",
+  "role": "Technical integration and release coordinator",
+  "work_items": [
+    "Composed and tested the pinned UI and API, recorded deployment and rollback inputs, and prepared the preliminary English sprint-board PDF."
+  ],
+  "proof": [
+    "product/STAGING_MANIFEST.md"
+  ],
+  "estimated_owner_minutes": 105,
+  "actual_human_minutes": null,
+  "method": "AI-assisted preparation and operator verification",
+  "date": "2026-12-08",
+  "ai_tools": [
+    "Codex"
+  ],
+  "slide_summary": "Composed and tested the pinned UI and API, recorded deployment and rollback inputs, and prepared the preliminary English sprint-board PDF.",
+  "speaker_notes": "142 backend tests, 94 Chromium tests and a frontend production build passed on the combined source. The three-page preliminary board PDF was rendered and inspected.",
+  "approved_visuals": [],
+  "confirmed_by": null,
+  "confirmed_at": null
+}

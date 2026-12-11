@@ -1,0 +1,2 @@
+local_date,stable_id,owner,started_at,end,planned_minutes,hands_on_minutes_or_null,effort_type,from_status,to_status,blocker,source
+2026-12-08,FINAL-13,Yerassyl,,,105,null,agent-assisted,,,"Accepted schema and adapters, authorized identities, hosted recovery, current board evidence and independent FINAL-14 qualification remain open.",product/STAGING_MANIFEST.md
