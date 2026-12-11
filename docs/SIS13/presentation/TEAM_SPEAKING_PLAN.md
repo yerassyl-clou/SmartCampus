@@ -28,6 +28,23 @@ Planned running time **9:00**, including slide changes and handoffs. The followi
 
 After the listed reveals, advance once to change slides. The final slide can remain visible for questions.
 
+## Team rehearsal record · F49-REHEARSAL-01
+
+Danaya coordinates the run with all four presenters. Use `SmartCampus_SIS13.pptx` from [reviewed revision `5244766`](https://github.com/yerassyl-clou/SmartCampus/commit/5244766d51d331f7af90a8b387a7db0b1c28339c), SHA-256 `332fcfad57db89570e3254c9a590a53c6c4a7f828a4dbc1ba09d055b49c3d884`. Confirm the slide 4 disclosure about AI-assisted ratings, unverified independent responses and unverified individual publication consent. This run follows the SIS13 nine-minute plan. The exam defense has its own 7+5 run.
+
+1. Confirm the four speakers and designate a timekeeper. Run all 12 slides with the reveals and handoffs above.
+2. Start at the opening line and stop at the end of slide 12. Include slide changes and handoffs. Record the observed splits and total before discussing questions or repeating a section.
+3. Ask each speaker to confirm attendance and have the timekeeper confirm the observed duration. Link the dated record in [SIS13-18](https://app.clickup.com/t/z8q7hbx7wd) and [PR #49](https://github.com/yerassyl-clou/SmartCampus/pull/49) for independent review and the coordinator's disposition.
+
+| Field | Record after the run |
+| --- | --- |
+| Date, start/end and time zone | |
+| Deck commit and SHA-256 | |
+| Attendance confirmed by each speaker | Yerassyl / Danaya / Gleb / Ratislav |
+| Timekeeper and observed splits / total | |
+| Disclosure confirmed, issues and any rerun | |
+| Dated evidence link and coordinator decision | |
+
 ## Yerassyl Babayev
 
 ### Slide 1 · SmartCampus · 0:00–0:20
