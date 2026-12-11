@@ -69,10 +69,16 @@ The newer `SmartCampus_SIS12.pptx` copy (`e0549b53224faf206dff12da558d6e5519700b
 
 The three task details exposed no attachments, Git links or linked tasks. The authorized workspace time-entry query covering the historical and pilot periods returned `You have no access`. The visible scalar time-spent value provides no entry-level evidence. The original work logs and meeting or submission records were unavailable in the readable archive.
 
-| Finding | Evidence and correction recorded | Remaining evidence or proposed PM exception |
+| Finding | Evidence and correction recorded | Remaining historical evidence |
 | --- | --- | --- |
-| [H12-WORKLOAD-01](https://app.clickup.com/t/z8q7hbw36q#comment-1100310000270313) | Retain the accepted matrix and 1,640 historical / 785 SIS12 planned minutes. No comparable dated start/stop records or manually logged minutes were accessible. | Keep actual human minutes, verified capacity and actual-minus-plan variance unknown until comparable records arrive. A dated PM exception could accept the allocation and planned effort only. |
-| [H12-CHECKPOINT-01](https://app.clickup.com/t/z8q7hbw386#comment-1100310000270311) | Retain the published policy, 9/9 positive estimate setup, six observed closures and 0/6 complete manual logs in their completion comments. | The 24 November checkpoint record, attendees, decision and 17–23 November time entries are missing. Overall end-record coverage, adoption and variance remain unknown. A dated PM exception could accept the policy and these limited observations. |
-| [H12-DEFENSE-01](https://app.clickup.com/t/z8q7hbw37y#comment-1100310000270310) | The local candidate matched the recorded SHA-256. Its ten slides, four planned speaking roles and 6:45 planned run remain the evidence available for review. | Obtain the submitted revision and receipt, dated four-person attendance, observed duration and human-effort records. A dated PM exception could accept the candidate and speaking plan with those gaps. |
+| [H12-WORKLOAD-01](https://app.clickup.com/t/z8q7hbw36q#comment-1100310000270313) | Retain the accepted matrix and 1,640 historical / 785 SIS12 planned minutes. No comparable dated start/stop records or manually logged minutes were accessible. | Actual human minutes, verified capacity and actual-minus-plan variance remain unknown. |
+| [H12-CHECKPOINT-01](https://app.clickup.com/t/z8q7hbw386#comment-1100310000270311) | Retain the published policy, 9/9 positive estimate setup, six observed closures and 0/6 complete manual logs in their completion comments. | The 24 November checkpoint record, attendees, decision and 17–23 November time entries are missing. Overall end-record coverage, adoption and variance remain unknown. |
+| [H12-DEFENSE-01](https://app.clickup.com/t/z8q7hbw37y#comment-1100310000270310) | The local candidate matched the recorded SHA-256. Its ten slides, four planned speaking roles and 6:45 planned run remain the evidence available for review. | The submitted revision and receipt, dated four-person attendance, observed duration and human-effort records remain unverified. |
 
-Each task remains In Progress pending its primary records or an explicit dated PM decision. The proposed exceptions above await approval.
+### PM decisions · 11 December 2026, Asia/Almaty
+
+Yerassyl Babayev explicitly approved the following limited evidence for independent review. Each historical gap above remains open in the evidence record.
+
+- **H12-WORKLOAD-01.** Accept the workload matrix and the two planned-effort totals.
+- **H12-CHECKPOINT-01.** Accept the logging policy, estimate setup and the measured manual-comment coverage.
+- **H12-DEFENSE-01.** Accept the checksum-pinned ten-slide candidate and planned 6:45 run with four speaking roles.
