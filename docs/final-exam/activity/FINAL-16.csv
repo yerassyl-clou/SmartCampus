@@ -1,0 +1,2 @@
+local_date,stable_id,owner,started_at,end,planned_minutes,hands_on_minutes_or_null,effort_type,from_status,to_status,blocker,source
+2026-12-11,FINAL-16,Danaya Aliyeva,,,,null,agent-assisted,,,"Public GO and accepted FINAL-19 dated evidence pending",handoffs/FINAL-16.md

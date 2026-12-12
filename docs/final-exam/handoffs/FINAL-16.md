@@ -1,0 +1,5 @@
+# FINAL-16 handoff
+
+**H-FINAL-16-21, preliminary.** Danaya to Yerassyl and Gleb, 11 December 2026 Asia/Almaty. [PR #61](https://github.com/yerassyl-clou/SmartCampus/pull/61) input `d741e46ad48044b16bb48cdebd9d2dd58766b939`. [File 09](../submission/09-project-performance-and-retrospective.pdf), SHA-256 `da39f0c9573ca77d3a6732817c982f2596094b8b12091d50399d3fca0f52faa8`. Editable source SHA-256 `8234ce4e861c52e1aaddaa185b04ed905fb66b88e7482e04208e9a65b9de004c`. Due 18 December at 19:00 Asia/Almaty. Gleb supplies the accepted Daily Performance Report, dated burnup/burndown, approved scope changes, event timeline and retrospective sources. Danaya refreshes the report from the accepted evidence and retains remaining missingness.
+
+**Pilot, blocked.** Yerassyl supplies the public release decision, documented observation window and aggregate definitions from FINAL-18. Once cleared, Danaya opens the approved channels and uses qualifying committed events to check the target of at least 30 distinct eligible real users.
