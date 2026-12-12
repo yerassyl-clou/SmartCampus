@@ -1,5 +1,7 @@
 # Rubric matrix
 
+**Current exam instruction:** the later local DOCX changes submission, presentation, and defense requirements. Use [the updated reference](requirements/OFFICIAL_EXAM_UPDATE.md) and [the ten-file source index](management/SUBMISSION_SOURCE_INDEX.md). The original seven-page handout and the earlier portfolio and storyboard below remain historical; they are not authority for the updated submission. Official source access and instructor verification remain pending.
+
 ## Rubric traceability
 
 The official handout pp. 1–7 defines evidence. A task number below is a stable FINAL task ID. The Task Index has all task links. Paths are under docs/final-exam/. Current claims remain historical, pending or verified at their recorded revision. A supported fixture fallback supplies only its true scope. Target Excellent with proof, no predicted grade.
@@ -66,14 +68,14 @@ Total 40, team 37 and individual 3. Level bands from p.4: Excellent 90–100%, G
 | ---| ---| --- |
 | S01 / 1,7 | Same real semester project, build on prior actual outcomes | 01/15/19 preserve history, 21 narrative and cited artifacts |
 | S02 / 1,5 | English throughout | 21 checks figures, labels, notes, video transcript and PDF |
-| S03 / 4–5 | One 15–20-slide PPTX or PDF | 19 slides selected, actual rendered QA by 21 |
-| S04 / 5 | 20 topics, title course/team/full names, clear visuals | §12 storyboard, actual team number and sources checked |
-| S05 / 6 | One portfolio PDF or shared folder with a contents page, covering ten required components | Team selection: FINAL-21 PDF bookmarks and manifest |
+| S03 / updated §4 | One English PPTX or PDF, recommended 15–20 slides, using the official course template | Verify template use and rendered QA by 21 |
+| S04 / updated §4 | Cover all 20 topics; title course/team/full names; real photos of every member | Verify actual content and permissioned photos; prior storyboard is historical |
+| S05 / updated §5 | Ten separate files: nine deliverables and final presentation | Prepare the ten-file index and obtain accepted material |
 | S06 / 6 | Product, repo and board proof/view | 01/17/20/21 authorized instructor-equivalent link test |
 | S07 / 6 | 2–3 min backup demo and offline contingency | 20 true playback/hash, 21 offline rehearsal |
-| S08 / 1,6 | One team submission via LMS ≥48h before defense | Y checks official earlier deadline, receipt and two files |
+| S08 / updated §§4–5, 8 | Each student uploads all ten files individually to Teams Assignments before the exam | Each participant verifies their own submission and receipt |
 | S09 / 6 | Files open and instructor access | 21 renders every page/slide and clean access |
-| S10 / 6–7 | 10 min and four participants, individual questions | Actual rehearsal/time and cross-topic checks |
+| S10 / updated §7 | Seven minutes presentation; five minutes demonstration and questions | Rehearse both segments and individual questions |
 | S11 / 7 | Authentic evidence and responsibility | Each writes own work/test/proof and 19/21 verify |
 | S12 / 7 | AI tools/purpose and references | 21 uses actual contribution logs and disclosure |
 
@@ -121,7 +123,7 @@ R14 merges per-owner proof and reruns integrated cases. Report test mode and has
 | T15 | Dashboard protected and actual fixture SQL = API = UI/CSV, staff/guest/script excluded, same operation once and window boundary. Clean logs. | G/R/D/Y |
 | T16 | Exact stage/prod manifest and $0 plan, cold startup/expiry/HTTPS mode, rollback/CSP, approved provider or proof disabled, no secrets/real data in GitHub. | Y/R |
 
-### One Project Portfolio PDF
+### Historical portfolio plan — superseded for submission
 
 Use an indexed/bookmarked PDF, one stable file and thumbnails/offline readability. Links verified with appropriate instructor access. Produce with actual accepted sources only and leave modes and dates visibly classified.
 
@@ -138,7 +140,7 @@ Use an indexed/bookmarked PDF, one stable file and thumbnails/offline readabilit
 | 9 Project Performance and Retrospective | 19 Daily Performance, Burnup, Event Timeline and next changes |
 | 10 Team Contribution Table | 19 and 21 four independently confirmed records, documented shares |
 
-### Storyboard
+### Historical storyboard — revise for updated template and timing
 
 19 English slides map all 20 official topics. Notes and visuals from owners; Y only writes final PPTX/PDF. At performance summary prioritize actual observations or a clearly scoped technical delivery story. Use neutral background, accessible chart marks, real interface screenshots and simple editable visuals. Avoid excessively dense slides.
 
@@ -164,7 +166,7 @@ Use an indexed/bookmarked PDF, one stable file and thumbnails/offline readabilit
 | 18 | 19 | Measured real scope or demo/hold, observations and next steps · D 12 + Y 29 |
 | 19 | 20 | Team contribution, references and AI tool/purpose disclosure · Y 14 |
 
-520s total planned talk. Y126, D132, G135, R127. 80s left within team 10 minutes for transitions/early questions. Full offline recording 2–3 min. Preselect 90s excerpt as timed fallback; if showing a longer section trim narration by same extra seconds. Prepare files/disclosure and layout by 1 Dec; use frozen source set 2 Dec 12:45. Rehearsal 2 Dec 15:30–16:10: timed full run, offline switch, role verification and rapid cross-topic questions. Suggested probes all members can answer: requirements → observed acceptance, Auth/deletion and RLS, timezone/counters, forecast vs actual, risk and board review, why real usage held if applicable. Speak about own tasks using confirmed proof. Y final verify slides/pages, actual links in clean session, redaction, supported visual fonts and LMS receipt. Course defense has no waiver without instructor evidence.
+**Historical timing, not current:** 520s total planned talk. Y126, D132, G135, R127. 80s left within team 10 minutes for transitions/early questions. Full offline recording 2–3 min. Preselect 90s excerpt as timed fallback; if showing a longer section trim narration by same extra seconds. Prepare files/disclosure and layout by 1 Dec; use frozen source set 2 Dec 12:45. Rehearsal 2 Dec 15:30–16:10: timed full run, offline switch, role verification and rapid cross-topic questions. Suggested probes all members can answer: requirements → observed acceptance, Auth/deletion and RLS, timezone/counters, forecast vs actual, risk and board review, why real usage held if applicable. Speak about own tasks using confirmed proof. Y final verify slides/pages, actual links in clean session, redaction, supported visual fonts and LMS receipt. Course defense has no waiver without instructor evidence.
 
 ### Schemas and file map
 

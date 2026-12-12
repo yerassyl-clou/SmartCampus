@@ -1,21 +1,18 @@
-# Submission source index and contents skeleton
+# Submission source index
 
+The updated official DOCX §5 requires **ten separate files**, in English, based on the actual project. Each team member must individually upload the complete set to Microsoft Teams Assignments before the exam. The former single-portfolio plan is historical. The index tracks candidate sources and the work required to accept each file. [Updated official reference](../requirements/OFFICIAL_EXAM_UPDATE.md)
 
+| File | Required deliverable | Candidate evidence on 11 December 2026 | Still required for submission |
+| --- | --- | --- | --- |
+| 1 | Business Case | [FINAL-15 business case source](https://github.com/yerassyl-clou/SmartCampus/blob/90d412440b31710298aa1e2bb22361007c4825cb/docs/final-exam/business/BUSINESS_CASE.md) | Review the justification and export the accepted case. |
+| 2 | Product Backlog and User Stories | [FINAL-12 draft PDF](https://github.com/yerassyl-clou/SmartCampus/blob/a1f34ce56982ebae66cb5134e9a3a92606dfba56/docs/final-exam/submission/02-product-backlog-and-user-stories.pdf) and [FINAL-15 backlog source](https://github.com/yerassyl-clou/SmartCampus/blob/90d412440b31710298aa1e2bb22361007c4825cb/docs/final-exam/requirements/PRODUCT_BACKLOG.md) | Reconcile priorities and acceptance criteria, then link observed test outcomes at the accepted revision. |
+| 3 | Product Roadmap | [FINAL-15 roadmap source](https://github.com/yerassyl-clou/SmartCampus/blob/90d412440b31710298aa1e2bb22361007c4825cb/docs/final-exam/planning/ROADMAP.md) | Review stages and milestones against the current plan and export the accepted roadmap. |
+| 4 | Sprint Backlog and Task Board | [FINAL-13 PDF with the 11 December readback and board capture](https://github.com/yerassyl-clou/SmartCampus/blob/b9c772f6f79d387c5f7139fc96acbac1e6dd6389/docs/final-exam/submission/04-sprint-backlog-and-task-board.pdf) | Confirm the board link opens for the instructor and refresh the evidence on 18 December. |
+| 5 | Developed Product / MVP / Functional Prototype | [FINAL-17 source-only trial and release hold](https://github.com/yerassyl-clou/SmartCampus/pull/63) and [FINAL-20 backup candidate](https://github.com/yerassyl-clou/SmartCampus/pull/59) | Confirm the instructor accepts the team's ZIP format. Build `05-smartcampus-product.zip` from the accepted revision with English setup, a verified working link, and a verified offline backup. |
+| 6 | Testing Report | [FINAL-14 preliminary test report and casebook](https://github.com/yerassyl-clou/SmartCampus/blob/fdb250eddc958aa2911a12a9c5cc89cbcb731b33/docs/final-exam/quality/TESTING_REPORT.md) | Review plan, cases, issues and fixes against the exact integrated candidate. Label fixture and hosted evidence and export the reviewed report. |
+| 7 | Risk and Issue Register | [FINAL-15 risk register](https://github.com/yerassyl-clou/SmartCampus/blob/90d412440b31710298aa1e2bb22361007c4825cb/docs/final-exam/risk/RISK_REGISTER.md) and [FINAL-14 issue log](https://github.com/yerassyl-clou/SmartCampus/blob/fdb250eddc958aa2911a12a9c5cc89cbcb731b33/docs/final-exam/risk/ISSUE_LOG.md) | Reconcile risks, issues, changes and technical debt with the accepted candidate and export the reviewed register. |
+| 8 | Financial and Resource Management Report | [FINAL-15 resource plan](https://github.com/yerassyl-clou/SmartCampus/blob/90d412440b31710298aa1e2bb22361007c4825cb/docs/final-exam/finance/RESOURCE_PLAN.md) and [actuals source](https://github.com/yerassyl-clou/SmartCampus/blob/90d412440b31710298aa1e2bb22361007c4825cb/docs/final-exam/finance/ACTUALS.md) | Reconcile the forecast and resource plan with confirmed costs, usage and human effort. Carry unresolved actuals into the reviewed report as unknown. |
+| 9 | Project Performance and Retrospective Report | [FINAL-16 draft PDF](https://github.com/yerassyl-clou/SmartCampus/blob/d741e46ad48044b16bb48cdebd9d2dd58766b939/docs/final-exam/submission/09-project-performance-and-retrospective.pdf) and [FINAL-19 preliminary handoff](https://github.com/yerassyl-clou/SmartCampus/blob/90d412440b31710298aa1e2bb22361007c4825cb/docs/final-exam/handoffs/FINAL-19.md) | Verify the daily series, burnup or burndown, timeline, actual effort and team retrospective before export. |
+| 10 | Final Presentation (.pptx or .pdf) | Private editable 20-slide draft and [FINAL-21 presentation handoff](../submission/PRESENTATION_HANDOFF.md) | Confirm the team number and each member's photo and actual contribution, refresh release and conditional analytics evidence, rehearse with the backup, and verify the final export. |
 
-Use an indexed/bookmarked PDF, one stable file and thumbnails/offline readability. Links verified with appropriate instructor access. Produce with actual accepted sources only and leave modes and dates visibly classified.
-
-| Component | Accepted source |
-| ---| --- |
-| 1 Business Case | 15 problem, needs, funding hypothesis and grounded value |
-| 2 Product Backlog + User Stories/AC | 15 priorities, IDs and cases, §5 and 14 tested outcomes |
-| 3 Roadmap + Sprint Backlog + Estimation | 15 and 01 resourcing, estimates and milestones |
-| 4 Task Board link and screenshots | 01/19 real semester case, view access |
-| 5 MVP/Product link, GitHub and backup 2–3 min | 17 release manifest, 20 product proof and checked video |
-| 6 Testing Report | 14 cases with observed outcomes and fixes, earlier baselines classified |
-| 7 Risk Register, Issue Log, Technical Debt and change evidence | 15 and 14 |
-| 8 Financial and Resource Management | 15/19 strict $0, actuals vs estimates and historic forecast |
-| 9 Project Performance and Retrospective | 19 Daily Performance, Burnup, Event Timeline and next changes |
-| 10 Team Contribution Table | 19 and 21 four independently confirmed records, documented shares |
-
-
-Current intake is pending. Preserve dated historical references, run instructor-equivalent access checks before inclusion, and use actual accepted revisions. [Source register](../SOURCE_REGISTER.md) · [Rubric](../RUBRIC_MATRIX.md) · [Status](../STATUS_LEDGER.md).
+The three linked PDFs and private presentation draft are available for review. The product archive has a source-only rehearsal. The other entries identify editable sources. For the 19 December review, record the accepted revision or checksum for each of the ten files and verify every linked resource with authorized instructor-equivalent access. Keep each participant's Teams receipt private. Team contributions and references belong in file 10.

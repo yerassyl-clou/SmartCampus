@@ -1,0 +1,2 @@
+local_date,stable_id,owner,started_at,end,planned_minutes,hands_on_minutes_or_null,effort_type,from_status,to_status,blocker,source
+2026-12-08,FINAL-21,Yerassyl,,,85,null,agent-assisted,,,"The instructor cutoff, authentic team contributions, access checks, final ten verified files and individual Teams receipts remain pending.",requirements/OFFICIAL_EXAM_UPDATE.md
