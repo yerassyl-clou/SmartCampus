@@ -1,0 +1,9 @@
+# FINAL-12 | Workspace chat, analytics and exam backlog
+
+Danaya Aliyeva · Independent reviewer Yerassyl Babayev · [ClickUp](https://app.clickup.com/t/z8q7hby8dv) · Due 12 December 2026 at 10:15 Asia/Almaty. Baseline main `6c328b24f77e54f4e4efc0d520d1ce973510ac78`. Tested frontend `f296b23a481762a6561826a494a7062fd8e334db`, [PR #60](https://github.com/yerassyl-clou/SmartCampus/pull/60).
+
+The chat client supports thread list/create, message list/send, and source lookup. The [ordinary-route QA checkpoint](../quality/UX_INTEGRATION_QA.md#11-december-combined-local-checkpoint) records distinct identifiers, EN/RU/KK recovery, mobile/desktop guard states and the outstanding live integrations. Earlier standalone and isolated checks remain separately identified.
+
+The four-page [exam file 02](../submission/02-product-backlog-and-user-stories.pdf) and [source](../submission/sources/build_02.py) were checked against all 12 approved stories. V2-US05 remains grounded chat (T09–T11). V2-US07 remains personal data control (T13). Verify the approved file 07 risk-register cross-reference before final freeze. The conflicting FINAL-15 draft mapping awaits reconciliation.
+
+Slide cue: show keyboard navigation back to the course from the held transcript and explain which observations used synthetic evidence. Human time and independent contribution confirmation are pending.

@@ -2,6 +2,7 @@ import React, { useEffect, useState } from 'react'
 import { allowedReturn, v2Routes } from '../../app/v2Routes.js'
 import { Action, Card } from '../../app/components.jsx'
 import { authState, readAuthConfig } from './config.js'
+import { sampleCourseSlug } from '../demo/syntheticReplay.js'
 
 export const authConfig = readAuthConfig(import.meta.env)
 const callbackPath = v2Routes.callback.path
@@ -115,6 +116,18 @@ const headings = {
   settings:'settings', admin:'admin', missing:'routeMissing',
 }
 
+const heldContent = { thread: 'chatHistoryUnavailable', admin: 'analyticsUnavailable' }
+
+function HeldWorkspaceStatus({ route, t }) {
+  return <>
+    <p role="status">{t(heldContent[route.id] ?? 'contentHold')}</p>
+    {route.id === 'thread' && <div className="sc-actions">
+      <Action href={v2Routes.course.path.replace(':id', route.params.courseId)} primary>{t('backCourse')}</Action>
+      <Action href={v2Routes.demoCourse.path.replace(':slug', sampleCourseSlug)}>{t('tryExampleChat')}</Action>
+    </div>}
+  </>
+}
+
 function useEligibility(attempt) {
   const [result,setResult] = useState({state:authConfig ? authState.loading : authState.held})
   useEffect(() => {
@@ -198,7 +211,7 @@ export function ProtectedPage({ route, t }) {
     </nav>
     <Card>
       <h1>{t(headings[route.id])}</h1>
-      <p role="status">{t('contentHold')}</p>
+      <HeldWorkspaceStatus route={route} t={t} />
       <Action onClick={signOut}>{t('logout')}</Action>
     </Card>
   </>
