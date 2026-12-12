@@ -1,0 +1,63 @@
+{
+  "meta": {"snapshot_id": "fixture-18-a", "as_of": "2026-12-08T10:00:00+05:00", "release_id": "fixture-release-a", "timezone": "Asia/Almaty", "observed_from": "2026-11-01T00:00:00+05:00", "classification": "synthetic-offline", "source_version": "final-18-check-v1"},
+  "activity_source_available": true,
+  "eligible_account_denominator": 6,
+  "events": [
+    {"event_id": "out-of-ma", "actor": "e", "occurred_at": "2026-11-08T18:59:59Z", "event_type": "document_ready", "operation_id": "out-of-ma", "environment": "production", "mode": "workspace", "release_id": "fixture-release-a", "cohort": "eligible", "verified_at_event": true, "consented_at_event": true, "server_committed": true},
+    {"event_id": "start-of-ma", "actor": "d", "occurred_at": "2026-11-08T19:00:00Z", "event_type": "deadline_saved", "operation_id": "start-of-ma", "environment": "production", "mode": "workspace", "release_id": "fixture-release-a", "cohort": "eligible", "verified_at_event": true, "consented_at_event": true, "server_committed": true},
+    {"event_id": "previous-day", "actor": "c", "occurred_at": "2026-12-07T18:59:59Z", "event_type": "chat_grounded", "operation_id": "previous-day", "environment": "production", "mode": "workspace", "release_id": "fixture-release-a", "cohort": "eligible", "verified_at_event": true, "consented_at_event": true, "server_committed": true},
+    {"event_id": "start-of-day", "actor": "a", "occurred_at": "2026-12-07T19:00:00Z", "event_type": "document_ready", "operation_id": "start-of-day", "environment": "production", "mode": "workspace", "release_id": "fixture-release-a", "cohort": "eligible", "verified_at_event": true, "consented_at_event": true, "server_committed": true},
+    {"event_id": "repeat-actor", "actor": "a", "occurred_at": "2026-12-07T19:30:00Z", "event_type": "deadline_saved", "operation_id": "start-of-day", "environment": "production", "mode": "workspace", "release_id": "fixture-release-a", "cohort": "eligible", "verified_at_event": true, "consented_at_event": true, "server_committed": true},
+    {"event_id": "other-actor", "actor": "b", "occurred_at": "2026-12-08T04:59:59Z", "event_type": "chat_grounded", "operation_id": "other-actor", "environment": "production", "mode": "workspace", "release_id": "fixture-release-a", "cohort": "eligible", "verified_at_event": true, "consented_at_event": true, "server_committed": true},
+    {"event_id": "future-cutoff", "actor": "f", "occurred_at": "2026-12-08T05:00:00Z", "event_type": "deadline_saved", "operation_id": "future-cutoff", "environment": "production", "mode": "workspace", "release_id": "fixture-release-a", "cohort": "eligible", "verified_at_event": true, "consented_at_event": true, "server_committed": true},
+    {"event_id": "staff", "actor": "g", "occurred_at": "2026-12-08T04:30:00Z", "event_type": "deadline_saved", "operation_id": "staff", "environment": "production", "mode": "workspace", "release_id": "fixture-release-a", "cohort": "staff", "verified_at_event": true, "consented_at_event": true, "server_committed": true},
+    {"event_id": "bot", "actor": "h", "occurred_at": "2026-12-08T04:30:00Z", "event_type": "document_ready", "operation_id": "bot", "environment": "production", "mode": "workspace", "release_id": "fixture-release-a", "cohort": "automated", "verified_at_event": true, "consented_at_event": true, "server_committed": true},
+    {"event_id": "qa", "actor": "i", "occurred_at": "2026-12-08T04:30:00Z", "event_type": "chat_grounded", "operation_id": "qa", "environment": "production", "mode": "workspace", "release_id": "fixture-release-a", "cohort": "test", "verified_at_event": true, "consented_at_event": true, "server_committed": true},
+    {"event_id": "unknown", "actor": "j", "occurred_at": "2026-12-08T04:30:00Z", "event_type": "deadline_saved", "operation_id": "unknown", "environment": "production", "mode": "workspace", "release_id": "fixture-release-a", "cohort": "unknown", "verified_at_event": true, "consented_at_event": true, "server_committed": true},
+    {"event_id": "other-mode", "actor": "k", "occurred_at": "2026-12-08T04:30:00Z", "event_type": "chat_grounded", "operation_id": "other-mode", "environment": "production", "mode": "public-demo", "release_id": "fixture-release-a", "cohort": "eligible", "verified_at_event": true, "consented_at_event": true, "server_committed": true},
+    {"event_id": "unconfirmed", "actor": "l", "occurred_at": "2026-12-08T04:30:00Z", "event_type": "document_ready", "operation_id": "unconfirmed", "environment": "production", "mode": "workspace", "release_id": "fixture-release-a", "cohort": "eligible", "verified_at_event": false, "consented_at_event": true, "server_committed": true},
+    {"event_id": "no-consent", "actor": "m", "occurred_at": "2026-12-08T04:30:00Z", "event_type": "deadline_saved", "operation_id": "no-consent", "environment": "production", "mode": "workspace", "release_id": "fixture-release-a", "cohort": "eligible", "verified_at_event": true, "consented_at_event": false, "server_committed": true},
+    {"event_id": "uncommitted", "actor": "n", "occurred_at": "2026-12-08T04:30:00Z", "event_type": "deadline_saved", "operation_id": "uncommitted", "environment": "production", "mode": "workspace", "release_id": "fixture-release-a", "cohort": "eligible", "verified_at_event": true, "consented_at_event": true, "server_committed": false},
+    {"event_id": "registration", "actor": "o", "occurred_at": "2026-12-08T04:30:00Z", "event_type": "registration_confirmed", "operation_id": "registration", "environment": "production", "mode": "workspace", "release_id": "fixture-release-a", "cohort": "eligible", "verified_at_event": true, "consented_at_event": true, "server_committed": true},
+    {"event_id": "aborted", "actor": "p", "occurred_at": "2026-12-08T04:30:00Z", "event_type": "upload_aborted", "operation_id": "aborted", "environment": "production", "mode": "workspace", "release_id": "fixture-release-a", "cohort": "eligible", "verified_at_event": true, "consented_at_event": true, "server_committed": true},
+    {"event_id": "uncited", "actor": "q", "occurred_at": "2026-12-08T04:30:00Z", "event_type": "chat_uncited", "operation_id": "uncited", "environment": "production", "mode": "workspace", "release_id": "fixture-release-a", "cohort": "eligible", "verified_at_event": true, "consented_at_event": true, "server_committed": true},
+    {"event_id": "preview", "actor": "r", "occurred_at": "2026-12-08T04:30:00Z", "event_type": "document_ready", "operation_id": "preview", "environment": "preview", "mode": "workspace", "release_id": "fixture-release-a", "cohort": "eligible", "verified_at_event": true, "consented_at_event": true, "server_committed": true},
+    {"event_id": "older-release", "actor": "s", "occurred_at": "2026-12-08T04:30:00Z", "event_type": "document_ready", "operation_id": "older-release", "environment": "production", "mode": "workspace", "release_id": "fixture-release-b", "cohort": "eligible", "verified_at_event": true, "consented_at_event": true, "server_committed": true},
+    {"event_id": "login", "actor": "t", "occurred_at": "2026-12-08T04:30:00Z", "event_type": "login", "operation_id": "login", "environment": "production", "mode": "workspace", "release_id": "fixture-release-a", "cohort": "eligible", "verified_at_event": true, "consented_at_event": true, "server_committed": true},
+    {"event_id": "course-only", "actor": "u", "occurred_at": "2026-12-08T04:30:00Z", "event_type": "course_created", "operation_id": "course-only", "environment": "production", "mode": "workspace", "release_id": "fixture-release-a", "cohort": "eligible", "verified_at_event": true, "consented_at_event": true, "server_committed": true}
+  ],
+  "surface_examples": {
+    "sql": {
+      "meta": {"snapshot_id": "fixture-18-a", "as_of": "2026-12-08T10:00:00+05:00", "release_id": "fixture-release-a", "timezone": "Asia/Almaty", "observed_from": "2026-11-01T00:00:00+05:00", "classification": "synthetic-offline", "source_version": "final-18-check-v1"},
+      "metrics": [
+        {"metric": "dau", "from": "2026-12-08T00:00:00+05:00", "until": "2026-12-08T10:00:00+05:00", "value": 2, "denominator": 6, "availability": "observed", "limitation": ""},
+        {"metric": "mau_30d", "from": "2026-11-09T00:00:00+05:00", "until": "2026-12-08T10:00:00+05:00", "value": 4, "denominator": 6, "availability": "observed", "limitation": ""},
+        {"metric": "eligible_active", "from": "2026-11-01T00:00:00+05:00", "until": "2026-12-08T10:00:00+05:00", "value": 5, "denominator": 6, "availability": "observed", "limitation": ""}
+      ]
+    },
+    "api": {
+      "meta": {"snapshot_id": "fixture-18-a", "as_of": "2026-12-08T10:00:00+05:00", "release_id": "fixture-release-a", "timezone": "Asia/Almaty", "observed_from": "2026-11-01T00:00:00+05:00", "classification": "synthetic-offline", "source_version": "final-18-check-v1"},
+      "metrics": [
+        {"metric": "mau_30d", "from": "2026-11-09T00:00:00+05:00", "until": "2026-12-08T10:00:00+05:00", "value": 4, "denominator": 6, "availability": "observed", "limitation": ""},
+        {"metric": "eligible_active", "from": "2026-11-01T00:00:00+05:00", "until": "2026-12-08T10:00:00+05:00", "value": 5, "denominator": 6, "availability": "observed", "limitation": ""},
+        {"metric": "dau", "from": "2026-12-08T00:00:00+05:00", "until": "2026-12-08T10:00:00+05:00", "value": 2, "denominator": 6, "availability": "observed", "limitation": ""}
+      ]
+    },
+    "ui": {
+      "meta": {"snapshot_id": "fixture-18-a", "as_of": "2026-12-08T10:00:00+05:00", "release_id": "fixture-release-a", "timezone": "Asia/Almaty", "observed_from": "2026-11-01T00:00:00+05:00", "classification": "synthetic-offline", "source_version": "final-18-check-v1"},
+      "metrics": [
+        {"metric": "eligible_active", "from": "2026-11-01T00:00:00+05:00", "until": "2026-12-08T10:00:00+05:00", "value": 5, "denominator": 6, "availability": "observed", "limitation": ""},
+        {"metric": "mau_30d", "from": "2026-11-09T00:00:00+05:00", "until": "2026-12-08T10:00:00+05:00", "value": 4, "denominator": 6, "availability": "observed", "limitation": ""},
+        {"metric": "dau", "from": "2026-12-08T00:00:00+05:00", "until": "2026-12-08T10:00:00+05:00", "value": 2, "denominator": 6, "availability": "observed", "limitation": ""}
+      ]
+    }
+  },
+  "unavailable_example": {
+    "meta": {"snapshot_id": "fixture-18-a", "as_of": "2026-12-08T10:00:00+05:00", "release_id": "fixture-release-a", "timezone": "Asia/Almaty", "observed_from": "2026-11-01T00:00:00+05:00", "classification": "synthetic-offline", "source_version": "final-18-check-v1"},
+    "metrics": [
+      {"metric": "dau", "from": "2026-12-08T00:00:00+05:00", "until": "2026-12-08T10:00:00+05:00", "value": null, "denominator": null, "availability": "unavailable", "limitation": "activity source unavailable"},
+      {"metric": "mau_30d", "from": "2026-11-09T00:00:00+05:00", "until": "2026-12-08T10:00:00+05:00", "value": null, "denominator": null, "availability": "unavailable", "limitation": "activity source unavailable"},
+      {"metric": "eligible_active", "from": "2026-11-01T00:00:00+05:00", "until": "2026-12-08T10:00:00+05:00", "value": null, "denominator": null, "availability": "unavailable", "limitation": "activity source unavailable"}
+    ]
+  }
+}

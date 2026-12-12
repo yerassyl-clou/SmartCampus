@@ -1,0 +1,4 @@
+snapshot_id,as_of,release_id,timezone,observed_from,classification,source_version,metric,from,until,value,denominator,availability,limitation
+fixture-18-a,2026-12-08T10:00:00+05:00,fixture-release-a,Asia/Almaty,2026-11-01T00:00:00+05:00,synthetic-offline,final-18-check-v1,dau,2026-12-08T00:00:00+05:00,2026-12-08T10:00:00+05:00,2,6,observed,
+fixture-18-a,2026-12-08T10:00:00+05:00,fixture-release-a,Asia/Almaty,2026-11-01T00:00:00+05:00,synthetic-offline,final-18-check-v1,mau_30d,2026-11-09T00:00:00+05:00,2026-12-08T10:00:00+05:00,4,6,observed,
+fixture-18-a,2026-12-08T10:00:00+05:00,fixture-release-a,Asia/Almaty,2026-11-01T00:00:00+05:00,synthetic-offline,final-18-check-v1,eligible_active,2026-11-01T00:00:00+05:00,2026-12-08T10:00:00+05:00,5,6,observed,

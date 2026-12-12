@@ -1,0 +1,22 @@
+{
+  "id": "FINAL-18",
+  "role": "Technical integration and release coordinator",
+  "work_items": [
+    "Prepared a privacy-safe fixture and operator checks for eligible activity, Almaty DAU, rolling MAU, exclusions and snapshot parity."
+  ],
+  "proof": [
+    "pilot/METRICS_RUNBOOK.md"
+  ],
+  "estimated_owner_minutes": 75,
+  "actual_human_minutes": null,
+  "method": "AI-assisted preparation and operator verification",
+  "date": "2026-12-08",
+  "ai_tools": [
+    "Codex"
+  ],
+  "slide_summary": "Prepared a privacy-safe fixture and operator checks for eligible activity, Almaty DAU, rolling MAU, exclusions and snapshot parity.",
+  "speaker_notes": "Seven offline metrics checks passed. They cover local-day and rolling-window boundaries, deduplication, exclusions, missingness and reconciliation.",
+  "approved_visuals": [],
+  "confirmed_by": null,
+  "confirmed_at": null
+}
