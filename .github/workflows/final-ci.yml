@@ -2,7 +2,7 @@ name: Pull request verification
 
 on:
   pull_request:
-    branches: [main]
+    branches: [main, 'codex/final-*']
 
 permissions:
   contents: read
@@ -15,12 +15,14 @@ jobs:
     env:
       OPENAI_API_KEY: ''
       OPENAI_MODEL: ''
+      GROQ_API_KEY: ''
+      SMARTCAMPUS_RELEASE_MODE: fixture
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
         with:
           python-version: '3.12'
-      - run: python -m pip install -r backend/requirements.txt
+      - run: python -m pip install -r backend/requirements-ci.txt
       - run: python -m pytest backend/tests -q
 
   frontend:

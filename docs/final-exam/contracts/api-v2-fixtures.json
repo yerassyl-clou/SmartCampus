@@ -1,0 +1,620 @@
+{
+  "version": "2.0.0",
+  "classification": "synthetic design examples",
+  "operations": [
+    {
+      "method": "GET",
+      "path": "/api/v2/health",
+      "role": "guest",
+      "headers": {},
+      "request": null,
+      "status": 200,
+      "response": {
+        "data": {
+          "mode": "public-demo",
+          "status": "ok"
+        },
+        "request_id": "00000000-0000-0000-0000-000000000050"
+      }
+    },
+    {
+      "method": "GET",
+      "path": "/api/v2/ready",
+      "role": "guest",
+      "headers": {},
+      "request": null,
+      "status": 200,
+      "response": {
+        "data": {
+          "mode": "public-demo",
+          "status": "demo_only"
+        },
+        "request_id": "00000000-0000-0000-0000-000000000050"
+      }
+    },
+    {
+      "method": "GET",
+      "path": "/api/v2/session",
+      "role": "student",
+      "headers": {},
+      "request": null,
+      "status": 200,
+      "response": {
+        "data": {
+          "role": "student",
+          "verified": true,
+          "allowed_mode": "workspace",
+          "notice_version": "v2.0.0"
+        },
+        "request_id": "00000000-0000-0000-0000-000000000050"
+      }
+    },
+    {
+      "method": "POST",
+      "path": "/api/v2/session/consent",
+      "role": "student",
+      "headers": {
+        "Idempotency-Key": "00000000-0000-0000-0000-000000000067"
+      },
+      "request": {
+        "notice_version": "v2.0.0",
+        "accepted": true
+      },
+      "status": 200,
+      "response": {
+        "data": {
+          "accepted": true
+        },
+        "request_id": "00000000-0000-0000-0000-000000000050"
+      }
+    },
+    {
+      "method": "DELETE",
+      "path": "/api/v2/account",
+      "role": "student",
+      "headers": {
+        "Idempotency-Key": "00000000-0000-0000-0000-000000000068"
+      },
+      "request": {
+        "confirm": true
+      },
+      "status": 202,
+      "response": {
+        "data": {
+          "status": "pending",
+          "receipt_id": "00000000-0000-0000-0000-000000000009"
+        },
+        "request_id": "00000000-0000-0000-0000-000000000050"
+      }
+    },
+    {
+      "method": "GET",
+      "path": "/api/v2/courses",
+      "role": "student",
+      "headers": {},
+      "request": null,
+      "status": 200,
+      "response": {
+        "data": {
+          "items": [
+            {
+              "id": "00000000-0000-0000-0000-000000000001",
+              "name": "Design Research"
+            }
+          ],
+          "next_cursor": null
+        },
+        "request_id": "00000000-0000-0000-0000-000000000050"
+      }
+    },
+    {
+      "method": "POST",
+      "path": "/api/v2/courses",
+      "role": "student",
+      "headers": {
+        "Idempotency-Key": "00000000-0000-0000-0000-00000000006a"
+      },
+      "request": {
+        "name": "Design Research"
+      },
+      "status": 201,
+      "response": {
+        "data": {
+          "id": "00000000-0000-0000-0000-000000000001",
+          "name": "Design Research"
+        },
+        "request_id": "00000000-0000-0000-0000-000000000050"
+      }
+    },
+    {
+      "method": "GET",
+      "path": "/api/v2/courses/00000000-0000-0000-0000-000000000001",
+      "role": "student",
+      "headers": {},
+      "request": null,
+      "status": 200,
+      "response": {
+        "data": {
+          "id": "00000000-0000-0000-0000-000000000001",
+          "name": "Design Research"
+        },
+        "request_id": "00000000-0000-0000-0000-000000000050"
+      }
+    },
+    {
+      "method": "PATCH",
+      "path": "/api/v2/courses/00000000-0000-0000-0000-000000000001",
+      "role": "student",
+      "headers": {
+        "Idempotency-Key": "00000000-0000-0000-0000-00000000006c"
+      },
+      "request": {
+        "name": "Methods"
+      },
+      "status": 200,
+      "response": {
+        "data": {
+          "id": "00000000-0000-0000-0000-000000000001",
+          "name": "Methods"
+        },
+        "request_id": "00000000-0000-0000-0000-000000000050"
+      }
+    },
+    {
+      "method": "DELETE",
+      "path": "/api/v2/courses/00000000-0000-0000-0000-000000000001",
+      "role": "student",
+      "headers": {
+        "Idempotency-Key": "00000000-0000-0000-0000-00000000006d"
+      },
+      "request": null,
+      "status": 200,
+      "response": {
+        "data": {
+          "status": "deleted"
+        },
+        "request_id": "00000000-0000-0000-0000-000000000050"
+      }
+    },
+    {
+      "method": "GET",
+      "path": "/api/v2/courses/00000000-0000-0000-0000-000000000001/documents",
+      "role": "student",
+      "headers": {},
+      "request": null,
+      "status": 200,
+      "response": {
+        "data": {
+          "items": [
+            {
+              "id": "00000000-0000-0000-0000-000000000003",
+              "status": "ready"
+            }
+          ],
+          "next_cursor": null
+        },
+        "request_id": "00000000-0000-0000-0000-000000000050"
+      }
+    },
+    {
+      "method": "POST",
+      "path": "/api/v2/courses/00000000-0000-0000-0000-000000000001/uploads",
+      "role": "student",
+      "headers": {
+        "Idempotency-Key": "00000000-0000-0000-0000-00000000006f"
+      },
+      "request": {
+        "name": "brief.pdf",
+        "mime": "application/pdf",
+        "bytes": 1000
+      },
+      "status": 201,
+      "response": {
+        "data": {
+          "document_id": "00000000-0000-0000-0000-000000000003",
+          "bucket": "course-originals",
+          "object_key": "00000000-0000-0000-0000-00000000000a/00000000-0000-0000-0000-000000000001/00000000-0000-0000-0000-000000000003",
+          "upload_url": "https://storage.example.invalid/upload",
+          "expires_at": "2026-11-30T12:30:00Z",
+          "version": 1
+        },
+        "request_id": "00000000-0000-0000-0000-000000000050"
+      }
+    },
+    {
+      "method": "POST",
+      "path": "/api/v2/documents/00000000-0000-0000-0000-000000000003/finalize",
+      "role": "student",
+      "headers": {
+        "Idempotency-Key": "00000000-0000-0000-0000-000000000070"
+      },
+      "request": {
+        "version": 1
+      },
+      "status": 202,
+      "response": {
+        "data": {
+          "status": "processing"
+        },
+        "request_id": "00000000-0000-0000-0000-000000000050"
+      }
+    },
+    {
+      "method": "POST",
+      "path": "/api/v2/documents/00000000-0000-0000-0000-000000000003/retry",
+      "role": "student",
+      "headers": {
+        "Idempotency-Key": "00000000-0000-0000-0000-000000000071"
+      },
+      "request": {
+        "version": 1
+      },
+      "status": 202,
+      "response": {
+        "data": {
+          "status": "processing"
+        },
+        "request_id": "00000000-0000-0000-0000-000000000050"
+      }
+    },
+    {
+      "method": "DELETE",
+      "path": "/api/v2/documents/00000000-0000-0000-0000-000000000003",
+      "role": "student",
+      "headers": {
+        "Idempotency-Key": "00000000-0000-0000-0000-000000000072"
+      },
+      "request": null,
+      "status": 200,
+      "response": {
+        "data": {
+          "status": "deleted"
+        },
+        "request_id": "00000000-0000-0000-0000-000000000050"
+      }
+    },
+    {
+      "method": "GET",
+      "path": "/api/v2/documents/00000000-0000-0000-0000-000000000003/source",
+      "role": "student",
+      "headers": {},
+      "request": null,
+      "status": 200,
+      "response": {
+        "data": {
+          "document_id": "00000000-0000-0000-0000-000000000003",
+          "chunk_id": "00000000-0000-0000-0000-000000000005",
+          "page_or_section": "section 3",
+          "quote": "Research brief — November 30, 2026."
+        },
+        "request_id": "00000000-0000-0000-0000-000000000050"
+      }
+    },
+    {
+      "method": "GET",
+      "path": "/api/v2/courses/00000000-0000-0000-0000-000000000001/threads",
+      "role": "student",
+      "headers": {},
+      "request": null,
+      "status": 200,
+      "response": {
+        "data": {
+          "items": [
+            {
+              "id": "00000000-0000-0000-0000-000000000004",
+              "course_id": "00000000-0000-0000-0000-000000000001"
+            }
+          ],
+          "next_cursor": null
+        },
+        "request_id": "00000000-0000-0000-0000-000000000050"
+      }
+    },
+    {
+      "method": "POST",
+      "path": "/api/v2/courses/00000000-0000-0000-0000-000000000001/threads",
+      "role": "student",
+      "headers": {
+        "Idempotency-Key": "00000000-0000-0000-0000-000000000075"
+      },
+      "request": {},
+      "status": 201,
+      "response": {
+        "data": {
+          "id": "00000000-0000-0000-0000-000000000004",
+          "course_id": "00000000-0000-0000-0000-000000000001"
+        },
+        "request_id": "00000000-0000-0000-0000-000000000050"
+      }
+    },
+    {
+      "method": "GET",
+      "path": "/api/v2/threads/00000000-0000-0000-0000-000000000004/messages",
+      "role": "student",
+      "headers": {},
+      "request": null,
+      "status": 200,
+      "response": {
+        "data": {
+          "items": [
+            {
+              "id": "00000000-0000-0000-0000-000000000006",
+              "kind": "grounded",
+              "text": "Research brief — November 30, 2026.",
+              "citations": [
+                {
+                  "document_id": "00000000-0000-0000-0000-000000000003",
+                  "chunk_id": "00000000-0000-0000-0000-000000000005",
+                  "page_or_section": "section 3",
+                  "quote": "Research brief — November 30, 2026."
+                }
+              ],
+              "locale": "en"
+            }
+          ],
+          "next_cursor": null
+        },
+        "request_id": "00000000-0000-0000-0000-000000000050"
+      }
+    },
+    {
+      "method": "POST",
+      "path": "/api/v2/threads/00000000-0000-0000-0000-000000000004/messages",
+      "role": "student",
+      "headers": {
+        "Idempotency-Key": "00000000-0000-0000-0000-000000000077"
+      },
+      "request": {
+        "question": "When is the research brief due?",
+        "locale": "en"
+      },
+      "status": 200,
+      "response": {
+        "data": {
+          "id": "00000000-0000-0000-0000-000000000006",
+          "kind": "grounded",
+          "text": "Research brief — November 30, 2026.",
+          "citations": [
+            {
+              "document_id": "00000000-0000-0000-0000-000000000003",
+              "chunk_id": "00000000-0000-0000-0000-000000000005",
+              "page_or_section": "section 3",
+              "quote": "Research brief — November 30, 2026."
+            }
+          ],
+          "locale": "en"
+        },
+        "request_id": "00000000-0000-0000-0000-000000000050"
+      }
+    },
+    {
+      "method": "GET",
+      "path": "/api/v2/deadlines",
+      "role": "student",
+      "headers": {},
+      "request": null,
+      "status": 200,
+      "response": {
+        "data": {
+          "items": [
+            {
+              "id": "00000000-0000-0000-0000-000000000002",
+              "course_id": "00000000-0000-0000-0000-000000000001",
+              "title": "Research brief",
+              "date": "2026-11-30",
+              "completed": false,
+              "origin": "manual"
+            }
+          ],
+          "next_cursor": null
+        },
+        "request_id": "00000000-0000-0000-0000-000000000050"
+      }
+    },
+    {
+      "method": "POST",
+      "path": "/api/v2/courses/00000000-0000-0000-0000-000000000001/deadlines",
+      "role": "student",
+      "headers": {
+        "Idempotency-Key": "00000000-0000-0000-0000-000000000079"
+      },
+      "request": {
+        "title": "Research brief",
+        "date": "2026-11-30"
+      },
+      "status": 201,
+      "response": {
+        "data": {
+          "id": "00000000-0000-0000-0000-000000000002",
+          "course_id": "00000000-0000-0000-0000-000000000001",
+          "title": "Research brief",
+          "date": "2026-11-30",
+          "completed": false,
+          "origin": "manual"
+        },
+        "request_id": "00000000-0000-0000-0000-000000000050"
+      }
+    },
+    {
+      "method": "PATCH",
+      "path": "/api/v2/deadlines/00000000-0000-0000-0000-000000000002",
+      "role": "student",
+      "headers": {
+        "Idempotency-Key": "00000000-0000-0000-0000-00000000007a"
+      },
+      "request": {
+        "completed": true
+      },
+      "status": 200,
+      "response": {
+        "data": {
+          "id": "00000000-0000-0000-0000-000000000002",
+          "course_id": "00000000-0000-0000-0000-000000000001",
+          "title": "Research brief",
+          "date": "2026-11-30",
+          "completed": true,
+          "origin": "manual"
+        },
+        "request_id": "00000000-0000-0000-0000-000000000050"
+      }
+    },
+    {
+      "method": "DELETE",
+      "path": "/api/v2/deadlines/00000000-0000-0000-0000-000000000002",
+      "role": "student",
+      "headers": {
+        "Idempotency-Key": "00000000-0000-0000-0000-00000000007b"
+      },
+      "request": null,
+      "status": 200,
+      "response": {
+        "data": {
+          "status": "deleted"
+        },
+        "request_id": "00000000-0000-0000-0000-000000000050"
+      }
+    },
+    {
+      "method": "GET",
+      "path": "/api/v2/courses/00000000-0000-0000-0000-000000000001/candidates",
+      "role": "student",
+      "headers": {},
+      "request": null,
+      "status": 200,
+      "response": {
+        "data": {
+          "items": [
+            {
+              "id": "00000000-0000-0000-0000-000000000007",
+              "title": "Research brief",
+              "date": "2026-11-30",
+              "source": {
+                "document_id": "00000000-0000-0000-0000-000000000003",
+                "chunk_id": "00000000-0000-0000-0000-000000000005",
+                "page_or_section": "section 3",
+                "quote": "Research brief — November 30, 2026."
+              }
+            }
+          ],
+          "next_cursor": null
+        },
+        "request_id": "00000000-0000-0000-0000-000000000050"
+      }
+    },
+    {
+      "method": "POST",
+      "path": "/api/v2/candidates/00000000-0000-0000-0000-000000000007/confirm",
+      "role": "student",
+      "headers": {
+        "Idempotency-Key": "00000000-0000-0000-0000-00000000007d"
+      },
+      "request": {},
+      "status": 201,
+      "response": {
+        "data": {
+          "id": "00000000-0000-0000-0000-000000000002",
+          "course_id": "00000000-0000-0000-0000-000000000001",
+          "title": "Research brief",
+          "date": "2026-11-30",
+          "completed": false,
+          "origin": "document"
+        },
+        "request_id": "00000000-0000-0000-0000-000000000050"
+      }
+    },
+    {
+      "method": "POST",
+      "path": "/api/v2/candidates/00000000-0000-0000-0000-000000000007/reject",
+      "role": "student",
+      "headers": {
+        "Idempotency-Key": "00000000-0000-0000-0000-00000000007e"
+      },
+      "request": {},
+      "status": 200,
+      "response": {
+        "data": {
+          "status": "rejected"
+        },
+        "request_id": "00000000-0000-0000-0000-000000000050"
+      }
+    },
+    {
+      "method": "GET",
+      "path": "/api/v2/demo",
+      "role": "guest",
+      "headers": {},
+      "request": null,
+      "status": 200,
+      "response": {
+        "data": {
+          "mode": "demo_example",
+          "course_slug": "design-research"
+        },
+        "request_id": "00000000-0000-0000-0000-000000000050"
+      }
+    },
+    {
+      "method": "POST",
+      "path": "/api/v2/demo/chat",
+      "role": "guest",
+      "headers": {
+        "Idempotency-Key": "00000000-0000-0000-0000-000000000080"
+      },
+      "request": {
+        "slug": "research-brief-due",
+        "locale": "en"
+      },
+      "status": 200,
+      "response": {
+        "data": {
+          "id": "00000000-0000-0000-0000-000000000006",
+          "kind": "grounded",
+          "text": "Research brief — November 30, 2026.",
+          "citations": [
+            {
+              "document_id": "00000000-0000-0000-0000-000000000003",
+              "chunk_id": "00000000-0000-0000-0000-000000000005",
+              "page_or_section": "section 3",
+              "quote": "Research brief — November 30, 2026."
+            }
+          ],
+          "locale": "en",
+          "mode": "demo_example"
+        },
+        "request_id": "00000000-0000-0000-0000-000000000050"
+      }
+    },
+    {
+      "method": "GET",
+      "path": "/api/v2/admin/metrics?from=2026-11-29&to=2026-11-30",
+      "role": "admin",
+      "headers": {},
+      "request": null,
+      "status": 200,
+      "response": {
+        "data": {
+          "mode": "fixture",
+          "verified_students": null
+        },
+        "request_id": "00000000-0000-0000-0000-000000000050"
+      }
+    },
+    {
+      "method": "GET",
+      "path": "/api/v2/admin/metrics/export?from=2026-11-29&to=2026-11-30",
+      "role": "admin",
+      "headers": {},
+      "request": null,
+      "status": 200,
+      "response": "metric,value\nverified_students,\n",
+      "content_type": "text/csv"
+    }
+  ],
+  "error_example": {
+    "error": {
+      "code": "consent_required",
+      "message_key": "errors.consent_required"
+    },
+    "request_id": "00000000-0000-0000-0000-000000000050"
+  }
+}

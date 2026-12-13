@@ -1,0 +1,21 @@
+{
+  "id": "FINAL-04",
+  "role": "backend / technical evidence",
+  "owner": "Ratislav",
+  "work_items": [
+    "See contracts/API_V2.md, contracts/api-v2-fixtures.json and quality/BASELINE_CI.md for the v2.0.0 contract and legacy crosswalk."
+  ],
+  "proof": "Python 3.12: 129 backend tests passed. npm ci and npm run build passed. JSON catalog parses.",
+  "estimated_minutes": 115,
+  "actual_minutes": null,
+  "method": "observed local checks",
+  "date": "2026-11-30T21:13:55+05:00",
+  "ai_tools": [
+    "Codex: implementation and verification"
+  ],
+  "slide_summary": "Python 3.12: 129 backend tests passed. npm ci and npm run build passed. JSON catalog parses.",
+  "speaker_notes": "Reconcile the decimal upload ceiling with Gleb’s storage migration and confirm the CI head with Yerassyl.",
+  "visual": "See contracts/API_V2.md, contracts/api-v2-fixtures.json and quality/BASELINE_CI.md for the v2.0.0 contract and legacy crosswalk.",
+  "confirmed_by": null,
+  "confirmed_at": null
+}
