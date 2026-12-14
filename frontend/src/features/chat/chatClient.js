@@ -10,8 +10,33 @@ export class ChatApiError extends Error {
 }
 
 function requireUuid(value) {
-  if (typeof value !== 'string' || !uuidPattern.test(value)) throw new ChatApiError()
-  return value
+  if (typeof value !== 'string' || value.length !== 36 || !uuidPattern.test(value)) throw new ChatApiError()
+  return value.toLowerCase()
+}
+
+export function threadRow(row, courseId) {
+  const id = requireUuid(row?.id)
+  if (id === courseId || requireUuid(row.course_id) !== courseId) throw new ChatApiError()
+  return { id }
+}
+
+export function sourceRow(row) {
+  if (typeof row?.quote !== 'string' || !row.quote.trim() ||
+      typeof row.page_or_section !== 'string' || !row.page_or_section.trim()) throw new ChatApiError()
+  return {
+    document_id: requireUuid(row.document_id), chunk_id: requireUuid(row.chunk_id),
+    page_or_section: row.page_or_section, quote: row.quote,
+  }
+}
+
+export function messageRow(row) {
+  const id = requireUuid(row?.id)
+  if (typeof row.text !== 'string' || !row.text.trim()) throw new ChatApiError()
+  if (row.role === 'user') return { id, role: row.role, text: row.text }
+  if (row.role !== 'assistant' || !locales.has(row.locale) || !Array.isArray(row.citations) ||
+      !((row.kind === 'grounded' && row.citations.length) ||
+        (row.kind === 'insufficient' && row.citations.length === 0))) throw new ChatApiError()
+  return { id, role: row.role, text: row.text, locale: row.locale, citations: row.citations.map(sourceRow) }
 }
 
 function pageQuery({ cursor, limit }) {

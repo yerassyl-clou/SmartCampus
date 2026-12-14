@@ -41,7 +41,7 @@ def header(n, subtitle):
 def footer(n):
     pdf_canvas.setStrokeColor(HexColor('#cbd6e0'))
     pdf_canvas.line(42, 35, page_width - 42, 35)
-    text(42, 22, 'DRAFT FOR REVIEW  |  8 Dec 2026  |  Danaya  |  due 13 Dec', 8, color=muted)
+    text(42, 22, 'DRAFT FOR REVIEW  |  14 Dec 2026  |  Danaya  |  exam deadline 20 Dec', 8, color=muted)
     text(page_width - 54, 22, str(n), 8, color=muted)
 
 def story(y, id, title, priority, owners, story, ac, cases, evidence):
@@ -61,14 +61,14 @@ y = para(42, y, "Accepted V2 roster: 12 stories - 9 Must, 1 Should, 1 Could and 
 y = para(42, y, 'This is a working draft, not acceptance. Story class and T-case mapping follow the accepted playbook at main 6c328b2. D = Danaya, R = Ratislav, G = Gleb, Y = Yerassyl. Dependencies and evidence are not proof of release.', 510, 9, 13) - 10
 y = story(y, 'V2-US01', 'Explore as guest', 'Must', 'D/R', 'As a prospective student, I want a synthetic guest tour so I can assess the workspace before registering.', 'Open labeled synthetic course, syllabus, deadlines and demo chat; show registration CTA if enabled. No real-state read/write/upload. Budgeted live examples fall back to labeled replay.', 'T01.', 'Accepted guest design/shell and replay in #51/#53; not real-user access.')
 y = story(y, 'V2-US02', 'Join and return', 'Must', 'D/R/Y', 'As an eligible student, I want Google registration and a returning session so I can use my workspace securely.', 'Verified external provider identity can register, reload/new-tab and log out; stale, invalid or unverified credentials are denied. No manual signup approval.', 'T02/T03.', 'Integration remains blocked; #54 fixture is not hosted identity proof.')
-y = story(y, 'V2-US03', 'Organize courses', 'Must', 'D/R/G', 'As a student, I want to manage my courses so my materials stay organized across visits.', 'Create, open, rename and delete owned courses up to 10; persist between sessions and deny another account access or alteration.', 'T03/T04.', '#54 is partial fixture; backend dependencies remain blocked.')
+y = story(y, 'V2-US03', 'Organize courses', 'Must', 'D/R/G', 'As a student, I want to manage my courses so my materials stay organized across visits.', 'Create, open, rename and delete owned courses up to 10; persist between sessions and deny another account access or alteration.', 'T03/T04.', 'Local course CRUD passed at 375 and 1440 px. Durable hosting is pending.')
 footer(1)
 pdf_canvas.showPage()
 header(2, 'Core workflow  |  materials, answers and deadlines')
 y = page_height - 110
 y = story(y, 'V2-US04', 'Bring materials', 'Must', 'D/G/R', 'As a student, I want to add course documents so answers can refer to my own material.', 'Accept PDF/DOCX up to 10,000,000 bytes; show pending/processing/ready/error, retry and duplicates; safely handle scanned/corrupt files. Ready files persist; citations open original/stable excerpt; deletion removes files, chunks and history evidence access.', 'T05-T08.', 'Fixture coverage is partial; real ingestion/storage and isolation remain blocked.')
-y = story(y, 'V2-US05', 'Ask AI with sources', 'Must', 'R/G/D', 'As a student, I want course-grounded answers with sources so I can check claims against my materials.', 'Single-course bounded-context chat with exact citations and validated claims; history survives logout/login and separate threads work. EN/RU/KK; show insufficient evidence, provider errors and rate limits without invented sources.', 'T09-T11.', 'No production grounding or provider qualification established by fixture tests.')
-y = story(y, 'V2-US06', 'Plan deadlines', 'Must', 'R/G/D', 'As a student, I want to manage and confirm deadlines so I can act on reliable dates.', 'Create, edit, delete and complete dates; show today, upcoming, overdue and course. Extract exact explicit dates only with provenance; confirm/reject candidates before activation; relative Week 8 remains undated.', 'T12.', 'No integrated production result claimed; backend and release gates remain open.')
+y = story(y, 'V2-US05', 'Ask AI with sources', 'Must', 'R/G/D', 'As a student, I want course-grounded answers with sources so I can check claims against my materials.', 'Single-course Groq chat with bounded context with exact citations and validated claims; history survives logout/login and separate threads work. EN/RU/KK; show insufficient evidence, provider errors and rate limits without invented sources.', 'T09-T11.', 'Local history, retry and citation passed after restart. Live provider qualification is pending.')
+y = story(y, 'V2-US06', 'Plan deadlines', 'Must', 'R/G/D', 'As a student, I want to manage and confirm deadlines so I can act on reliable dates.', 'Create, edit, delete and complete dates; show today, upcoming, overdue and course. Extract exact explicit dates only with provenance; confirm/reject candidates before activation; relative Week 8 remains undated.', 'T12.', 'Seeded date confirmation, relative rejection and completion passed locally. Stored-file extraction is pending.')
 footer(2)
 pdf_canvas.showPage()
 header(3, 'Core controls and usability')
@@ -83,8 +83,8 @@ y = page_height - 110
 y = story(y, 'V2-US10', 'Find across courses', 'Should', 'G/R', 'As a student, I want to search my owned courses together so I can find relevant material faster.', 'If staged, query only owned collections with the same access controls and limits; no cross-account results. Single-course search remains core.', 'No T case assigned in accepted roster; optional stage.', 'Not established by core fixture evidence.')
 y = story(y, 'V2-US11', 'General answers and feedback', 'Could', 'R/D', 'As a student, I want a low-cost feedback route so I can report issues with the experience.', 'No general ungrounded mode in base. Use structured rating if inexpensive or an approved channel; any later general mode must be labeled and show no citation.', 'No T case assigned; optional.', 'Channel and later mode are not assumed delivered.')
 y = story(y, 'V2-US12', 'Integrations and follow-up', "Won't", 'Deferred', 'As a student, I may later want external integrations and follow-up so the workspace connects to other tools.', 'Teams/Graph, partnership, calendar, notifications, OCR, paid API, complex admin, mobile, PWA and post-exam support are deferred; Teams needs separate permission.', 'No T case assigned; outside this cycle.', 'Roadmap only, not an active commitment.')
-y = para(42, y, 'Evidence & limits: #54 is a partial fixture; test-input commit 606ae52a reports 94/94, not integrated backend or release evidence. Backend blockers #43/#55/#56/#57 remain; stage/release HOLD #58. Gleb #43 backlog and story inputs are incomplete and US07 conflicts with the accepted roster; owner reconciliation is pending.', 510, 8.3, 11) - 3
-y = para(42, y, 'Risks/issues/debt: data isolation and safe ingestion are release risks; blocked backend work is an issue; historical technical debt and issue records are context, not automatically current defects. Actual user metrics remain pending. AI assistance: Codex drafted and formatted this report from cited sources; Danaya must review and approve it.', 510, 8.3, 11) - 5
+y = para(42, y, '14 Dec. Combined #54 and #60 passed 25 service tests and 104 Playwright cases. A separate normal-route run used #57 with synthetic sessions, temporary storage and seeded text. Earlier local TUS checks passed at 375/1440 px. Hosted readiness remains demo_only. Backend blockers #43/#55/#56/#57 and release HOLD #63 remain. Gleb #43 backlog inputs are incomplete; US07 conflicts with its draft mapping and awaits owner reconciliation.', 510, 8.3, 11) - 3
+y = para(42, y, 'Risks/issues/debt: data isolation and safe ingestion are release risks; blocked backend work is an issue; historical issue and debt logs give context. Approved file 07 risk IDs are pending. Actual user metrics remain pending. AI assistance: Codex drafted and formatted this report from cited sources; Danaya must review and approve it.', 510, 8.3, 11) - 5
 link(42, y, 'Accepted playbook', base + 'blob/6c328b24f77e54f4e4efc0d520d1ce973510ac78/docs/final-exam/AGENT_PLAYBOOK.md')
 link(145, y, 'Gleb #43', base + 'pull/43')
 link(205, y, '#51', base + 'pull/51')
@@ -93,12 +93,13 @@ link(259, y, '#54', base + 'pull/54')
 link(286, y, '#55', base + 'pull/55')
 link(313, y, '#56', base + 'pull/56')
 link(340, y, '#57', base + 'pull/57')
-link(367, y, '#58 HOLD', base + 'pull/58')
+link(367, y, '#63 HOLD', base + 'pull/63')
 y -= 14
 link(42, y, '94/94 test-input commit', base + 'commit/606ae52a674b57a4c387bd9baf92a902156ae439')
 link(185, y, 'Historical issue log', base + 'blob/6c328b24f77e54f4e4efc0d520d1ce973510ac78/docs/sis1011/ISSUE_LOG.md')
 link(305, y, 'Historical technical debt', base + 'blob/6c328b24f77e54f4e4efc0d520d1ce973510ac78/docs/sis1011/TECHNICAL_DEBT_LIST.md')
 y -= 14
-link(42, y, 'FINAL-10 local QA at test input', base + 'blob/606ae52a674b57a4c387bd9baf92a902156ae439/docs/final-exam/quality/COURSE_UI_QA.md')
+link(42, y, 'FINAL-10 course UI QA', base + 'blob/225f4d09098cc8a022e582d6ebc1a3e0b15fe142/docs/final-exam/quality/COURSE_UI_QA.md')
+link(180, y, 'Normal-route QA in PR 60', base + 'pull/60/files')
 footer(4)
 pdf_canvas.save()

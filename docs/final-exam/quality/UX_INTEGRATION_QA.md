@@ -60,3 +60,26 @@ The disposable composition used FINAL-12 `f296b23a481762a6561826a494a7062fd8e334
 At **375 and 1440 CSS px**, session verification returned 200. The normal thread route displayed held history in EN/RU/KK. Its course recovery link worked by keyboard, the course screen stayed held, a student was denied access to admin, and sign-out returned to the sign-in gate. The only service calls emitted from these normal routes were to session. History, citations and aggregates were still held.
 
 Separate HTTP calls recovered the persisted thread and its distinct course ID after restart. The provider returned 503 `provider_unavailable` and both metrics endpoints returned 403 `admin_required`. The [FINAL-18 synthetic parity checker](https://github.com/yerassyl-clou/SmartCampus/blob/1753f4088f3127a8d2cfea9fa7064b095383bb27/docs/final-exam/pilot/check_metrics.py) passed all seven checks, including fixed Almaty cutoff, DAU and rolling 30-date MAU, unknown data and identical fixture SQL/API/UI/CSV projections. Authorized aggregates and a normal persisted transcript remain acceptance gates.
+
+## 14 December normal application checkpoint
+
+This supersedes the session-only local result for the opt-in development composition. Hosted access stays held. Standalone #60 builds with the chat course entry and thread routes. The combined course screen also includes the #54 document and deadline panels. The [integration patch](combined-workspace.patch) reconciles both branches’ auth component and Playwright project definitions. The course and chat sections use distinct React keys to avoid duplicate document panels after a dialog closes.
+
+### Reproduction for FINAL-13 and FINAL-14
+
+1. In a disposable copy of main `6c328b24f77e54f4e4efc0d520d1ce973510ac78`, overlay the changed frontend paths from [#54](https://github.com/yerassyl-clou/SmartCampus/commit/effc821de1f6c1e93f137c3a8fed2cb62cd33dd3), then the changed frontend paths from this #60 revision. Preserve the #54-only files. Copy this revision’s quality directory too.
+2. From the root run `patch -p1 < docs/final-exam/quality/combined-workspace.patch`. The patch is for this disposable composition only. Install locked frontend packages and Chromium. In frontend run `npm run build` and `npm test`.
+3. Use a separate clean backend candidate at [#57](https://github.com/yerassyl-clou/SmartCampus/commit/a24ea7cb8d0c234468a0858047fb29c52f15a385) with its Python dependencies and no backend .env. From the composed root run `python frontend/tests/fixtures/chat_candidate_http.py --candidate-root "$CANDIDATE_57" --workspace-browser --captures "$CAPTURE_DIR"`. Port 5218 must be free. This option exercises both branches together.
+
+### Observations
+
+The standalone frontend build and 94 Playwright cases passed. The combined build, 25 service tests and 104 Playwright cases passed. A separate Chromium run used ordinary /app routes, loopback Vite and FastAPI with temporary SQLite, seeded chunks, test identity tokens, a synthetic selector in phase one and a simulated identity-provider logout. No external provider or real student was involved.
+
+- Both 375 and 1440 CSS px passed course creation, rename, reopen and deletion, deadline completion and reopening, excerpt inspection, explicit-date confirmation, relative-date rejection and reload. Upload stayed held.
+- Chat creation used separate course and thread IDs. Losing the committed response and retrying sent one key twice and persisted one question and one answer. After FastAPI restart a fresh synthetic session recovered both. Opening the citation fetched the exact original French excerpt and section. Escape returned focus.
+- EN/RU/KK in light and dark themes fit without horizontal overflow. Provider 503 preserved the draft without adding a phantom message. A mismatched course did not request history. A second synthetic owner could not read the thread or excerpt. Sign-out returned to the guard. Student navigation sent no analytics request. Direct metrics and export returned 403. Course deletion removed fixture access to the thread and source.
+- Live OAuth, durable multi-owner staging, stored-byte ingestion, hosted cleanup, real provider metering and permitted aggregate success remain unverified. Ratislav supplies the accepted contract and fixtures. Yerassyl pins the FINAL-18 Almaty window, cohort and data cutoff before SQL/API/UI/CSV comparison. Do not infer zeros from missing access.
+
+### Presentation evidence
+
+[Desktop source](../evidence/FINAL-12/dec14/1440-en-light-source.png) and [mobile deadline](../evidence/FINAL-12/dec14/375-kk-dark-deadlines.png) show the authored guest replay. The offline build used the main baseline plus #54’s Kazakh date fix. All twelve viewport, theme and language combinations passed keyboard activation, Escape and overflow checks without external requests. [Desktop workspace](../evidence/FINAL-12/dec14/workspace-chat-kk-dark-1440.png) and [mobile source](../evidence/FINAL-12/dec14/workspace-source-375.png) show the local synthetic service only. Preserve these labels. No hosted user or pilot evidence is shown.

@@ -13,7 +13,7 @@ export default defineConfig({
   projects: [
     {
       name: 'v2-chat-admin',
-      testMatch: 'v2-chat-admin.spec.js',
+      testMatch: ['v2-chat-admin.spec.js', 'v2-chat-transport.spec.js'],
       use: { baseURL: 'http://127.0.0.1:5177', timezoneId: 'Asia/Almaty' },
     },
     {

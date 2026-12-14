@@ -153,6 +153,23 @@ def run_browser(playwright, origin, token, state_file, citation):
     )
 
 
+def run_workspace_browser(origin, phase, tokens, state_file, course_id, other_course_id, citation, captures):
+    subprocess.run(
+        ["node", str(Path(__file__).with_name("chat_workspace_browser.mjs"))],
+        env={
+            "PATH": os.environ["PATH"], "HOME": os.environ["HOME"],
+            "CHAT_BROWSER_INPUT": json.dumps({
+                "backend": origin.removesuffix("/api/v2/"),
+                "phase": phase, "tokens": tokens, "stateFile": str(state_file),
+                "courseId": course_id, "otherCourseId": other_course_id, "citation": citation,
+                "captures": str(captures) if captures else None,
+            }),
+        },
+        timeout=90,
+        check=True,
+    )
+
+
 def prepare_browser_assets(browser_assets, modules):
     frontend_client, transport = modules
     browser_assets.mkdir()
@@ -163,10 +180,10 @@ def prepare_browser_assets(browser_assets, modules):
         shutil.copyfile(transport.with_name(dependency), browser_assets / dependency)
 
 
-def exercise(candidate, database, modules, browser_playwright):
+def exercise(candidate, database, modules, browser_playwright, workspace_browser=False, captures=None):
     owner = str(uuid4())
-    original_token, reopened_token = secrets.token_hex(32), secrets.token_hex(32)
-    accounts = {original_token: owner, reopened_token: owner}
+    original_token, reopened_token, foreign_token = (secrets.token_hex(32) for _ in range(3))
+    accounts = {original_token: owner, reopened_token: owner, foreign_token: str(uuid4())}
     sys.path.insert(0, str(candidate))
     from backend.app.routes.v2.workspace import FixtureStore
 
@@ -187,6 +204,13 @@ def exercise(candidate, database, modules, browser_playwright):
                     "INSERT INTO chunks VALUES (?, ?, ?, ?, ?)",
                     (chunk_id, document_id, course_id, citation["page_or_section"], ORIGINAL_QUOTE),
                 )
+                if workspace_browser:
+                    connection.executemany(
+                        "INSERT INTO chunks VALUES (?, ?, ?, ?, ?)",
+                        [(str(uuid4()), str(uuid4()), other_course["id"], "section 4",
+                          f"Submit portfolio {width} on 2099-12-30.\nReview portfolio {width} in week 8.")
+                         for width in (375, 1440)],
+                    )
             threads_path = f"courses/{course_id}/threads"
             assert call(session, "GET", threads_path) == {"items": [], "next_cursor": None}
             first = call(session, "POST", threads_path, 201)
@@ -213,6 +237,10 @@ def exercise(candidate, database, modules, browser_playwright):
             }
             if modules:
                 run_node(modules, origin, original_token, "seed", database.with_suffix(".json"), course_id, citation)
+            if workspace_browser:
+                run_workspace_browser(origin, "send", {"owner": original_token},
+                                      database.with_suffix(".browser.json"), course_id, other_course["id"],
+                                      citation, captures)
     print("PASS: local grounded send, exact non-English excerpt, idempotent replay and distinct course/thread IDs", flush=True)
 
     browser_assets = database.with_name("browser") if browser_playwright else None
@@ -232,6 +260,16 @@ def exercise(candidate, database, modules, browser_playwright):
                 run_node(modules, origin, reopened_token, "restart", database.with_suffix(".json"), course_id, citation)
             if browser_playwright:
                 run_browser(browser_playwright, origin, reopened_token, database.with_suffix(".json"), citation)
+            if workspace_browser:
+                with client(origin, foreign_token) as foreign:
+                    call(foreign, "POST", "session/consent", body={"accepted": True, "notice_version": NOTICE_VERSION})
+                    call(foreign, "GET", messages_path, 404, error="resource_missing")
+                    call(foreign, "GET", source_path, 404, error="resource_missing")
+                    call(foreign, "GET", "admin/metrics", 403, error="admin_required")
+                    call(foreign, "GET", "admin/metrics/export", 403, error="admin_required")
+                run_workspace_browser(origin, "reopen", {"owner": reopened_token, "foreign": foreign_token},
+                                      database.with_suffix(".browser.json"), course_id, other_course["id"],
+                                      citation, captures)
             assert call(session, "DELETE", f"courses/{course_id}") == {"status": "deleted"}
             call(session, "GET", source_path, 404, error="resource_missing")
             call(session, "GET", messages_path, 404, error="resource_missing")
@@ -248,6 +286,9 @@ def main():
     parser.add_argument("--workspace-transport", type=Path)
     parser.add_argument("--browser-playwright", type=Path,
                         help="Optional local Playwright index.mjs, with Chromium already installed")
+    parser.add_argument("--workspace-browser", action="store_true",
+                        help="Drive the combined FINAL-10/FINAL-12 /app routes over loopback on port 5218")
+    parser.add_argument("--captures", type=Path, help="Optional output directory for workspace browser captures")
     args = parser.parse_args()
     candidate = args.candidate_root.resolve(strict=True)
     if (candidate / "backend" / ".env").exists():
@@ -256,12 +297,17 @@ def main():
         parser.error("--frontend-client and --workspace-transport must be supplied together")
     if args.browser_playwright and not args.frontend_client:
         parser.error("--browser-playwright requires both frontend module paths")
+    if args.workspace_browser and args.frontend_client:
+        parser.error("--workspace-browser runs separately from the earlier adapter probe to respect fixture limits")
+    if args.workspace_browser:
+        os.environ["PYTHON_DOTENV_DISABLED"] = "1"
     modules = None
     if args.frontend_client:
         modules = (args.frontend_client.resolve(strict=True), args.workspace_transport.resolve(strict=True))
     with TemporaryDirectory(prefix="chat-fixture-", dir=Path(__file__).resolve().parent) as private:
         playwright = args.browser_playwright.resolve(strict=True) if args.browser_playwright else None
-        exercise(candidate, Path(private) / "workspace.sqlite", modules, playwright)
+        exercise(candidate, Path(private) / "workspace.sqlite", modules, playwright, args.workspace_browser,
+                 args.captures.resolve() if args.captures else None)
 
 
 if __name__ == "__main__":

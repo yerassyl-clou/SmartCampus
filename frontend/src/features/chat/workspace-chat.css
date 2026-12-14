@@ -1,0 +1,37 @@
+.sc-workspace-chat {
+  margin-block: 16px;
+}
+
+.sc-chat-transcript {
+  margin: 0 0 20px;
+  padding: 0;
+  list-style: none;
+}
+
+.sc-chat-transcript li {
+  padding: 12px;
+  margin-block: 8px;
+  background: var(--sc-tint);
+  border-radius: 10px;
+}
+
+.sc-chat-transcript p {
+  white-space: pre-wrap;
+}
+
+.sc-chat-composer {
+  display: grid;
+  gap: 10px;
+  justify-items: start;
+}
+
+.sc-chat-composer textarea {
+  width: 100%;
+  padding: 10px;
+  border: 1px solid var(--sc-line);
+  border-radius: 10px;
+  background: var(--sc-surface);
+  color: var(--sc-ink);
+  font: inherit;
+  resize: vertical;
+}

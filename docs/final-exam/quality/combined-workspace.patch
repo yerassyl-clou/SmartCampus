@@ -1,0 +1,97 @@
+--- a/frontend/src/features/auth/WorkspaceAuth.jsx
++++ b/frontend/src/features/auth/WorkspaceAuth.jsx
+@@ -1,6 +1,9 @@
+ import React, { useEffect, useMemo, useState } from 'react'
+ import { allowedReturn, v2Routes } from '../../app/v2Routes.js'
+ import { Action, Card } from '../../app/components.jsx'
++import Workspace, {allowLocalWorkspaceFixture} from '../courses/Workspace.jsx'
++import ServiceWorkspace from '../courses/ServiceWorkspace.jsx'
++import { workspaceClient } from '../courses/workspaceClient.js'
+ import { CourseChat, ThreadChat } from '../chat/WorkspaceChat.jsx'
+ import { createChatClient } from '../chat/chatClient.js'
+ import { allowLocalWorkspaceService, authState, readAuthConfig } from './config.js'
+@@ -160,7 +163,7 @@
+           : await verifySession(authConfig,session,controller.signal)
+         if (active && !controller.signal.aborted) {
+           setResult(service && next.state === authState.verified && next.role !== 'student'
+-            ? {state:authState.denied} : next)
++            ? {state:authState.denied} : {...next, owner:session?.user?.id})
+         }
+       } catch {
+         if (active && !controller.signal.aborted) setResult({state:authState.unavailable})
+@@ -191,9 +194,11 @@
+ export function ProtectedPage({ route, t, locale }) {
+   const [attempt,setAttempt] = useState(0)
+   const [logout,setLogout] = useState('')
+-  const service = ['course', 'thread'].includes(route.id) &&
++  const workspaceRoute = ['courses','course','deadlines'].includes(route.id)
++  const service = (workspaceRoute || route.id === 'thread') &&
+     allowLocalWorkspaceService(authConfig, import.meta.env, location.origin)
+-  const {state,role,call} = useEligibility(attempt, service, Boolean(logout))
++  const {state,role,owner,call} = useEligibility(attempt, service, Boolean(logout))
++  const client = useMemo(() => call && workspaceClient(call), [call])
+   const chat = useMemo(() => call && createChatClient(call), [call])
+   const signIn = '/signin?next=' + encodeURIComponent(allowedReturn(location.pathname))
+   const access = route.access === 'verified-admin' && role !== 'admin' && state === authState.verified
+@@ -229,18 +234,21 @@
+     </div>
+   </Card>
+ 
++  const fixture = !service && typeof owner === 'string' && workspaceRoute &&
++    allowLocalWorkspaceFixture(authConfig, import.meta.env, location.origin)
+   return <>
+-    {!call && <p className="sc-banner">{t('personal')}</p>}
++    {!fixture && !call && <p className="sc-banner">{t('personal')}</p>}
+     <nav aria-label={t('workspace')} className="sc-actions">
+       {['courses','deadlines','settings',...(role==='admin'?['admin']:[])].map(id=>
+         <Action key={id} href={v2Routes[id].path} aria-current={route.id === id ? 'page' : undefined}>{t(headings[id])}</Action>)}
+     </nav>
+-    {chat && route.id === 'thread' ? <ThreadChat client={chat} route={route} locale={locale} t={t}
+-      signOut={signOut} /> : chat && route.id === 'course' ? <>
+-      <p className="sc-banner">{t('chatPreview')}</p>
+-      <div className="sc-heading"><h1>{t('chat')}</h1><Action onClick={signOut}>{t('logout')}</Action></div>
+-      <CourseChat client={chat} courseId={route.params.id.toLowerCase()} t={t} />
+-    </> : <Card>
++    {client && workspaceRoute ? <ServiceWorkspace client={client} route={route} locale={locale}
++      translate={t} signOut={signOut} inspectDocuments courseContent={course => <CourseChat key={'chat-' + course.id}
++        client={chat} courseId={course.id} t={t} />} /> :
++      chat && route.id === 'thread' ? <ThreadChat client={chat} route={route} locale={locale} t={t}
++        signOut={signOut} /> :
++      fixture ? <Workspace key={owner} route={route} owner={owner} locale={locale}
++      translate={t} signOut={signOut}/> : <Card>
+       <h1>{t(headings[route.id])}</h1>
+       <HeldWorkspaceStatus route={route} t={t} />
+       <Action onClick={signOut}>{t('logout')}</Action>
+--- a/frontend/playwright.config.js
++++ b/frontend/playwright.config.js
+@@ -41,8 +41,13 @@
+     },
+     {
+       name: 'v2-shell',
+-      testMatch: 'v2-shell.spec.js',
++      testMatch: ['v2-shell.spec.js', 'preview-session.spec.js'],
+       use: { baseURL: 'http://127.0.0.1:5176', timezoneId: 'Asia/Almaty' },
++    },
++    {
++      name: 'v2-courses',
++      testMatch: 'v2-courses.spec.js',
++      use: { baseURL: 'http://127.0.0.1:5179', timezoneId: 'America/Los_Angeles' },
+     },
+     {
+       name: 'production',
+@@ -85,6 +90,15 @@
+         VITE_SUPABASE_PUBLISHABLE_KEY: 'sb_publishable_browser_test_fixture',
+       },
+     },
++    {
++      command: 'npm run dev -- --host 127.0.0.1 --port 5179 --strictPort',
++      url: 'http://127.0.0.1:5179',
++      env: {
++        VITE_APP_MODE: 'workspace', VITE_RELEASE_MODE: '', VITE_WORKSPACE_FIXTURE: 'true',
++        VITE_SUPABASE_URL: 'http://127.0.0.1:5179',
++        VITE_SUPABASE_PUBLISHABLE_KEY: 'sb_publishable_browser_test_fixture', VITE_API_BASE_URL: '',
++      },
++    },
+     // Deliberately build with the flag set: the production guard must still win.
+     {
+       command:

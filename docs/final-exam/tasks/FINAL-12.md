@@ -7,3 +7,7 @@ The chat client supports thread list/create, message list/send, and source looku
 The four-page [exam file 02](../submission/02-product-backlog-and-user-stories.pdf) and [source](../submission/sources/build_02.py) were checked against all 12 approved stories. V2-US05 remains grounded chat (T09–T11). V2-US07 remains personal data control (T13). Verify the approved file 07 risk-register cross-reference before final freeze. The conflicting FINAL-15 draft mapping awaits reconciliation.
 
 Slide cue: show keyboard navigation back to the course from the held transcript and explain which observations used synthetic evidence. Human time and independent contribution confirmation are pending.
+
+## 14 December update
+
+[Combined service replay, scope and captures](../quality/UX_INTEGRATION_QA.md#14-december-normal-application-checkpoint) supersede the earlier local held transcript for the explicit loopback candidate. For the defense, use the labeled guest replay first. The local transcript demonstrates retry and recovery from a temporary store. The [updated exam handoff](../handoffs/FINAL-12.md) retains the open FINAL-15 and file 07 checks.

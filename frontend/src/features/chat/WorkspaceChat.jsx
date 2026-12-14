@@ -1,0 +1,267 @@
+import React, { useEffect, useRef, useState } from 'react'
+import { Action, Card } from '../../app/components.jsx'
+import { v2Routes } from '../../app/v2Routes.js'
+import { messageRow, sourceRow, threadRow } from './chatClient.js'
+import './workspace-chat.css'
+
+const courseHref = id => v2Routes.course.path.replace(':id', id)
+const threadHref = (courseId, threadId) => v2Routes.thread.path
+  .replace(':courseId', courseId).replace(':threadId', threadId)
+
+async function readRows(list, parse, signal) {
+  const rows = new Map()
+  const cursors = new Set()
+  let cursor
+  do {
+    const { data } = await list({ cursor, limit: 50, signal })
+    if (!Array.isArray(data?.items) || (data.next_cursor !== null &&
+        (typeof data.next_cursor !== 'string' || !data.next_cursor || cursors.has(data.next_cursor)))) {
+      throw new Error('Invalid chat page')
+    }
+    for (const item of data.items) {
+      const row = parse(item)
+      rows.set(row.id, row)
+    }
+    cursor = data.next_cursor
+    cursors.add(cursor)
+  } while (cursor !== null)
+  return [...rows.values()]
+}
+
+function readThreads(client, courseId, signal) {
+  return readRows(options => client.listThreads(courseId, options), row => threadRow(row, courseId), signal)
+}
+
+function accessProblem(error) {
+  if (error.status === 401 || error.status === 403) return 'denied'
+  if (error.status === 404) return 'chatMissing'
+  return ''
+}
+
+export function CourseChat({ client, courseId, t }) {
+  const [threads, setThreads] = useState(null)
+  const [problem, setProblem] = useState('')
+  const [attempt, setAttempt] = useState(0)
+  const [creating, setCreating] = useState(false)
+  const controller = useRef(null)
+  const creation = useRef(null)
+
+  useEffect(() => {
+    const scope = new AbortController()
+    controller.current = scope
+    setProblem('')
+    readThreads(client, courseId, scope.signal).then(rows => {
+      if (!scope.signal.aborted) setThreads(rows)
+    }).catch(error => {
+      if (!scope.signal.aborted) setProblem(accessProblem(error) || 'chatHistoryUnavailable')
+    })
+    return () => scope.abort()
+  }, [client, courseId, attempt])
+
+  async function create() {
+    if (creation.current?.running) return
+    const { signal } = controller.current
+    const key = creation.current?.key ?? crypto.randomUUID()
+    creation.current = { key, running: true }
+    setCreating(true)
+    setProblem('')
+    try {
+      const { data } = await client.createThread(courseId, { signal, idempotencyKey: key })
+      const row = threadRow(data, courseId)
+      if (!signal.aborted) location.assign(threadHref(courseId, row.id))
+    } catch (error) {
+      if (signal.aborted) return
+      const access = accessProblem(error)
+      if (access) setThreads(null)
+      setProblem(access || (error.status === 429 ? 'chatLimit' : 'chatCreateFailed'))
+      creation.current = error.status && error.status < 500 ? null : { key, running: false }
+      setCreating(false)
+    }
+  }
+
+  return <Card className="sc-workspace-chat" aria-labelledby="sc-saved-chats">
+    <h2 id="sc-saved-chats">{t('savedChats')}</h2>
+    {problem && <p role="alert" className="sc-error">{t(problem)}</p>}
+    {!threads && !problem && <p role="status">{t('authChecking')}</p>}
+    {!threads && problem === 'chatHistoryUnavailable' &&
+      <Action onClick={() => setAttempt(value => value + 1)}>{t('retry')}</Action>}
+    {threads && <>
+      {!threads.length && <p>{t('emptyChats')}</p>}
+      <ul className="sc-list">
+        {threads.map((row, index) => <li key={row.id}>
+          <a href={threadHref(courseId, row.id)}>{t('chat')} {index + 1}</a>
+        </li>)}
+      </ul>
+      <Action primary disabled={creating} onClick={create}>{t('newChat')}</Action>
+    </>}
+  </Card>
+}
+
+function VerifiedSource({ client, citation, t, onDenied }) {
+  const [result, setResult] = useState(null)
+  const dialog = useRef(null)
+  const trigger = useRef(null)
+  const controller = useRef(null)
+
+  useEffect(() => () => controller.current?.abort(), [])
+
+  async function open(event) {
+    trigger.current = event.currentTarget
+    const scope = new AbortController()
+    controller.current = scope
+    setResult(null)
+    dialog.current.showModal()
+    try {
+      const { data } = await client.getSource(citation.document_id, { signal: scope.signal })
+      const source = sourceRow(data)
+      if (!Object.keys(citation).every(key => citation[key] === source[key])) throw new Error('Source mismatch')
+      if (!scope.signal.aborted) setResult({ source })
+    } catch (error) {
+      if (scope.signal.aborted) return
+      if ([401, 403].includes(error.status)) onDenied()
+      else setResult({ unavailable: true })
+    }
+  }
+
+  return <>
+    <Action onClick={open}>{t('chatOpenSource')}</Action>
+    <dialog ref={dialog} className="sc-dialog" aria-label={t('source')} onClose={() => {
+      controller.current?.abort()
+      trigger.current?.focus()
+    }}>
+      <h2>{t('source')}</h2>
+      {!result && <p role="status">{t('authChecking')}</p>}
+      {result?.unavailable && <p role="alert" className="sc-error">{t('chatSourceUnavailable')}</p>}
+      {result?.source && <>
+        <p className="sc-muted">{result.source.page_or_section}</p>
+        <blockquote>{result.source.quote}</blockquote>
+      </>}
+      <form method="dialog"><Action type="submit">{t('close')}</Action></form>
+    </dialog>
+  </>
+}
+
+const providerErrors = new Set(['provider_unavailable', 'provider_timeout', 'provider_rate_limit'])
+
+export function ThreadChat({ client, route, locale, t, signOut }) {
+  const courseId = route.params.courseId.toLowerCase()
+  const threadId = route.params.threadId.toLowerCase()
+  const [messages, setMessages] = useState(null)
+  const [problem, setProblem] = useState('')
+  const [attempt, setAttempt] = useState(0)
+  const [question, setQuestion] = useState('')
+  const [sending, setSending] = useState(false)
+  const [retrying, setRetrying] = useState(false)
+  const controller = useRef(null)
+  const intent = useRef(null)
+
+  const loadMessages = signal => readRows(options => client.listMessages(threadId, options), messageRow, signal)
+
+  useEffect(() => {
+    const scope = new AbortController()
+    const { signal } = scope
+    controller.current = scope
+    setProblem('')
+    async function load() {
+      const threads = await readThreads(client, courseId, signal)
+      if (!threads.some(thread => thread.id === threadId)) {
+        if (!signal.aborted) setProblem('chatMissing')
+        return
+      }
+      const rows = await loadMessages(signal)
+      if (!signal.aborted) setMessages(rows)
+    }
+    load().catch(error => {
+      if (!signal.aborted) setProblem(accessProblem(error) || 'chatHistoryUnavailable')
+    })
+    return () => scope.abort()
+  }, [client, courseId, threadId, attempt])
+
+  function deny(problemKey) {
+    controller.current?.abort()
+    intent.current = null
+    setMessages(null)
+    setQuestion('')
+    setSending(false)
+    setRetrying(false)
+    setProblem(problemKey)
+  }
+
+  async function send(event) {
+    event.preventDefault()
+    if (intent.current?.running) return
+    if (!question.trim() || [...question.trim()].length > 600) {
+      setProblem('chatInvalidQuestion')
+      return
+    }
+    const operation = intent.current ?? {
+      key: crypto.randomUUID(), input: { question: question.trim(), locale },
+    }
+    intent.current = operation
+    operation.running = true
+    const { signal } = controller.current
+    setSending(true)
+    setProblem('')
+    try {
+      const { data } = await client.sendMessage(threadId, operation.input, { signal, idempotencyKey: operation.key })
+      const sent = messageRow({ ...data, role: 'assistant' })
+      const rows = await loadMessages(signal)
+      if (!rows.some(row => row.id === sent.id && row.role === 'assistant')) throw new Error('Message not persisted')
+      if (signal.aborted) return
+      setMessages(rows)
+      setQuestion('')
+      setRetrying(false)
+      intent.current = null
+    } catch (error) {
+      if (signal.aborted) return
+      const access = accessProblem(error)
+      if (access) {
+        deny(access)
+        return
+      }
+      const provider = providerErrors.has(error.code)
+      const uncertain = !provider && (!error.status || error.status >= 500 ||
+        error.code === 'protocol' || error.code === 'send_pending')
+      operation.running = false
+      intent.current = uncertain ? operation : null
+      setRetrying(uncertain)
+      setProblem(provider ? 'chatProviderUnavailable' : uncertain ? 'chatRetryPending' :
+        error.status === 429 ? 'chatLimit' : 'chatSendFailed')
+    } finally {
+      if (!signal.aborted) setSending(false)
+    }
+  }
+
+  return <div className="sc-workspace-chat">
+    <p className="sc-banner">{t('chatPreview')}</p>
+    <div className="sc-heading">
+      <div><a href={courseHref(courseId)}>{t('backCourse')}</a><h1>{t('chat')}</h1></div>
+      <Action onClick={signOut}>{t('logout')}</Action>
+    </div>
+    <Card>
+      {problem && <p role="alert" className="sc-error">{t(problem)}</p>}
+      {!messages && !problem && <p role="status">{t('authChecking')}</p>}
+      {!messages && problem === 'chatHistoryUnavailable' &&
+        <Action onClick={() => setAttempt(value => value + 1)}>{t('retry')}</Action>}
+      {messages && <>
+        {messages.length ? <ol className="sc-chat-transcript" role="list" aria-label={t('chatTranscript')}>
+          {messages.map(message => <li key={message.id}>
+            <strong>{t(message.role === 'user' ? 'chatYou' : 'chatAssistant')}</strong>
+            <p lang={message.locale}>{message.text}</p>
+            {message.citations?.map(citation => <VerifiedSource key={citation.chunk_id}
+              client={client} citation={citation} t={t} onDenied={() => deny('denied')} />)}
+          </li>)}
+        </ol> : <p>{t('chatEmpty')}</p>}
+        <form className="sc-chat-composer" onSubmit={send}>
+          <label htmlFor="sc-chat-question">{t('chatQuestion')}</label>
+          <textarea id="sc-chat-question" rows="3" value={question}
+            readOnly={sending || retrying} onChange={event => setQuestion(event.target.value)} />
+          <Action type="submit" primary disabled={sending || !question.trim()}>
+            {t(retrying ? 'retry' : 'send')}
+          </Action>
+          {sending && <p role="status">{t('chatSending')}</p>}
+        </form>
+      </>}
+    </Card>
+  </div>
+}
