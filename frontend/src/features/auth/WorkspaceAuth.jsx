@@ -1,8 +1,12 @@
-import React, { useEffect, useState } from 'react'
+import React, { useEffect, useMemo, useState } from 'react'
 import { allowedReturn, v2Routes } from '../../app/v2Routes.js'
 import { Action, Card } from '../../app/components.jsx'
 import Workspace, {allowLocalWorkspaceFixture} from '../courses/Workspace.jsx'
-import { authState, readAuthConfig } from './config.js'
+import ServiceWorkspace from '../courses/ServiceWorkspace.jsx'
+import { workspaceClient } from '../courses/workspaceClient.js'
+import { allowLocalWorkspaceService, authState, readAuthConfig } from './config.js'
+import { openWorkspaceSession } from './verifiedWorkspace.js'
+import { verifySession } from './workspaceApi.js'
 
 export const authConfig = readAuthConfig(import.meta.env)
 const callbackPath = v2Routes.callback.path
@@ -81,7 +85,7 @@ export function AuthCallback({ t }) {
     const controller = new AbortController()
     async function finish() {
       try {
-        const {authClient,verifySession} = await import('./client.js')
+        const {authClient} = await import('./client.js')
         if (controller.signal.aborted) return
         const {data,error} = await authClient(authConfig).auth.exchangeCodeForSession(code)
         if (controller.signal.aborted) return
@@ -116,28 +120,47 @@ const headings = {
   settings:'settings', admin:'admin', missing:'routeMissing',
 }
 
-function useEligibility(attempt) {
+function useEligibility(attempt, service, suspended) {
   const [result,setResult] = useState({state:authConfig ? authState.loading : authState.held})
   useEffect(() => {
-    if (!authConfig) return
+    if (!authConfig || suspended) return
     let current
+    let currentToken
     let subscription
     let active = true
-    const verify = async (session,verifySession) => {
+    const verify = async session => {
+      if (service && current && session?.access_token === currentToken) return
       current?.abort()
       const controller = new AbortController()
       current = controller
-      if (active) setResult({state:authState.loading})
-      const next = await verifySession(authConfig,session,controller.signal)
-      if (active && !controller.signal.aborted) setResult({...next, owner:session?.user?.id})
+      currentToken = session?.access_token
+      setResult({state:authState.loading})
+      try {
+        const next = service
+          ? await openWorkspaceSession(authConfig, session, {
+            signal: controller.signal,
+            onAccessDenied: () => {
+              if (!active || controller.signal.aborted) return
+              controller.abort()
+              setResult({state:authState.denied})
+            },
+          })
+          : await verifySession(authConfig,session,controller.signal)
+        if (active && !controller.signal.aborted) {
+          setResult(service && next.state === authState.verified && next.role !== 'student'
+            ? {state:authState.denied} : {...next, owner:session?.user?.id})
+        }
+      } catch {
+        if (active && !controller.signal.aborted) setResult({state:authState.unavailable})
+      }
     }
-    import('./client.js').then(({authClient,verifySession}) => {
+    import('./client.js').then(({authClient}) => {
       if (!active) return
       const sdk = authClient(authConfig)
       const {data} = sdk.auth.onAuthStateChange((event,session) => {
         // Supabase releases its auth lock after this callback returns.
         if (event !== 'USER_UPDATED') queueMicrotask(() => {
-          if (active) verify(session,verifySession)
+          if (active) verify(session)
         })
       })
       subscription = data.subscription
@@ -149,14 +172,18 @@ function useEligibility(attempt) {
       current?.abort()
       subscription?.unsubscribe()
     }
-  }, [attempt])
+  }, [attempt, service, suspended])
   return result
 }
 
 export function ProtectedPage({ route, t, locale }) {
   const [attempt,setAttempt] = useState(0)
   const [logout,setLogout] = useState('')
-  const {state,role,owner} = useEligibility(attempt)
+  const workspaceRoute = ['courses','course','deadlines'].includes(route.id)
+  const service = workspaceRoute &&
+    allowLocalWorkspaceService(authConfig, import.meta.env, location.origin)
+  const {state,role,owner,call} = useEligibility(attempt, service, Boolean(logout))
+  const client = useMemo(() => call && workspaceClient(call), [call])
   const signIn = '/signin?next=' + encodeURIComponent(allowedReturn(location.pathname))
   const access = route.access === 'verified-admin' && role !== 'admin' && state === authState.verified
     ? authState.denied : state
@@ -191,15 +218,17 @@ export function ProtectedPage({ route, t, locale }) {
     </div>
   </Card>
 
-  const fixture = typeof owner === 'string' && ['courses','course','deadlines'].includes(route.id) &&
+  const fixture = !service && typeof owner === 'string' && workspaceRoute &&
     allowLocalWorkspaceFixture(authConfig, import.meta.env, location.origin)
   return <>
-    {!fixture && <p className="sc-banner">{t('personal')}</p>}
+    {!fixture && !call && <p className="sc-banner">{t('personal')}</p>}
     <nav aria-label={t('workspace')} className="sc-actions">
       {['courses','deadlines','settings',...(role==='admin'?['admin']:[])].map(id=>
         <Action key={id} href={v2Routes[id].path} aria-current={route.id === id ? 'page' : undefined}>{t(headings[id])}</Action>)}
     </nav>
-    {fixture ? <Workspace key={owner} route={route} owner={owner} locale={locale}
+    {client && workspaceRoute ? <ServiceWorkspace client={client} route={route} locale={locale}
+      translate={t} signOut={signOut} inspectDocuments /> :
+      fixture ? <Workspace key={owner} route={route} owner={owner} locale={locale}
       translate={t} signOut={signOut}/> : <Card>
       <h1>{t(headings[route.id])}</h1>
       <p role="status">{t('contentHold')}</p>

@@ -36,3 +36,11 @@ python tests/fixtures/workspace-http/run.py --candidate-root "$CANDIDATE_56" --c
 python tests/fixtures/run-course-service.py --candidate-root "$CANDIDATE_56"
 node tests/fixtures/browser-tus-resume.mjs
 ```
+
+## 14 December • normal application routes
+
+Use the ordinary Vite entry point in development with VITE_APP_MODE=workspace, VITE_WORKSPACE_SERVICE=true, the literal sb_publishable_browser_test_fixture key and HTTP loopback origins for the page, identity and API. A verified student session is required. The synthetic release, production build, nonlocal origins and unknown roles cannot opt in. A rejected authenticated call cancels the session scope. Signed-out users cannot keep the protected view.
+
+The [combined runner in PR #60](https://github.com/yerassyl-clou/SmartCampus/pull/60) uses a clean [FINAL-11 candidate](https://github.com/yerassyl-clou/SmartCampus/tree/a24ea7cb8d0c234468a0858047fb29c52f15a385), ephemeral SQLite, seeded chunks, synthetic identity and an injected answer selector. It drives Chromium through /app/courses, course detail and /app/deadlines at 375 and 1440 CSS px. Both sizes passed course creation, opening, renaming, reopening and deletion. Manual deadlines survived completion and reload, reopened and were deleted. Enter opened the section 4 excerpt and Escape restored focus. The exact date 2099-12-30 was confirmed and retained its extracted label after reload. A week 8 suggestion could only be rejected. Upload stayed held.
+
+The independent branch build passed with 25 service tests and 95 Playwright cases. The Kazakh date regression covers November and the January year boundary. The guest build was also exercised in both themes and three languages at both widths. The local source test starts from seeded text. It does not cover a stored-byte parser, hosting, real OAuth or Storage deletion. Use the earlier TUS checks only for transport behavior. F10-ADAPTER-01 stays open against the producer prerequisites above.

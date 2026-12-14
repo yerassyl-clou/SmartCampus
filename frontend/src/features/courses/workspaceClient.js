@@ -52,7 +52,10 @@ function pagination({ cursor, limit }) {
 }
 
 export async function createWorkspaceClient(config, session, options) {
-  const call = await openWorkspaceTransport(config, session, options)
+  return workspaceClient(await openWorkspaceTransport(config, session, options))
+}
+
+export function workspaceClient(call) {
   return {
     ...documentOperations({ call, uuid, pagination, invalidInput: () => new WorkspaceApiError('invalid-input') }),
     async listCourses(options = {}) {

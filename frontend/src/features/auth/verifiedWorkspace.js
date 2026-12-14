@@ -71,24 +71,21 @@ async function readEnvelope(response, signal) {
   return payload
 }
 
-/** Open the code-owned V2 JSON transport for one verified session. */
-export async function openWorkspaceTransport(config, session, { signal: lifetime } = {}) {
+/** Verify the session and bind code-owned V2 requests to that verification lifetime. */
+export async function openWorkspaceSession(config, session, { signal: lifetime, onAccessDenied } = {}) {
   const apiOrigin = config?.apiOrigin
   if (apiOrigin !== '' && (typeof apiOrigin !== 'string' || safeOrigin(apiOrigin) !== apiOrigin)) {
     throw new WorkspaceApiError('invalid-config')
   }
   const accessToken = session?.access_token
-  const verificationSignal = lifetime ?? new AbortController().signal
   lifetime?.throwIfAborted()
-  const eligibility = await verifySession({ apiOrigin }, { access_token: accessToken }, verificationSignal)
+  const eligibility = await verifySession({ apiOrigin }, { access_token: accessToken }, lifetime)
   lifetime?.throwIfAborted()
-  if (eligibility.state !== authState.verified) {
-    throw new WorkspaceApiError(eligibility.state === authState.unavailable ? 'unavailable' : 'denied')
-  }
+  if (eligibility.state !== authState.verified) return eligibility
 
-  return async function call(method, path, { body, idempotencyKey, signal } = {}) {
-    const requestSignal = lifetime && signal ? AbortSignal.any([lifetime, signal]) : lifetime ?? signal
-    requestSignal?.throwIfAborted()
+  async function call(method, path, { body, idempotencyKey, signal } = {}) {
+    const requestSignal = AbortSignal.any([lifetime, signal, AbortSignal.timeout(15000)].filter(Boolean))
+    requestSignal.throwIfAborted()
     requireOwnedPath(method, path)
     const key = method === 'GET' ? undefined : requireWorkspaceUuid(idempotencyKey)
     let response
@@ -97,10 +94,21 @@ export async function openWorkspaceTransport(config, session, { signal: lifetime
         method, accessToken, body, signal: requestSignal, idempotencyKey: key,
       })
     } catch {
-      requestSignal?.throwIfAborted()
+      requestSignal.throwIfAborted()
       throw new WorkspaceApiError('network')
     }
-    requestSignal?.throwIfAborted()
+    requestSignal.throwIfAborted()
+    if ([401, 403].includes(response.status)) onAccessDenied?.()
     return readEnvelope(response, requestSignal)
   }
+  return { ...eligibility, call }
+}
+
+/** Open the code-owned V2 JSON transport for one verified session. */
+export async function openWorkspaceTransport(config, session, options) {
+  const eligibility = await openWorkspaceSession(config, session, options)
+  if (eligibility.state !== authState.verified) {
+    throw new WorkspaceApiError(eligibility.state === authState.unavailable ? 'unavailable' : 'denied')
+  }
+  return eligibility.call
 }

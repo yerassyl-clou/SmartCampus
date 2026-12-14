@@ -46,6 +46,13 @@ export const demoChatPath = '/api/v2/demo/chat'
 export const sampleCourseSlug = course.slug
 
 export function formatDemoDate(date, locale) {
+  // Some Chromium builds fall back to numeric ICU labels such as "M11" for kk.
+  if (locale === 'kk') {
+    const [year, month, day] = date.split('-').map(Number)
+    const months = ['қаңтар', 'ақпан', 'наурыз', 'сәуір', 'мамыр', 'маусым',
+      'шілде', 'тамыз', 'қыркүйек', 'қазан', 'қараша', 'желтоқсан']
+    return `${day} ${months[month - 1]} ${year} ж.`
+  }
   return new Intl.DateTimeFormat(locale, {dateStyle:'medium',timeZone:'Asia/Almaty'})
     .format(new Date(date+'T12:00:00+05:00'))
 }

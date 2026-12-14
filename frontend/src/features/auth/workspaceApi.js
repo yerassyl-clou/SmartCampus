@@ -29,7 +29,7 @@ export async function verifySession(config, session, signal) {
     if (!response.ok) return {state:authState.unavailable}
     const {data} = await response.json()
     if (data?.verified !== true || data.allowed_mode !== 'workspace' ||
-      typeof data.role !== 'string') return {state:authState.denied}
+      !['student', 'admin'].includes(data.role)) return {state:authState.denied}
     return {state: authState.verified, role: data.role}
   } catch {
     return {state:authState.unavailable}

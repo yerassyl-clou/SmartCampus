@@ -1,6 +1,7 @@
-import React, { useEffect, useRef, useState } from 'react'
+import React, { useCallback, useEffect, useRef, useState } from 'react'
 import { Action, Card } from '../../app/components.jsx'
 import { formatDemoDate } from '../demo/syntheticReplay.js'
+import ServiceCourseDocuments from '../documents/ServiceCourseDocuments.jsx'
 import WorkspaceDialog from './WorkspaceDialog.jsx'
 import { workspaceTranslator } from './workspaceCopy.js'
 import './workspace.css'
@@ -16,7 +17,7 @@ function courseRow(row) {
 function deadlineRow(row) {
   if (!uuid.test(row?.id) || !uuid.test(row.course_id) || typeof row.title !== 'string' ||
       !/^\d{4}-\d{2}-\d{2}$/.test(row.date) || typeof row.completed !== 'boolean' ||
-      !Object.hasOwn(deadlineGroups, row.state) || row.origin !== 'manual') {
+      !Object.hasOwn(deadlineGroups, row.state) || !['manual', 'document'].includes(row.origin)) {
     throw new Error('Invalid deadline')
   }
   return row
@@ -40,7 +41,7 @@ function saveProblem(error, validationKey) {
   return 'serviceSaveError'
 }
 
-/** Inspect only course and deadline data from an already verified workspace client. */
+/** Render a course workspace from an already verified service client. */
 export default function ServiceWorkspace(props) {
   const { client, route } = props
   const path = route.id + ':' + (route.params.id ?? '')
@@ -52,9 +53,9 @@ export default function ServiceWorkspace(props) {
   return <ServiceWorkspaceView key={scope.version} {...props}/>
 }
 
-function ServiceWorkspaceView({ client, route, locale, translate, signOut }) {
+function ServiceWorkspaceView({ client, route, locale, translate, signOut, inspectDocuments, courseContent }) {
   const t = workspaceTranslator(locale, translate)
-  const courseId = route.id === 'course' ? route.params.id : null
+  const courseId = route.id === 'course' ? route.params.id.toLowerCase() : null
   const listCourses = route.id === 'courses'
   const [snapshot, setSnapshot] = useState(null)
   const [attempt, setAttempt] = useState(0)
@@ -67,16 +68,19 @@ function ServiceWorkspaceView({ client, route, locale, translate, signOut }) {
   const running = useRef(false)
   const revoked = useRef(false)
   const toggleKey = useRef(new Map())
+  const mutations = useRef(new Map())
 
-  function deny(error) {
+  const deny = useCallback(error => {
     if (![401, 403].includes(error.status)) return false
     revoked.current = true
+    controller.current?.abort()
     setSnapshot(null)
     setSpec(null)
     setNotice('')
+    setPending(false)
     setProblem('denied')
     return true
-  }
+  }, [])
 
   useEffect(() => {
     const load = new AbortController()
@@ -91,6 +95,7 @@ function ServiceWorkspaceView({ client, route, locale, translate, signOut }) {
       const courses = courseId
         ? [courseRow((await client.getCourse(courseId, { signal })).data)]
         : pageData((await client.listCourses({ limit: 50, signal })).data, courseRow).items
+      if (courseId && courses[0].id !== courseId) throw new Error('Course mismatch')
       const deadlines = pageData((await client.listDeadlines({ signal })).data, deadlineRow)
       return { ...deadlines, courses }
     }
@@ -103,7 +108,7 @@ function ServiceWorkspaceView({ client, route, locale, translate, signOut }) {
       }
     })
     return () => load.abort()
-  }, [client, courseId, listCourses, attempt])
+  }, [client, courseId, listCourses, attempt, deny])
 
   async function perform(operation, onError) {
     if (running.current || revoked.current) return 'serviceSaveError'
@@ -136,27 +141,30 @@ function ServiceWorkspaceView({ client, route, locale, translate, signOut }) {
     }, () => setProblem('serviceLoadError'))
   }
 
-  function openMutation(event, modal, values, mutate, update, validationKey, message = 'saved') {
-    let operation
+  function openMutation(event, scopeKey, modal, values, mutate, update, validationKey, message = 'saved') {
     setSpec({ ...modal, trigger: event.currentTarget, submit: async form => {
       const fields = values(form)
       const payload = JSON.stringify(fields)
+      let operation = mutations.current.get(scopeKey)
       if (operation?.uncertain && operation.payload !== payload) return 'serviceRetrySame'
       if (operation?.payload !== payload) operation = { payload, idempotencyKey: crypto.randomUUID() }
+      mutations.current.set(scopeKey, operation)
       return perform(async signal => {
         const response = await mutate(fields, { signal, idempotencyKey: operation.idempotencyKey })
         signal.throwIfAborted()
         update(response.data)
+        mutations.current.delete(scopeKey)
         setNotice(message)
       }, error => {
         operation.uncertain ||= !error.status || error.status >= 500 || error.code === 'protocol'
+        if (!operation.uncertain) mutations.current.delete(scopeKey)
         return saveProblem(error, validationKey)
       })
     } })
   }
 
   function editCourse(event, row) {
-    openMutation(event, {
+    openMutation(event, row ? 'rename-course:' + row.id : 'new-course', {
       title: t(row ? 'rename' : 'newCourse'),
       fields: [{ name: 'name', label: t('courseName'), value: row?.name }],
     }, form => ({ name: form.get('name').trim().normalize('NFC') }),
@@ -170,7 +178,8 @@ function ServiceWorkspaceView({ client, route, locale, translate, signOut }) {
   }
 
   function deleteCourse(event, row) {
-    openMutation(event, { title: t('deleteCourse'), text: t('confirmCourse'), action: t('deleteCourse') },
+    openMutation(event, 'delete-course:' + row.id,
+      { title: t('deleteCourse'), text: t('confirmCourse'), action: t('deleteCourse') },
       () => null, (_, options) => client.deleteCourse(row.id, options), data => {
         if (data?.status !== 'deleted') throw new Error('Invalid deletion result')
         setSnapshot(null)
@@ -189,7 +198,8 @@ function ServiceWorkspaceView({ client, route, locale, translate, signOut }) {
       { name: 'date', label: t('date'), type: 'date', value: row?.date },
     ]
     if (!courseId && !row) fields.unshift({ name: 'course', label: t('courseName'), options: snapshot.courses })
-    openMutation(event, { title: t(row ? 'editDeadline' : 'newDeadline'), fields },
+    openMutation(event, row ? 'edit-deadline:' + row.id : 'new-deadline',
+      { title: t(row ? 'editDeadline' : 'newDeadline'), fields },
       form => ({ title: form.get('title').trim(), date: form.get('date'), course: courseId ?? form.get('course') }),
       ({ course, ...values }, options) => row
         ? client.updateDeadline(row.id, values, options) : client.createDeadline(course, values, options),
@@ -197,7 +207,8 @@ function ServiceWorkspaceView({ client, route, locale, translate, signOut }) {
   }
 
   function deleteDeadline(event, row) {
-    openMutation(event, { title: t('deleteDeadline'), text: t('confirmDeadline'), action: t('deleteDeadline') },
+    openMutation(event, 'delete-deadline:' + row.id,
+      { title: t('deleteDeadline'), text: t('confirmDeadline'), action: t('deleteDeadline') },
       () => null, (_, options) => client.deleteDeadline(row.id, options), data => {
         if (data?.status !== 'deleted') throw new Error('Invalid deletion result')
         setSnapshot(previous => ({ ...previous, items: previous.items.filter(item => item.id !== row.id) }))
@@ -254,6 +265,10 @@ function ServiceWorkspaceView({ client, route, locale, translate, signOut }) {
         </Card>)}
       </div>
     </>}
+    {course && inspectDocuments && <ServiceCourseDocuments key={course.id} client={client}
+      courseId={course.id} locale={locale} t={t} denied={deny} perform={perform} pending={pending}
+      openSource={(trigger, source) => setSpec({ title: t('source'), trigger, source })}
+      openMutation={openMutation} updateDeadline={updateDeadline} />}
     {snapshot && !listCourses && <Card className="sc-work-pane" id="deadlines">
       {courseId && <h2>{t('deadlines')}</h2>}
       <Action primary disabled={pending || !snapshot.courses.length} onClick={event => editDeadline(event)}>{t('newDeadline')}</Action>
@@ -269,7 +284,7 @@ function ServiceWorkspaceView({ client, route, locale, translate, signOut }) {
                 <time dateTime={row.date}>{formatDemoDate(row.date, locale)}</time>
                 {coursesById.has(row.course_id) && ' · ' + coursesById.get(row.course_id)}
               </p>
-              <p><span className="sc-tag">{t(row.origin)}</span></p>
+              <p><span className="sc-tag">{t(row.origin === 'document' ? 'extracted' : 'manual')}</span></p>
               <div className="sc-actions">
                 <Action id={'service-deadline-' + row.id} disabled={pending} onClick={() => toggleDeadline(row)}>
                   {t(row.completed ? 'reopen' : 'complete')}
@@ -282,6 +297,7 @@ function ServiceWorkspaceView({ client, route, locale, translate, signOut }) {
         </section>
       })}
     </Card>}
+    {course && courseContent?.(course)}
     {snapshot?.next && <Action disabled={pending} onClick={more}>{t('serviceLoadMore')}</Action>}
     {spec && <WorkspaceDialog spec={spec} dismiss={() => setSpec(null)} t={t} fallbackFocus={heading}/>}
   </div>

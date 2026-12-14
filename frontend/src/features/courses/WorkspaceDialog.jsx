@@ -43,8 +43,9 @@ export default function WorkspaceDialog({spec, dismiss, t, fallbackFocus}) {
     <h2 id={title}>{spec.title}</h2>
     {spec.text && <p>{spec.text}</p>}
     {spec.source ? <>
-      <p className="sc-muted">{spec.source.name} · {t(spec.source.status)}</p>
-      {spec.source.excerpt ? <blockquote lang="en">{spec.source.excerpt}</blockquote> : <p>{t('noExcerpt')}</p>}
+      <p className="sc-muted">{spec.source.locator ?? (spec.source.name + ' · ' + t(spec.source.status))}</p>
+      {spec.source.excerpt ? <blockquote lang={spec.source.locator ? undefined : 'en'}>{spec.source.excerpt}</blockquote>
+        : <p>{t('noExcerpt')}</p>}
       <Action autoFocus onClick={dismiss}>{t('close')}</Action>
     </> : <form className="sc-work-form" onSubmit={submit} aria-busy={pending || undefined}>
       {spec.fields?.map((field, index) => <label key={field.name}>
