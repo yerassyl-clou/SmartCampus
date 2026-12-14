@@ -156,7 +156,8 @@ function ServiceWorkspaceView({ client, route, locale, translate, signOut, inspe
         mutations.current.delete(scopeKey)
         setNotice(message)
       }, error => {
-        operation.uncertain ||= !error.status || error.status >= 500 || error.code === 'protocol'
+        const localValidation = error.code === 'invalid-input' && error.status === undefined
+        operation.uncertain ||= !localValidation && (!error.status || error.status >= 500 || error.code === 'protocol')
         if (!operation.uncertain) mutations.current.delete(scopeKey)
         return saveProblem(error, validationKey)
       })

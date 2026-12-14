@@ -39,3 +39,9 @@ F10-ADAPTER-01 still needs the accepted hosted schema, private Storage and parse
 ## 14 December implementation
 
 [Normal-route QA and release limits](../quality/COURSE_SERVICE_QA.md#14-december--normal-application-routes). The loopback service adapter now drives courses, deadlines, document excerpts and date decisions in the application. The opt-in is restricted to the development fixture. Private hosted access, upload, deduplication and Storage cleanup remain gated. The Kazakh date label now uses the month name even when the browser lacks Kazakh locale data.
+
+## 14 December scoped re-review · F10-VALIDATION-01
+
+Reproduced on effc821de1f6c1e93f137c3a8fed2cb62cd33dd3 with the three new normal-route tests in frontend/tests/v2-courses.spec.js. Both corrected forms remained blocked and the lost-response case passed. A status-less local invalid-input now releases the unused intent. A prior uncertain write retains its key and payload guard.
+
+Run npm run build, then npx playwright test --project=v2-courses -g "course service mutation recovery" in frontend. The standalone build and all three targeted tests passed. An 81-character course at 375 px and a blank deadline title at 1440 px produced zero POSTs before correction, then one each in the same dialog. A lost acknowledgement produced two identical requests with one key and one stored course. The browser API is intercepted. F10-PREVIEW-01 remains verified. F10-ADAPTER-01 and exact-section producer qualification remain open. Independent verification requested.

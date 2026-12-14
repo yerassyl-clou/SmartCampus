@@ -226,3 +226,159 @@ for (const width of [375, 1440]) {
     }
   })
 }
+
+test.describe('course service mutation recovery on normal application routes', () => {
+  let server, serviceOrigin
+  const courseId = '00000000-0000-0000-0000-000000000001'
+  const courseRow = { id: courseId, name: 'Existing course' }
+  const deadlinePath = '/api/v2/courses/' + courseId + '/deadlines'
+
+  test.beforeAll(async () => {
+    const { createServer } = await import('vite')
+    const env = {
+      VITE_APP_MODE: 'workspace', VITE_WORKSPACE_SERVICE: 'true', VITE_WORKSPACE_FIXTURE: '',
+      VITE_RELEASE_MODE: '', VITE_API_BASE_URL: '',
+      VITE_SUPABASE_URL: 'http://127.0.0.1',
+      VITE_SUPABASE_PUBLISHABLE_KEY: 'sb_publishable_browser_test_fixture',
+    }
+    const previous = Object.fromEntries(Object.keys(env).map(key => [key, process.env[key]]))
+    Object.assign(process.env, env)
+    try {
+      server = await createServer({
+        configFile: false,
+        envDir: false,
+        server: { host: '127.0.0.1', port: 5200, hmr: false },
+      })
+    } finally {
+      for (const [key, value] of Object.entries(previous)) {
+        if (value === undefined) delete process.env[key]
+        else process.env[key] = value
+      }
+    }
+    await server.listen()
+    serviceOrigin = 'http://127.0.0.1:' + server.httpServer.address().port
+  })
+
+  test.afterAll(async () => {
+    await server?.close()
+  })
+
+  async function courseService(page, { loseFirstAcknowledgement = false } = {}) {
+    const courses = [courseRow]
+    const deadlines = []
+    const writes = []
+    const receipts = new Map()
+    await page.addInitScript(({ serviceOrigin, token }) => {
+      if (location.origin !== serviceOrigin) return
+      localStorage.setItem('sb-127-auth-token', JSON.stringify({
+        access_token: token, refresh_token: 'fixture-refresh', token_type: 'bearer',
+        expires_at: Math.floor(Date.now() / 1000) + 3600, expires_in: 3600,
+        user: { id: 'fixture-student', aud: 'authenticated' },
+      }))
+    }, { serviceOrigin, token })
+
+    await page.route('**/*', async route => {
+      const request = route.request()
+      const { origin, pathname } = new URL(request.url())
+      if (origin !== serviceOrigin) return route.abort()
+      if (!pathname.startsWith('/api/')) return route.continue()
+      expect(request.headers().authorization).toBe('Bearer ' + token)
+      const reply = (data, status = 200) => route.fulfill({
+        status, json: { data, request_id: 'course-validation-fixture' },
+      })
+      const list = items => reply({ items, next_cursor: null })
+      if (request.method() === 'GET') {
+        if (pathname === '/api/v2/session') return reply(eligibility)
+        if (pathname === '/api/v2/courses') return list(courses)
+        if (pathname === '/api/v2/deadlines') return list(deadlines)
+        if (pathname === '/api/v2/courses/' + courseId) return reply(courseRow)
+        if (['documents', 'candidates', 'threads'].some(resource =>
+          pathname === '/api/v2/courses/' + courseId + '/' + resource)) return list([])
+      }
+      if (request.method() === 'POST' && [deadlinePath, '/api/v2/courses'].includes(pathname)) {
+        const body = request.postDataJSON()
+        const key = request.headers()['idempotency-key']
+        writes.push({ key, body })
+        expect(key).toMatch(/^[a-f0-9-]{36}$/)
+        if (receipts.has(key)) return reply(receipts.get(key), 201)
+        const id = crypto.randomUUID()
+        const saved = pathname === deadlinePath
+          ? { id, ...body, course_id: courseId, completed: false, state: 'upcoming', origin: 'manual' }
+          : { id, ...body }
+        receipts.set(key, saved)
+        if (pathname === deadlinePath) deadlines.push(saved)
+        else courses.push(saved)
+        if (loseFirstAcknowledgement && writes.length === 1) return route.abort()
+        return reply(saved, 201)
+      }
+      throw new Error('Unexpected workspace fixture request: ' + request.method() + ' ' + pathname)
+    })
+    return { courses, deadlines, writes }
+  }
+
+  test('an overlong course name can be corrected without sending the invalid mutation', async ({ page }) => {
+    await page.setViewportSize({ width: 375, height: 812 })
+    const { courses, writes } = await courseService(page)
+    await page.goto(serviceOrigin + '/app/courses')
+    await expect(page.getByRole('button', { name: 'New course' })).toBeVisible()
+    await page.getByRole('button', { name: 'New course' }).click()
+    const name = dialog(page).getByRole('textbox', { name: 'Course name' })
+    const save = dialog(page).getByRole('button', { name: 'Save' })
+    await name.fill('x'.repeat(81))
+    await save.click()
+    await expect(dialog(page).getByRole('alert')).toHaveText('Enter a name of 1–80 characters.')
+    expect(writes).toEqual([])
+    expect(courses).toEqual([courseRow])
+
+    await name.fill('Corrected course name')
+    await save.click()
+    await expect(page.getByRole('link', { name: 'Corrected course name' })).toBeVisible()
+    expect(writes.map(({ body }) => body)).toEqual([{ name: 'Corrected course name' }])
+    expect(courses.map(course => course.name)).toEqual(['Existing course', 'Corrected course name'])
+  })
+
+  test('a whitespace-only deadline title can be corrected without sending the invalid mutation', async ({ page }) => {
+    const { deadlines, writes } = await courseService(page)
+    await page.goto(serviceOrigin + '/app/courses/' + courseId)
+    await page.getByRole('button', { name: 'New deadline' }).click()
+    const title = dialog(page).getByRole('textbox', { name: 'Title' })
+    const save = dialog(page).getByRole('button', { name: 'Save' })
+    await title.fill('   ')
+    await dialog(page).getByLabel('Due date (Almaty)').fill('2099-12-31')
+    await save.click()
+    await expect(dialog(page).getByRole('alert')).toHaveText('Enter a title and a valid due date.')
+    expect(writes).toEqual([])
+    expect(deadlines).toEqual([])
+
+    await title.fill('Corrected deadline title')
+    await save.click()
+    await expect(page.getByText('Corrected deadline title', { exact: true })).toBeVisible()
+    expect(writes.map(({ body }) => body)).toEqual([{ title: 'Corrected deadline title', date: '2099-12-31' }])
+    expect(deadlines.map(deadline => deadline.title)).toEqual(['Corrected deadline title'])
+  })
+
+  test('an uncertain course write still retries the original operation key', async ({ page }) => {
+    const { courses, writes } = await courseService(page, { loseFirstAcknowledgement: true })
+    await page.goto(serviceOrigin + '/app/courses')
+    await expect(page.getByRole('button', { name: 'New course' })).toBeVisible()
+    await page.getByRole('button', { name: 'New course' }).click()
+    const name = dialog(page).getByRole('textbox', { name: 'Course name' })
+    const save = dialog(page).getByRole('button', { name: 'Save' })
+    await name.fill('Committed course')
+    await save.click()
+    await expect(dialog(page).getByRole('alert')).toBeVisible()
+    expect(writes).toHaveLength(1)
+    expect(courses.map(course => course.name)).toEqual(['Existing course', 'Committed course'])
+
+    await name.fill('Edited after network failure')
+    await save.click()
+    await expect(dialog(page).getByRole('alert')).toContainText('Retry with the original values')
+    expect(writes).toHaveLength(1)
+
+    await name.fill('Committed course')
+    await save.click()
+    await expect(page.getByRole('link', { name: 'Committed course' })).toBeVisible()
+    expect(writes).toEqual([writes[0], writes[0]])
+    expect(courses.map(course => course.name)).toEqual(['Existing course', 'Committed course'])
+  })
+})
