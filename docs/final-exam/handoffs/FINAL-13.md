@@ -11,3 +11,54 @@ Accepted schema and adapters, authorized identities, hosted recovery, current bo
 **14 December · Earlier fixture checkpoint.** The build, 22 frontend service tests, 102 Chromium cases and the added backend release test passed on tree `fcc2750d241fbf76f7b7a9e8edcf96a317545a70`. [Earlier composition](../product/STAGING_MANIFEST.md#14-december-2026--local-composition-with-final-12)
 
 **14 December · Combined local service handoff to Ratislav.** Reproduce tree `3451bed7c5aae70a2487f5eaa05d99090957fdc7` and independently review the changed normal course, deadline, source and chat routes at 375 and 1440 px, including restart, owner denial and the admin access gate. The production build, 25 service tests, 34 scoped Chromium cases and the separate loopback browser run passed. Use the protected 11 December pair for synthetic routing checks. Hosted qualification remains held pending the schema, durable adapters, authorized OAuth, private Storage and hosted recovery result, followed by verification on an approved immutable Preview pair. [Reproduction and observations](../product/STAGING_MANIFEST.md#14-december-2026--combined-local-service-route-checks) · [F05-STAGE-01](https://github.com/yerassyl-clou/SmartCampus/pull/52)
+
+## 14 December · F13-CONSENT-01, F11-SOURCE-01 and the next FINAL-14 candidate
+
+**Danaya and Ratislav.** Please agree on the wire fields and return the corrected producer commit SHAs and route fixtures in one handoff. The following names and runtime setting are proposed for the shared regression contract.
+
+| Owner | Change and acceptance condition |
+| --- | --- |
+| Danaya · shared auth and normal workspace routes | Carry `current_notice_version` and `notice_version` from `GET /api/v2/session` through shared eligibility. A verified account without current consent sees the notice inline or through `/privacy` before any private request. Show the current version and approved notice text with explicit, keyboard-operable Accept and Decline actions. Accept sends `{accepted: true, notice_version: <displayed version>}` with a UUID idempotency key, refreshes server eligibility and opens the allowlisted workspace return route. Decline leaves the account unconsented and returns to `/demo`. Use the inline notice proposal as component evidence while wiring the agreed current-version source into shared auth. |
+| Ratislav · session, persistence and source resolution | Return the active version as `current_notice_version` for verified actors and retain `notice_version` as the accepted version or `null`. Persist consent by actor and version across processes and new sessions. A missing or stale acceptance denies protected operations with `403 consent_required`. Accept the current notice and reject a stale submission with `422 consent_invalid`. Provide an isolated runtime setting for the active notice version, exercised as `SMARTCAMPUS_NOTICE_VERSION=v2.0.0` and then `v2.0.1` against the same fixture database. Resolve excerpts by the exact cited document and chunk under ownership and consent checks. Define the source wire locator for Danaya to pass when opening a citation. |
+| Danaya and Ratislav · exact citation handoff | Return exact document ID, chunk ID, section and quote. An unknown or foreign locator returns `404 resource_missing`. The browser opens the selected section, displays its authentic quote, lets Escape close the dialog and restores focus to the source control. |
+
+The prior combined fixture sent `POST /session/consent` before opening the browser. The new regression supplies synthetic sign-in state and sends ordinary workspace and notice traffic through loopback Vite to the candidate's FastAPI API. Three backend processes share one disposable SQLite file, rotate synthetic tokens for the same identity IDs and start new Chromium contexts. For rollover the runner changes only the backend process setting. No browser response or stored consent is injected. The source navigation test inserts synthetic course, chat and document records only after the first real browser acceptance succeeds.
+
+### Reproduce the reviewed baseline
+
+Export runtime tree `3451bed7c5aae70a2487f5eaa05d99090957fdc7` using the pinned composition in the [staging manifest](../product/STAGING_MANIFEST.md#14-december-2026--combined-local-service-route-checks). From the FINAL-13 checkout, set `candidate_dir` to that clean runtime and use Python with the candidate backend requirements installed. The Playwright browser tests need the candidate frontend lockfile and Chromium installed.
+
+```sh
+(cd "$candidate_dir/frontend" && npm ci && npx playwright install chromium)
+python infra/integration/check_consent.py "$candidate_dir"
+python infra/integration/check_consent.py "$candidate_dir" --reviewed-source-diagnostic
+```
+
+| Check | Observed on the reviewed tree |
+| --- | --- |
+| Fresh actor and direct protected requests | Passed. The real API returned `notice_version: null` and `403 consent_required` for course and deadline reads, source and chat reads, and course creation. |
+| Fresh browser routes and explicit choice | Four failures. `/app/courses` requested `/api/v2/courses` before consent. `/privacy` had no visible current version, Accept or Decline. |
+| Restart and new session | The unaccepted actor remained blocked. The accepting actor's restart case could not run because the initial browser acceptance failed. |
+| Notice rollover | After the backend restarted with `v2.0.1`, `/session` omitted `current_notice_version`. The stale-acceptance denial and browser renewal case could not run because the initial browser acceptance failed. |
+| F11-SOURCE-01 resolver diagnostic | Two failures. A direct call to the reviewed route function resolved the Methods section 3 citation to section 1 and the Design section 7 citation to section 2. The diagnostic supplies the function with a synthetic actor and source store directly and writes no consent state. |
+| F11-SOURCE-01 browser navigation | The normal chat journey at 375 and 1440 px could not run because the initial browser acceptance failed. Once unblocked, each click checks the source API's exact IDs, section and quote and the visible dialog. Both synthetic documents contain an earlier decoy section and a later cited section. |
+
+The browser run recorded **2 passed, 5 failed and 4 blocked**. Both commands exited `1`.
+
+### Retest the new producer revisions
+
+Use the two exact exports and patch digests from the [producer correction retest](../product/STAGING_MANIFEST.md#14-december-2026--producer-correction-retest). The coordinator repeated the proposal checks using Node 24.18.0, Playwright 1.64.1 and Python 3.12.1. The normal candidate passed the build and 25 service and 40 scoped Chromium cases using the manifest's historical project selection. The proposal build passed separately. Run `python infra/integration/check_consent.py "$candidate_dir"` on each export.
+
+| Revision | Consent and exact-source regression results |
+| --- | --- |
+| Normal composition `3d47a326eb6f25099c200ca4316b51e11b9f29a8` | **2 passed, 5 failed, 4 blocked.** `/app/courses` still emitted a private course request before consent. The patched notice is absent from this runtime tree. |
+| Isolated notice proposal `43aebb21917bbaea914f0eca927e971984bfdd21` | **7 passed, 4 failed.** The browser presented version `v2.0.0` and the notice text before the first protected request. Both explicit choices passed, and same-version acceptance and denial persisted across new tokens and a service restart. After starting the next process with `v2.0.1`, `/session` omitted `current_notice_version`. An account with real prior acceptance still received `200` from `GET /api/v2/courses`, where `403 consent_required` was expected. |
+| Exact-source browser result on the proposal tree | At both 375 and 1440 CSS px, section 3 resolved to section 1 and section 7 resolved to section 2. The browser hid both wrong excerpts and restored keyboard focus after closing each dialog. Both exact-navigation cases failed. |
+
+These runs are separate from the historical FINAL-13 result of 25 service and 34 scoped Chromium cases and Danaya's earlier independent result of 25 service and 104 Playwright cases. Her later full 110-case producer result covers the normal composition described in the producer report. [Danaya's source and rerun](https://github.com/yerassyl-clou/SmartCampus/blob/a876b06a443270787c68f7a23c831897ecc8f493/docs/final-exam/quality/UX_INTEGRATION_QA.md#independent-re-review-after-the-p1-fixes)
+
+### Ratislav's qualification inputs after the producer handoff
+
+Keep F14-STAGE-01 open. Once the required notice and locator contracts pass on accepted producer pins, record each full commit SHA, the resulting integration commit and runtime tree, the auth/service/storage/provider modes, the exact build and regression commands, and sanitized expected and observed results for [T01–T16](../RUBRIC_MATRIX.md#release-test-specification). Re-run the browser command without the reviewed-source diagnostic flag on that candidate. Attach both viewport results and the accepted source locator contract for T09.
+
+Use the existing fixture evidence for T01 demo navigation, T04 course CRUD, T10 history, T12 deadline candidates and T14 responsive navigation as local inputs. T02 and T13 use the new consent, refusal, renewal and restart coverage as inputs to the separately authorized sign-in and account controls. T03 still requires cross-owner, direct-origin and private Storage checks. T05–T08 require actual stored-byte upload, parse, quota, deletion and cleanup. T09 requires exact owned source navigation, and T11 requires upstream provider and metering checks. T15 requires authorized SQL, API, UI and CSV reconciliation. T16 requires the immutable hosted pair and a verified isolated rollback. Accepted schema, durable adapters, approved provider configuration, authorized identities, private Storage and hosted recovery are still required before hosted qualification.
