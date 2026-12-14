@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Build a source-only, fictional-data trial ZIP from an explicitly pinned commit."""
+"""Build a fictional-data trial or offline exam ZIP from a pinned commit."""
 import argparse
 import hashlib
 import io
@@ -29,6 +29,13 @@ DIRECTORY_EXTENSIONS = {
 PATHS = (*EXACT_FILES, *DIRECTORY_EXTENSIONS)
 BLOCKED_NAMES = {"node_modules", ".git", ".venv", "venv", "__pycache__"}
 BLOCKED_EXTENSIONS = {".db", ".sqlite", ".sqlite3", ".pem", ".key", ".p12", ".pfx"}
+EXAM_PATHS = tuple(name for name in PATHS if name.startswith("frontend/"))
+EXAM_REQUIRED = (
+    *(name for name in EXACT_FILES if name.startswith("frontend/")),
+    "frontend/src/app/entry.jsx",
+    "frontend/src/features/demo/syntheticReplay.js",
+)
+EXAM_ASSETS = {".css", ".html", ".js", ".svg"}
 
 README = '''# SmartCampus - source-only trial, not a release
 
@@ -66,6 +73,47 @@ authentication, private storage and service-backed integration are not verified
 by these steps. Do not put secrets into the archive or the frontend.
 '''
 
+EXAM_README = '''# SmartCampus · Offline exam prototype
+
+This read-only prototype is built from accepted main at `{sha}`. It runs on your
+computer with fictional course material. The public release is on HOLD.
+
+## Run offline
+
+1. Extract the entire ZIP into a new folder. Python 3.9+ and a modern browser
+   are sufficient. The archive includes the built site. No internet, package
+   installation, accounts or credentials are needed.
+2. Open a terminal in the extracted folder and run `python3 run_demo.py`
+   (on Windows, `py -3 run_demo.py`). Open the loopback address printed by the
+   command in your browser. Keep the terminal open while using the demo. Press
+   Ctrl+C to stop it.
+3. Select **Try the demo**. Open the Design Research course, explore the
+   sample deadline and syllabus, then select **Play sample answer** and open the
+   citation. You can switch the language and theme in the header.
+
+The course, deadlines, syllabus and cited answer are authored samples. Workspace
+login, live AI, personal uploads, parsing, private storage, editing and pilot
+analytics are unavailable. Service-backed FINAL-13, independent FINAL-14 release
+qualification and operator approval remain pending.
+
+## Build from the included source
+
+The `frontend/` directory contains the pinned source and npm lock file. The
+archive was built with Node.js 24.18.0 and npm 11.16.0. In a clean environment,
+run `npm ci` inside `frontend/` (this step can require the internet). On
+macOS/Linux, run:
+
+```sh
+VITE_RELEASE_MODE=synthetic npm run build
+```
+
+In PowerShell, set `$env:VITE_RELEASE_MODE = 'synthetic'` before `npm run build`.
+Replace `offline` with the generated `frontend/dist` in a disposable extract to
+preview that rebuild. Keep other `VITE_` settings and `.env` files out of the
+build environment.
+'''
+
+
 def allowed_source(name):
     """Apply the source whitelist and reject sensitive paths at any depth."""
     path = Path(name)
@@ -86,10 +134,39 @@ def allowed_source(name):
     return False
 
 
+def build_offline(items):
+    """Build the allowlisted frontend in a clean directory in synthetic mode."""
+    env = {key: value for key, value in os.environ.items()
+           if not key.upper().startswith("VITE_")}
+    env.update(VITE_RELEASE_MODE="synthetic", NODE_ENV="production")
+    with tempfile.TemporaryDirectory(prefix="smartcampus-build-") as directory:
+        build_root = Path(directory)
+        for name, content in items.items():
+            target = build_root / name
+            target.parent.mkdir(parents=True, exist_ok=True)
+            target.write_bytes(content)
+        frontend = build_root / "frontend"
+        subprocess.run(["npm", "ci", "--include=dev", "--prefer-offline", "--no-audit", "--no-fund"],
+                       cwd=frontend, env=env, check=True)
+        subprocess.run(["npm", "run", "build"], cwd=frontend, env=env, check=True)
+        dist = frontend / "dist"
+        if not (dist / "index.html").is_file():
+            raise ValueError("offline build did not produce index.html")
+        for path in dist.rglob("*"):
+            if path.is_dir() and not path.is_symlink():
+                continue
+            if path.is_symlink() or not path.is_file() or path.suffix not in EXAM_ASSETS:
+                raise ValueError("unexpected offline build artifact: " + path.name)
+            items["offline/" + path.relative_to(dist).as_posix()] = path.read_bytes()
+    items["run_demo.py"] = Path(__file__).with_name("run_demo.py").read_bytes()
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--commit", required=True, help="Full 40-character Git commit SHA")
     parser.add_argument("--output", required=True, type=Path, help="New ZIP path outside checkout")
+    parser.add_argument("--exam-fallback", action="store_true",
+                        help="Include a prebuilt offline demo and its frontend source")
     args = parser.parse_args()
     sha = args.commit.lower()
     if len(sha) != 40 or any(c not in "0123456789abcdef" for c in sha):
@@ -108,9 +185,9 @@ def main():
     if os.path.lexists(output):
         parser.error("output already exists")
 
-    data = subprocess.check_output(
-        ["git", "archive", "--format=tar", sha, "--", *PATHS], cwd=ROOT
-    )
+    paths = EXAM_PATHS if args.exam_fallback else PATHS
+    required = EXAM_REQUIRED if args.exam_fallback else EXACT_FILES
+    data = subprocess.check_output(["git", "archive", "--format=tar", sha, "--", *paths], cwd=ROOT)
     items = {}
     with tarfile.open(fileobj=io.BytesIO(data)) as archive:
         for item in archive:
@@ -121,9 +198,13 @@ def main():
             if item.name in items:
                 raise ValueError("duplicate archive member: " + item.name)
             items[item.name] = archive.extractfile(item).read()
-    if not items or any(name not in items for name in EXACT_FILES):
+    if any(name not in items for name in required):
         raise ValueError("missing required source files")
-    items["README-TRIAL.md"] = README.format(sha=sha).encode()
+    if args.exam_fallback:
+        build_offline(items)
+        items["README.md"] = EXAM_README.format(sha=sha).encode()
+    else:
+        items["README-TRIAL.md"] = README.format(sha=sha).encode()
 
     # Build on the destination filesystem, then link atomically without overwrite.
     temporary = None

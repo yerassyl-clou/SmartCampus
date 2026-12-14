@@ -1,11 +1,11 @@
-# FINAL-17 · Prepare the release decision and product archive rehearsal
+# FINAL-17 · Release decision and offline product archive
 
-[ClickUp task](https://app.clickup.com/t/z8q7hby8e0) · Yerassyl Babayev · Preliminary work, 8 December 2026, Asia/Almaty. The reviewed baseline is `6c328b24f77e54f4e4efc0d520d1ce973510ac78`. The task PR identifies the exact preparation revision.
+[ClickUp task](https://app.clickup.com/t/z8q7hby8e0) · Yerassyl Babayev · Updated 14 December 2026, Asia/Almaty.
 
-Prepared mode-specific release and fallback steps and verified a reproducible, fictional-data source package.
+Public release is on HOLD. The operator packet records mode-specific gates, monitoring, rollback and the pending service-backed acceptance.
 
-ZIP from accepted main reproduced byte for byte. Clean extraction produced 3 courses, 6 deadlines and 6 documents. Local health and deadlines returned 200 and the frontend built.
+Built and clean-launched File 05 `05-smartcampus-product.zip` from accepted main `6ef8fa3e9872a5a16b92b5d218b2c5583565fb16`. Two archives matched byte for byte. Desktop and mobile Chromium verified the fictional course, syllabus, deadline and cited example with external requests blocked. The archive runs with Python and a browser. [Checksum and setup](../product/RELEASE_MANIFEST.md#exam-product-file--offline-functional-prototype)
 
-Public release, final product ZIP, verified live and backup links, release ID and operator GO remain pending. [Operator packet](../product/RELEASE_MANIFEST.md) · [Handoff](../handoffs/FINAL-17.md).
+Release qualification, operator GO, final defense-computer launch and examiner access verification remain pending. [Operator packet](../product/RELEASE_MANIFEST.md) · [Handoff](../handoffs/FINAL-17.md)
 
-**Exam slide note.** Prepared mode-specific release and fallback steps and verified a reproducible, fictional-data source package. Show the evidence classification alongside the result. Human time and independent confirmation are pending.
+**Exam slide note.** Demonstrate the offline functional prototype using its fictional course and authored replay. Public release remains on HOLD. Human time and independent confirmation are pending.
