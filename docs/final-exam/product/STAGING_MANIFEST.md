@@ -1,5 +1,34 @@
 # FINAL-13 · Shared staging manifest
 
+## 14 December 2026 · Local composition with FINAL-12
+
+The local fixture candidate combines the latest FINAL-10 and FINAL-12 inputs with the existing FINAL-14 API and QA stack. Main was checked at `6ef8fa3e9872a5a16b92b5d218b2c5583565fb16`. Its frontend, backend, database and pytest configuration match the 11 December composition baseline. The protected hosted candidate and fallback remain the immutable links below.
+
+| Input | Verified pin |
+| --- | --- |
+| [FINAL-10 #54](https://github.com/yerassyl-clou/SmartCampus/pull/54) | `225f4d09098cc8a022e582d6ebc1a3e0b15fe142`. The updated head adds handoff evidence. The deployed frontend ancestor is `8b226658f1470b53ce75b96f2327a37b5ff28449`. |
+| [FINAL-12 #60](https://github.com/yerassyl-clou/SmartCampus/pull/60) | `a199a4b5bc652806f56d626188237591970b6373`. The updated head adds QA and handoff evidence. Its runtime matches `f296b23a481762a6561826a494a7062fd8e334db`. |
+| [FINAL-14 #58](https://github.com/yerassyl-clou/SmartCampus/pull/58) | `fdb250eddc958aa2911a12a9c5cc89cbcb731b33`. The backend subtree `fa86d322b3e2589fdb47c0f7047f861f190bbcb7` matches the protected synthetic API. Compared with the FINAL-11 fixture in FINAL-12's 11 December local QA, the only backend change is the release test. |
+
+Reproduce the four tested paths from the producer commits in an empty directory. The expected runtime tree is `fcc2750d241fbf76f7b7a9e8edcf96a317545a70`. It matches the tracked frontend, backend, database and test configuration exported for this run.
+
+```sh
+candidate_dir=$(mktemp -d)
+frontend_tree=$(git merge-tree --write-tree \
+  225f4d09098cc8a022e582d6ebc1a3e0b15fe142 \
+  a199a4b5bc652806f56d626188237591970b6373)
+runtime_tree=$({
+  git ls-tree "$frontend_tree" frontend
+  git ls-tree fdb250eddc958aa2911a12a9c5cc89cbcb731b33 backend database pytest.ini
+} | git mktree)
+test "$runtime_tree" = fcc2750d241fbf76f7b7a9e8edcf96a317545a70 &&
+  git archive "$runtime_tree" | tar -xf - -C "$candidate_dir"
+```
+
+The production build passed. `npm test` passed 22 service tests and 102 Chromium cases. That includes seven FINAL-12 cases covering held thread and analytics routes, session recovery, student denial, and localized keyboard navigation at 375 and 1440 px. The Chromium regression also covered the fixture course and deadline flows and the local TUS resume. `python -m pytest backend/tests/test_v2_release.py -q` passed the one added FINAL-14 backend release test with a Starlette dependency warning.
+
+The checks use synthetic records, local test services and intercepted responses. Hosted service qualification remains held for approved application migrations, durable sessions and workspace data, private Storage, authorized Google identities, the provider, analytics and a verified isolated restore. Keep the 11 December Preview for routing checks and give this local tree to FINAL-14 for fixture review only.
+
 ## 11 December 2026 · Current protected routing candidate
 
 `smartcampus-preview-synthetic-1211` is the protected synthetic routing candidate. The 8 December pair below remains the synthetic fallback. A service-backed candidate still requires independent acceptance of FINAL-05 and FINAL-12.

@@ -86,9 +86,14 @@ def render(snapshot_path, output):
                   "and remaining owner-hour ranges. Actual effort and current owner capacity remain unknown.", body),
         task_table(final, "Plan h / range"),
         PageBreak(),
-        Paragraph("Reopened historical checks", title),
-        Paragraph("The due dates cover December evidence verification. Estimates are the planned time for that work.", body),
-        task_table(historical, "Plan h"),
+        Paragraph("Sprint decisions and next steps", title),
+    ]
+    if historical:
+        story.extend([
+            Paragraph("The due dates cover December evidence verification. Estimates are the planned time for that work.", body),
+            task_table(historical, "Plan h"),
+        ])
+    story.extend([
         Paragraph("Decision history", heading),
         Paragraph("<b>26 November.</b> The initial board evidence recorded all 21 FINAL tasks and 20 native dependencies. "
                   + link("FINAL-01 baseline", "https://github.com/yerassyl-clou/SmartCampus/pull/50"), body),
@@ -99,8 +104,12 @@ def render(snapshot_path, output):
                   "scope was approved subject to Gleb’s independent check. The end-of-day and historical records remain unverified. "
                   + link("SIS12 evidence decisions", "https://github.com/yerassyl-clou/SmartCampus/pull/67") + " | "
                   + link("SIS89 evidence decision", "https://github.com/yerassyl-clou/SmartCampus/pull/66"), body),
+        *(Paragraph(escape(line), body) for line in snapshot.get("decisions", [])),
         Paragraph("The next board refresh is due 18 December. The ten-file portfolio review is planned for 19 December.", body),
-    ]
+    ])
+    if snapshot.get("work"):
+        story.append(Paragraph("Remaining work by owner", heading))
+        story.extend(Paragraph(escape(line), body) for line in snapshot["work"])
     if screenshot:
         frame = Image(str(snapshot_path.parent / screenshot["file"]), width=169 * mm, height=179 * mm, kind="proportional")
         story.extend([
@@ -117,7 +126,7 @@ def render(snapshot_path, output):
 
     pdf = SimpleDocTemplate(str(output), pagesize=A4, rightMargin=20 * mm, leftMargin=20 * mm,
                             topMargin=16 * mm, bottomMargin=20 * mm,
-                            title="SmartCampus Sprint Backlog and Task Board")
+                            title="SmartCampus Sprint Backlog and Task Board", author="SmartCampus")
     pdf.build(story, onFirstPage=footer, onLaterPages=footer)
 
 
