@@ -18,6 +18,7 @@ ENVELOPE = (
     "classification", "source_version",
 )
 FIELDS = ("metric", "from", "until", "value", "denominator", "availability", "limitation")
+REQUIRED_SURFACES = {"sql", "api", "ui", "csv"}
 LIMITATIONS = {
     "observed": "",
     "partial": "known observation window starts after the requested window",
@@ -52,6 +53,9 @@ def eligible_events(events, release_id):
     event_ids = {}
     operations = {}
     for event in events:
+        actor = event.get("actor")
+        if not isinstance(actor, str) or not actor.strip():
+            raise ValueError("actor must be a nonblank string ID")
         flags = tuple(required_boolean(event, field) for field in ELIGIBILITY_FLAGS)
         previous = event_ids.setdefault(event["event_id"], event)
         if event != previous:
@@ -64,7 +68,7 @@ def eligible_events(events, release_id):
                 or event["event_type"] not in QUALIFYING):
             continue
         key = (event["event_type"], event["operation_id"])
-        occurrence = (event["actor"], instant(event["occurred_at"]))
+        occurrence = (actor, instant(event["occurred_at"]))
         if operations.setdefault(key, occurrence) != occurrence:
             raise ValueError("conflicting operation")
     return list(operations.values())
@@ -121,6 +125,9 @@ def common_projection(surface):
 
 
 def reconcile(oracle, surfaces):
+    missing = REQUIRED_SURFACES.difference(surfaces)
+    if missing:
+        raise ValueError(f"missing snapshot surfaces: {', '.join(sorted(missing))}")
     expected = common_projection(oracle)
     for name, projection in surfaces.items():
         if common_projection(projection) != expected:
@@ -176,6 +183,32 @@ class MetricsFixtureTests(unittest.TestCase):
         self.assertEqual({actor for actor, _ in projected}, set("abcdef"))
         self.assertEqual(len(projected), 7)
 
+    def test_actor_must_be_a_nonblank_string_id(self):
+        event = next(event for event in self.fixture["events"] if event["event_id"] == "start-of-day")
+        for invalid in (None, "", " \t\n\u2003", 7, 7.0, True, [], {}):
+            with self.subTest(actor=invalid):
+                scenario = dict(self.fixture, events=[dict(event, actor=invalid)])
+                with self.assertRaisesRegex(ValueError, "actor must be a nonblank string ID"):
+                    project(scenario)
+        for environment in ("production", "preview"):
+            with self.subTest(actor="missing", environment=environment):
+                missing = dict(event, environment=environment)
+                del missing["actor"]
+                with self.assertRaisesRegex(ValueError, "actor must be a nonblank string ID"):
+                    project(dict(self.fixture, events=[missing]))
+
+    def test_distinct_actor_ids_are_counted_once_per_window(self):
+        events = {event["event_id"]: event for event in self.fixture["events"]}
+        repeated = [events["start-of-day"], events["repeat-actor"]]
+        self.assertEqual(repeated[0]["actor"], repeated[1]["actor"])
+        self.assertEqual(self.values(dict(self.fixture, events=repeated)), {
+            "dau": 1, "mau_30d": 1, "eligible_active": 1,
+        })
+        distinct = repeated + [events[key] for key in ("other-actor", "previous-day", "out-of-ma")]
+        self.assertEqual(self.values(dict(self.fixture, events=distinct)), {
+            "dau": 2, "mau_30d": 3, "eligible_active": 4,
+        })
+
     def test_rejects_non_boolean_or_missing_eligibility_flags(self):
         event = self.fixture["events"][3]
         release_id = self.fixture["meta"]["release_id"]
@@ -216,7 +249,7 @@ class MetricsFixtureTests(unittest.TestCase):
     def test_unavailable_versus_zero(self):
         missing = dict(self.fixture, activity_source_available=False, eligible_account_denominator=None)
         unknown = project(missing)
-        reconcile(unknown, {"unavailable": self.fixture["unavailable_example"]})
+        self.assertEqual(common_projection(unknown), common_projection(self.fixture["unavailable_example"]))
         partial_sources = project(dict(self.fixture, activity_source_available=False))
         self.assertEqual({row["denominator"] for row in partial_sources["metrics"]}, {6})
         self.assertEqual({row["value"] for row in partial_sources["metrics"]}, {None})
@@ -226,7 +259,7 @@ class MetricsFixtureTests(unittest.TestCase):
         invalid = deepcopy(unknown)
         invalid["metrics"][0]["value"] = 0
         with self.assertRaisesRegex(ValueError, "must be null"):
-            reconcile(unknown, {"invalid zero": invalid})
+            common_projection(invalid)
 
     def test_known_partial_coverage(self):
         meta = dict(self.fixture["meta"], observed_from="2026-12-01T12:00:00+05:00")
@@ -290,7 +323,21 @@ class MetricsFixtureTests(unittest.TestCase):
         surfaces = dict(self.fixture["surface_examples"], csv=csv_projection())
         reconcile(project(self.fixture), surfaces)
 
-    def test_midnight_sql_api_ui_csv_parity(self):
+    def test_reconciliation_requires_each_surface(self):
+        baseline = (project(self.fixture), dict(self.fixture["surface_examples"], csv=csv_projection()))
+        for oracle, surfaces in (baseline, self.midnight_projections()):
+            snapshot = oracle["meta"]["snapshot_id"]
+            for missing in ("sql", "api", "ui", "csv"):
+                with self.subTest(snapshot=snapshot, missing=missing):
+                    incomplete = surfaces.copy()
+                    del incomplete[missing]
+                    with self.assertRaisesRegex(ValueError, f"missing snapshot surfaces: {missing}$"):
+                        reconcile(oracle, incomplete)
+            with self.subTest(snapshot=snapshot, provided="csv only"):
+                with self.assertRaisesRegex(ValueError, "missing snapshot surfaces: api, sql, ui$"):
+                    reconcile(oracle, {"csv": surfaces["csv"]})
+
+    def midnight_projections(self):
         example = self.fixture["midnight_example"]
         meta = example["meta"]
         events = [event for event in self.fixture["events"] if event["event_id"] == "start-of-day"]
@@ -300,30 +347,34 @@ class MetricsFixtureTests(unittest.TestCase):
             for surface, rows in example["surface_examples"].items()
         }
         surfaces["csv"] = csv_projection(HERE / "metrics-midnight-fixture.csv")
-        reconcile(project(scenario), surfaces)
+        return project(scenario), surfaces
+
+    def test_midnight_sql_api_ui_csv_parity(self):
+        reconcile(*self.midnight_projections())
 
     def test_reconciliation_detects_inconsistent_inputs(self):
         baseline = project(self.fixture)
+        surfaces = dict(self.fixture["surface_examples"], csv=csv_projection())
         for field in ENVELOPE:
             with self.subTest(field=field):
                 changed = deepcopy(baseline)
                 changed["meta"][field] = "mismatched"
                 with self.assertRaisesRegex(ValueError, "differs"):
-                    reconcile(baseline, {"surface": changed})
+                    reconcile(baseline, dict(surfaces, api=changed))
         for field in FIELDS:
             with self.subTest(field=field):
                 changed = deepcopy(baseline)
                 changed["metrics"][0][field] = "mismatched"
                 message = "nonnegative integer" if field in ("value", "denominator") else "differs"
                 with self.assertRaisesRegex(ValueError, message):
-                    reconcile(baseline, {"surface": changed})
+                    reconcile(baseline, dict(surfaces, api=changed))
         for field in ("value", "denominator"):
             for invalid in (True, float(baseline["metrics"][0][field]), -1):
                 with self.subTest(field=field, invalid=invalid):
                     changed = deepcopy(baseline)
                     changed["metrics"][0][field] = invalid
                     with self.assertRaisesRegex(ValueError, "nonnegative integer"):
-                        reconcile(baseline, {"surface": changed})
+                        reconcile(baseline, dict(surfaces, api=changed))
 
 
 if __name__ == "__main__":

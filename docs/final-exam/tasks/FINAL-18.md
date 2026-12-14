@@ -4,8 +4,10 @@
 
 Prepared a privacy-safe fixture and operator checks for eligible activity, Almaty DAU, rolling MAU, exclusions and snapshot parity.
 
-All seven existing offline checks and nine regression checks passed. The corrected checker rejects reversed observation windows, reports empty coverage as unavailable, reports the actual partial interval and requires Boolean eligibility flags. SQL/API/UI/CSV parity passed on static synthetic fixtures. The accepted activity projection, authorized API/export and populated dashboard are pending for live reconciliation. [Offline verification](../pilot/METRICS_RUNBOOK.md#offline-verification) · [Live reconciliation receipt](../pilot/METRICS_RUNBOOK.md#anonymized-reconciliation-receipt)
+[Targeted review](https://github.com/yerassyl-clou/SmartCampus/pull/64#pullrequestreview-6330493883) · F18-ACTOR-01 rejects the snapshot if any event lacks a nonblank string actor ID. F18-PARITY-01 requires all four surfaces at both fixture cutoffs. [Access, retention and user controls](../pilot/METRICS_RUNBOOK.md#permission-and-retention-evidence) · [Dated FINAL-21 status](../handoffs/FINAL-18.md#final-21-exam-analytics-status)
+
+F18-COVERAGE-01 and F18-ELIGIBILITY-01 retain independent acceptance. The corrected checker rejects reversed observation windows, reports empty coverage as unavailable, reports the actual partial interval and requires Boolean eligibility flags. SQL/API/UI/CSV parity passed on static synthetic fixtures. The accepted activity projection, authorized API/export and populated dashboard are pending for live reconciliation. [Offline verification](../pilot/METRICS_RUNBOOK.md#offline-verification) · [Live reconciliation receipt](../pilot/METRICS_RUNBOOK.md#anonymized-reconciliation-receipt)
 
 **Live analytics unavailable.** The workspace release is on HOLD. There is no release ID, observation window, dashboard capture or measured result against the pilot target. [Operator packet](../pilot/METRICS_RUNBOOK.md) · [Handoff](../handoffs/FINAL-18.md)
 
-**Exam slide note.** Sixteen checks passed on synthetic inputs. Live activity and the pilot target remain unmeasured. Human time and independent confirmation are pending.
+**Exam slide note.** The checker uses synthetic inputs. Live activity and the pilot target remain unmeasured. Human time and independent confirmation are pending.
