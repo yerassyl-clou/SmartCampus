@@ -7,3 +7,11 @@
 ## 14 December independent document re-review
 
 The [revised file 09](../submission/09-project-performance-and-retrospective.pdf) and [reproduction record](../submission/REPRODUCIBILITY-09.md) supersede the checksums above. The chart counts historical merges. The pinned 11 and 14 December board snapshots each show 3 Done of 21 at capture time. Neither establishes current completion or accepted scope. [FINAL-19 input](https://github.com/yerassyl-clou/SmartCampus/blob/90d412440b31710298aa1e2bb22361007c4825cb/docs/final-exam/handoffs/FINAL-19.md) still lacks the confirmed series and actuals. Gleb and Yerassyl should reconcile scope, timeline, retrospective and supported effort and cost evidence on 18 December. Use the dated observations only in FINAL-21. No public adoption measure is available. Both public modes remain on HOLD.
+
+## F16-DOC09-01 · 14 December 2026
+
+The [two-page file 09](../submission/09-project-performance-and-retrospective.pdf) and [reproduction record](../submission/REPRODUCIBILITY-09.md) supersede earlier versions. The 11 December board had 97 tasks. The export contained 27 rows, including 21 FINAL tasks. Use the two dated FINAL-only counts separately from the chart of Git merges. Neither is a measure of accepted scope or effort.
+
+Checked the local originals FINAL_ITPM_EXAM_PROJECT.docx (SHA-256 `0af86bf1ef5039366c684e7e82156ba2395befe72475a54c14dfc8c81bd2964c`) and Exam_ITPM_presentation_template.pptx (SHA-256 `40c9050a5adb672d6713ca26c9d9dd6e3bbf5dacb0b95e9ecc76c6d2f43e132e`). The monitoring rubric and the Project Performance and Sprint Retrospective slides require daily performance, a sprint chart, analysis, a timeline, lessons and improvements. The dated observations support only part of that scope.
+
+Gleb should supply the confirmed daily series, accepted scope and changes, dated sprint burnup or burndown, event timeline and team retrospective with action, owner and success measure on 18 December. The [current monitoring sources](https://github.com/yerassyl-clou/SmartCampus/tree/90d412440b31710298aa1e2bb22361007c4825cb/docs/final-exam/monitoring) include a partial 24 November entry and unknown scope. File 09 remains a document-only review draft. Preserve the pilot hold.

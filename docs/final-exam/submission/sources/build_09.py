@@ -45,11 +45,11 @@ def foot(n):
     text(page_width - 55, 23, str(n), 8, color=grey)
 header('SmartCampus project performance', 'FINAL exam item 9  |  prepared by Danaya for review')
 y = page_height - 108
-text(42, y, '8 Dec snapshot: 3 of 21 FINAL tasks done', 14, True)
+text(42, y, 'By 8 December, three FINAL task PRs had merged', 14, True)
 y -= 20
-y = para(42, y, 'The plotted series independently reconstructs merged task PRs through 8 Dec; it is not a ClickUp board series. The 21-task denominator is the historical 8 Dec snapshot scope, not an approved scope baseline; earlier scope changes are not established. Equal-task count is not story points, effort or a throughput forecast. Separate 11 and 14 Dec board snapshots are on page 2.', 510, 9, 13)
+y = para(42, y, 'Git records one merged task on 26 November and three by 28 November. The chart uses the 21 FINAL tasks listed on 8 December as a fixed reference. Earlier scope changes are unknown. Merge counts alone cannot establish accepted scope, ClickUp transitions or human effort. Page 2 shows the dated board observations.', 510, 9, 13)
 y -= 8
-text(42, y, 'Burnup / remaining work (snapshot scope = 21 tasks)', 11, True)
+text(42, y, 'Git merges across the 21 tasks listed on 8 December', 11, True)
 y -= 12
 left = 85
 right = 520
@@ -78,15 +78,14 @@ for vals, col in [(done, blue), (rem, HexColor('#d77937'))]:
         text(x + 6, yy + 3, str(v), 8, True, col)
 for x, l in zip(xs, ['26 Nov', '28 Nov', '8 Dec']):
     text(x - 16, bottom - 15, l, 8, color=grey)
-text(100, bottom - 33, 'Blue: merged tasks (burnup)', 8, True, blue)
-text(290, bottom - 33, 'Orange: remaining out of 21 (burndown)', 8, True, HexColor('#b85e25'))
+text(100, bottom - 33, 'Merged task PRs', 8, True, blue)
+text(290, bottom - 33, 'Tasks without a merged PR', 8, True, HexColor('#b85e25'))
 y = bottom - 55
 text(42, y, 'Dated milestones and daily performance', 11, True)
 y -= 16
-for date, desc in [('24 Nov', 'Gleb source has one partial event; scope totals unknown.'), ('26 Nov', '19:05 - FINAL-01 merged (#50); cumulative 1.'), ('28 Nov', '00:07 - FINAL-02 (#51); 00:34 - FINAL-06 (#53); cumulative 3.'), ('8 Dec', 'Snapshot: 3 done / 21 tasks; remaining 18 under snapshot scope.'), ('11 Dec', 'Yerassyl confirmed protected demo Preview browser verification for #54; not private workspace or pilot evidence.'), ('14 Dec', 'Four open Danaya tasks (#10/#21 in progress; #12/#16 to do); board snapshot, not completion evidence.')]:
+for date, desc in [('24 Nov', 'Gleb source has one partial event; scope totals unknown.'), ('26 Nov', '19:05 - FINAL-01 merged (#50); cumulative 1.'), ('28 Nov', '00:07 - FINAL-02 (#51); 00:34 - FINAL-06 (#53); cumulative 3.'), ('8 Dec', 'Git merge observation: 3 merged items; 18 of historical 21-task snapshot not yet merged.'), ('11 Dec', 'Yerassyl confirmed protected demo Preview browser verification for #54; not private workspace or pilot evidence.'), ('14 Dec', 'Dated board observation: 3 FINAL tasks Done and 18 remaining; historical snapshot, not current board state or completion evidence.')]:
     text(42, y, date, 9, True)
-    text(105, y, desc, 9)
-    y -= 15
+    y = para(105, y, desc, 445, 9, 12) - 3
 y -= 5
 y = para(42, y, "These are milestone-day observations, not a complete daily activity log. Gleb's 24 Nov row has unknown scope totals. The older sprint CSVs leave actuals blank. The merge series is independently reconstructed, not a recovered source series.", 510, 8.5, 12)
 link(42, y - 3, 'PR #50', 'https://github.com/yerassyl-clou/SmartCampus/pull/50')
@@ -99,20 +98,20 @@ header('Events, lessons and next actions', 'Historical results have narrow sampl
 y = page_height - 108
 text(42, y, 'Event timeline and changes', 12, True)
 y -= 18
-for date, s in [('10 Nov', 'QA baseline and scoped feedback recorded; integration and verification followed. Board closure lagged after a ClickUp quota delay.'), ('17-18 Nov', '165 planned minutes reassigned; time logging protocol published. Resource gaps and an offline backend test guard were documented.'), ('24 Nov', 'Deadline navigation improved: 2/2 failed to 0/2 failed in two local viewport journeys. Hosted PR checks improved from 0/2 to 2/2 in one comparison; acceptance traceability improved 0/1 to 1/1 for one task.'), ('8 Dec', 'The 3/21 burnup snapshot is historical. Adapter #54 and blockers #43/#55/#56 remained open.'), ('11 Dec', 'Yerassyl confirmed protected demo Preview browser checks; readiness remains demo_only and private integration is not established.'), ('14 Dec', 'The earlier adapter run covered 22 service tests. A separate combined run passed 25. FINAL-17 remains Hold (#63); hosted private integration and FINAL-19 inputs remain unavailable for this draft; preserve the 18 Dec evidence refresh if no accepted producer handoff arrives.')]:
+for date, s in [('10 Nov', 'QA baseline and scoped feedback recorded; integration and verification followed. Board closure lagged after a ClickUp quota delay.'), ('17-18 Nov', 'The team reassigned 165 planned minutes and published a time logging protocol. Resource gaps and an offline backend test guard were documented.'), ('24 Nov', 'Deadline navigation improved: 2/2 failed to 0/2 failed in two local viewport journeys. Hosted PR checks improved from 0/2 to 2/2 in one comparison; acceptance traceability improved 0/1 to 1/1 for one task.'), ('8 Dec', 'Git showed three merged task PRs out of 21. Adapter #54 and blockers #43/#55/#56 remained open.'), ('11 Dec', 'Yerassyl confirmed protected demo Preview browser checks; readiness remains demo_only and private integration is not established.'), ('14 Dec', 'A separate combined run passed 25 service tests; this does not change the earlier 22-test adapter run. FINAL-17 remains Hold (#63); accepted FINAL-19 inputs are unavailable for this draft. Preserve the 18 Dec evidence refresh.')]:
     text(42, y, date, 9, True)
     y = para(105, y, s, 445, 9, 12) - 6
 y -= 3
 text(42, y, 'Board observations (separate from merge chart)', 11, True)
 y -= 15
-y = para(42, y, 'Filter the 11 Dec export (97 tasks) to FINAL IDs before comparing it with 14 Dec. Both dates show 3 Done, 14 In Progress, 0 Review and 4 To Do out of 21. The board therefore shows 18 remaining on each date. This measures status counts only. Intervening changes, actual hours and spending are unknown.', 510, 8.3, 11) - 3
+y = para(42, y, 'On 11 December the board held 97 tasks. The export contained 27 task rows, including 21 FINAL tasks. Of these, 3 were Done and 18 remained. The 14 December snapshot also recorded 3 Done and 18 remaining among the 21 FINAL tasks. Both counts describe the board only at the time of capture.', 510, 8.3, 11) - 3
 link(42, y, '11 Dec board JSON', 'https://github.com/yerassyl-clou/SmartCampus/blob/ff1a6f9244e931282bd78d082758bc3876d87cb6/docs/final-exam/evidence/FINAL-13/board-2026-12-11.json')
 link(160, y, '14 Dec board JSON', 'https://github.com/yerassyl-clou/SmartCampus/blob/ff1a6f9244e931282bd78d082758bc3876d87cb6/docs/final-exam/evidence/FINAL-13/board-2026-12-14.json')
 y -= 16
 y -= 3
 text(42, y, 'Lessons and accountable checkpoints', 12, True)
 y -= 18
-for s in ['Danaya - maintain dated daily milestones and equal-task progress; incorporate Gleb FINAL-19 handoff when accepted. Checkpoint: evidence review after both inputs arrive.', 'Gleb - supply the accepted FINAL-19 daily report, approved scope changes, event timeline and retrospective sources. Preserve unknown actuals until supported.', 'Yerassyl / technical owners - review #54 and blockers #43/#55/#56, verify the release Hold in #63, and record dated evidence at the next checkpoint.', 'Team - retain revision-pinned acceptance and automated PR checks; review adoption beyond the one-task and one-PR pilots at the next retrospective.']:
+for s in ['Danaya will reconcile the dated milestones with the FINAL-19 sources on 18 December. Each reported change should link to its source and date.', 'The confirmed daily report, accepted scope and changes, dated sprint burnup or burndown, full event timeline and team retrospective remain unavailable. Gleb should supply these along with an agreed improvement action, owner and success measure for the 18 December refresh.', 'Yerassyl / technical owners - review #54 and blockers #43/#55/#56, verify the release Hold in #63, and record dated evidence at the next checkpoint.', 'Team - retain revision-pinned acceptance and automated PR checks; review adoption beyond the one-task and one-PR pilots at the next retrospective.']:
     y = para(52, y, '- ' + s, 495, 9, 12) - 6
 y -= 2
 y = para(42, y, 'Public adoption metrics are unavailable. Actual human hours and costs are unknown. Hosted usage and release outcomes remain unverified. AI assistance: Codex drafted and formatted this report from cited sources; Danaya must review and approve it.', 510, 9, 12) - 4
