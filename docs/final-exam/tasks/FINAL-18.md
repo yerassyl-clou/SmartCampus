@@ -1,11 +1,11 @@
 # FINAL-18 · Prepare pilot analytics reconciliation
 
-[ClickUp task](https://app.clickup.com/t/z8q7hby8e1) · Yerassyl Babayev · Preliminary work, 8 December 2026, Asia/Almaty. The reviewed baseline is `6c328b24f77e54f4e4efc0d520d1ce973510ac78`. The task PR identifies the exact preparation revision.
+[ClickUp task](https://app.clickup.com/t/z8q7hby8e1) · Yerassyl Babayev · Updated 14 December 2026, Asia/Almaty. Reviewed main `6ef8fa3e9872a5a16b92b5d218b2c5583565fb16` and the pinned FINAL-09/11/12/13 sources.
 
 Prepared a privacy-safe fixture and operator checks for eligible activity, Almaty DAU, rolling MAU, exclusions and snapshot parity.
 
-Seven offline metrics checks passed. They cover local-day and rolling-window boundaries, deduplication, exclusions, missingness and reconciliation.
+All seven existing offline metrics checks passed. They cover local-day and rolling-window boundaries, deduplication, exclusions, missingness and reconciliation. The pinned comparison found the activity projection, authorized API/export and populated dashboard still pending.
 
-Actual instrumentation, release ID, protected SQL/API/UI/CSV, dashboard proof and any observed count depend on the qualified release and observation period. [Operator packet](../pilot/METRICS_RUNBOOK.md) · [Handoff](../handoffs/FINAL-18.md).
+**Live analytics unavailable.** The workspace release is on HOLD. There is no release ID, observation window, dashboard capture or measured result against the pilot target. [Operator packet](../pilot/METRICS_RUNBOOK.md) · [Handoff](../handoffs/FINAL-18.md)
 
-**Exam slide note.** Prepared a privacy-safe fixture and operator checks for eligible activity, Almaty DAU, rolling MAU, exclusions and snapshot parity. Show the evidence classification alongside the result. Human time and independent confirmation are pending.
+**Exam slide note.** Seven checks passed on synthetic inputs. Live activity and the pilot target remain unmeasured. Human time and independent confirmation are pending.
