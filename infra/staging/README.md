@@ -1,22 +1,23 @@
 # Local PostgreSQL backup and restore rehearsal
 
-From the repository root, run the pinned PR #43 migrations on two disposable PostgreSQL clusters.
+From the repository root, export the migration plan for the full reviewed Git commit. Compare every filename, its order and its SHA-256 digest with the reviewed migration list and the deployment runner's pending order. Pass that reviewed JSON file to recovery rehearsal.
 
-    python3 infra/staging/rehearse-postgres.py
+```sh
+python3 infra/staging/rehearse-postgres.py --migration-plan "$candidate_revision" > candidate-plan.json
+python3 infra/staging/rehearse-postgres.py --rehearse candidate-plan.json
+```
 
-If PostgreSQL is installed outside your PATH, provide its bin directory. For Homebrew PostgreSQL 16, use the following command.
+The runner discovers the ordered SQL files and reads their exact bytes from the local Git object store. It rejects a revision, file set, order or digest mismatch before starting either cluster. With no operation flag, the runner discovers the historical baseline at PR #43 commit `90d412440b31710298aa1e2bb22361007c4825cb`. Use the explicit manifest for a candidate.
 
-    python3 infra/staging/rehearse-postgres.py --pg-bin "$(brew --prefix postgresql@16)/bin"
+The runner requires Python 3.9+, Git and a local PostgreSQL installation with pgcrypto. Use the same installation for the server and clients. When PostgreSQL is outside `PATH`, pass `--pg-bin`, for example `--pg-bin "$(brew --prefix postgresql@16)/bin"`. No database URL or provider credentials are needed.
 
-The runner reads migrations 001–004 from commit 90d412440b31710298aa1e2bb22361007c4825cb in the local Git object store. It requires Python 3.9+, Git, and a local PostgreSQL installation with pgcrypto. Use the same installation for the server and clients. No database URL or provider credentials are needed.
+The two clusters use separate private Unix sockets with TCP disabled. The runner supplies a local placeholder for Supabase roles and `auth.uid()`, applies the verified migration bytes, and creates schema-only and synthetic-data archives. Each archive has a manifest containing the migration plan and archive SHA-256. Before invoking `pg_restore`, the target verifies the manifest against the rehearsal plan and checks the archive SHA-256. After restore, the runner verifies schema fingerprints, fixture counts and fingerprints, and catalog metadata. It reports the plan and archive digests, then deletes the temporary clusters, archives and manifests on exit.
 
-The two clusters use separate private Unix sockets with TCP disabled. The runner supplies a local placeholder for Supabase roles and auth.uid(), then restores a schema-only archive and an archive containing synthetic rows. It verifies schema fingerprints, fixture counts and fingerprints, and catalog metadata after restore. It stops both clusters and deletes the temporary databases and archives on exit.
-
-The result verifies local migration order and PostgreSQL restore mechanics. Hosted recovery, Supabase Auth, RLS behavior and Storage objects remain separate checks. The current SQL reservation limit of 10,485,760 bytes still needs reconciliation with the approved 10,000,000-byte contract before hosted use.
+The result covers local PostgreSQL recovery. Hosted recovery, Supabase Auth, production RLS behavior and private Storage objects require separate checks. The current SQL reservation limit of 10,485,760 bytes still needs reconciliation with the approved 10,000,000-byte contract before hosted use. [Baseline and five-migration rehearsal evidence](../../docs/final-exam/evidence/FINAL-05/postgres-candidate-restore-2026-12-14.md)
 
 ## Profile and grant preflight
 
-Set `candidate_revision` to the full reviewed migration commit before proposing hosted apply. Read the plan first. It lists the ordered migration filenames and exact SHA-256 digests from Git without starting PostgreSQL. Compare the output with the reviewed migration list and the deployment runner's pending order.
+Set `candidate_revision` to the full reviewed migration commit and verify its plan before proposing hosted apply. Use the same revision for the access preflight, then compare the `revision`, `migration_order` and `migrations` fields in its JSON output with the reviewed plan.
 
 ```sh
 python3 infra/staging/rehearse-postgres.py --migration-plan "$candidate_revision"

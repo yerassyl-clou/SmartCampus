@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Restore the pinned SmartCampus schema and synthetic rows in disposable clusters."""
+"""Restore a reviewed SmartCampus schema and synthetic rows in disposable clusters."""
 
 import argparse
 from contextlib import ExitStack
@@ -19,12 +19,6 @@ from time import monotonic
 REVISION = "90d412440b31710298aa1e2bb22361007c4825cb"
 MIGRATION_ROOT = "database/supabase/migrations"
 MIGRATION_NAME = re.compile(r"([0-9]+)_[A-Za-z0-9][A-Za-z0-9_-]*\.sql")
-MIGRATIONS = (
-    "001_workspace.sql",
-    "002_grants.sql",
-    "003_uploads.sql",
-    "004_usage_search_cleanup.sql",
-)
 SHELL_ENV = {"PATH": os.environ.get("PATH", os.defpath), "LC_ALL": "C", "TZ": "UTC"}
 PORT = "55443"
 OPERATOR = "smartcampus_rehearsal"
@@ -208,12 +202,13 @@ class LocalCluster:
     def dump(self, database, *options):
         return run(self.tools["pg_dump"], *self.connection, *options, database)
 
-    def restore(self, archive, database):
+    def restore(self, archive, database, plan):
+        digest = verify_backup(archive, plan)
         self.create_db(database)
         start = monotonic()
         run(self.tools["pg_restore"], *self.connection, "--exit-on-error", "--single-transaction",
             "-d", database, str(archive))
-        return round(monotonic() - start, 3)
+        return round(monotonic() - start, 3), digest
 
     def schema_hash(self, database):
         dump = self.dump(database, "--schema-only")
@@ -233,6 +228,8 @@ def postgres_tools(bin_dir):
 
 
 def candidate_migration_names(revision):
+    if not isinstance(revision, str) or not re.fullmatch(r"[0-9a-f]{40}", revision):
+        raise RuntimeError("The migration revision must be a full Git commit SHA")
     repo = Path(__file__).resolve().parents[2]
     git = ("git", "--no-pager", "-C", str(repo))
     commit = run(*git, "rev-parse", "--verify", f"{revision}^{{commit}}").strip()
@@ -260,7 +257,7 @@ def candidate_migration_names(revision):
     return [name for name, _ in migrations]
 
 
-def migration_files(revision=REVISION, names=MIGRATIONS):
+def migration_files(revision, names):
     repo = Path(__file__).resolve().parents[2]
     for name in names:
         sql = run("git", "--no-pager", "-C", str(repo), "show", f"{revision}:{MIGRATION_ROOT}/{name}")
@@ -276,6 +273,71 @@ def migration_plan(revision):
     }
 
 
+def read_manifest(path):
+    def unique_keys(pairs):
+        result = {}
+        for key, value in pairs:
+            if key in result:
+                raise ValueError(f"duplicate key {key!r}")
+            result[key] = value
+        return result
+
+    try:
+        manifest = json.loads(path.read_text(encoding="utf-8"), object_pairs_hook=unique_keys)
+        if not isinstance(manifest, dict):
+            raise ValueError("expected a JSON object")
+    except ValueError as error:
+        raise RuntimeError(f"Invalid manifest {path}: {error}") from error
+    return manifest
+
+
+def verify_migration_plan(reviewed, observed):
+    if reviewed.keys() != observed.keys():
+        raise RuntimeError("Migration manifest must contain revision, migration_order and migrations")
+    if reviewed["revision"] != observed["revision"]:
+        raise RuntimeError("Migration manifest revision differs from the expected revision")
+    reviewed_digests = reviewed["migrations"]
+    observed_digests = observed["migrations"]
+    if not isinstance(reviewed_digests, dict) or reviewed_digests.keys() != observed_digests.keys():
+        raise RuntimeError("Migration manifest has missing or unexpected migrations")
+    if reviewed["migration_order"] != observed["migration_order"]:
+        raise RuntimeError("Migration manifest order differs from the expected order")
+    changed = [name for name in observed["migration_order"] if reviewed_digests[name] != observed_digests[name]]
+    if changed:
+        raise RuntimeError(f"Migration SHA-256 mismatch: {', '.join(changed)}")
+
+
+def archive_sha256(archive):
+    digest = sha256()
+    with archive.open("rb") as stream:
+        for part in iter(lambda: stream.read(1024 * 1024), b""):
+            digest.update(part)
+    return digest.hexdigest()
+
+
+def record_backup(archive, plan):
+    manifest = {"migration_plan": plan, "archive_sha256": archive_sha256(archive)}
+    archive.with_suffix(".manifest.json").write_text(json.dumps(manifest), encoding="utf-8")
+
+
+def verify_backup(archive, plan):
+    manifest = read_manifest(archive.with_suffix(".manifest.json"))
+    if manifest.get("migration_plan") != plan:
+        raise RuntimeError("Recovery migration manifest differs from the rehearsal manifest")
+    digest = archive_sha256(archive)
+    if manifest.get("archive_sha256") != digest:
+        raise RuntimeError("Recovery archive SHA-256 mismatch")
+    return digest
+
+
+def apply_migrations(cluster, database, migrations):
+    for name, sql in migrations.items():
+        try:
+            cluster.sql(database, sql)
+        except RuntimeError as error:
+            raise RuntimeError(f"Migration {name} failed: {error}") from error
+
+
 def preflight_access(tools, revision):
     migrations, plan = migration_plan(revision)
     database = "sc_access"
@@ -286,11 +348,7 @@ def preflight_access(tools, revision):
         cluster.create_db(database)
         cluster.sql(database, BOOTSTRAP_AUTH + ACCESS_FIXTURE)
         before = json.loads(cluster.sql(database, UNRELATED_GRANTS))
-        for name, sql in migrations.items():
-            try:
-                cluster.sql(database, sql)
-            except RuntimeError as error:
-                raise RuntimeError(f"Migration {name} failed: {error}") from error
+        apply_migrations(cluster, database, migrations)
         after = json.loads(cluster.sql(database, UNRELATED_GRANTS))
         profile_grants = json.loads(cluster.sql(database, PROFILE_GRANTS))
         cluster.sql(database, PROFILE_FIXTURES)
@@ -375,13 +433,15 @@ def rehearse_rls_acl(tools):
     return report
 
 
-def rehearse(tools):
-    migrations = dict(migration_files())
+def rehearse(tools, reviewed_plan=None):
+    revision = REVISION if reviewed_plan is None else reviewed_plan.get("revision")
+    migrations, plan = migration_plan(revision)
+    if reviewed_plan is not None:
+        verify_migration_plan(reviewed_plan, plan)
     report = {
-        "revision": REVISION,
+        **plan,
         "postgres": run(tools["postgres"], "--version").decode().strip(),
         "network": "two private Unix sockets; TCP disabled",
-        "migrations": {name: sha256(sql).hexdigest() for name, sql in migrations.items()},
         "restores": {},
     }
     with TemporaryDirectory(prefix="sc-pg-", dir="/tmp") as directory, ExitStack() as clean_up:
@@ -392,8 +452,7 @@ def rehearse(tools):
             cluster.start()
         source.create_db("sc_source")
         source.sql("sc_source", BOOTSTRAP_AUTH)
-        for sql in migrations.values():
-            source.sql("sc_source", sql)
+        apply_migrations(source, "sc_source", migrations)
         source.sql("sc_source", FIXTURES)
         schema_hash = source.schema_hash("sc_source")
         expected = json.loads(source.sql("sc_source", INSPECT))
@@ -405,8 +464,9 @@ def rehearse(tools):
         for mode, options in (("schema", ("--schema-only",)), ("synthetic", ())):
             archive = Path(directory) / f"{mode}.dump"
             source.dump("sc_source", "--format=custom", "--file", str(archive), *options)
+            record_backup(archive, plan)
             database = f"sc_{mode}_restored"
-            seconds = target.restore(archive, database)
+            seconds, digest = target.restore(archive, database, plan)
             if target.schema_hash(database) != schema_hash:
                 raise RuntimeError(f"{mode} restore schema fingerprint differs from the source")
             observed = json.loads(target.sql(database, INSPECT))
@@ -417,6 +477,7 @@ def rehearse(tools):
                 raise RuntimeError(f"{mode} restore state differs from expected: {observed}")
             report["restores"][mode] = {
                 "archive_bytes": archive.stat().st_size,
+                "archive_sha256": digest,
                 "restore_seconds": seconds,
                 "fixture_counts": observed["fixture_counts"],
                 "fixture_fingerprint": observed["fixture_fingerprint"],
@@ -431,6 +492,8 @@ def main():
     operation = parser.add_mutually_exclusive_group()
     operation.add_argument("--migration-plan", metavar="FULL_SHA",
                            help="Print the discovered migration order and hashes without running SQL")
+    operation.add_argument("--rehearse", metavar="REVIEWED_MANIFEST",
+                           type=Path, help="Rehearse backup and restore using the reviewed migration plan JSON")
     operation.add_argument("--preflight-access", metavar="FULL_SHA",
                            help="Check profile RLS and grant scope on a reviewed migration revision locally")
     operation.add_argument("--rehearse-rls-acl", action="store_true",
@@ -451,7 +514,8 @@ def main():
         if args.rehearse_rls_acl:
             print(json.dumps(rehearse_rls_acl(postgres_tools(args.pg_bin)), indent=2))
             return
-        print(json.dumps(rehearse(postgres_tools(args.pg_bin)), indent=2))
+        reviewed_plan = read_manifest(args.rehearse) if args.rehearse else None
+        print(json.dumps(rehearse(postgres_tools(args.pg_bin), reviewed_plan), indent=2))
     except (OSError, RuntimeError) as error:
         parser.exit(1, f"{error}\n")
 
