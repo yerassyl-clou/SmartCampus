@@ -2,6 +2,12 @@
 
 Owner Yerassyl. **Live analytics unavailable as of 14 December 2026, Asia/Almaty.** Public release is on HOLD and the protected candidate remains `demo_only`. There is no authorized workspace release ID or observation window. DAU, rolling MAU, eligible active accounts, the denominator and the result against the pilot goals are unavailable. [FINAL-18](https://app.clickup.com/t/z8q7hby8e1) · [Metrics, dashboard and recruitment](../AGENT_PLAYBOOK.md#metrics-dashboard-and-recruitment)
 
+## Submission and follow-up windows
+
+On 14 December the coordinator confirmed that Teams submission is due on 20 December 2026 and that recruitment may continue through 27 December. These dates do not change the ClickUp delivery date or authorize recruitment. Wait for Workspace GO and the authorized observation start. The defense order and exact cutoff times are unknown.
+
+Freeze the submission evidence at the actual pre-upload cutoff. If the release is held, report live analytics unavailable. For approved follow-up, preserve the original snapshot and issue a separate dated aggregate through the authorized cutoff on 27 December. Record the exact time and coverage in Asia/Almaty. Do not backfill later participants into the submission or treat a partial 30-day history as complete. Keep identifiable records out of GitHub.
+
 ## 14 December instrumentation compatibility
 
 Reviewed the producer source pins below against accepted main `6ef8fa3e9872a5a16b92b5d218b2c5583565fb16` and the existing FINAL-18 fixture. The hosted checkpoint evidence is from 11 December.
