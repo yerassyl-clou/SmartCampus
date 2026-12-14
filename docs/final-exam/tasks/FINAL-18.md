@@ -4,8 +4,8 @@
 
 Prepared a privacy-safe fixture and operator checks for eligible activity, Almaty DAU, rolling MAU, exclusions and snapshot parity.
 
-All seven existing offline metrics checks passed. They cover local-day and rolling-window boundaries, deduplication, exclusions, missingness and reconciliation. The pinned comparison found the activity projection, authorized API/export and populated dashboard still pending.
+All seven existing offline checks and nine regression checks passed. The corrected checker rejects reversed observation windows, reports empty coverage as unavailable, reports the actual partial interval and requires Boolean eligibility flags. SQL/API/UI/CSV parity passed on static synthetic fixtures. The accepted activity projection, authorized API/export and populated dashboard are pending for live reconciliation. [Offline verification](../pilot/METRICS_RUNBOOK.md#offline-verification) · [Live reconciliation receipt](../pilot/METRICS_RUNBOOK.md#anonymized-reconciliation-receipt)
 
 **Live analytics unavailable.** The workspace release is on HOLD. There is no release ID, observation window, dashboard capture or measured result against the pilot target. [Operator packet](../pilot/METRICS_RUNBOOK.md) · [Handoff](../handoffs/FINAL-18.md)
 
-**Exam slide note.** Seven checks passed on synthetic inputs. Live activity and the pilot target remain unmeasured. Human time and independent confirmation are pending.
+**Exam slide note.** Sixteen checks passed on synthetic inputs. Live activity and the pilot target remain unmeasured. Human time and independent confirmation are pending.

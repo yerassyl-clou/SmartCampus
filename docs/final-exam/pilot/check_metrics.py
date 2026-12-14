@@ -12,6 +12,7 @@ from zoneinfo import ZoneInfo
 HERE = Path(__file__).resolve().parent
 ALMATY = ZoneInfo("Asia/Almaty")
 QUALIFYING = {"document_ready", "deadline_saved", "chat_grounded"}
+ELIGIBILITY_FLAGS = ("verified_at_event", "consented_at_event", "server_committed")
 ENVELOPE = (
     "snapshot_id", "as_of", "release_id", "timezone", "observed_from",
     "classification", "source_version",
@@ -40,10 +41,18 @@ def activity_windows(as_of, observed_from):
     }
 
 
+def required_boolean(record, field):
+    value = record.get(field)
+    if type(value) is not bool:
+        raise ValueError(f"{field} must be a Boolean")
+    return value
+
+
 def eligible_events(events, release_id):
     event_ids = {}
     operations = {}
     for event in events:
+        flags = tuple(required_boolean(event, field) for field in ELIGIBILITY_FLAGS)
         previous = event_ids.setdefault(event["event_id"], event)
         if event != previous:
             raise ValueError("conflicting event ID")
@@ -51,8 +60,7 @@ def eligible_events(events, release_id):
             "production", "workspace", release_id
         ):
             continue
-        if (event["cohort"] != "eligible" or not event["verified_at_event"]
-                or not event["consented_at_event"] or not event["server_committed"]
+        if (event["cohort"] != "eligible" or not all(flags)
                 or event["event_type"] not in QUALIFYING):
             continue
         key = (event["event_type"], event["operation_id"])
@@ -68,18 +76,26 @@ def project(scenario):
     observed_from = instant(meta["observed_from"])
     if observed_from > as_of:
         raise ValueError("observed_from is later than as_of")
+    source_available = required_boolean(scenario, "activity_source_available")
     events = eligible_events(scenario["events"], meta["release_id"])
     rows = []
     for metric, start in activity_windows(as_of, observed_from).items():
         covered_start = max(start, observed_from)
-        state = "observed" if covered_start == start else "partial"
-        value = len({actor for actor, occurred in events if covered_start <= occurred < as_of})
-        if not scenario["activity_source_available"]:
+        if covered_start == as_of:
             state, value = "unavailable", None
+            limitation = "no elapsed observation coverage"
+        elif not source_available:
+            state, value = "unavailable", None
+            limitation = LIMITATIONS[state]
+        else:
+            state = "observed" if covered_start == start else "partial"
+            value = len({actor for actor, occurred in events if covered_start <= occurred < as_of})
+            limitation = LIMITATIONS[state]
         rows.append({
-            "metric": metric, "from": start.isoformat(), "until": meta["as_of"], "value": value,
+            "metric": metric, "from": covered_start.isoformat(), "until": meta["as_of"],
+            "value": value,
             "denominator": scenario["eligible_account_denominator"], "availability": state,
-            "limitation": LIMITATIONS[state],
+            "limitation": limitation,
         })
     return {"meta": meta, "metrics": rows}
 
@@ -111,8 +127,8 @@ def reconcile(oracle, surfaces):
             raise ValueError(f"{name} differs from the expected snapshot")
 
 
-def csv_projection():
-    with (HERE / "metrics-fixture.csv").open(newline="", encoding="utf-8") as source:
+def csv_projection(path=HERE / "metrics-fixture.csv"):
+    with path.open(newline="", encoding="utf-8") as source:
         rows = list(csv.DictReader(source))
     snapshot = {field: rows[0][field] for field in ENVELOPE}
     normalized_rows = []
@@ -160,6 +176,30 @@ class MetricsFixtureTests(unittest.TestCase):
         self.assertEqual({actor for actor, _ in projected}, set("abcdef"))
         self.assertEqual(len(projected), 7)
 
+    def test_rejects_non_boolean_or_missing_eligibility_flags(self):
+        event = self.fixture["events"][3]
+        release_id = self.fixture["meta"]["release_id"]
+        for field in ("verified_at_event", "consented_at_event", "server_committed"):
+            for invalid in ("false", "true", 0, 1, 0.0, 1.0, None):
+                with self.subTest(field=field, invalid=invalid):
+                    malformed = dict(event, **{field: invalid})
+                    with self.assertRaisesRegex(ValueError, f"{field} must be a Boolean"):
+                        eligible_events([malformed], release_id)
+            with self.subTest(field=field, invalid="missing on an excluded event"):
+                malformed = dict(event, environment="preview")
+                del malformed[field]
+                with self.assertRaisesRegex(ValueError, f"{field} must be a Boolean"):
+                    eligible_events([malformed], release_id)
+
+    def test_boolean_eligibility_flags_are_accepted(self):
+        event = self.fixture["events"][3]
+        release_id = self.fixture["meta"]["release_id"]
+        for field in ("verified_at_event", "consented_at_event", "server_committed"):
+            for flag in (True, False):
+                with self.subTest(field=field, flag=flag):
+                    candidate = dict(event, **{field: flag})
+                    self.assertEqual(len(eligible_events([candidate], release_id)), int(flag))
+
     def test_idempotent_replays_and_conflicts(self):
         scenario = deepcopy(self.fixture)
         events = scenario["events"]
@@ -194,11 +234,73 @@ class MetricsFixtureTests(unittest.TestCase):
         rows = {row["metric"]: row for row in project(scenario)["metrics"]}
         self.assertEqual(rows["dau"]["availability"], "observed")
         self.assertEqual(rows["mau_30d"]["availability"], "partial")
+        self.assertEqual(rows["mau_30d"]["from"], meta["observed_from"])
         self.assertEqual(rows["mau_30d"]["value"], 3)
+
+    def test_equal_observation_endpoints_are_unavailable(self):
+        meta = dict(self.fixture["meta"], observed_from="2026-12-08T05:00:00Z")
+        scenario = dict(self.fixture, meta=meta)
+        for row in project(scenario)["metrics"]:
+            with self.subTest(metric=row["metric"]):
+                self.assertEqual(instant(row["from"]), instant(row["until"]))
+                self.assertEqual(row["availability"], "unavailable")
+                self.assertEqual(row["limitation"], "no elapsed observation coverage")
+                self.assertIsNone(row["value"])
+                self.assertEqual(row["denominator"], self.fixture["eligible_account_denominator"])
+
+    def test_reversed_observation_window_is_rejected(self):
+        meta = dict(self.fixture["meta"], observed_from="2026-12-08T05:00:01Z")
+        with self.assertRaisesRegex(ValueError, "observed_from is later than as_of"):
+            project(dict(self.fixture, meta=meta))
+
+    def test_midnight_dau_is_unavailable_while_longer_windows_have_coverage(self):
+        meta = dict(self.fixture["meta"], as_of="2026-12-07T19:00:00Z")
+        scenario = dict(self.fixture, meta=meta)
+        self.assertEqual(self.values(scenario), {"dau": None, "mau_30d": 2, "eligible_active": 3})
+        dau = next(row for row in project(scenario)["metrics"] if row["metric"] == "dau")
+        self.assertEqual(dau["from"], "2026-12-08T00:00:00+05:00")
+        self.assertEqual(instant(dau["from"]), instant(dau["until"]))
+        self.assertEqual(dau["availability"], "unavailable")
+        self.assertEqual(dau["limitation"], "no elapsed observation coverage")
+
+    def test_partial_day_and_month_count_only_actual_coverage(self):
+        meta = dict(self.fixture["meta"], observed_from="2026-12-08T09:59:59+05:00")
+        rows = project(dict(self.fixture, meta=meta))["metrics"]
+        for row in rows:
+            with self.subTest(metric=row["metric"]):
+                state = "observed" if row["metric"] == "eligible_active" else "partial"
+                self.assertEqual(row["availability"], state)
+                self.assertEqual(row["from"], meta["observed_from"])
+                self.assertEqual(row["value"], 1)
+
+    def test_nonempty_coverage_with_only_ineligible_events_can_report_zero(self):
+        events = [event for event in self.fixture["events"] if event["event_id"] == "staff"]
+        for row in project(dict(self.fixture, events=events))["metrics"]:
+            with self.subTest(metric=row["metric"]):
+                self.assertEqual(row["availability"], "observed")
+                self.assertLess(instant(row["from"]), instant(row["until"]))
+                self.assertEqual(row["value"], 0)
+
+    def test_activity_source_availability_requires_a_boolean(self):
+        invalid = dict(self.fixture, activity_source_available="false", events=[])
+        with self.assertRaisesRegex(ValueError, "activity_source_available must be a Boolean"):
+            project(invalid)
 
     def test_sql_api_ui_csv_parity(self):
         surfaces = dict(self.fixture["surface_examples"], csv=csv_projection())
         reconcile(project(self.fixture), surfaces)
+
+    def test_midnight_sql_api_ui_csv_parity(self):
+        example = self.fixture["midnight_example"]
+        meta = example["meta"]
+        events = [event for event in self.fixture["events"] if event["event_id"] == "start-of-day"]
+        scenario = dict(self.fixture, meta=meta, events=events)
+        surfaces = {
+            surface: {"meta": meta, "metrics": rows}
+            for surface, rows in example["surface_examples"].items()
+        }
+        surfaces["csv"] = csv_projection(HERE / "metrics-midnight-fixture.csv")
+        reconcile(project(scenario), surfaces)
 
     def test_reconciliation_detects_inconsistent_inputs(self):
         baseline = project(self.fixture)
