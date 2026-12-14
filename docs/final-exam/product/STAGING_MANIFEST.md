@@ -1,8 +1,75 @@
 # FINAL-13 · Shared staging manifest
 
+## 14 December 2026 · Combined local service route checks
+
+This fixture candidate follows the earlier local composition below. It exercises the normal development workspace against the FINAL-14 loopback API with synthetic identities, an injected answer selector and disposable SQLite.
+
+| Input | Verified pin |
+| --- | --- |
+| Frontend base | `6c328b24f77e54f4e4efc0d520d1ce973510ac78` |
+| [FINAL-10 #54](https://github.com/yerassyl-clou/SmartCampus/pull/54) | `effc821de1f6c1e93f137c3a8fed2cb62cd33dd3` adds gated courses, deadlines and document source decisions. |
+| [FINAL-12 #60](https://github.com/yerassyl-clou/SmartCampus/pull/60) | `5c18a0793af1f919de1056f536c01a0af4b00fd8` adds gated chat, history, source checks and the combined browser runner. |
+| [FINAL-14 #58](https://github.com/yerassyl-clou/SmartCampus/pull/58) | `fdb250eddc958aa2911a12a9c5cc89cbcb731b33` supplies backend, database and test configuration. The backend subtree `fa86d322b3e2589fdb47c0f7047f861f190bbcb7` matches the previous local fixture candidate. |
+| [FINAL-12 composition patch](https://github.com/yerassyl-clou/SmartCampus/blob/5c18a0793af1f919de1056f536c01a0af4b00fd8/docs/final-exam/quality/combined-workspace.patch) | SHA-256 `7692ade4d8adc90c007108f7421d4190f8dc5947f0e022aa5e9fff93a9d17bf8`. It reconciles the auth route and Playwright project definitions. |
+
+Starting from a checkout containing the pins, run the following in Bash. The expected runtime tree is `3451bed7c5aae70a2487f5eaa05d99090957fdc7`, with frontend subtree `07259a49d2ff92693fd646615953faf12765aeec`. The patch applied with zero fuzz. The temporary index keeps the source checkout's index separate.
+
+```bash
+set -euo pipefail
+candidate_root=$(mktemp -d)
+candidate_dir="$candidate_root/runtime"
+mkdir "$candidate_dir"
+base=6c328b24f77e54f4e4efc0d520d1ce973510ac78
+course=effc821de1f6c1e93f137c3a8fed2cb62cd33dd3
+chat=5c18a0793af1f919de1056f536c01a0af4b00fd8
+api=fdb250eddc958aa2911a12a9c5cc89cbcb731b33
+repo_git_dir=$(git rev-parse --absolute-git-dir)
+
+git archive "$base" frontend | tar -xf - -C "$candidate_dir"
+for source in "$course" "$chat"; do
+  git diff --name-only -z "$base" "$source" -- frontend |
+    xargs -0 git archive "$source" -- | tar -xf - -C "$candidate_dir"
+done
+git show "$chat:docs/final-exam/quality/combined-workspace.patch" > "$candidate_root/combined-workspace.patch"
+(cd "$candidate_root" &&
+  printf '%s  %s\n' 7692ade4d8adc90c007108f7421d4190f8dc5947f0e022aa5e9fff93a9d17bf8 combined-workspace.patch |
+  shasum -a 256 -c)
+(cd "$candidate_dir" && patch --fuzz=0 -p1 < "$candidate_root/combined-workspace.patch")
+git archive "$api" backend database pytest.ini | tar -xf - -C "$candidate_dir"
+
+runtime_tree=$(
+  export GIT_INDEX_FILE="$candidate_root/runtime.index"
+  cd "$candidate_dir"
+  git --git-dir="$repo_git_dir" --work-tree="$candidate_dir" -c core.autocrlf=false \
+    add --force -- frontend backend database pytest.ini
+  git --git-dir="$repo_git_dir" --work-tree="$candidate_dir" write-tree
+)
+test "$runtime_tree" = 3451bed7c5aae70a2487f5eaa05d99090957fdc7
+```
+
+Install the frontend lockfile with `npm ci` and Chromium with `npx playwright install chromium`. In `frontend`, `npm run build` passed. The scoped run below passed all 25 service tests and 34 Chromium cases across the chat/admin, shell, courses, production and demo projects.
+
+```bash
+npm test -- --project=v2-chat-admin --project=v2-shell --project=v2-courses \
+  --project=production --project=demo
+```
+
+From the runtime root, use a virtual environment with `backend/requirements.txt` installed and port 5218 free. Use the clean runtime export without a backend `.env`. The separate normal-route runner passed with the pinned #58 backend.
+
+```bash
+python frontend/tests/fixtures/chat_candidate_http.py --candidate-root "$PWD" \
+  --workspace-browser --captures ../local-service-captures
+```
+
+- At 375 and 1440 CSS px, the ordinary course and deadline routes passed creation, rename or completion, reopen and deletion. The source dialog displayed seeded excerpt text and restored keyboard focus. The exact date retained its extracted origin after reload, the relative suggestion was rejected, and upload stayed held.
+- Both widths passed new chat with distinct course and thread IDs, one persisted question and answer after a lost acknowledgement and retry, history recovery after a backend restart and the original French excerpt with its exact section. EN, RU and KK passed in both themes. A provider 503 preserved the draft, a mismatched course issued no history request, sign-out returned to the guard, a second owner could not read the thread or source, and course deletion revoked fixture access.
+- Student navigation issued no metrics request. Direct metrics and CSV requests returned `403 admin_required`. Authorized aggregate success and live metrics remain unverified. The captures belong to local synthetic service evidence. [Producer QA](https://github.com/yerassyl-clou/SmartCampus/blob/5c18a0793af1f919de1056f536c01a0af4b00fd8/docs/final-exam/quality/UX_INTEGRATION_QA.md)
+
+Independent FINAL-14 fixture review is pending. Hosted service qualification requires the accepted schema, durable adapters, authorized OAuth identities, private Storage with actual stored-byte ingestion and cleanup, approved provider and metering, authorized aggregates, and a verified isolated restore. Use the 11 December protected pair for synthetic routing checks.
+
 ## 14 December 2026 · Local composition with FINAL-12
 
-The local fixture candidate combines the latest FINAL-10 and FINAL-12 inputs with the existing FINAL-14 API and QA stack. Main was checked at `6ef8fa3e9872a5a16b92b5d218b2c5583565fb16`. Its frontend, backend, database and pytest configuration match the 11 December composition baseline. The protected hosted candidate and fallback remain the immutable links below.
+The earlier local fixture candidate combined the then-current FINAL-10 and FINAL-12 inputs with the existing FINAL-14 API and QA stack. Main was checked at `6ef8fa3e9872a5a16b92b5d218b2c5583565fb16`. Its frontend, backend, database and pytest configuration match the 11 December composition baseline. The protected hosted candidate and fallback remain the immutable links below.
 
 | Input | Verified pin |
 | --- | --- |
