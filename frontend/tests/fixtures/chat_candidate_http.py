@@ -190,9 +190,16 @@ def exercise(candidate, database, modules, browser_playwright, workspace_browser
     with running(candidate, database, accounts, with_provider=True) as origin:
         with client(origin, original_token) as session:
             verify_session(session, consented=False)
-            assert call(session, "POST", "session/consent", body={
-                "accepted": True, "notice_version": NOTICE_VERSION,
-            }) == {"accepted": True}
+            if workspace_browser:
+                for token in (original_token, foreign_token):
+                    run_workspace_browser(origin, "notice", {"owner": token},
+                                          database.with_suffix(".browser.json"), None, None, None, None)
+                verify_session(session, consented=True)
+            else:
+                # API-only protocol probe, never used to authorize the workspace browser.
+                assert call(session, "POST", "session/consent", body={
+                    "accepted": True, "notice_version": NOTICE_VERSION,
+                }) == {"accepted": True}
             course = call(session, "POST", "courses", 201, body={"name": "Methods"})
             other_course = call(session, "POST", "courses", 201, body={"name": "Methods"})
             course_id = course["id"]
@@ -243,6 +250,17 @@ def exercise(candidate, database, modules, browser_playwright, workspace_browser
                                       citation, captures)
     print("PASS: local grounded send, exact non-English excerpt, idempotent replay and distinct course/thread IDs", flush=True)
 
+    if workspace_browser:
+        import time
+        ids = json.loads(database.with_suffix(".browser.json").read_text())
+        with FixtureStore(database).connection() as db:
+            for width, thread in ids.items():
+                records = db.execute("SELECT payload FROM messages WHERE thread_id=? ORDER BY rowid", (thread,))
+                assert [json.loads(row[0])["role"] for row in records] == ["user", "assistant"]
+                assert db.execute("SELECT count(*) FROM sends WHERE thread_id=?", (thread,)).fetchone()[0] == 1
+                print(f"{width}px SQLite PASS: one send, one user and one assistant", flush=True)
+        # Respect the producer's four sends/minute fixture limit before provider-error checks.
+        time.sleep(61)
     browser_assets = database.with_name("browser") if browser_playwright else None
     if browser_assets:
         prepare_browser_assets(browser_assets, modules)
@@ -262,12 +280,22 @@ def exercise(candidate, database, modules, browser_playwright, workspace_browser
                 run_browser(browser_playwright, origin, reopened_token, database.with_suffix(".json"), citation)
             if workspace_browser:
                 with client(origin, foreign_token) as foreign:
-                    call(foreign, "POST", "session/consent", body={"accepted": True, "notice_version": NOTICE_VERSION})
+                    verify_session(foreign, consented=True)
                     call(foreign, "GET", messages_path, 404, error="resource_missing")
                     call(foreign, "GET", source_path, 404, error="resource_missing")
                     call(foreign, "GET", "admin/metrics", 403, error="admin_required")
                     call(foreign, "GET", "admin/metrics/export", 403, error="admin_required")
                 run_workspace_browser(origin, "reopen", {"owner": reopened_token, "foreign": foreign_token},
+                                      database.with_suffix(".browser.json"), course_id, other_course["id"],
+                                      citation, captures)
+                # Reproduce F11-SOURCE-01 without replacing the producer's source handler.
+                with FixtureStore(database).connection() as db:
+                    db.execute("INSERT INTO chunks VALUES (?, ?, ?, ?, ?)",
+                               (str(UUID(int=1)), document_id, course_id, "section 1", "Introductory text."))
+                assert call(session, "GET", source_path)["page_or_section"] == "section 1"
+                candidates = call(session, "GET", f"courses/{course_id}/candidates")["items"]
+                assert len(candidates) == 1 and candidates[0]["source"] == citation
+                run_workspace_browser(origin, "sections", {"owner": reopened_token},
                                       database.with_suffix(".browser.json"), course_id, other_course["id"],
                                       citation, captures)
             assert call(session, "DELETE", f"courses/{course_id}") == {"status": "deleted"}

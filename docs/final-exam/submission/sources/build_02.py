@@ -1,6 +1,6 @@
 """Rebuild from repository root: python3 docs/final-exam/submission/sources/build_02.py
 
-Requires ReportLab. Verified byte-identical with Python 3.12.16 and ReportLab 4.4.9;
+Requires ReportLab. Verified byte-identical with Python 3.12.1 and ReportLab 5.1.3;
 the PDF is written next to the sources directory. Draft requires owner review.
 """
 from pathlib import Path
@@ -58,7 +58,7 @@ base = 'https://github.com/yerassyl-clou/SmartCampus/'
 header(1, 'Priority, scope and the first three core stories')
 y = page_height - 106
 y = para(42, y, "Accepted V2 roster: 12 stories - 9 Must, 1 Should, 1 Could and 1 Won't this cycle. Must covers the safe core journey and accountable operation; lower priorities protect that journey from scope expansion.", 510, 9, 13) - 5
-y = para(42, y, 'This is a working draft, not acceptance. Story class and T-case mapping follow the accepted playbook at main 6c328b2. D = Danaya, R = Ratislav, G = Gleb, Y = Yerassyl. Dependencies and evidence are not proof of release.', 510, 9, 13) - 10
+y = para(42, y, 'Review draft; owner approval is pending. Story class and T-case mapping follow the accepted playbook at main 6c328b2. D = Danaya, R = Ratislav, G = Gleb, Y = Yerassyl. Case outcomes and evidence are pinned on page 5.', 510, 9, 13) - 10
 y = story(y, 'V2-US01', 'Explore as guest', 'Must', 'D/R', 'As a prospective student, I want a synthetic guest tour so I can assess the workspace before registering.', 'Open labeled synthetic course, syllabus, deadlines and demo chat; show registration CTA if enabled. No real-state read/write/upload. Budgeted live examples fall back to labeled replay.', 'T01.', 'Accepted guest design/shell and replay in #51/#53; not real-user access.')
 y = story(y, 'V2-US02', 'Join and return', 'Must', 'D/R/Y', 'As an eligible student, I want Google registration and a returning session so I can use my workspace securely.', 'Verified external provider identity can register, reload/new-tab and log out; stale, invalid or unverified credentials are denied. No manual signup approval.', 'T02/T03.', 'Integration remains blocked; #54 fixture is not hosted identity proof.')
 y = story(y, 'V2-US03', 'Organize courses', 'Must', 'D/R/G', 'As a student, I want to manage my courses so my materials stay organized across visits.', 'Create, open, rename and delete owned courses up to 10; persist between sessions and deny another account access or alteration.', 'T03/T04.', 'Local course CRUD passed at 375 and 1440 px. Durable hosting is pending.')
@@ -84,7 +84,7 @@ y = story(y, 'V2-US10', 'Find across courses', 'Should', 'G/R', 'As a student, I
 y = story(y, 'V2-US11', 'General answers and feedback', 'Could', 'R/D', 'As a student, I want a low-cost feedback route so I can report issues with the experience.', 'No general ungrounded mode in base. Use structured rating if inexpensive or an approved channel; any later general mode must be labeled and show no citation.', 'No T case assigned; optional.', 'Channel and later mode are not assumed delivered.')
 y = story(y, 'V2-US12', 'Integrations and follow-up', "Won't", 'Deferred', 'As a student, I may later want external integrations and follow-up so the workspace connects to other tools.', 'Teams/Graph, partnership, calendar, notifications, OCR, paid API, complex admin, mobile, PWA and post-exam support are deferred; Teams needs separate permission.', 'No T case assigned; outside this cycle.', 'Roadmap only, not an active commitment.')
 y = para(42, y, '14 Dec. Combined #54 and #60 passed 25 service tests and 104 Playwright cases. A separate normal-route run used #57 with synthetic sessions, temporary storage and seeded text. Earlier local TUS checks passed at 375/1440 px. Hosted readiness remains demo_only. Backend blockers #43/#55/#56/#57 and release HOLD #63 remain. Gleb #43 backlog inputs are incomplete; US07 conflicts with its draft mapping and awaits owner reconciliation.', 510, 8.3, 11) - 3
-y = para(42, y, 'Risks/issues/debt: data isolation and safe ingestion are release risks; blocked backend work is an issue; historical issue and debt logs give context. Approved file 07 risk IDs are pending. Actual user metrics remain pending. AI assistance: Codex drafted and formatted this report from cited sources; Danaya must review and approve it.', 510, 8.3, 11) - 5
+y = para(42, y, 'File 07 cross-references from #43 90d4124: Hosted credentials unavailable; Quota exhaustion; Cross-owner data access; No provider receipt (all open). Owner approval of these risk references is pending. Open issues: R14-01 through R14-04 in #58 fdb250e. Actual user metrics remain unavailable. AI assistance: Codex drafted and formatted this report from cited sources; Danaya must review and approve it.', 510, 8.3, 11) - 5
 link(42, y, 'Accepted playbook', base + 'blob/6c328b24f77e54f4e4efc0d520d1ce973510ac78/docs/final-exam/AGENT_PLAYBOOK.md')
 link(145, y, 'Gleb #43', base + 'pull/43')
 link(205, y, '#51', base + 'pull/51')
@@ -102,4 +102,39 @@ y -= 14
 link(42, y, 'FINAL-10 course UI QA', base + 'blob/225f4d09098cc8a022e582d6ebc1a3e0b15fe142/docs/final-exam/quality/COURSE_UI_QA.md')
 link(180, y, 'Normal-route QA in PR 60', base + 'pull/60/files')
 footer(4)
+pdf_canvas.showPage()
+header(5, 'Pinned observed test casebook | outcomes and evidence')
+y = page_height - 106
+y = para(42, y, 'Casebook: docs/final-exam/quality/cases.csv at #58 fdb250eddc958aa2911a12a9c5cc89cbcb731b33. Tested revision recorded in the casebook: a24ea7cb8d0c234468a0858047fb29c52f15a385. These are local synthetic observations, not hosted acceptance. PASS, PARTIAL and BLOCKED retain the casebook classifications.', 510, 8.2, 11) - 8
+rows = [
+('T01 / US01', 'PASS', 'Labeled guest course, deadline and citation replay in three locales; sign-in held.', 'v2-shell.spec.js'),
+('T02 / US02', 'BLOCKED', 'Held auth and cancellation UX exercised; external registration approval absent.', 'v2-shell.spec.js'),
+('T03 / US02, US03', 'PARTIAL', 'Two synthetic identities separated; direct cloud API/RLS/Storage unqualified.', 'test_v2_workspace.py'),
+('T04 / US03', 'PARTIAL', 'Fixture create, rename and delete tested; production persistence unavailable.', 'test_v2_workspace.py'),
+('T05 / US04', 'BLOCKED', 'No accepted private upload or hosted parser at this revision.', 'PR #43 and #52'),
+('T06 / US04', 'BLOCKED', 'Parser/lease implementation remains on a separate unaccepted branch.', 'PR #43'),
+('T07 / US04', 'BLOCKED', 'Storage reservation, cleanup and quota RPC integration pending.', 'PR #43'),
+('T08 / US04', 'PARTIAL', 'Fixture course removal cascades manual deadlines; cloud file cleanup unverified.', 'test_v2_workspace.py'),
+('T09 / US05', 'PARTIAL', 'Guest EN/RU/KK and exact excerpts verified; live provider/retrieval held.', 'test_v2_chat.py'),
+('T10 / US05', 'PARTIAL', 'Readback/retry persisted scoped Q/A; hosted logout/login unverified.', 'test_v2_chat.py'),
+('T11 / US05', 'PARTIAL', 'Single invocation on replay and uncertain timeout; distributed quotas held.', 'test_v2_chat.py'),
+('T12 / US06', 'PARTIAL', 'Explicit date confirmed; Week 8 undated; manual deadline CRUD verified.', 'test_v2_dates.py'),
+('T13 / US07', 'BLOCKED', 'No accepted account deletion or remote file cleanup adapter.', 'PR #43'),
+('T14 / US08', 'PARTIAL', 'Desktop/mobile locale/theme, keyboard citation and drawer checked.', 'v2-shell.spec.js'),
+('T15 / US09', 'PARTIAL', 'Unsigned private paths and student admin denied; SQL/CSV reconciliation pending.', 'test_v2_admin.py'),
+('T16 / US09', 'BLOCKED', 'No signed release manifest or rollback for this revision.', 'FINAL-13 / FINAL-17'),
+]
+for case, state, observed, evidence in rows:
+    pdf_canvas.setFillColor(pale)
+    pdf_canvas.roundRect(42, y - 4, 511, 33, 3, fill=1, stroke=0)
+    text(48, y + 17, case, 7.6, True)
+    text(150, y + 17, state, 7.6, True, navy)
+    text(222, y + 17, evidence, 7.1, False, muted)
+    para(48, y + 5, observed, 495, 7.2, 9)
+    y -= 37
+link(42, 76, 'Observed cases T01-T16', base + 'blob/fdb250eddc958aa2911a12a9c5cc89cbcb731b33/docs/final-exam/quality/cases.csv')
+link(185, 76, 'Risk register (draft)', base + 'blob/90d412440b31710298aa1e2bb22361007c4825cb/docs/final-exam/risk/RISK_REGISTER.md')
+link(305, 76, 'Issues R14-01 to R14-04', base + 'blob/fdb250eddc958aa2911a12a9c5cc89cbcb731b33/docs/final-exam/risk/ISSUE_LOG.md')
+text(42, 54, 'UNVERIFIED: US10-US12 have no assigned case. The casebook provides no hosted qualification.', 8, color=muted)
+footer(5)
 pdf_canvas.save()

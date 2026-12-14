@@ -67,11 +67,12 @@ This supersedes the session-only local result for the opt-in development composi
 
 ### Reproduction for FINAL-13 and FINAL-14
 
-1. In a disposable copy of main `6c328b24f77e54f4e4efc0d520d1ce973510ac78`, overlay the changed frontend paths from [#54](https://github.com/yerassyl-clou/SmartCampus/commit/effc821de1f6c1e93f137c3a8fed2cb62cd33dd3), then the changed frontend paths from this #60 revision. Preserve the #54-only files. Copy this revision’s quality directory too.
+1. In a disposable copy of main `6c328b24f77e54f4e4efc0d520d1ce973510ac78`, overlay the changed frontend paths from [#54](https://github.com/yerassyl-clou/SmartCampus/commit/f05b3e80f9e42d8b115078981cc88854a1765e48), then the changed frontend paths from this #60 revision. Preserve the #54-only files. Copy this revision’s quality directory too.
 2. From the root run `patch -p1 < docs/final-exam/quality/combined-workspace.patch`. The patch is for this disposable composition only. Install locked frontend packages and Chromium. In frontend run `npm run build` and `npm test`.
-3. Use a separate clean backend candidate at [#57](https://github.com/yerassyl-clou/SmartCampus/commit/a24ea7cb8d0c234468a0858047fb29c52f15a385) with its Python dependencies and no backend .env. From the composed root run `python frontend/tests/fixtures/chat_candidate_http.py --candidate-root "$CANDIDATE_57" --workspace-browser --captures "$CAPTURE_DIR"`. Port 5218 must be free. This option exercises both branches together.
+3. Only for the separate synthetic consent experiment, apply `patch -p1 < docs/final-exam/quality/notice-proposal.patch` to the composition after step 2. The normal combined suite above uses no proposal. This patch is a review artifact for the loopback fixture, pending the shared auth decision in [#62](https://github.com/yerassyl-clou/SmartCampus/pull/62#issuecomment-7698076172). It does not change either standalone auth contract.
+4. Use a separate clean backend candidate at [#57](https://github.com/yerassyl-clou/SmartCampus/commit/a24ea7cb8d0c234468a0858047fb29c52f15a385) with its Python dependencies and no backend .env. From the composed root run `python frontend/tests/fixtures/chat_candidate_http.py --candidate-root "$CANDIDATE_57" --workspace-browser --captures "$CAPTURE_DIR"`. Port 5218 must be free. This option exercises both branches together.
 
-### Observations
+### Earlier observations before the P1 fixes
 
 The standalone frontend build and 94 Playwright cases passed. The combined build, 25 service tests and 104 Playwright cases passed. A separate Chromium run used ordinary /app routes, loopback Vite and FastAPI with temporary SQLite, seeded chunks, test identity tokens, a synthetic selector in phase one and a simulated identity-provider logout. No external provider or real student was involved.
 
@@ -83,3 +84,25 @@ The standalone frontend build and 94 Playwright cases passed. The combined build
 ### Presentation evidence
 
 [Desktop source](../evidence/FINAL-12/dec14/1440-en-light-source.png) and [mobile deadline](../evidence/FINAL-12/dec14/375-kk-dark-deadlines.png) show the authored guest replay. The offline build used the main baseline plus #54’s Kazakh date fix. All twelve viewport, theme and language combinations passed keyboard activation, Escape and overflow checks without external requests. [Desktop workspace](../evidence/FINAL-12/dec14/workspace-chat-kk-dark-1440.png) and [mobile source](../evidence/FINAL-12/dec14/workspace-source-375.png) show the local synthetic service only. Preserve these labels. No hosted user or pilot evidence is shown.
+
+### Independent re-review after the P1 fixes
+
+Use the revision containing this record with FINAL-10 f05b3e80f9e42d8b115078981cc88854a1765e48. Composition patch SHA-256 `e1f2af6205e9079c38e441cd5c10916de90f1e6cbc372e070c986b9cd4a6070d`. The refreshed patch uses wider context around the auth and Playwright joins. Both shells now forward the locale. No producer branch was changed.
+
+| Candidate | Observations |
+| --- | --- |
+| Reviewed #54 effc821 | Two red corrections after zero local writes. Lost acknowledgement passed. |
+| Reviewed #60 5c18a07 | RU and KK sent en. After a successful POST and history 429, a second key created four records. Lost acknowledgement passed. |
+| Corrected #54 alone | Build and three targeted normal-route cases passed. Both corrected inputs committed once. An uncertain request retained its original key. |
+| Corrected #60 alone | Build and three targeted normal-route cases passed. Actual request JSON followed en → ru → kk → en. GET recovery and lost acknowledgement each left one pair in the file-backed fixture. |
+| Combined, steps 1–2 | Build passed. Node service suite 25 passed. Chromium 110 passed including the six targeted cases, guest replay, demo, protected routes, denial, sign-out and production guard. |
+
+For the standalone browser cases use `npx playwright test -g "verified chat sends"` on #60 or `npx playwright test -g "course service mutation recovery"` on #54 after building. Wire values follow [Question.locale](https://github.com/yerassyl-clou/SmartCampus/blob/a24ea7cb8d0c234468a0858047fb29c52f15a385/backend/app/routes/v2/chat.py#L10-L19).
+
+**Separate FastAPI run, steps 3–4.** Both synthetic participants opened the notice via /app/courses, declined to demo, reopened and explicitly accepted. The runner no longer grants browser participants consent through setup calls. A stale version was injected for one session read per participant. The UI required renewed acceptance and fetched the session again. No protected content or resource call preceded consent. Current #57 persists only owner membership. Approved notice copy, actual version persistence and authorization for the shared change remain pending. Keep F13-CONSENT-01 open.
+
+At 375 px a successful POST followed by an intercepted history GET 429 required only a GET retry. At 1440 px a response lost after commit caused two POST attempts using one key. Direct SQLite inspection found one sends row and exactly one user and one assistant record per thread. After a restart both histories and the original quotation reopened. Provider 503 retained the draft. Foreign ownership, course mismatch, student metrics/export denial, logout and cascade checks passed. The fixture waits a minute before provider-error checks to respect the service limit.
+
+**Producer gates.** [F11-SOURCE-01 and F04-CONTRACT-01](https://github.com/yerassyl-clou/SmartCampus/pull/57#issuecomment-7698076682) remain open. #55 6167dcce4d7621c3547b4095b95c8c4144c283a8 has no reconciled canonical fixture. Replay both clients only after the producer publishes the new SHA. Positive protected aggregates, durable storage, hosted provider and rollback qualification remain pending.
+
+The two-section probe added a lexically earlier introductory chunk to the same owned document after the successful single-section check. The stored citation and extracted date both targeted the second chunk. The actual #57 source endpoint returned the first. Both ordinary UI paths rejected it and displayed no incorrect excerpt. This reproduces the producer defect and verifies safe rejection only. Exact navigation still needs an owner-scoped document and chunk selector.

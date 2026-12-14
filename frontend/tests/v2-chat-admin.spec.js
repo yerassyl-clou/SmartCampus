@@ -1,4 +1,6 @@
 import assert from 'node:assert/strict'
+import { mkdir, readFile, writeFile } from 'node:fs/promises'
+import { dirname } from 'node:path'
 import { test, expect } from '@playwright/test'
 import { allowedReturn, matchRoute } from '../src/app/v2Routes.js'
 import { createChatClient } from '../src/features/chat/chatClient.js'
@@ -151,3 +153,163 @@ for (const width of [375, 1440]) {
     expect(calls).toHaveLength(beforeReplay)
   })
 }
+
+test.describe('verified chat sends on the normal application route', () => {
+  let server, serviceOrigin
+  const courseId = '00000000-0000-0000-0000-000000000001'
+  const threadId = '00000000-0000-0000-0000-000000000002'
+  const savedThreadPath = '/app/courses/' + courseId + '/chats/' + threadId
+  const messagesPath = '/api/v2/threads/' + threadId + '/messages'
+
+  test.beforeAll(async () => {
+    const { createServer } = await import('vite')
+    const env = {
+      VITE_APP_MODE: 'workspace', VITE_WORKSPACE_SERVICE: 'true', VITE_WORKSPACE_FIXTURE: '',
+      VITE_RELEASE_MODE: '', VITE_API_BASE_URL: '',
+      VITE_SUPABASE_URL: 'http://127.0.0.1',
+      VITE_SUPABASE_PUBLISHABLE_KEY: 'sb_publishable_browser_test_fixture',
+    }
+    const previous = Object.fromEntries(Object.keys(env).map(key => [key, process.env[key]]))
+    Object.assign(process.env, env)
+    try {
+      server = await createServer({
+        configFile: false,
+        envDir: false,
+        server: { host: '127.0.0.1', port: 5200, hmr: false },
+      })
+    } finally {
+      for (const [key, value] of Object.entries(previous)) {
+        if (value === undefined) delete process.env[key]
+        else process.env[key] = value
+      }
+    }
+    await server.listen()
+    serviceOrigin = 'http://127.0.0.1:' + server.httpServer.address().port
+  })
+
+  test.afterAll(async () => {
+    await server?.close()
+  })
+
+  async function chatService(page, testInfo, { failure } = {}) {
+    const posts = []
+    const historyStatuses = []
+    const storePath = testInfo.outputPath('chat-records.json')
+    await mkdir(dirname(storePath), { recursive: true })
+    await writeFile(storePath, '[]')
+    const readPairs = async () => JSON.parse(await readFile(storePath, 'utf8'))
+    const readMessages = async () => (await readPairs()).flatMap(pair => pair.messages)
+
+    await fixture(page, serviceOrigin, { role: 'student' })
+    async function reply(route, data) {
+      expect(route.request().headers().authorization).toBe('Bearer ' + fixtureToken)
+      return route.fulfill({ json: { data, request_id: 'chat-recovery-fixture' } })
+    }
+    await page.route(url => url.origin === serviceOrigin &&
+      url.pathname === '/api/v2/courses/' + courseId + '/threads', route =>
+      reply(route, { items: [{ id: threadId, course_id: courseId }], next_cursor: null }))
+    await page.route(url => url.origin === serviceOrigin && url.pathname === messagesPath, async route => {
+      const request = route.request()
+      expect(request.headers().authorization).toBe('Bearer ' + fixtureToken)
+      if (request.method() === 'GET') {
+        if (failure === 'history' && posts.length === 1 && !historyStatuses.includes(429)) {
+          historyStatuses.push(429)
+          return route.fulfill({
+            status: 429,
+            json: { error: { code: 'rate_limit' }, request_id: 'chat-history-429' },
+          })
+        }
+        historyStatuses.push(200)
+        return reply(route, { items: await readMessages(), next_cursor: null })
+      }
+      expect(request.method()).toBe('POST')
+      const key = request.headers()['idempotency-key']
+      expect(key).toMatch(/^[a-f0-9-]{36}$/)
+      const body = request.postDataJSON()
+      posts.push({ key, body })
+      const pairs = await readPairs()
+      const previous = pairs.find(pair => pair.key === key)
+      if (previous) {
+        expect(body).toEqual(previous.body)
+        return reply(route, previous.receipt)
+      }
+      const receipt = {
+        id: crypto.randomUUID(), kind: 'insufficient', text: 'Fixture response to ' + body.question,
+        locale: body.locale, citations: [],
+      }
+      const user = { id: crypto.randomUUID(), role: 'user', text: body.question }
+      const messages = [user, { ...receipt, role: 'assistant' }]
+      await writeFile(storePath, JSON.stringify([...pairs, { key, body, receipt, messages }]))
+      if (failure === 'acknowledgement' && posts.length === 1) return route.abort()
+      return reply(route, receipt)
+    })
+    await page.goto(serviceOrigin + savedThreadPath)
+    await expect(page.getByRole('textbox', { name: en.chatQuestion, exact: true })).toBeVisible()
+    return { historyStatuses, posts, readMessages }
+  }
+
+  async function submit(page, dictionary, question) {
+    await page.getByRole('textbox', { name: dictionary.chatQuestion, exact: true }).fill(question)
+    await page.getByRole('button', { name: dictionary.send, exact: true }).click()
+  }
+
+  test('a changed interface language governs subsequent EN, RU and KK wire bodies', async ({ page }, testInfo) => {
+    await page.setViewportSize({ width: 375, height: 812 })
+    const { posts } = await chatService(page, testInfo)
+    const turns = [
+      { question: 'When is the brief due?', locale: 'en' },
+      { question: 'Когда сдавать работу?', locale: 'ru' },
+      { question: 'Жұмысты қашан тапсырамын?', locale: 'kk' },
+      { question: 'Where is the brief stored?', locale: 'en' },
+    ]
+    for (const { question, locale } of turns) {
+      await page.locator('header select').selectOption(locale)
+      await expect(page.locator('html')).toHaveAttribute('lang', locale)
+      await submit(page, dictionaries[locale], question)
+      await expect(page.getByText('Fixture response to ' + question, { exact: true })).toBeVisible()
+    }
+    // The V2 Question schema uses the lowercase enum en, ru, kk.
+    expect(posts.map(({ body }) => body)).toEqual(turns)
+  })
+
+  test('an acknowledged POST followed by history 429 recovers by reading only', async ({ page }, testInfo) => {
+    const { historyStatuses, posts, readMessages } = await chatService(page, testInfo, { failure: 'history' })
+    const question = 'Recover a saved reply'
+    await submit(page, en, question)
+    const problem = await page.getByRole('alert').textContent()
+    expect(historyStatuses).toEqual([200, 429])
+    expect(posts).toHaveLength(1)
+    expect((await readMessages()).map(({ role }) => role)).toEqual(['user', 'assistant'])
+
+    // The reviewed build offered Send again. Activate the available recovery action
+    // and inspect the saved records so a new POST cannot be masked by UI deduplication.
+    const recovery = page.locator('button:enabled').and(page.getByRole('button', {
+      name: new RegExp('^(' + en.retry + '|' + en.send + ')$'),
+    }))
+    await recovery.click()
+    await expect(page.getByText('Fixture response to ' + question, { exact: true }).first()).toBeVisible()
+    expect.soft(problem).toBe(en.chatHistoryUnavailable)
+    expect.soft(posts).toHaveLength(1)
+    expect(historyStatuses).toEqual([200, 429, 200])
+    expect((await readMessages()).map(({ role, text }) => [role, text])).toEqual([
+      ['user', question], ['assistant', 'Fixture response to ' + question],
+    ])
+  })
+
+  test('a lost acknowledgement retries the same operation key and keeps one persisted pair', async ({ page }, testInfo) => {
+    const { posts, readMessages } = await chatService(page, testInfo, { failure: 'acknowledgement' })
+    const question = 'Retry a lost acknowledgement'
+    await submit(page, en, question)
+    await expect(page.getByRole('alert')).toHaveText(en.chatRetryPending)
+    expect(posts).toHaveLength(1)
+    const committed = await readMessages()
+    expect(committed.map(({ role, text }) => [role, text])).toEqual([
+      ['user', question], ['assistant', 'Fixture response to ' + question],
+    ])
+
+    await page.getByRole('button', { name: en.retry, exact: true }).click()
+    await expect(page.getByText('Fixture response to ' + question, { exact: true })).toBeVisible()
+    expect(posts).toEqual([posts[0], posts[0]])
+    expect(await readMessages()).toEqual(committed)
+  })
+})

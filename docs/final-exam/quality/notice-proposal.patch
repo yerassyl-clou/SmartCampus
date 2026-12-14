@@ -1,0 +1,97 @@
+--- a/frontend/src/features/auth/workspaceApi.js
++++ b/frontend/src/features/auth/workspaceApi.js
+@@ -30,7 +30,7 @@
+     const {data} = await response.json()
+     if (data?.verified !== true || data.allowed_mode !== 'workspace' ||
+       !['student', 'admin'].includes(data.role)) return {state:authState.denied}
+-    return {state: authState.verified, role: data.role}
++    return {state: authState.verified, role: data.role, noticeVersion: data.notice_version}
+   } catch {
+     return {state:authState.unavailable}
+   }
+--- a/frontend/src/features/auth/WorkspaceAuth.jsx
++++ b/frontend/src/features/auth/WorkspaceAuth.jsx
+@@ -8,7 +8,7 @@
+ import { createChatClient } from '../chat/chatClient.js'
+ import { allowLocalWorkspaceService, authState, readAuthConfig } from './config.js'
+ import { openWorkspaceSession } from './verifiedWorkspace.js'
+-import { verifySession } from './workspaceApi.js'
++import { requestWorkspaceApi, verifySession } from './workspaceApi.js'
+ import { sampleCourseSlug } from '../demo/syntheticReplay.js'
+ 
+ export const authConfig = readAuthConfig(import.meta.env)
+@@ -133,6 +133,34 @@
+       <Action href={v2Routes.demoCourse.path.replace(':slug', sampleCourseSlug)}>{t('tryExampleChat')}</Action>
+     </div>}
+   </>
++}
++
++// Synthetic integration proposal only. Notice copy and renewal await owner approval.
++const noticeVersion = 'v2.0.0'
++function Notice({ accept, t, locale, refresh }) {
++  const [busy,setBusy] = useState(false)
++  const [failed,setFailed] = useState(false)
++  const [yes,no] = {
++    en: ['Accept', 'Decline'], ru: ['Принять', 'Отказаться'], kk: ['Қабылдау', 'Бас тарту'],
++  }[locale]
++  async function submit() {
++    if (busy) return
++    setBusy(true)
++    try {
++      await accept()
++      refresh()
++    } catch {
++      setFailed(true)
++      setBusy(false)
++    }
++  }
++  return <Card narrow>
++    <h1>{t('privacy')} · {noticeVersion}</h1>
++    <p>{t('privacyText')}</p>
++    {failed && <p role="alert">{t('authUnavailable')}</p>}
++    <Action primary onClick={submit} disabled={busy}>{yes}</Action>
++    <Action href="/demo">{no}</Action>
++  </Card>
+ }
+ 
+ function useEligibility(attempt, service, suspended) {
+@@ -162,6 +190,20 @@
+           })
+           : await verifySession(authConfig,session,controller.signal)
+         if (active && !controller.signal.aborted) {
++          if (next.state === authState.verified && next.noticeVersion !== noticeVersion &&
++              allowLocalWorkspaceService(authConfig, import.meta.env, location.origin)) {
++            const idempotencyKey = crypto.randomUUID()
++            setResult({state:'notice', idempotencyKey, accept: async () => {
++              const response = await requestWorkspaceApi(authConfig.apiOrigin, '/session/consent', {
++                method:'POST', accessToken:session.access_token, idempotencyKey,
++                body:{accepted:true, notice_version:noticeVersion},
++                signal:AbortSignal.any([controller.signal, AbortSignal.timeout(8000)]),
++              })
++              if (!response.ok || (await response.json()).data?.accepted !== true) throw new Error()
++              controller.signal.throwIfAborted()
++            }})
++            return
++          }
+           setResult(service && next.state === authState.verified && next.role !== 'student'
+             ? {state:authState.denied} : {...next, owner:session?.user?.id})
+         }
+@@ -197,7 +239,7 @@
+   const workspaceRoute = ['courses','course','deadlines'].includes(route.id)
+   const service = (workspaceRoute || route.id === 'thread') &&
+     allowLocalWorkspaceService(authConfig, import.meta.env, location.origin)
+-  const {state,role,owner,call} = useEligibility(attempt, service, Boolean(logout))
++  const {state,role,owner,call,accept,idempotencyKey} = useEligibility(attempt, service, Boolean(logout))
+   const client = useMemo(() => call && workspaceClient(call), [call])
+   const chat = useMemo(() => call && createChatClient(call), [call])
+   const signIn = '/signin?next=' + encodeURIComponent(allowedReturn(location.pathname))
+@@ -222,6 +264,9 @@
+     <p role="status">{t(logout)}</p>
+     {logout==='logoutError' && <Action onClick={signOut}>{t('retry')}</Action>}
+   </Card>
++
++  if (access === 'notice') return <Notice key={idempotencyKey} t={t} locale={locale}
++    accept={accept} refresh={() => setAttempt(value => value + 1)} />
+ 
+   if (access !== authState.verified) return <Card narrow>
+     <h1>{t('personal')}</h1>

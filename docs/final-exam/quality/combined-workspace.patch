@@ -1,6 +1,6 @@
 --- a/frontend/src/features/auth/WorkspaceAuth.jsx
 +++ b/frontend/src/features/auth/WorkspaceAuth.jsx
-@@ -1,6 +1,9 @@
+@@ -1,9 +1,12 @@
  import React, { useEffect, useMemo, useState } from 'react'
  import { allowedReturn, v2Routes } from '../../app/v2Routes.js'
  import { Action, Card } from '../../app/components.jsx'
@@ -10,7 +10,13 @@
  import { CourseChat, ThreadChat } from '../chat/WorkspaceChat.jsx'
  import { createChatClient } from '../chat/chatClient.js'
  import { allowLocalWorkspaceService, authState, readAuthConfig } from './config.js'
-@@ -160,7 +163,7 @@
+ import { openWorkspaceSession } from './verifiedWorkspace.js'
+ import { verifySession } from './workspaceApi.js'
+ import { sampleCourseSlug } from '../demo/syntheticReplay.js'
+@@ -157,13 +160,13 @@
+               setResult({state:authState.denied})
+             },
+           })
            : await verifySession(authConfig,session,controller.signal)
          if (active && !controller.signal.aborted) {
            setResult(service && next.state === authState.verified && next.role !== 'student'
@@ -19,7 +25,13 @@
          }
        } catch {
          if (active && !controller.signal.aborted) setResult({state:authState.unavailable})
-@@ -191,9 +194,11 @@
+       }
+     }
+     import('./client.js').then(({authClient}) => {
+@@ -188,15 +191,17 @@
+   return result
+ }
+ 
  export function ProtectedPage({ route, t, locale }) {
    const [attempt,setAttempt] = useState(0)
    const [logout,setLogout] = useState('')
@@ -33,7 +45,13 @@
    const chat = useMemo(() => call && createChatClient(call), [call])
    const signIn = '/signin?next=' + encodeURIComponent(allowedReturn(location.pathname))
    const access = route.access === 'verified-admin' && role !== 'admin' && state === authState.verified
-@@ -229,18 +234,21 @@
+     ? authState.denied : state
+ 
+   async function signOut() {
+@@ -226,24 +231,27 @@
+         <Action href={signIn}>{t('signin')}</Action>}
+       {access === authState.unavailable && <Action onClick={()=>setAttempt(attempt+1)}>{t('retry')}</Action>}
+       <Action href="/demo" primary>{t('demo')}</Action>
      </div>
    </Card>
  
@@ -62,9 +80,15 @@
        <h1>{t(headings[route.id])}</h1>
        <HeldWorkspaceStatus route={route} t={t} />
        <Action onClick={signOut}>{t('logout')}</Action>
+     </Card>}
+   </>
+ }
 --- a/frontend/playwright.config.js
 +++ b/frontend/playwright.config.js
-@@ -41,8 +41,13 @@
+@@ -38,14 +38,19 @@
+       name: 'demo',
+       testMatch: 'demo.spec.js',
+       use: { baseURL: 'http://127.0.0.1:5174' },
      },
      {
        name: 'v2-shell',
@@ -79,7 +103,13 @@
      },
      {
        name: 'production',
-@@ -85,6 +90,15 @@
+       testMatch: 'production.spec.js',
+       use: { baseURL: 'http://127.0.0.1:5175' },
+     },
+@@ -82,12 +87,21 @@
+       env: {
+         VITE_RELEASE_MODE: 'synthetic', VITE_APP_MODE: 'legacy',
+         VITE_SUPABASE_URL: 'http://127.0.0.1:5178',
          VITE_SUPABASE_PUBLISHABLE_KEY: 'sb_publishable_browser_test_fixture',
        },
      },
@@ -95,3 +125,6 @@
      // Deliberately build with the flag set: the production guard must still win.
      {
        command:
+         'npm run build && npm run preview -- --host 127.0.0.1 --port 5175 --strictPort',
+       url: 'http://127.0.0.1:5175',
+       env: { VITE_USE_MOCK_CHAT: 'true' },

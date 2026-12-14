@@ -10,7 +10,7 @@ import { dictionaries } from '../../src/i18n/locale.js'
 const { backend, phase, tokens, stateFile, courseId, otherCourseId, citation, captures } =
   JSON.parse(process.env.CHAT_BROWSER_INPUT)
 assert.match(backend, /^http:\/\/127\.0\.0\.1:\d+$/)
-assert.ok(['send', 'reopen'].includes(phase))
+assert.ok(['notice', 'send', 'reopen', 'sections'].includes(phase))
 
 const host = '127.0.0.1'
 const port = 5218
@@ -234,23 +234,28 @@ async function sendFromApplication(page, calls, width) {
   await input.fill(question)
 
   const keys = []
-  await page.route('**' + messagesPath(id), async route => {
-    if (route.request().method() !== 'POST') return route.fallback()
+  let failRead = width === 375
+  await page.route(url => url.pathname === messagesPath(id), async route => {
+    if (route.request().method() !== 'POST') {
+      if (!failRead || !keys.length) return route.fallback()
+      failRead = false
+      return route.fulfill({ status: 429, json: { error: { code: 'chat_limit' }, request_id: 'read-limit' } })
+    }
     keys.push((await route.request().allHeaders())['idempotency-key'])
     assert.deepEqual(route.request().postDataJSON(), { question, locale: 'ru' })
-    if (keys.length !== 1) return route.fallback()
+    if (width === 375 || keys.length !== 1) return route.fallback()
     // The backend commits the reply and the browser loses its acknowledgement.
     assert.equal((await route.fetch({ maxRetries: 0 })).status(), 200)
     return route.abort()
   })
   await page.getByRole('button', { name: ru.send, exact: true }).click()
-  await expect(page.getByRole('alert')).toHaveText(ru.chatRetryPending)
+  await expect(page.getByRole('alert')).toHaveText(width === 375 ? ru.chatHistoryUnavailable : ru.chatRetryPending)
   await page.getByRole('button', { name: ru.retry, exact: true }).click()
   await expect(page.getByText(question, { exact: true })).toHaveCount(1)
   await expect(page.getByRole('button', { name: ru.chatOpenSource, exact: true })).toBeVisible()
-  assert.equal(keys.length, 2)
+  assert.equal(keys.length, width === 375 ? 1 : 2)
   assert.match(keys[0], /^[a-f0-9-]{36}$/)
-  assert.equal(keys[0], keys[1])
+  if (width !== 375) assert.equal(keys[0], keys[1])
   assert.ok(calls.some(([method, path, code]) => method === 'POST' && path === messagesPath(id) && code === 200))
   const history = await page.request.get(origin + messagesPath(id), {
     headers: { Authorization: 'Bearer ' + tokens.owner },
@@ -323,12 +328,60 @@ let browser
 try {
   await app.listen()
   browser = await chromium.launch()
-  if (phase === 'send') {
+  if (phase === 'sections') {
+    const threads = JSON.parse(await readFile(stateFile, 'utf8'))
+    await withPage(browser, 1440, tokens.owner, 'synthetic-owner', async page => {
+      await page.goto(origin + threadRoute(threads[375]))
+      await page.getByRole('button', { name: en.chatOpenSource, exact: true }).click()
+      await expect(page.getByRole('dialog').getByRole('alert')).toHaveText(en.chatSourceUnavailable)
+      await expect(page.locator('blockquote')).toHaveCount(0)
+      await page.goto(origin + '/app/courses/' + courseId)
+      const candidate = page.locator('#documents li').filter({ hasText: citation.quote })
+      await candidate.getByRole('button', { name: en.source, exact: true }).click()
+      await expect(page.locator('#documents').getByRole('alert')).toHaveText(workspace('sourceGone'))
+      await expect(page.getByRole('dialog')).toHaveCount(0)
+    })
+    console.log('F11-SOURCE-01 reproduced: citation and date target the second chunk. Both reject the first.')
+  } else if (phase === 'notice') {
+    await withPage(browser, 375, tokens.owner, 'synthetic-participant', async (page, calls) => {
+      const open = async () => {
+        await page.goto(origin + '/app/courses')
+        await expect(page.getByRole('heading', { name: en.privacy + ' · v2.0.0' })).toBeVisible()
+        await expect(page.getByText(en.privacyText, { exact: true })).toBeVisible()
+        await expect(page.getByRole('button', { name: workspace('newCourse') })).toHaveCount(0)
+      }
+      const accept = async () => {
+        await page.getByRole('button', { name: 'Accept', exact: true }).click()
+        await expect(page.getByRole('button', { name: workspace('newCourse') })).toBeVisible()
+      }
+      await open()
+      await page.getByRole('link', { name: 'Decline' }).click()
+      await expect(page).toHaveURL(origin + '/demo')
+      await open()
+      assert.ok(calls.every(([method, path]) => method === 'GET' && path === api + '/session'))
+      await accept()
+      // #57 persists only owner membership. Inject an old version for one read to exercise renewal UI.
+      await page.route('**/api/v2/session', async route => {
+        const response = await route.fetch()
+        const json = await response.json()
+        json.data.notice_version = 'v1.0.0'
+        await route.fulfill({ response, json })
+      }, { times: 1 })
+      const start = calls.length
+      await open()
+      assert.ok(calls.slice(start).every(([, path]) => path === api + '/session'))
+      await accept()
+      assert.equal(calls.filter(([method, path, status]) =>
+        method === 'POST' && path === api + '/session/consent' && status === 200).length, 2)
+    })
+    console.log('PASS: notice, decline, explicit acceptance, synthetic stale notice and re-verification')
+  } else if (phase === 'send') {
     const threads = {}
     for (const width of widths) {
       threads[width] = await withPage(browser, width, tokens.owner, 'synthetic-owner',
         (page, calls) => sendFromApplication(page, calls, width))
-      console.log(width + ' px PASS: normal course-to-chat navigation, distinct IDs, acknowledged retry with one send key')
+      console.log(width === 375 ? '375 px PASS: acknowledged POST, GET 429, GET-only retry' :
+        '1440 px PASS: lost acknowledgement, two POSTs with one key')
     }
     await writeFile(stateFile, JSON.stringify(threads))
   } else {

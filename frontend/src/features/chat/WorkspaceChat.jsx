@@ -152,8 +152,10 @@ export function ThreadChat({ client, route, locale, t, signOut }) {
   const [question, setQuestion] = useState('')
   const [sending, setSending] = useState(false)
   const [retrying, setRetrying] = useState(false)
+  const [refreshing, setRefreshing] = useState(false)
   const controller = useRef(null)
   const intent = useRef(null)
+  const acknowledgement = useRef(null)
 
   const loadMessages = signal => readRows(options => client.listMessages(threadId, options), messageRow, signal)
 
@@ -180,16 +182,44 @@ export function ThreadChat({ client, route, locale, t, signOut }) {
   function deny(problemKey) {
     controller.current?.abort()
     intent.current = null
+    acknowledgement.current = null
     setMessages(null)
     setQuestion('')
     setSending(false)
     setRetrying(false)
+    setRefreshing(false)
     setProblem(problemKey)
+  }
+
+  async function refreshHistory() {
+    const receipt = acknowledgement.current
+    if (!receipt || receipt.refreshing) return
+    const { signal } = controller.current
+    receipt.refreshing = true
+    setRefreshing(true)
+    setProblem('')
+    try {
+      const rows = await loadMessages(signal)
+      if (signal.aborted) return
+      if (receipt.assistantId && !rows.some(row => row.id === receipt.assistantId && row.role === 'assistant')) {
+        throw new Error('Message not persisted')
+      }
+      setMessages(rows)
+      acknowledgement.current = null
+    } catch (error) {
+      if (signal.aborted) return
+      const access = accessProblem(error)
+      if (access) deny(access)
+      else setProblem('chatHistoryUnavailable')
+    } finally {
+      receipt.refreshing = false
+      if (!signal.aborted) setRefreshing(false)
+    }
   }
 
   async function send(event) {
     event.preventDefault()
-    if (intent.current?.running) return
+    if (intent.current?.running || acknowledgement.current) return
     if (!question.trim() || [...question.trim()].length > 600) {
       setProblem('chatInvalidQuestion')
       return
@@ -202,16 +232,9 @@ export function ThreadChat({ client, route, locale, t, signOut }) {
     const { signal } = controller.current
     setSending(true)
     setProblem('')
+    let response
     try {
-      const { data } = await client.sendMessage(threadId, operation.input, { signal, idempotencyKey: operation.key })
-      const sent = messageRow({ ...data, role: 'assistant' })
-      const rows = await loadMessages(signal)
-      if (!rows.some(row => row.id === sent.id && row.role === 'assistant')) throw new Error('Message not persisted')
-      if (signal.aborted) return
-      setMessages(rows)
-      setQuestion('')
-      setRetrying(false)
-      intent.current = null
+      response = await client.sendMessage(threadId, operation.input, { signal, idempotencyKey: operation.key })
     } catch (error) {
       if (signal.aborted) return
       const access = accessProblem(error)
@@ -227,10 +250,27 @@ export function ThreadChat({ client, route, locale, t, signOut }) {
       setRetrying(uncertain)
       setProblem(provider ? 'chatProviderUnavailable' : uncertain ? 'chatRetryPending' :
         error.status === 429 ? 'chatLimit' : 'chatSendFailed')
+      return
     } finally {
       if (!signal.aborted) setSending(false)
     }
+    if (signal.aborted) return
+
+    let assistantId
+    try {
+      assistantId = messageRow({ ...response.data, role: 'assistant' }).id
+    } catch {
+      // A successful POST envelope acknowledges the write. Recover from canonical history.
+    }
+    acknowledgement.current = { assistantId, refreshing: false }
+    intent.current = null
+    setQuestion('')
+    setRetrying(false)
+    await refreshHistory()
   }
+
+  const historyUnavailable = problem === 'chatHistoryUnavailable'
+  const composerLocked = sending || refreshing || historyUnavailable
 
   return <div className="sc-workspace-chat">
     <p className="sc-banner">{t('chatPreview')}</p>
@@ -238,11 +278,13 @@ export function ThreadChat({ client, route, locale, t, signOut }) {
       <div><a href={courseHref(courseId)}>{t('backCourse')}</a><h1>{t('chat')}</h1></div>
       <Action onClick={signOut}>{t('logout')}</Action>
     </div>
-    <Card>
+    <Card aria-busy={refreshing || undefined}>
       {problem && <p role="alert" className="sc-error">{t(problem)}</p>}
       {!messages && !problem && <p role="status">{t('authChecking')}</p>}
-      {!messages && problem === 'chatHistoryUnavailable' &&
-        <Action onClick={() => setAttempt(value => value + 1)}>{t('retry')}</Action>}
+      {historyUnavailable && <Action onClick={() => {
+        if (acknowledgement.current) refreshHistory()
+        else setAttempt(value => value + 1)
+      }}>{t('retry')}</Action>}
       {messages && <>
         {messages.length ? <ol className="sc-chat-transcript" role="list" aria-label={t('chatTranscript')}>
           {messages.map(message => <li key={message.id}>
@@ -255,8 +297,8 @@ export function ThreadChat({ client, route, locale, t, signOut }) {
         <form className="sc-chat-composer" onSubmit={send}>
           <label htmlFor="sc-chat-question">{t('chatQuestion')}</label>
           <textarea id="sc-chat-question" rows="3" value={question}
-            readOnly={sending || retrying} onChange={event => setQuestion(event.target.value)} />
-          <Action type="submit" primary disabled={sending || !question.trim()}>
+            readOnly={composerLocked || retrying} onChange={event => setQuestion(event.target.value)} />
+          <Action type="submit" primary disabled={composerLocked || !question.trim()}>
             {t(retrying ? 'retry' : 'send')}
           </Action>
           {sending && <p role="status">{t('chatSending')}</p>}
