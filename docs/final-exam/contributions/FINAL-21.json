@@ -3,14 +3,18 @@
   "role": "Technical integration and release coordinator",
   "work_items": [
     "Checked the December handout and official slide template, reconciled the rubric and ten-file submission index, and retained the full local controlled conversion.",
-    "Reconciled 21 task records, assembled five private candidates, verified the 20-slide deck and prepared the timed script and offline guest evidence."
+    "Reconciled 21 task records, assembled five private candidates, verified the 20-slide deck and prepared the timed script and offline guest evidence.",
+    "Consolidated the ten-file review package, verified producer checksums, reconciled the business forecast and checked the permissioned backup recording."
   ],
   "proof": [
     "requirements/OFFICIAL_EXAM_UPDATE.md",
     "management/CONTRIBUTION_AND_COST_EVIDENCE.md",
     "management/SUBMISSION_SOURCE_INDEX.md",
     "submission/DEFENSE_SCRIPT_AND_REHEARSAL.md",
-    "evidence/FINAL-21/README.md"
+    "evidence/FINAL-21/README.md",
+    "submission/DEFENSE_COMPUTER_CHECKLIST.md",
+    "submission/sources/build_planning.py",
+    "submission/sources/build_reports.py"
   ],
   "estimated_owner_minutes": 85,
   "actual_human_minutes": null,

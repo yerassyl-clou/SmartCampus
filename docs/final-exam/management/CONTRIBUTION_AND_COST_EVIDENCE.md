@@ -26,3 +26,7 @@ The approved operating cap is USD 0. This session created no paid project, upgra
 | [Producer actuals](https://github.com/yerassyl-clou/SmartCampus/blob/90d412440b31710298aa1e2bb22361007c4825cb/docs/final-exam/finance/ACTUALS.md) | Cash, provider usage and labor remain unverified. | Keep forecasts and measured costs separate. |
 
 Each agent should record the task, date, work item, proof link, AI assistance and independently supported human minutes or unknown. For costs, include the service, project scope, period, currency, amount and redacted evidence reference. Use zero only where a record establishes it. Gleb consolidates the records for file 08. Keep invoices, private identifiers, photos and credentials out of public Git.
+
+## Danaya’s 14 December addendum
+
+The [individual evidence record](https://github.com/yerassyl-clou/SmartCampus/blob/e1746ad27730493fb649b79f7be144b002b1f54e/docs/final-exam/contributions/DANAYA-2026-12-14.md) covers the course and deadline client, the Kazakh date correction, guarded chat history, citation checks, file 02 and 09 updates, defense cues and AI assistance. Files 08 and 10 use that evidence. Danaya’s own statement, human minutes, rehearsal attendance and portrait permission remain unconfirmed. The record supplies no attributable Codex, hosting or inference charges. Reconcile shared services once.
