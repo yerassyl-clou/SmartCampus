@@ -15,3 +15,7 @@ Slide cue: show keyboard navigation back to the course from the held transcript 
 ## 14 December scoped re-review
 
 F12-LOCALE-01 now forwards the selected language to the protected chat. F12-REPLAY-01 separates acknowledged receipt recovery from uncertain writes. [Reproduction, request bodies, SQLite checks and remaining producer dependencies](../quality/UX_INTEGRATION_QA.md#independent-re-review-after-the-p1-fixes). Independent verification is requested for the corrections and separately for the [file 02 review draft](../submission/REPRODUCIBILITY-02.md). Positive admin access and export remain gated.
+
+## 14 December P2 re-review
+
+[F12-THREAD-01 reproduction and verification](../quality/UX_INTEGRATION_QA.md#f12-thread-01--14-december-2026) records the corrected thread creation, separate SQLite diagnostic, runtime trees and scope limits. [F12-DOC02-01](../submission/REPRODUCIBILITY-02.md) is submitted for separate document review. Preserve accepted F12-LOCALE-01 and F12-REPLAY-01. The draft remains open for producer integrations.

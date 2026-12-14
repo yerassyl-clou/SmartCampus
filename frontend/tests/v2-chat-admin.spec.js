@@ -10,19 +10,21 @@ const threadPath = '/app/courses/design-methods/chats/brief-thread'
 const adminPath = '/app/admin'
 const sessionPath = '/api/v2/session'
 const fixtureToken = 'final12-test-access'
+const alternateToken = 'final12-other-access'
+const authStorageKey = 'sb-127-auth-token'
 const en = dictionaries.en
 
-async function fixture(page, origin, { role, verify } = {}) {
+async function fixture(page, origin, { role, verify, tokens = [fixtureToken] } = {}) {
   if (role) {
-    await page.addInitScript(({ origin, token }) => {
+    await page.addInitScript(({ origin, token, storageKey }) => {
       if (location.origin !== origin || sessionStorage.getItem('final12-session-seeded')) return
       sessionStorage.setItem('final12-session-seeded', '1')
-      localStorage.setItem('sb-127-auth-token', JSON.stringify({
+      localStorage.setItem(storageKey, JSON.stringify({
         access_token: token, refresh_token: 'final12-test-refresh', token_type: 'bearer',
         expires_at: Math.floor(Date.now() / 1000) + 3600, expires_in: 3600,
         user: { id: 'synthetic-actor', aud: 'authenticated' },
       }))
-    }, { origin, token: fixtureToken })
+    }, { origin, token: fixtureToken, storageKey: authStorageKey })
   }
   const calls = []
   await page.route('**/*', async (route) => {
@@ -32,7 +34,7 @@ async function fixture(page, origin, { role, verify } = {}) {
     if (url.origin === origin && request.method() === 'GET' && !isServiceCall) return route.continue()
     calls.push([request.method(), url.pathname])
     if (url.origin !== origin || request.method() !== 'GET' || url.pathname !== sessionPath) return route.abort()
-    expect(request.headers().authorization).toBe('Bearer ' + fixtureToken)
+    expect(tokens.map(token => 'Bearer ' + token)).toContain(request.headers().authorization)
     const status = await verify?.() ?? 200
     return route.fulfill({
       status,
@@ -154,11 +156,15 @@ for (const width of [375, 1440]) {
   })
 }
 
-test.describe('verified chat sends on the normal application route', () => {
+test.describe('verified chat writes on the normal application routes', () => {
   let server, serviceOrigin
   const courseId = '00000000-0000-0000-0000-000000000001'
   const threadId = '00000000-0000-0000-0000-000000000002'
-  const savedThreadPath = '/app/courses/' + courseId + '/chats/' + threadId
+  const coursePath = '/app/courses/' + courseId
+  const chatsPath = coursePath + '/chats/'
+  const savedThreadPath = chatsPath + threadId
+  const courseApiPath = '/api/v2/courses/' + courseId
+  const threadsPath = courseApiPath + '/threads'
   const messagesPath = '/api/v2/threads/' + threadId + '/messages'
 
   test.beforeAll(async () => {
@@ -189,6 +195,173 @@ test.describe('verified chat sends on the normal application route', () => {
 
   test.afterAll(async () => {
     await server?.close()
+  })
+
+  async function threadService(page, testInfo, failure) {
+    const posts = []
+    const navigations = []
+    const storePath = testInfo.outputPath('thread-records.json')
+    await mkdir(dirname(storePath), { recursive: true })
+    await writeFile(storePath, '[]')
+    const readThreads = async () => JSON.parse(await readFile(storePath, 'utf8'))
+    const pageData = items => ({ items, next_cursor: null })
+    const tokens = [fixtureToken, alternateToken]
+    await fixture(page, serviceOrigin, { role: 'student', tokens })
+    page.on('request', request => {
+      const url = new URL(request.url())
+      if (request.isNavigationRequest() && request.frame() === page.mainFrame() &&
+          url.origin === serviceOrigin && url.pathname.startsWith(chatsPath)) navigations.push(url.pathname)
+    })
+    await page.route(url => url.origin === serviceOrigin && url.pathname.startsWith('/api/v2/'), async route => {
+      const request = route.request()
+      const path = new URL(request.url()).pathname
+      if (path === sessionPath) return route.fallback()
+      const owner = tokens.find(token => request.headers().authorization === 'Bearer ' + token)
+      expect(owner).toBeDefined()
+      const reply = (data, status = 200) => route.fulfill({
+        status, json: { data, request_id: 'chat-creation-fixture' },
+      })
+      const records = await readThreads()
+      if (request.method() === 'GET') {
+        if (path === threadsPath) return reply(pageData(records.filter(row => row.owner === owner).map(row => row.thread)))
+        if (path === courseApiPath) return reply({ id: courseId, name: 'Synthetic course' })
+        if (['/api/v2/deadlines', courseApiPath + '/documents', courseApiPath + '/candidates'].includes(path) ||
+            records.some(row => row.owner === owner && path === '/api/v2/threads/' + row.thread.id + '/messages')) {
+          return reply(pageData([]))
+        }
+        return route.abort()
+      }
+
+      expect(request.method()).toBe('POST')
+      expect(path).toBe(threadsPath)
+      const key = request.headers()['idempotency-key']
+      expect(key).toMatch(/^[a-f0-9-]{36}$/)
+      const body = request.postDataJSON()
+      expect(body).toEqual({})
+      const operation = { owner, key, path, body }
+      posts.push(operation)
+      const previous = records.find(record => record.owner === owner && record.key === key)
+      if (previous) {
+        expect(path).toBe(previous.path)
+        expect(body).toEqual(previous.body)
+        return reply(previous.thread, 201)
+      }
+      if (posts.length === 1 && failure === 'rejection') {
+        return route.fulfill({ status: 429, json: { error: { code: 'thread_limit' }, request_id: 'chat-creation-429' } })
+      }
+
+      const thread = { id: crypto.randomUUID(), course_id: courseId }
+      await writeFile(storePath, JSON.stringify([...records, { ...operation, thread }]))
+      if (posts.length === 1) {
+        if (failure === 'lost') return route.abort('connectionreset')
+        if (failure === 'truncated') {
+          return route.fulfill({ status: 201, contentType: 'application/json', body: '{"data":' })
+        }
+        if (failure === 'invalid-row') return reply({ ...thread, id: null }, 201)
+      }
+      return reply(thread, 201)
+    })
+    await page.goto(serviceOrigin + coursePath)
+    const newChat = page.getByRole('button', { name: en.newChat, exact: true })
+    await expect(newChat).toBeEnabled()
+    return { newChat, posts, navigations, readThreads }
+  }
+
+  async function expectOpenedThread(page, navigations, thread) {
+    await expect(page.getByRole('textbox', { name: en.chatQuestion, exact: true })).toBeVisible()
+    expect.soft(new URL(page.url()).pathname).toBe(chatsPath + thread.id)
+    expect.soft(navigations).toEqual([chatsPath + thread.id])
+  }
+
+  for (const [failure, description, widths] of [
+    ['truncated', 'truncated HTTP 201', [375, 1440]],
+    ['lost', 'lost transport acknowledgement', [375, 1440]],
+    ['invalid-row', 'HTTP 201 with a malformed thread row', [1440]],
+  ]) {
+    for (const width of widths) {
+      test('thread creation recovers the original after ' + description + ' at ' + width + 'px', async ({ page }, testInfo) => {
+        await page.setViewportSize({ width, height: width === 375 ? 812 : 1000 })
+        const { newChat, posts, navigations, readThreads } = await threadService(page, testInfo, failure)
+        await newChat.click()
+        await expect(page.getByRole('alert')).toHaveText(en.chatCreateFailed)
+        const committed = await readThreads()
+        expect(committed).toHaveLength(1)
+        expect(posts).toHaveLength(1)
+        expect(navigations).toEqual([])
+
+        await newChat.click()
+        await expectOpenedThread(page, navigations, committed[0].thread)
+        expect.soft(posts).toEqual([posts[0], posts[0]])
+        expect(await readThreads()).toEqual(committed)
+      })
+    }
+  }
+
+  test('thread creation starts a fresh operation after local validation, definitive rejection and success', async ({ page }, testInfo) => {
+    const { newChat, posts, navigations, readThreads } = await threadService(page, testInfo, 'rejection')
+    await page.evaluate(() => {
+      const randomUUID = crypto.randomUUID
+      crypto.randomUUID = () => {
+        crypto.randomUUID = randomUUID
+        return 'invalid-operation-key'
+      }
+    })
+    await newChat.click()
+    await expect(page.getByRole('alert')).toHaveText(en.chatCreateFailed)
+    expect(posts).toEqual([])
+    expect(await readThreads()).toEqual([])
+
+    await newChat.click()
+    await expect(page.getByRole('alert')).toHaveText(en.chatLimit)
+    expect(posts).toHaveLength(1)
+    expect(await readThreads()).toEqual([])
+    expect(navigations).toEqual([])
+
+    await newChat.click()
+    await expect(page.getByRole('textbox', { name: en.chatQuestion, exact: true })).toBeVisible()
+    const first = await readThreads()
+    expect(first).toHaveLength(1)
+    await expectOpenedThread(page, navigations, first[0].thread)
+    expect(posts[1].key).not.toBe(posts[0].key)
+
+    await page.getByRole('link', { name: en.backCourse }).click()
+    await newChat.click()
+    await expect(page.getByRole('textbox', { name: en.chatQuestion, exact: true })).toBeVisible()
+    const second = await readThreads()
+    expect(second).toHaveLength(2)
+    expect(second[0]).toEqual(first[0])
+    expect(posts).toHaveLength(3)
+    expect(new Set(posts.map(post => post.key)).size).toBe(3)
+    await expect(page).toHaveURL(serviceOrigin + chatsPath + second[1].thread.id)
+    expect(navigations).toEqual(second.map(row => chatsPath + row.thread.id))
+  })
+
+  test('thread creation keeps pending operations isolated when the account changes', async ({ page }, testInfo) => {
+    const { newChat, posts, navigations, readThreads } = await threadService(page, testInfo, 'lost')
+    await newChat.click()
+    await expect(page.getByRole('alert')).toHaveText(en.chatCreateFailed)
+    const first = await readThreads()
+    expect(first).toHaveLength(1)
+
+    // Simulate the auth SDK's cross-tab sign-in notification on the same course URL.
+    await page.evaluate(({ key, token }) => {
+      const session = JSON.parse(localStorage.getItem(key))
+      session.access_token = token
+      session.user.id = 'other-synthetic-actor'
+      localStorage.setItem(key, JSON.stringify(session))
+      const channel = new BroadcastChannel(key)
+      channel.postMessage({ event: 'SIGNED_IN', session })
+      channel.close()
+    }, { key: authStorageKey, token: alternateToken })
+    await expect(page.getByRole('alert')).toHaveCount(0)
+    await newChat.click()
+    await expect(page.getByRole('textbox', { name: en.chatQuestion, exact: true })).toBeVisible()
+    const second = await readThreads()
+    expect(second.map(({ owner }) => owner)).toEqual([fixtureToken, alternateToken])
+    expect(second[0]).toEqual(first[0])
+    expect(posts).toHaveLength(2)
+    expect(posts[1].key).not.toBe(posts[0].key)
+    await expectOpenedThread(page, navigations, second[1].thread)
   })
 
   async function chatService(page, testInfo, { failure } = {}) {

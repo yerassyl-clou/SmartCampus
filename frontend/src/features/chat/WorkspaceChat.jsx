@@ -38,7 +38,17 @@ function accessProblem(error) {
   return ''
 }
 
-export function CourseChat({ client, courseId, t }) {
+export function CourseChat(props) {
+  const { client, courseId } = props
+  const [scope, setScope] = useState({ client, courseId, version: 0 })
+  if (scope.client !== client || scope.courseId !== courseId) {
+    setScope({ client, courseId, version: scope.version + 1 })
+    return null
+  }
+  return <CourseChatView key={scope.version} {...props} />
+}
+
+function CourseChatView({ client, courseId, t }) {
   const [threads, setThreads] = useState(null)
   const [problem, setProblem] = useState('')
   const [attempt, setAttempt] = useState(0)
@@ -58,25 +68,44 @@ export function CourseChat({ client, courseId, t }) {
     return () => scope.abort()
   }, [client, courseId, attempt])
 
+  useEffect(() => {
+    function restore(event) {
+      if (event.persisted && !creation.current) setCreating(false)
+    }
+    window.addEventListener('pageshow', restore)
+    return () => window.removeEventListener('pageshow', restore)
+  }, [])
+
   async function create() {
     if (creation.current?.running) return
     const { signal } = controller.current
-    const key = creation.current?.key ?? crypto.randomUUID()
-    creation.current = { key, running: true }
+    // The verified client, course and empty request body are fixed for this view.
+    const operation = creation.current ?? { key: crypto.randomUUID() }
+    creation.current = operation
+    operation.running = true
     setCreating(true)
     setProblem('')
+    let receivedEnvelope = false
+    let row
     try {
-      const { data } = await client.createThread(courseId, { signal, idempotencyKey: key })
-      const row = threadRow(data, courseId)
-      if (!signal.aborted) location.assign(threadHref(courseId, row.id))
+      const { data } = await client.createThread(courseId, { signal, idempotencyKey: operation.key })
+      receivedEnvelope = true
+      row = threadRow(data, courseId)
     } catch (error) {
       if (signal.aborted) return
+      const localValidation = !receivedEnvelope && error.code === 'invalid-input' && error.status === undefined
+      const rejected = error.status >= 400 && error.status < 500 && error.status !== 408
+      if (localValidation || rejected) creation.current = null
+      else operation.running = false
       const access = accessProblem(error)
       if (access) setThreads(null)
       setProblem(access || (error.status === 429 ? 'chatLimit' : 'chatCreateFailed'))
-      creation.current = error.status && error.status < 500 ? null : { key, running: false }
       setCreating(false)
+      return
     }
+    if (signal.aborted) return
+    creation.current = null
+    location.assign(threadHref(courseId, row.id))
   }
 
   return <Card className="sc-workspace-chat" aria-labelledby="sc-saved-chats">

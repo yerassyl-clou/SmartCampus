@@ -67,7 +67,7 @@ pdf_canvas.showPage()
 header(2, 'Core workflow  |  materials, answers and deadlines')
 y = page_height - 110
 y = story(y, 'V2-US04', 'Bring materials', 'Must', 'D/G/R', 'As a student, I want to add course documents so answers can refer to my own material.', 'Accept PDF/DOCX up to 10,000,000 bytes; show pending/processing/ready/error, retry and duplicates; safely handle scanned/corrupt files. Ready files persist; citations open original/stable excerpt; deletion removes files, chunks and history evidence access.', 'T05-T08.', 'Fixture coverage is partial; real ingestion/storage and isolation remain blocked.')
-y = story(y, 'V2-US05', 'Ask AI with sources', 'Must', 'R/G/D', 'As a student, I want course-grounded answers with sources so I can check claims against my materials.', 'Single-course Groq chat with bounded context with exact citations and validated claims; history survives logout/login and separate threads work. EN/RU/KK; show insufficient evidence, provider errors and rate limits without invented sources.', 'T09-T11.', 'Local history, retry and citation passed after restart. Live provider qualification is pending.')
+y = story(y, 'V2-US05', 'Ask AI with sources', 'Must', 'R/G/D', 'As a student, I want course-grounded answers with sources so I can check claims against my materials.', 'Single-course Groq chat with bounded context with exact citations and validated claims; history survives logout/login and separate threads work. EN/RU/KK; show insufficient evidence, provider errors and rate limits without invented sources.', 'T09-T11.', 'Single-section citations verified. Multi-section F11-SOURCE-01 remains open; live provider qualification is pending.')
 y = story(y, 'V2-US06', 'Plan deadlines', 'Must', 'R/G/D', 'As a student, I want to manage and confirm deadlines so I can act on reliable dates.', 'Create, edit, delete and complete dates; show today, upcoming, overdue and course. Extract exact explicit dates only with provenance; confirm/reject candidates before activation; relative Week 8 remains undated.', 'T12.', 'Seeded date confirmation, relative rejection and completion passed locally. Stored-file extraction is pending.')
 footer(2)
 pdf_canvas.showPage()
@@ -83,7 +83,7 @@ y = page_height - 110
 y = story(y, 'V2-US10', 'Find across courses', 'Should', 'G/R', 'As a student, I want to search my owned courses together so I can find relevant material faster.', 'If staged, query only owned collections with the same access controls and limits; no cross-account results. Single-course search remains core.', 'No T case assigned in accepted roster; optional stage.', 'Not established by core fixture evidence.')
 y = story(y, 'V2-US11', 'General answers and feedback', 'Could', 'R/D', 'As a student, I want a low-cost feedback route so I can report issues with the experience.', 'No general ungrounded mode in base. Use structured rating if inexpensive or an approved channel; any later general mode must be labeled and show no citation.', 'No T case assigned; optional.', 'Channel and later mode are not assumed delivered.')
 y = story(y, 'V2-US12', 'Integrations and follow-up', "Won't", 'Deferred', 'As a student, I may later want external integrations and follow-up so the workspace connects to other tools.', 'Teams/Graph, partnership, calendar, notifications, OCR, paid API, complex admin, mobile, PWA and post-exam support are deferred; Teams needs separate permission.', 'No T case assigned; outside this cycle.', 'Roadmap only, not an active commitment.')
-y = para(42, y, '14 Dec. Combined #54 and #60 passed 25 service tests and 104 Playwright cases. A separate normal-route run used #57 with synthetic sessions, temporary storage and seeded text. Earlier local TUS checks passed at 375/1440 px. Hosted readiness remains demo_only. Backend blockers #43/#55/#56/#57 and release HOLD #63 remain. Gleb #43 backlog inputs are incomplete; US07 conflicts with its draft mapping and awaits owner reconciliation.', 510, 8.3, 11) - 3
+y = para(42, y, 'On 14 December the earlier local build passed 25 service tests and 104 Playwright cases. The owner later reported 110 Playwright cases on a revised build. These runs are separate from the pinned casebook. A separate normal-route run used #57 with synthetic sessions, temporary storage and seeded text. Earlier local TUS checks passed at 375/1440 px. Hosted readiness remains demo_only. Backend blockers #43/#55/#56/#57 and release HOLD #63 remain. Gleb #43 backlog inputs are incomplete; US07 conflicts with its draft mapping and awaits owner reconciliation.', 510, 8.3, 11) - 3
 y = para(42, y, 'File 07 cross-references from #43 90d4124: Hosted credentials unavailable; Quota exhaustion; Cross-owner data access; No provider receipt (all open). Owner approval of these risk references is pending. Open issues: R14-01 through R14-04 in #58 fdb250e. Actual user metrics remain unavailable. AI assistance: Codex drafted and formatted this report from cited sources; Danaya must review and approve it.', 510, 8.3, 11) - 5
 link(42, y, 'Accepted playbook', base + 'blob/6c328b24f77e54f4e4efc0d520d1ce973510ac78/docs/final-exam/AGENT_PLAYBOOK.md')
 link(145, y, 'Gleb #43', base + 'pull/43')
@@ -100,12 +100,13 @@ link(185, y, 'Historical issue log', base + 'blob/6c328b24f77e54f4e4efc0d520d1ce
 link(305, y, 'Historical technical debt', base + 'blob/6c328b24f77e54f4e4efc0d520d1ce973510ac78/docs/sis1011/TECHNICAL_DEBT_LIST.md')
 y -= 14
 link(42, y, 'FINAL-10 course UI QA', base + 'blob/225f4d09098cc8a022e582d6ebc1a3e0b15fe142/docs/final-exam/quality/COURSE_UI_QA.md')
-link(180, y, 'Normal-route QA in PR 60', base + 'pull/60/files')
+link(180, y, '104 and 110 case runs in PR 60', base + 'blob/a876b06a443270787c68f7a23c831897ecc8f493/docs/final-exam/quality/UX_INTEGRATION_QA.md')
+link(350, y, 'Technical debt (#58)', base + 'blob/fdb250eddc958aa2911a12a9c5cc89cbcb731b33/docs/final-exam/risk/TECHNICAL_DEBT_LIST.md')
 footer(4)
 pdf_canvas.showPage()
 header(5, 'Pinned observed test casebook | outcomes and evidence')
 y = page_height - 106
-y = para(42, y, 'Casebook: docs/final-exam/quality/cases.csv at #58 fdb250eddc958aa2911a12a9c5cc89cbcb731b33. Tested revision recorded in the casebook: a24ea7cb8d0c234468a0858047fb29c52f15a385. These are local synthetic observations, not hosted acceptance. PASS, PARTIAL and BLOCKED retain the casebook classifications.', 510, 8.2, 11) - 8
+y = para(42, y, 'Pinned casebook: docs/final-exam/quality/cases.csv at #58 fdb250eddc958aa2911a12a9c5cc89cbcb731b33. Tested revision: a24ea7cb8d0c234468a0858047fb29c52f15a385. These are local synthetic observations, not hosted acceptance. PASS, PARTIAL and BLOCKED retain the casebook classifications. Single-section source behavior is verified; multi-section F11-SOURCE-01 remains open.', 510, 8.2, 11) - 28
 rows = [
 ('T01 / US01', 'PASS', 'Labeled guest course, deadline and citation replay in three locales; sign-in held.', 'v2-shell.spec.js'),
 ('T02 / US02', 'BLOCKED', 'Held auth and cancellation UX exercised; external registration approval absent.', 'v2-shell.spec.js'),
@@ -115,7 +116,7 @@ rows = [
 ('T06 / US04', 'BLOCKED', 'Parser/lease implementation remains on a separate unaccepted branch.', 'PR #43'),
 ('T07 / US04', 'BLOCKED', 'Storage reservation, cleanup and quota RPC integration pending.', 'PR #43'),
 ('T08 / US04', 'PARTIAL', 'Fixture course removal cascades manual deadlines; cloud file cleanup unverified.', 'test_v2_workspace.py'),
-('T09 / US05', 'PARTIAL', 'Guest EN/RU/KK and exact excerpts verified; live provider/retrieval held.', 'test_v2_chat.py'),
+('T09 / US05', 'PARTIAL', 'Single-section exact excerpts verified; multi-section F11-SOURCE-01 remains open; live provider/retrieval held.', 'test_v2_chat.py'),
 ('T10 / US05', 'PARTIAL', 'Readback/retry persisted scoped Q/A; hosted logout/login unverified.', 'test_v2_chat.py'),
 ('T11 / US05', 'PARTIAL', 'Single invocation on replay and uncertain timeout; distributed quotas held.', 'test_v2_chat.py'),
 ('T12 / US06', 'PARTIAL', 'Explicit date confirmed; Week 8 undated; manual deadline CRUD verified.', 'test_v2_dates.py'),

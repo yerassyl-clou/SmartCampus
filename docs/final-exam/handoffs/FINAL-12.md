@@ -8,4 +8,10 @@
 
 ## 14 December P1 remediation
 
-The [five-page file 02](../submission/02-product-backlog-and-user-stories.pdf) and [new checksums](../submission/REPRODUCIBILITY-02.md) supersede the earlier artifact. Review the pinned FINAL-14 casebook on page 5. Gleb must reconcile FINAL-15 and confirm file 07 risk mappings. No risk approval or hosted result is inferred. Yerassyl and Ratislav should replay the [corrected pair and separate synthetic notice proposal](../quality/UX_INTEGRATION_QA.md#independent-re-review-after-the-p1-fixes). Both public modes remain on HOLD.
+The [five-page file 02](../submission/02-product-backlog-and-user-stories.pdf) and [new checksums](../submission/REPRODUCIBILITY-02.md) supersede the earlier artifact. Review the pinned FINAL-14 casebook on page 5. Gleb must reconcile FINAL-15. Ratislav must confirm file 07 risk mappings. No risk approval or hosted result is inferred. Yerassyl and Ratislav should replay the [corrected pair and separate synthetic notice proposal](../quality/UX_INTEGRATION_QA.md#independent-re-review-after-the-p1-fixes). Both public modes remain on HOLD.
+
+## F12-DOC02-01 · 14 December 2026
+
+The [revised five-page file 02](../submission/02-product-backlog-and-user-stories.pdf) and its [rebuild checksums](../submission/REPRODUCIBILITY-02.md) are submitted for independent document review. The local originals checked were FINAL_ITPM_EXAM_PROJECT.docx (SHA-256 `0af86bf1ef5039366c684e7e82156ba2395befe72475a54c14dfc8c81bd2964c`) and Exam_ITPM_presentation_template.pptx (SHA-256 `40c9050a5adb672d6713ca26c9d9dd6e3bbf5dacb0b95e9ecc76c6d2f43e132e`). The requirements rubric and template sections on stories and prioritization call for user stories, acceptance criteria, prioritized features and the prioritization rationale. File 02 retains all twelve approved stories and their case mappings. The issue log, risk register and technical debt list remain linked supporting inputs. Gleb owns FINAL-15 alignment and Ratislav owns file 07 reconciliation. Neither approval is inferred.
+
+Single-section excerpt proof does not qualify multi-section navigation. The earlier 104-case run and the later owner-reported 110-case run concern different local revisions. Keep them separate from subsequent thread-creation checks and hosted product acceptance.
