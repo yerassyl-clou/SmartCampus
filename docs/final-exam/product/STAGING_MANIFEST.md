@@ -2,37 +2,34 @@
 
 ## 14 December 2026 · Producer correction retest
 
-This disposable composition uses the updated frontend inputs. The isolated notice proposal is a separate experiment. Both use the same synthetic actor verifier and disposable SQLite database with the provider disabled.
+The [third independent review](https://github.com/yerassyl-clou/SmartCampus/pull/62#pullrequestreview-6330977344) verified the updated FINAL-12 consumer pin. Only `WorkspaceChat.jsx` and `v2-chat-admin.spec.js` changed in each runtime relative to the preceding export. The backend and both patch digests are unchanged. Keep the notice proposal isolated from the normal composition.
 
 | Input | Verified pin |
 | --- | --- |
 | Frontend base | `6c328b24f77e54f4e4efc0d520d1ce973510ac78` |
 | FINAL-10 #54 | `f05b3e80f9e42d8b115078981cc88854a1765e48` |
-| FINAL-12 #60 | `a876b06a443270787c68f7a23c831897ecc8f493` |
+| FINAL-12 #60 | `3b5a6eefcedb00cba4fa82a9388fec40d9a87900` |
 | FINAL-14 #58 | `fdb250eddc958aa2911a12a9c5cc89cbcb731b33`. The `backend/app` subtree `93ef467aaa4f3dc2c15ddc1f6d16644941b70005` also matches the FINAL-11 #57 pin `a24ea7cb8d0c234468a0858047fb29c52f15a385`. The only backend difference is the added FINAL-14 release test. |
 | `combined-workspace.patch` | SHA-256 `e1f2af6205e9079c38e441cd5c10916de90f1e6cbc372e070c986b9cd4a6070d` |
 | `notice-proposal.patch` | SHA-256 `69b69c2f508cb26f921813f315577fac2544e92c9cbe09193712aa4dd6e3858d` |
-| Normal composition | Runtime tree `3d47a326eb6f25099c200ca4316b51e11b9f29a8`, frontend subtree `91da8c9bd4920cae42dbe7df9cc3db2e8181832d` |
-| Notice proposal composition | Runtime tree `43aebb21917bbaea914f0eca927e971984bfdd21`, frontend subtree `3ed185230fca4dae4f0ebe93b6f64398b478be94` |
+| Normal composition | Runtime tree `1c67185f14ef18d4bbb8f9a15299f0b9e5f85d8a`, frontend subtree `d5fc80d4b2b4ba8fde4aadcbfa357fc36b2a115b` |
+| Notice proposal composition | Runtime tree `007f7d8226eaf6c065736665fee1a7aae2b2e7e1`, frontend subtree `90fb86bcb19a261928da752f178f876e4bb2853f` |
 
 From the FINAL-13 checkout, fetch the exact pins if absent and run the [export script](../../../infra/integration/export_review_candidate.sh). It verifies both patches, applies them with zero fuzz and checks both tree IDs with temporary indexes. The runtime trees are local exports. The PR commit identifies the reproducible integration tooling.
 
 ```bash
-git fetch --no-tags origin 6c328b24f77e54f4e4efc0d520d1ce973510ac78 f05b3e80f9e42d8b115078981cc88854a1765e48 a876b06a443270787c68f7a23c831897ecc8f493 fdb250eddc958aa2911a12a9c5cc89cbcb731b33
+git fetch --no-tags origin 6c328b24f77e54f4e4efc0d520d1ce973510ac78 f05b3e80f9e42d8b115078981cc88854a1765e48 3b5a6eefcedb00cba4fa82a9388fec40d9a87900 fdb250eddc958aa2911a12a9c5cc89cbcb731b33
 bash infra/integration/export_review_candidate.sh
 # Set root to the private export directory printed above.
 for variant in combined proposal; do
   (cd "$root/$variant/frontend" && npm ci && npx playwright install chromium && npm run build)
 done
-(cd "$root/combined/frontend" && npm test -- --project=v2-chat-admin --project=v2-shell --project=v2-courses --project=production --project=demo)
-# Run separately with backend/requirements.txt installed. Both probes currently exit 1.
-python3 infra/integration/check_consent.py "$root/combined"
-python3 infra/integration/check_consent.py "$root/proposal"
+(cd "$root/combined/frontend" && npm test -- --project=v2-chat-admin --workers=2 -g "thread creation")
 ```
 
-`npm run build` passed on both trees. The normal composition passed all 25 Node service tests and 40 Chromium cases in the same project scope as the earlier 34-case run. These counts belong to this revision. Danaya's earlier independent 104-case result and subsequent 110-case producer suite are separately reported. [Producer composition guidance](https://github.com/yerassyl-clou/SmartCampus/blob/a876b06a443270787c68f7a23c831897ecc8f493/docs/final-exam/quality/UX_INTEGRATION_QA.md#reproduction-for-final-13-and-final-14)
+Both builds passed. On the normal tree, the npm pretest passed 25/25 service tests and Chromium passed 7/7 [thread creation cases](https://github.com/yerassyl-clou/SmartCampus/blob/3b5a6eefcedb00cba4fa82a9388fec40d9a87900/docs/final-exam/quality/UX_INTEGRATION_QA.md#reproduction-and-results). These covered lost acknowledgements and truncated responses at 375 and 1440 CSS px, malformed success data, operation reset and account isolation.
 
-Run the [independent consent and exact-source checks](../handoffs/FINAL-13.md#retest-the-new-producer-revisions) against each runtime export. F13-CONSENT-01 and F14-STAGE-01 remain open. The exact results and the proposed producer contract are in the [FINAL-14 handoff](../handoffs/FINAL-13.md#14-december--f13-consent-01-f11-source-01-and-the-next-final-14-candidate).
+The [FINAL-13 handoff](../handoffs/FINAL-13.md#current-thread-creation-pin) separates this local run from earlier consent and source checks. F13-CONSENT-01, F11-SOURCE-01, F04-CONTRACT-01 and F14-STAGE-01 remain open. Both public modes and recruitment remain on HOLD.
 
 ## 14 December 2026 · Combined local service route checks
 

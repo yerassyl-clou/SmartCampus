@@ -4,7 +4,7 @@ set -euo pipefail
 cd "$(git rev-parse --show-toplevel)"
 base=6c328b24f77e54f4e4efc0d520d1ce973510ac78
 course=f05b3e80f9e42d8b115078981cc88854a1765e48
-chat=a876b06a443270787c68f7a23c831897ecc8f493
+chat=3b5a6eefcedb00cba4fa82a9388fec40d9a87900
 api=fdb250eddc958aa2911a12a9c5cc89cbcb731b33
 repo=$(git rev-parse --absolute-git-dir)
 root=$(mktemp -d "${TMPDIR:-/tmp}/smartcampus-review.XXXXXXXX")
@@ -35,7 +35,7 @@ for source in "$course" "$chat"; do
 done
 git archive "$api" backend database pytest.ini | tar -xf - -C "$root/combined"
 apply_reviewed_patch combined-workspace.patch e1f2af6205e9079c38e441cd5c10916de90f1e6cbc372e070c986b9cd4a6070d combined
-verify_runtime combined 3d47a326eb6f25099c200ca4316b51e11b9f29a8
+verify_runtime combined 1c67185f14ef18d4bbb8f9a15299f0b9e5f85d8a
 cp -R "$root/combined" "$root/proposal"
 apply_reviewed_patch notice-proposal.patch 69b69c2f508cb26f921813f315577fac2544e92c9cbe09193712aa4dd6e3858d proposal
-verify_runtime proposal 43aebb21917bbaea914f0eca927e971984bfdd21
+verify_runtime proposal 007f7d8226eaf6c065736665fee1a7aae2b2e7e1

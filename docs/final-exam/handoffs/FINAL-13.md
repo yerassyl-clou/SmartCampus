@@ -45,9 +45,15 @@ python infra/integration/check_consent.py "$candidate_dir" --reviewed-source-dia
 
 The browser run recorded **2 passed, 5 failed and 4 blocked**. Both commands exited `1`.
 
-### Retest the new producer revisions
+### Current thread creation pin
 
-Use the two exact exports and patch digests from the [producer correction retest](../product/STAGING_MANIFEST.md#14-december-2026--producer-correction-retest). The coordinator repeated the proposal checks using Node 24.18.0, Playwright 1.64.1 and Python 3.12.1. The normal candidate passed the build and 25 service and 40 scoped Chromium cases using the manifest's historical project selection. The proposal build passed separately. Run `python infra/integration/check_consent.py "$candidate_dir"` on each export.
+14 December 2026 · FINAL-13 remains In Progress. The [exporter and pinned inputs](../product/STAGING_MANIFEST.md#14-december-2026--producer-correction-retest) now use FINAL-12 `3b5a6eefcedb00cba4fa82a9388fec40d9a87900` with unchanged FINAL-10 and FINAL-14 revisions. Normal tree `1c67185f14ef18d4bbb8f9a15299f0b9e5f85d8a` and isolated notice proposal `007f7d8226eaf6c065736665fee1a7aae2b2e7e1` both built successfully. The normal tree passed 25 service tests and seven targeted Chromium creation cases.
+
+Ratislav's versioned consent and owned document/chunk contracts, canonical fixtures and independent stage qualification remain pending. Danaya's shared auth and locator work depends on those contracts. Gleb's schema and private Storage remain prerequisites. This pin update establishes no new consent, source or hosted acceptance.
+
+### Earlier consent and source results
+
+**Historical results for FINAL-12 `a876b06`.** The [previous manifest](https://github.com/yerassyl-clou/SmartCampus/blob/f1335be3df7ff5b7747f1f456b47cdf02e7380da/docs/final-exam/product/STAGING_MANIFEST.md#14-december-2026--producer-correction-retest) records the exports used below. The coordinator repeated the proposal checks using Node 24.18.0, Playwright 1.64.1 and Python 3.12.1. The normal candidate passed the build and 25 service and 40 scoped Chromium cases using the manifest's historical project selection. The proposal build passed separately.
 
 | Revision | Consent and exact-source regression results |
 | --- | --- |
