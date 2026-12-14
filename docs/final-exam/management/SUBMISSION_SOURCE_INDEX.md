@@ -25,12 +25,16 @@ The private review folder holds five candidate files. Files 01, 03, 06, 07 and 0
 | 04-sprint-backlog-and-task-board.pdf | `d0cdaa371225a582b4a74fb62a77b9fb2021df2d97dec0b317ae0573beeee2f5` | Three pages covering 21 sprint tasks. Refresh the historical capture on 18 December. |
 | 05-smartcampus-product.zip | `9a8fadf4a98d728366267774605f9caad2ba8c006063a465c71e64a37d5a6352` | Reproducible synthetic guest prototype. Two viewport checks passed locally. |
 | 09-project-performance-and-retrospective.pdf | `da39f0c9573ca77d3a6732817c982f2596094b8b12091d50399d3fca0f52faa8` | Danaya’s preliminary two-page report. The daily series and actuals remain incomplete. |
-| 10-final-presentation.pptx | `e116ce41782c0f52a6e63b9b34feb5fffec12f042a41c9aecbd7c3f4eec5e6a4` | Private editable draft with 20 slides and 20 notes. |
+| 10-final-presentation.pptx | `908b9b4557590ceb9b3c7e66a133a3c1453e85327ef339ba4a312bf81ad39b6d` | Private editable draft with 20 slides and 20 notes. |
+
+## Coordinator update
+
+The coordinator confirmed a 20 December Teams deadline. The defense order and exact times remain unknown. The user recruitment window extends through 27 December, subject to an approved release. Freeze the evidence actually available at submission. Keep any later follow-up in a separate report. The [new desktop and mobile images](../evidence/FINAL-21/README.md) show the offline prototype.
 
 ## Team review
 
-The intake includes a contribution record for each of FINAL-01 through FINAL-21. The records document work, but do not establish independently confirmed shares or hours. Ask each owner to confirm their work, AI assistance and photo permissions privately. Gleb’s actuals remain unknown. The single daily entry in the FINAL-19 source refers to `PROGRESS.md`, which was absent from the pinned source tree. Request the original dated source before using it for a trend.
+The intake includes a contribution record for each of FINAL-01 through FINAL-21. The records document work, but do not establish independently confirmed shares or hours. Each owner's agent records the work, AI assistance and supported costs in GitHub. See the [contribution and cost evidence](CONTRIBUTION_AND_COST_EVIDENCE.md). Keep permissioned photographs private. Gleb’s actuals remain unknown. The single daily entry in the FINAL-19 source refers to `PROGRESS.md`, which was absent from the pinned source tree. Request the original dated source before using it for a trend.
 
-Use the [speaking script and rehearsal checklist](../submission/DEFENSE_SCRIPT_AND_REHEARSAL.md) with the extracted offline ZIP. The [backup recording index](https://github.com/yerassyl-clou/SmartCampus/blob/89c57406a9d02ac4440383fe0aadee1b265317ab/docs/final-exam/demo/VIDEO_INDEX.md) records a 141.64-second video. Select and time the approved excerpt before rehearsal. The [analytics handoff](https://github.com/yerassyl-clou/SmartCampus/blob/f7aa14a8bf220d3e81e684504c46f66ebfa6aa62/docs/final-exam/pilot/METRICS_RUNBOOK.md) records why live results are unavailable.
+Use the [speaking script and rehearsal checklist](../submission/DEFENSE_SCRIPT_AND_REHEARSAL.md) with the extracted offline ZIP. The [backup recording index](https://github.com/yerassyl-clou/SmartCampus/blob/89c57406a9d02ac4440383fe0aadee1b265317ab/docs/final-exam/demo/VIDEO_INDEX.md) records a 141.64-second video. Select and time the approved excerpt before rehearsal. The [analytics handoff](https://github.com/yerassyl-clou/SmartCampus/blob/a4fe26230c3f59eb1560828bfc44439b8a770a8f/docs/final-exam/pilot/METRICS_RUNBOOK.md) records why live results are unavailable.
 
-On 19 December open every final file, check its revision and checksum, test links using instructor-equivalent permissions and confirm the deadline. Each participant uploads the same ten separate files before the exam on 20 December and keeps their own receipt private.
+On 19 December open every final file, check its revision and checksum, test links using instructor-equivalent permissions and confirm the exact submission time. Each participant uploads the same ten separate files before the exam on 20 December and keeps their own receipt private.

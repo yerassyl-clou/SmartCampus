@@ -6,7 +6,7 @@ Draft for the 14 December 2026 checkpoint, Asia/Almaty. These timings are target
 
 **Slide 1 — Yerassyl, 0:10**
 
-Good morning. We are the SmartCampus team: Yerassyl, Danaya, Gleb and Ratislav. We will explain the problem, the product, our project decisions and the evidence behind the current release decision.
+Good morning. We are Yerassyl, Danaya, Gleb and Ratislav. Today we will show how SmartCampus connects student questions to course documents.
 
 **Slides 2–4 — Gleb, 1:10**
 
@@ -24,7 +24,7 @@ We prioritized the core course workflow and its release controls first. Citation
 
 **Slide 8 — Yerassyl, 0:20**
 
-The protected synthetic preview is an observed checkpoint. The service integration and recovery gates remained open at the 14 December checkpoint, so the public release is on hold. We will review the full submission package on 19 December; each team member is responsible for their own upload before the exam.
+The protected demo works, but service integration and recovery remain open. Public launch is on hold. We review the package on December 19 and submit by December 20. Recruitment through December 27 depends on approval.
 
 **Slide 9 — Gleb, 0:30**
 
@@ -32,15 +32,15 @@ The sprint plan assigned integration, interface, ingestion and qualification wor
 
 **Slide 10 — Yerassyl, 0:20**
 
-ClickUp records ownership, dates, dependencies and linked evidence. At 13:46 Almaty on 14 December, the online final-exam tag contained 21 tasks: three Done, fourteen In Progress, four To Do and none in Review. This is a tagged subset, not the whole backlog. File 04 separately retains an 11 December offline screenshot. Verify access and screenshot reuse before defense.
+On December 14, ClickUp showed 21 final sprint tasks. Three were done, fourteen in progress and four still to do. The image shows the wider 97-task board captured offline on December 11. File four separates those two snapshots.
 
 **Slide 11 — Danaya, 0:28**
 
-The guest interface is built with React and Vite and supports English, Russian and Kazakh. The screenshot shows an authored course example. Protected application routes have been checked, but durable workspace persistence, login and live AI are not established by this example. We distinguish the interface we can show from services that still need qualification.
+The guest interface is built with React and Vite and supports English, Russian and Kazakh. The 14 December local offline screenshot shows an authored course example. Protected application routes have been checked, but durable workspace persistence, login and live AI are not established by this example. We distinguish the interface we can show from services that still need qualification.
 
 **Slide 12 — Danaya and Ratislav, 0:10**
 
-After the presentation we will open the sample course, follow a citation and show the associated deadline. The offline prototype runs locally with fictional material.
+Next we will open the sample course, follow a citation and check the deadline in our offline prototype.
 
 **Slide 13 — Ratislav, 0:32**
 
@@ -76,10 +76,10 @@ Before the timer starts, extract file 05 and run `python3 run_demo.py`. Open the
 
 ## Four-person rehearsal and final checks
 
-1. All four confirm a mutually workable time before 19 December and test the defense computer, audio, network, presentation fonts and screen sharing. No meeting has been scheduled or held by this document.
+1. All four confirm the proposed 18 December slot at 20:00 Almaty or agree on an alternative before 19 December and test the defense computer, audio, network, presentation fonts and screen sharing. No meeting has been scheduled or held by this document.
 2. Each presenter approves their contribution statement and AI disclosure, supplies an approved real photo, and confirms the team number. Gleb and Yerassyl reconcile actual time and costs. Obtain the accepted performance series and retrospective from the responsible owner.
 3. Run the full seven-minute talk with a timer and record actual transition times. Run the five-minute demo/questions block separately, then test the local recording from the same computer without network access. Log date, participants, actual times, failures, owner and retest result; do not mark a run complete before it happens.
 4. Verify instructor-equivalent access to the board, protected preview and all links. Confirm that the recording is approved for reuse and the sample content contains no private data.
 5. On 19 December, review the current ten-file index, open every file and editable source, reconcile accepted revisions and pending claims, and confirm the Teams cutoff with the instructor. On 20 December, each member uploads the complete set individually and retains their own private receipt.
 
-**Pending inputs:** official team number and upload cutoff; four approved photos, contribution confirmations and AI disclosures; accepted financial actuals and performance series; approved screenshot reuse; instructor-equivalent access; successful offline playback and a real timed rehearsal. Update the deck and this script if the 14 December release status changes. Live DAU/MAU must include the actual observation window and eligible denominator, and must not be invented while the pilot is held.
+**Pending inputs:** official team number and Teams cutoff time on 20 December; four approved photos, contribution confirmations and AI disclosures; accepted financial actuals and performance series; a current board capture if available; instructor-equivalent access; successful offline playback and a real timed rehearsal. Update the deck and this script if the 14 December release status changes. Live DAU/MAU must include the actual observation window and eligible denominator, and must not be invented while the pilot is held.
