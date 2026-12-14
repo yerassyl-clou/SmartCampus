@@ -1,5 +1,7 @@
 # FINAL-05 · $0 deployment, OAuth and release authority
 
+**14 December update.** The migration preflight now reads every ordered migration from the reviewed commit, including appended policies and grants. The [read-only migration plan](../../../infra/staging/README.md#profile-and-grant-preflight) gives the operator the exact file order and SHA-256 digests for comparison before rehearsal and apply. The schema and service producer pins are unchanged since the 11 December readback. F05-STAGE-01 remains open.
+
 **11 December update.** Ordinary Vercel-authenticated Chrome reached the FastAPI health, readiness and unauthenticated application session responses through the exact protected synthetic rewrite. The [routing evidence](../evidence/FINAL-05/protected-routing-2026-12-11.md) pins the corrected frontend and existing backend. F05-STAGE-01 remains open for hosted schema, private Storage, OAuth and backup recovery.
 
 **8 December update.** The protected synthetic Preview and restored Free Supabase project are available. The exact callback, deployment pair, permissions, prior revision and outstanding service checks are in the [current operator readback](../evidence/FINAL-05/preview-2026-12-08.md). F05-STAGE-01 remains open. The November observations below describe the previous pair.

@@ -18,6 +18,7 @@ from time import monotonic
 
 REVISION = "90d412440b31710298aa1e2bb22361007c4825cb"
 MIGRATION_ROOT = "database/supabase/migrations"
+MIGRATION_NAME = re.compile(r"([0-9]+)_[A-Za-z0-9][A-Za-z0-9_-]*\.sql")
 MIGRATIONS = (
     "001_workspace.sql",
     "002_grants.sql",
@@ -231,15 +232,52 @@ def postgres_tools(bin_dir):
     return tools
 
 
-def migration_files(revision=REVISION):
+def candidate_migration_names(revision):
     repo = Path(__file__).resolve().parents[2]
-    for name in MIGRATIONS:
+    git = ("git", "--no-pager", "-C", str(repo))
+    commit = run(*git, "rev-parse", "--verify", f"{revision}^{{commit}}").strip()
+    if commit != revision.encode("ascii"):
+        raise RuntimeError("Migration revision must identify the reviewed commit itself")
+
+    entries = run(*git, "ls-tree", "-rz", "--full-tree", revision, "--", MIGRATION_ROOT)
+    migrations = []
+    for entry in entries.rstrip(b"\0").split(b"\0"):
+        if not entry.endswith(b".sql"):
+            continue
+        metadata, path = entry.split(b"\t", 1)
+        name = path.removeprefix(f"{MIGRATION_ROOT}/".encode()).decode(errors="replace")
+        match = MIGRATION_NAME.fullmatch(name)
+        if not match or not metadata.startswith((b"100644 blob ", b"100755 blob ")):
+            raise RuntimeError(f"Expected a regular, versioned SQL migration in {MIGRATION_ROOT}: {name!r}")
+        migrations.append((name, int(match[1])))
+
+    if not migrations:
+        raise RuntimeError(f"No SQL migrations found in {MIGRATION_ROOT} at {revision}")
+    migrations.sort()
+    versions = [version for _, version in migrations]
+    if versions != sorted(set(versions)):
+        raise RuntimeError("Migration versions must be unique and increase in filename order")
+    return [name for name, _ in migrations]
+
+
+def migration_files(revision=REVISION, names=MIGRATIONS):
+    repo = Path(__file__).resolve().parents[2]
+    for name in names:
         sql = run("git", "--no-pager", "-C", str(repo), "show", f"{revision}:{MIGRATION_ROOT}/{name}")
         yield name, sql
 
 
+def migration_plan(revision):
+    migrations = dict(migration_files(revision, names=candidate_migration_names(revision)))
+    return migrations, {
+        "revision": revision,
+        "migration_order": list(migrations),
+        "migrations": {name: sha256(sql).hexdigest() for name, sql in migrations.items()},
+    }
+
+
 def preflight_access(tools, revision):
-    migrations = dict(migration_files(revision))
+    migrations, plan = migration_plan(revision)
     database = "sc_access"
     with TemporaryDirectory(prefix="sc-pg-", dir="/tmp") as directory, ExitStack() as clean_up:
         cluster = LocalCluster(tools, Path(directory) / "source")
@@ -248,8 +286,11 @@ def preflight_access(tools, revision):
         cluster.create_db(database)
         cluster.sql(database, BOOTSTRAP_AUTH + ACCESS_FIXTURE)
         before = json.loads(cluster.sql(database, UNRELATED_GRANTS))
-        for sql in migrations.values():
-            cluster.sql(database, sql)
+        for name, sql in migrations.items():
+            try:
+                cluster.sql(database, sql)
+            except RuntimeError as error:
+                raise RuntimeError(f"Migration {name} failed: {error}") from error
         after = json.loads(cluster.sql(database, UNRELATED_GRANTS))
         profile_grants = json.loads(cluster.sql(database, PROFILE_GRANTS))
         cluster.sql(database, PROFILE_FIXTURES)
@@ -268,8 +309,7 @@ def preflight_access(tools, revision):
     grants_preserved = before == after
     protected_columns_held = not any(profile_grants.values())
     return {
-        "revision": revision,
-        "migrations": {name: sha256(sql).hexdigest() for name, sql in migrations.items()},
+        **plan,
         "unrelated_grants": {"before": before, "after": after, "passed": grants_preserved},
         "authenticated_protected_column_grants": profile_grants,
         "profiles": profiles,
@@ -389,15 +429,22 @@ def main():
     parser.add_argument("--pg-bin", type=lambda path: Path(path).expanduser().resolve(),
                         help="Directory containing the PostgreSQL server and client executables")
     operation = parser.add_mutually_exclusive_group()
+    operation.add_argument("--migration-plan", metavar="FULL_SHA",
+                           help="Print the discovered migration order and hashes without running SQL")
     operation.add_argument("--preflight-access", metavar="FULL_SHA",
                            help="Check profile RLS and grant scope on a reviewed migration revision locally")
     operation.add_argument("--rehearse-rls-acl", action="store_true",
                            help="Rehearse the staging event-trigger ACL change and rollback locally")
     args = parser.parse_args()
     try:
+        revision = args.migration_plan if args.migration_plan is not None else args.preflight_access
+        if revision is not None and not re.fullmatch(r"[0-9a-f]{40}", revision):
+            parser.error("The migration revision must be a full Git commit SHA")
+        if args.migration_plan:
+            _, plan = migration_plan(args.migration_plan)
+            print(json.dumps(plan, indent=2))
+            return
         if args.preflight_access:
-            if not re.fullmatch(r"[0-9a-f]{40}", args.preflight_access):
-                parser.error("--preflight-access requires a full Git commit SHA")
             result = preflight_access(postgres_tools(args.pg_bin), args.preflight_access)
             print(json.dumps(result, indent=2))
             sys.exit(0 if result["passed"] else 1)

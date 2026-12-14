@@ -16,11 +16,14 @@ The result verifies local migration order and PostgreSQL restore mechanics. Host
 
 ## Profile and grant preflight
 
-Run the access checks against a reviewed immutable migration revision before proposing hosted apply. The command reads the four listed SQL files from that commit, fingerprints them, and applies them to one new Unix-socket-only PostgreSQL cluster. It uses two fictional profile rows and a pre-existing unrelated table and sequence.
+Set `candidate_revision` to the full reviewed migration commit before proposing hosted apply. Read the plan first. It lists the ordered migration filenames and exact SHA-256 digests from Git without starting PostgreSQL. Compare the output with the reviewed migration list and the deployment runner's pending order.
 
-    python3 infra/staging/rehearse-postgres.py --preflight-access 90d412440b31710298aa1e2bb22361007c4825cb
+```sh
+python3 infra/staging/rehearse-postgres.py --migration-plan "$candidate_revision"
+python3 infra/staging/rehearse-postgres.py --preflight-access "$candidate_revision"
+```
 
-The JSON output records whether each authenticated actor sees only its own profile, whether the role can insert or update protected profile columns, and whether existing unrelated grants survive migration. Exit 1 reports a failed check. The current pin returns 1 with PostgreSQL `42P17`, protected-column grants, and unrelated ACL drift. Each later candidate must pass this preflight and the separate Storage, Auth, role and recovery checks listed in [the staging contract](PRIVATE_STORAGE_AND_SESSION.md).
+The access preflight applies the same plan in a new Unix-socket-only PostgreSQL cluster, including any SQL migration appended after 004. The plan expects flat, regular `<version>_<name>.sql` files with distinct versions in increasing filename order. The JSON reports whether each authenticated actor sees only its own profile, protected profile columns remain unwriteable by that role, and the unrelated table and sequence retain their grants. Exit 1 reports a failed check. The 8 December result on the current producer pin records PostgreSQL `42P17`, protected-column grants and unrelated ACL drift. Complete separate Storage, Auth, role and recovery checks before hosted apply as described in [the staging contract](PRIVATE_STORAGE_AND_SESSION.md).
 
 ## Automatic RLS trigger ACL
 
