@@ -7,3 +7,7 @@ Reviewed the [worksheet](../pilot/RECRUITMENT.md) for invitations, consent, onbo
 Both pages of [file 09](../submission/09-project-performance-and-retrospective.pdf) were inspected. The dated merge reconstruction, timeline and retrospective identify missing effort, spend, approved scope and pilot evidence. [FINAL-19](https://github.com/yerassyl-clou/SmartCampus/blob/90d412440b31710298aa1e2bb22361007c4825cb/docs/final-exam/handoffs/FINAL-19.md) has no accepted replacement series. Update the PDF and editable source from the 18 December handoff once the data is accepted.
 
 Slide cue: use the dated merge evidence with its denominator and disclose the missing actuals. Human effort and contribution confirmation are pending.
+
+## 14 December document review
+
+The [refreshed handoff](../handoffs/FINAL-16.md) identifies the current PDF and generator. Both builds matched byte for byte. After filtering the 11 December export to FINAL IDs, the 11 and 14 December board observations each show 3 Done and 18 remaining. The separate historical merge chart ends on 8 December. No hours, spend, public participants or observations were inferred. [Danaya’s defense notes](../presentation/DANAYA_DEFENSE.md) follow the coordinator’s slide timing and include a guest fallback and question prompts.
