@@ -1,9 +1,13 @@
-# FINAL-17 handoff
+# FINAL-17 handoff · 14 December 2026
 
-H-FINAL-17 · 14 December 2026 · Yerassyl to FINAL-16/18/20/21.
+The [team task](https://app.clickup.com/t/z8q7hby8e0) holds `05-smartcampus-product.zip`, attachment `e7d2acd0-19dc-4893-962e-c153bc6773c4.zip`. Its authenticated download matched all 169,288 bytes by SHA-256 `9a8fadf4a98d728366267774605f9caad2ba8c006063a465c71e64a37d5a6352`. Use this 40-file candidate and the separate [FINAL-20 recording](https://app.clickup.com/t/z8q7hby8e3). Keep both in the team workspace. [Operator packet](../product/RELEASE_MANIFEST.md)
 
-Public release is on HOLD. Retain the hold on recruitment and data collection. Use the protected demo for internal QA and the offline archive for defense preparation. [Versioned operator packet](../product/RELEASE_MANIFEST.md)
+| Delivery receipt | Scope |
+| --- | --- |
+| [FINAL-16](https://app.clickup.com/t/z8q7hby8dz#comment-1100310000275923) | Fictional guest UX only. Recruitment remains on HOLD. |
+| [FINAL-18](https://app.clickup.com/t/z8q7hby8e1#comment-1100310000275927) | No pilot instrumentation or observation window. Live counts unavailable. |
+| [FINAL-19](https://app.clickup.com/t/z8q7hby8e2#comment-1100310000275924) | Offline demonstration evidence only. |
+| [FINAL-20](https://app.clickup.com/t/z8q7hby8e3#comment-1100310000275926) | Verify launch and backup playback on the defense device. |
+| [FINAL-21](https://app.clickup.com/t/z8q7hby8e4#comment-1100310000275925) | Compare the submission copy and confirm access and ZIP format. |
 
-File 05 is ready for independent exam-package review. `05-smartcampus-product.zip` uses accepted main `6ef8fa3e9872a5a16b92b5d218b2c5583565fb16`. SHA-256 `9a8fadf4a98d728366267774605f9caad2ba8c006063a465c71e64a37d5a6352`. Clean launch passed on mobile and desktop Chromium with external requests blocked. Check the final copy on the defense computer and verify instructor-equivalent access to the separate backup recording.
-
-FINAL-18 can report live analytics unavailable. The authorized live URL, release ID, operator GO and observation window remain pending.
+These receipts record delivery. Recipient acceptance, independent ZIP verification, actual device results, instructor-equivalent access and single-ZIP approval are pending. Both public modes remain on HOLD.

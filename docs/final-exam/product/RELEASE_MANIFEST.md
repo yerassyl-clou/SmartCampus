@@ -1,10 +1,10 @@
 # FINAL-17 · Release decision and operator runbook
 
-**HOLD · 14 December 2026, Asia/Almaty.** The release checkpoint passed without a Workspace or Public Demo GO. Keep the existing public holding deployments. The latest protected routing evidence is dated 11 December. Relative health returned `200 ok`, readiness returned `200 demo_only`, and session without an app bearer returned `401 session_required`. The public release SHA, live URL, operator approval, workspace recovery timestamp and pilot observation start are pending. [FINAL-05](https://github.com/yerassyl-clou/SmartCampus/pull/52) · [FINAL-13 staging evidence](https://github.com/yerassyl-clou/SmartCampus/blob/ff1a6f9244e931282bd78d082758bc3876d87cb6/docs/final-exam/product/STAGING_MANIFEST.md)
+**HOLD · 14 December 2026, Asia/Almaty.** The release checkpoint passed without a Workspace or Public Demo GO. Keep the existing public holding deployments. The latest protected routing evidence is dated 11 December. Relative health returned `200 ok`, readiness returned `200 demo_only`, and session without an app bearer returned `401 session_required`. The public release SHA, live URL, operator approval, workspace recovery timestamp and pilot observation start are pending. [FINAL-05](https://github.com/yerassyl-clou/SmartCampus/pull/52) · [FINAL-13 staging evidence](https://github.com/yerassyl-clou/SmartCampus/blob/3b20c2af6f12b0686ad5da47298a93b5658a3a79/docs/final-exam/product/STAGING_MANIFEST.md)
 
 | Release input | Evidence required by the operator | Current decision |
 | --- | --- | --- |
-| Accepted build | FINAL-13 exact UI, API, schema and config, then independent FINAL-14 verdict on that same build | Protected synthetic integration only. #43 and #55–57 supply no accepted service stack. #54 `225f4d0` and #60 `a199a4b` passed local fixture checks together with #58. The combined interface remains unqualified for hosted use. FINAL-14 `fdb250e` recommends HOLD. [Qualification evidence](https://github.com/yerassyl-clou/SmartCampus/blob/fdb250eddc958aa2911a12a9c5cc89cbcb731b33/docs/final-exam/quality/TESTING_REPORT.md) |
+| Accepted build | FINAL-13 exact UI, API, schema and config, then independent FINAL-14 verdict on that same build | Protected synthetic integration only. #43 and #55–57 supply no accepted service stack. #54 `effc821` and #60 `5c18a07` passed local fixture checks together with #58. The combined interface remains unqualified for hosted use. FINAL-14 `fdb250e` recommends HOLD. [Qualification evidence](https://github.com/yerassyl-clou/SmartCampus/blob/fdb250eddc958aa2911a12a9c5cc89cbcb731b33/docs/final-exam/quality/TESTING_REPORT.md) |
 | Signup and scope | Approved processing, data locations, access/deletion and retention, eligible verified Google identity, signed mode decision | Public signup held |
 | Private workspace | Surviving login, durable owned course and file, resumable 10,000,000-byte upload, grounded citation, deletion with two authorized test identities | Accepted schema, durable adapters, private Storage and authorized Google OAuth remain pending. Owned service journeys still need verification. |
 | Budget and operations | Current per-provider headroom, lower app admission ceilings, durable per-request quota reservations, no paid resources | Free plans observed. Provider call and account-headroom verification outstanding |
@@ -56,7 +56,19 @@ The public fallback contains only the static page. Protected Previews use separa
 | Clean extraction and loopback launch | ZIP integrity passed. Python 3.12.1 started the prebuilt site with `python3 run_demo.py`. The launcher did not serve source paths or `/api/health`. |
 | Chromium at 375 and 1440 CSS px | Guest navigation, course, syllabus control, deadline, cited replay, deep-link reload and held sign-in/admin passed. The browser check blocked external requests and recorded zero attempted external or service calls. |
 | Archive scope | Pinned frontend source, compiled static files, launcher and setup guide. The archive excludes dependency trees, local environments, credentials, personal data, database dumps, private backups and temporary output. npm warned about install-script declarations during the source build. Offline playback uses the built files. |
-| Exam handoff | Copy the verified archive into the team submission package and confirm extraction and launch on the actual defense computer. Verify examiner access to the separate FINAL-20 permissioned video backup before hand-in. [FINAL-20 backup index](https://github.com/yerassyl-clou/SmartCampus/blob/89c57406a9d02ac4440383fe0aadee1b265317ab/docs/final-exam/demo/VIDEO_INDEX.md) |
+| Exam handoff | [File 05 on FINAL-17](https://app.clickup.com/t/z8q7hby8e0) and [separate MP4 on FINAL-20](https://app.clickup.com/t/z8q7hby8e3). [Delivery receipts](../handoffs/FINAL-17.md) |
+
+### F17-PACKAGE-01 · Operator recheck on 14 December
+
+The current **40-file offline exam candidate** is 169,288 bytes. The authenticated team-task download matched the candidate checksum above. The existing ZIP passed CRC verification. All 30 frontend source files matched the pinned Git revision, the launcher and English README matched the packager, and the eight built files were present. No rebuild was performed.
+
+Extract into a new empty folder and run `python3 run_demo.py` there. Open the printed loopback URL, choose **Try the demo**, open Design Research and inspect its deadline and syllabus. Select **Play sample answer** and open the section 3 citation. A fresh operator run passed at 375 and 1440 CSS px, including the 30 November deadline, citation text, reload, held sign-in and admin routes. Chromium attempted no external or service requests. Direct probes of the README, source package and API health returned 404.
+
+The [backup index](https://github.com/yerassyl-clou/SmartCampus/blob/89c57406a9d02ac4440383fe0aadee1b265317ab/docs/final-exam/demo/VIDEO_INDEX.md) identifies a separate authored demo. The authenticated download and offline copy of `SmartCampus-FINAL-20.mp4` both matched SHA-256 `6ff7b445f5491571aa5d6b6def28e1e1fac16aaaed4b1979e3fb9f5b27badc01`. Full local decoding with `ffmpeg -v error -xerror -i SmartCampus-FINAL-20.mp4 -f null -` passed. FFprobe reported H.264, 3,541 frames and 141.64 seconds.
+
+Pending human checks include defense-device launch and playback, independent verification of the submitted ZIP, instructor-equivalent access to both materials and single-ZIP format approval. Keep public release and recruitment on HOLD.
+
+### Reproduction only
 
 Rebuild from this packager revision with Node.js 24.18.0, npm 11.16.0 and Python 3.12.1. Choose a fresh output path outside the checkout. [Packager](../../../infra/release/build_trial_zip.py)
 
@@ -68,4 +80,6 @@ python3 infra/release/build_trial_zip.py --exam-fallback \
 
 To restore the offline fallback after a failed presentation-machine check, extract a fresh copy, verify its checksum and rerun the guest path. Use the separate FINAL-20 recording if the machine cannot run Python. Keep the hosted hold during either fallback.
 
-On 8 December the [trial packager](../../../infra/release/build_trial_zip.py) exported 49 files from `6c328b24f77e54f4e4efc0d520d1ce973510ac78`. Two archives matched SHA-256 `33d98d2b9a26b5cd9a3b645bd0399ab3831066a8f1d7d010078013e57bc65d83`. Clean extraction, fictional seed (3 courses, 6 deadlines, 6 documents), local API health and deadlines (HTTP 200), dependency install and frontend build passed. npm reported one moderate and one high dependency advisory. A 14 December rebuild of the source-only trial reproduced the original checksum.
+### Superseded 49-file source trial
+
+Exclude this historical trial from submission. On 8 December the [trial packager](../../../infra/release/build_trial_zip.py) exported 49 files from `6c328b24f77e54f4e4efc0d520d1ce973510ac78`. Two archives matched SHA-256 `33d98d2b9a26b5cd9a3b645bd0399ab3831066a8f1d7d010078013e57bc65d83`. Clean extraction, fictional seed (3 courses, 6 deadlines, 6 documents), local API health and deadlines (HTTP 200), dependency install and frontend build passed. npm reported one moderate and one high dependency advisory. A 14 December rebuild of the source-only trial reproduced the original checksum.
