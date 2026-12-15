@@ -12,7 +12,7 @@
 | Python modules | `backend/app/data/upload_repository.py`, `backend/app/services/document_ingestion.py` |
 | Verification | 151 backend tests passed, 1 expected opt-in PostgreSQL test skipped; disposable PostgreSQL schema/upload/lifecycle integration passed (7 checks); exact-head CI for this propagated pin remains pending |
 | Hosted environment | not configured or tested; requires FINAL-05 authorization |
-| FINAL-09 consumer receipt | Local port at `c497d4dd88531c18e4e9203875781c46ae2e8952`, integrated with migration 004 at `6b822dcf748bef76587ca872c7d52f7c59bf5396`; 159 backend tests and 7 disposable PostgreSQL checks passed. Hosted receipt/acceptance is outstanding. |
+| FINAL-09 consumer receipt | Local tested code `7aae268fb342a28d14a9cf04f18497b37b522ec2`; handoff `bd41af51b7a6f71f1a76b2a8ab4e029be14a1e5a`; QA `4b75f0b44ea424590cc9cfd227be4744b1809148`. After FINAL-03 lifecycle/chunk propagation, 161 backend tests and 7 disposable PostgreSQL/PostgREST/recovery checks passed locally. Exact-head CI and hosted receipt/acceptance remain outstanding. |
 | Downstream | FINAL-09 API/provider adapter; FINAL-10/11/13/14 consume stable statuses, errors and locators |
 
 ### Consumer actions
