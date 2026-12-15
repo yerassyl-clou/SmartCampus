@@ -454,7 +454,88 @@ declare
   v_course_id uuid;
   v_locked_course_id uuid;
 begin
-  if tg_table_name = 'deadlines' then
+  if tg_table_name = 'document_chunks' then
+    if tg_op = 'UPDATE' then
+      if new.owner_key is distinct from old.owner_key
+         or new.document_id is distinct from old.document_id then
+        raise exception using errcode = '23503', message = 'lifecycle_parent_change_not_supported';
+      end if;
+
+      select document.course_id into v_course_id
+      from public.documents document
+      where document.owner_key = new.owner_key
+        and document.id = new.document_id
+        and document.deleted_at is null;
+      if not found then
+        raise exception using errcode = '23503', message = 'active_source_document_required';
+      end if;
+      perform 1
+      from public.courses course
+      where course.owner_key = new.owner_key
+        and course.id = v_course_id
+        and course.deleted_at is null;
+      if not found then
+        raise exception using errcode = '23503', message = 'active_course_required';
+      end if;
+      return new;
+    end if;
+
+    select document.course_id into v_course_id
+    from public.documents document
+    where document.owner_key = new.owner_key
+      and document.id = new.document_id;
+    if not found then
+      raise exception using errcode = '23503', message = 'active_source_document_required';
+    end if;
+    perform 1
+    from public.courses course
+    where course.owner_key = new.owner_key
+      and course.id = v_course_id
+      and course.deleted_at is null
+    for update;
+    if not found then
+      raise exception using errcode = '23503', message = 'active_course_required';
+    end if;
+    perform 1
+    from public.documents document
+    where document.owner_key = new.owner_key
+      and document.course_id = v_course_id
+      and document.id = new.document_id
+      and document.deleted_at is null
+    for update;
+    if not found then
+      raise exception using errcode = '23503', message = 'active_source_document_required';
+    end if;
+  elsif tg_table_name = 'deadlines' then
+    if tg_op = 'UPDATE' then
+      if new.owner_key is distinct from old.owner_key
+         or new.course_id is distinct from old.course_id
+         or new.source_document_id is distinct from old.source_document_id then
+        raise exception using errcode = '23503', message = 'lifecycle_parent_change_not_supported';
+      end if;
+
+      perform 1
+      from public.courses course
+      where course.owner_key = new.owner_key
+        and course.id = new.course_id
+        and course.deleted_at is null;
+      if not found then
+        raise exception using errcode = '23503', message = 'active_course_required';
+      end if;
+      if new.source_document_id is not null then
+        perform 1
+        from public.documents document
+        where document.owner_key = new.owner_key
+          and document.course_id = new.course_id
+          and document.id = new.source_document_id
+          and document.deleted_at is null;
+        if not found then
+          raise exception using errcode = '23503', message = 'active_source_document_required';
+        end if;
+      end if;
+      return new;
+    end if;
+
     perform 1
     from public.courses course
     where course.owner_key = new.owner_key
@@ -477,6 +558,24 @@ begin
       end if;
     end if;
   elsif tg_table_name = 'threads' then
+    if tg_op = 'UPDATE' then
+      if new.owner_key is distinct from old.owner_key
+         or new.course_id is distinct from old.course_id then
+        raise exception using errcode = '23503', message = 'lifecycle_parent_change_not_supported';
+      end if;
+      if new.course_id is not null then
+        perform 1
+        from public.courses course
+        where course.owner_key = new.owner_key
+          and course.id = new.course_id
+          and course.deleted_at is null;
+        if not found then
+          raise exception using errcode = '23503', message = 'active_course_required';
+        end if;
+      end if;
+      return new;
+    end if;
+
     if new.course_id is not null then
       perform 1
       from public.courses course
@@ -489,6 +588,32 @@ begin
       end if;
     end if;
   elsif tg_table_name = 'messages' then
+    if tg_op = 'UPDATE' then
+      if new.owner_key is distinct from old.owner_key
+         or new.thread_id is distinct from old.thread_id then
+        raise exception using errcode = '23503', message = 'lifecycle_parent_change_not_supported';
+      end if;
+      select thread.course_id into v_course_id
+      from public.threads thread
+      where thread.owner_key = new.owner_key
+        and thread.id = new.thread_id
+        and thread.deleted_at is null;
+      if not found then
+        raise exception using errcode = '23503', message = 'active_thread_required';
+      end if;
+      if v_course_id is not null then
+        perform 1
+        from public.courses course
+        where course.owner_key = new.owner_key
+          and course.id = v_course_id
+          and course.deleted_at is null;
+        if not found then
+          raise exception using errcode = '23503', message = 'active_course_required';
+        end if;
+      end if;
+      return new;
+    end if;
+
     select thread.course_id into v_course_id
     from public.threads thread
     where thread.owner_key = new.owner_key
@@ -525,6 +650,11 @@ $$;
 drop trigger if exists deadlines_active_parent on public.deadlines;
 create trigger deadlines_active_parent
   before insert or update on public.deadlines
+  for each row execute function public.enforce_active_lifecycle_parent();
+
+drop trigger if exists document_chunks_active_parent on public.document_chunks;
+create trigger document_chunks_active_parent
+  before insert or update on public.document_chunks
   for each row execute function public.enforce_active_lifecycle_parent();
 
 drop trigger if exists threads_active_parent on public.threads;

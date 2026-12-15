@@ -97,6 +97,80 @@ def test_v2_schema_on_disposable_postgres():
         assert all(not worker.is_alive() for worker in workers), "concurrent SQL timed out"
         return results
 
+    def wait_for_activity(application_name):
+        deadline = time.monotonic() + 15
+        while time.monotonic() < deadline:
+            if scalar(
+                f"""
+                SELECT count(*) FROM pg_stat_activity
+                WHERE application_name = '{application_name}'
+                  AND state = 'active'
+                  AND query LIKE 'SELECT pg_sleep%';
+                """
+            ) == "1":
+                return
+            time.sleep(0.02)
+        pytest.fail(f"database session {application_name} did not reach its pause")
+
+    def run_ordered_race(writer_sql, delete_sql, *, writer_first, writer_error=None):
+        writer_app = f"f03-writer-{uuid4().hex[:8]}"
+        delete_app = f"f03-delete-{uuid4().hex[:8]}"
+        results = {}
+
+        def run_delete():
+            results["delete"] = psql(
+                f"""
+                SET application_name = '{delete_app}';
+                BEGIN;
+                {delete_sql}
+                SELECT pg_sleep(0.5);
+                COMMIT;
+                """,
+                expect_success=None,
+            )
+
+        if writer_first:
+            def run_writer():
+                results["writer"] = psql(
+                    f"""
+                    SET application_name = '{writer_app}';
+                    BEGIN;
+                    {writer_sql}
+                    SELECT pg_sleep(0.5);
+                    COMMIT;
+                    """,
+                    expect_success=None,
+                )
+
+            writer_thread = threading.Thread(target=run_writer)
+            writer_thread.start()
+            wait_for_activity(writer_app)
+            run_delete()
+            writer_thread.join(timeout=10)
+            assert not writer_thread.is_alive(), "writer transaction did not finish"
+            assert results["writer"].returncode == 0, (
+                results["writer"].stdout + results["writer"].stderr
+            )
+        else:
+            delete_thread = threading.Thread(target=run_delete)
+            delete_thread.start()
+            wait_for_activity(delete_app)
+            results["writer"] = psql(writer_sql, expect_success=None)
+            delete_thread.join(timeout=10)
+            assert not delete_thread.is_alive(), "delete transaction did not finish"
+            if writer_error is None:
+                assert results["writer"].returncode == 0, (
+                    results["writer"].stdout + results["writer"].stderr
+                )
+            else:
+                assert writer_error in results["writer"].stderr, (
+                    results["writer"].stdout + results["writer"].stderr
+                )
+
+        assert results["delete"].returncode == 0, (
+            results["delete"].stdout + results["delete"].stderr
+        )
+
     command(["docker", "network", "create", network])
     command(
         [
@@ -2202,6 +2276,234 @@ def test_v2_schema_on_disposable_postgres():
             SELECT public.delete_owned_course('{document_race_course}');
             """
         )
+
+        def new_race_course(title):
+            return scalar(
+                f"""
+                SET ROLE authenticated;
+                SET request.jwt.claim.sub = '{owner_b}';
+                SELECT public.create_owned_course('{title}');
+                """
+            )
+
+        def delete_race_course(course_id):
+            return f"""
+                SET ROLE authenticated;
+                SET request.jwt.claim.sub = '{owner_b}';
+                SELECT public.delete_owned_course('{course_id}');
+            """
+
+        course_insert_cases = (
+            (
+                "deadline",
+                lambda course_id, thread_id: f"""
+                    SET ROLE authenticated;
+                    SET request.jwt.claim.sub = '{owner_b}';
+                    INSERT INTO public.deadlines(owner_key, course_id, title, due_on)
+                    VALUES ('{owner_b}', '{course_id}', 'Ordered course deadline', '2026-12-26');
+                """,
+            ),
+            (
+                "thread",
+                lambda course_id, thread_id: f"""
+                    SET ROLE authenticated;
+                    SET request.jwt.claim.sub = '{owner_b}';
+                    INSERT INTO public.threads(owner_key, course_id, title)
+                    VALUES ('{owner_b}', '{course_id}', 'Ordered course thread');
+                """,
+            ),
+            (
+                "message",
+                lambda course_id, thread_id: f"""
+                    SET ROLE service_role;
+                    INSERT INTO public.messages(owner_key, thread_id, role, content)
+                    VALUES ('{owner_b}', '{thread_id}', 'assistant', 'Ordered course message');
+                """,
+            ),
+        )
+        for kind, build_writer in course_insert_cases:
+            for writer_first in (True, False):
+                course_id = new_race_course(f"Ordered {kind} {writer_first}")
+                message_parent_id = None
+                if kind == "message":
+                    message_parent_id = scalar(
+                        f"""
+                        SET ROLE authenticated;
+                        SET request.jwt.claim.sub = '{owner_b}';
+                        INSERT INTO public.threads(owner_key, course_id, title)
+                        VALUES ('{owner_b}', '{course_id}', 'Ordered message parent')
+                        RETURNING id;
+                        """
+                    )
+                run_ordered_race(
+                    build_writer(course_id, message_parent_id),
+                    delete_race_course(course_id),
+                    writer_first=writer_first,
+                    writer_error=None if writer_first else "active_course_required",
+                )
+                assert scalar(
+                    f"""
+                    SELECT (
+                      (SELECT deleted_at IS NOT NULL FROM public.courses WHERE id = '{course_id}')
+                      AND NOT EXISTS (
+                        SELECT 1 FROM public.deadlines
+                        WHERE course_id = '{course_id}' AND deleted_at IS NULL
+                      )
+                      AND NOT EXISTS (
+                        SELECT 1 FROM public.threads
+                        WHERE course_id = '{course_id}' AND deleted_at IS NULL
+                      )
+                      AND NOT EXISTS (
+                        SELECT 1 FROM public.messages message
+                        JOIN public.threads thread
+                          ON thread.owner_key = message.owner_key AND thread.id = message.thread_id
+                        WHERE thread.course_id = '{course_id}' AND message.deleted_at IS NULL
+                      )
+                    );
+                    """
+                ) == "t"
+
+        document_insert_cases = (
+            (
+                "extracted_deadline",
+                lambda course_id, document_id: f"""
+                    SET ROLE service_role;
+                    INSERT INTO public.deadlines(
+                      owner_key, course_id, title, due_on, origin, source_document_id, source_locator
+                    ) VALUES (
+                      '{owner_b}', '{course_id}', 'Ordered extracted deadline', '2026-12-27',
+                      'extracted', '{document_id}', 'page:4'
+                    );
+                """,
+            ),
+            (
+                "chunk",
+                lambda course_id, document_id: f"""
+                    SET ROLE service_role;
+                    INSERT INTO public.document_chunks(
+                      owner_key, document_id, chunk_index, locator, excerpt
+                    ) VALUES (
+                      '{owner_b}', '{document_id}', 0, 'page:4', 'Ordered extracted chunk'
+                    );
+                """,
+            ),
+        )
+        for kind, build_writer in document_insert_cases:
+            for writer_first in (True, False):
+                course_id = new_race_course(f"Ordered document parent {kind} {writer_first}")
+                document_id = scalar(
+                    f"""
+                    SET ROLE authenticated;
+                    SET request.jwt.claim.sub = '{owner_b}';
+                    SELECT public.create_owned_document('{course_id}', 'Ordered source {kind}');
+                    """
+                )
+                run_ordered_race(
+                    build_writer(course_id, document_id),
+                    f"""
+                        SET ROLE authenticated;
+                        SET request.jwt.claim.sub = '{owner_b}';
+                        SELECT public.delete_owned_document('{document_id}');
+                    """,
+                    writer_first=writer_first,
+                    writer_error=(
+                        None if writer_first else "active_source_document_required"
+                    ),
+                )
+                assert scalar(
+                    f"""
+                    SELECT (
+                      (SELECT deleted_at IS NOT NULL FROM public.documents WHERE id = '{document_id}')
+                      AND NOT EXISTS (
+                        SELECT 1 FROM public.document_chunks
+                        WHERE document_id = '{document_id}' AND deleted_at IS NULL
+                      )
+                      AND NOT EXISTS (
+                        SELECT 1 FROM public.deadlines
+                        WHERE source_document_id = '{document_id}' AND deleted_at IS NULL
+                      )
+                    );
+                    """
+                ) == "t"
+                psql(delete_race_course(course_id))
+
+        for writer_first in (True, False):
+            edit_course = new_race_course(f"Ordered ordinary edits {writer_first}")
+            edit_deadline = scalar(
+                f"""
+                SET ROLE authenticated;
+                SET request.jwt.claim.sub = '{owner_b}';
+                INSERT INTO public.deadlines(owner_key, course_id, title, due_on)
+                VALUES ('{owner_b}', '{edit_course}', 'Before edit', '2026-12-28')
+                RETURNING id;
+                """
+            )
+            edit_thread = scalar(
+                f"""
+                SET ROLE authenticated;
+                SET request.jwt.claim.sub = '{owner_b}';
+                INSERT INTO public.threads(owner_key, course_id, title)
+                VALUES ('{owner_b}', '{edit_course}', 'Before rename')
+                RETURNING id;
+                """
+            )
+            run_ordered_race(
+                f"""
+                    SET ROLE authenticated;
+                    SET request.jwt.claim.sub = '{owner_b}';
+                    UPDATE public.deadlines SET title = 'Edited deadline'
+                    WHERE id = '{edit_deadline}' AND deleted_at IS NULL;
+                    UPDATE public.threads SET title = 'Renamed thread'
+                    WHERE id = '{edit_thread}' AND deleted_at IS NULL;
+                """,
+                delete_race_course(edit_course),
+                writer_first=writer_first,
+            )
+            assert scalar(
+                f"""
+                SELECT (
+                  (SELECT deleted_at IS NOT NULL FROM public.courses WHERE id = '{edit_course}')
+                  AND NOT EXISTS (
+                    SELECT 1 FROM public.deadlines
+                    WHERE id = '{edit_deadline}' AND deleted_at IS NULL
+                  )
+                  AND NOT EXISTS (
+                    SELECT 1 FROM public.threads
+                    WHERE id = '{edit_thread}' AND deleted_at IS NULL
+                  )
+                );
+                """
+            ) == "t"
+
+        for writer_first in (True, False):
+            delete_course = new_race_course(f"Ordered ordinary delete {writer_first}")
+            delete_deadline = scalar(
+                f"""
+                SET ROLE authenticated;
+                SET request.jwt.claim.sub = '{owner_b}';
+                INSERT INTO public.deadlines(owner_key, course_id, title, due_on)
+                VALUES ('{owner_b}', '{delete_course}', 'Before delete', '2026-12-29')
+                RETURNING id;
+                """
+            )
+            run_ordered_race(
+                f"""
+                    SET ROLE authenticated;
+                    SET request.jwt.claim.sub = '{owner_b}';
+                    SELECT public.delete_owned_deadline('{delete_deadline}');
+                """,
+                delete_race_course(delete_course),
+                writer_first=writer_first,
+                writer_error=None if writer_first else "deadline_not_found",
+            )
+            assert scalar(
+                f"""
+                SELECT (
+                  (SELECT deleted_at IS NOT NULL FROM public.courses WHERE id = '{delete_course}')
+                  AND (SELECT deleted_at IS NOT NULL FROM public.deadlines WHERE id = '{delete_deadline}')
+                );
+                """
+            ) == "t"
 
         psql(
             f"""
