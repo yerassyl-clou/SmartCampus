@@ -1234,12 +1234,14 @@ def test_v2_schema_on_disposable_postgres():
             WHERE id = '{locale_document}';
             UPDATE public.documents SET ingestion_status = 'ready'
             WHERE id = '{other_course_document}';
-            UPDATE public.documents
-            SET ingestion_status = 'ready', deleted_at = clock_timestamp()
+            UPDATE public.documents SET ingestion_status = 'ready'
             WHERE id = '{deleted_document}';
             INSERT INTO public.document_chunks(
               owner_key, document_id, chunk_index, locator, excerpt
             ) VALUES {chunk_values};
+            UPDATE public.documents
+            SET deleted_at = clock_timestamp()
+            WHERE id = '{deleted_document}';
             """
         )
         assert scalar(
