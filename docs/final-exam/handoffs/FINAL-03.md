@@ -19,7 +19,7 @@ The tested implementation and QA record pins above include deterministic
 writer-first and delete-first coverage for linked deadline/thread/message and
 extracted-deadline/chunk inserts, ordinary deadline edits and thread renames,
 and deadline deletion. No active child remains after parent deletion. The
-reachable consumer snapshots are
+commit-qualified consumer snapshots are
 [FINAL-07 handoff](https://github.com/yerassyl-clou/SmartCampus/blob/2f8d08ed0107b571f1668d4a3bb6b4c4992608a9/docs/final-exam/handoffs/FINAL-07.md),
 [FINAL-07 QA](https://github.com/yerassyl-clou/SmartCampus/blob/236f1bec24a3914bb37a82d43bd742e2c3377102/docs/final-exam/quality/INGESTION_QA.md),
 [FINAL-09 handoff](https://github.com/yerassyl-clou/SmartCampus/blob/bd41af51b7a6f71f1a76b2a8ab4e029be14a1e5a/docs/final-exam/handoffs/FINAL-09.md),
