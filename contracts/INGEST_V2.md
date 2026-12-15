@@ -23,13 +23,22 @@ Version: v2.1.0 · FINAL-07 upload and document-ingestion contract
 
 ## Reservation and lifecycle
 
-`create_document_upload_intent(course_id, document_id, operation_id, filename,
-media_type, reserved_bytes)` is authenticated and consent-gated. The server
-validates filename, media type and requested byte reservation; PostgreSQL
-revalidates them, derives the object name, checks same-owner parents, and
-stores a 30-minute reservation. Repeating the same operation and payload
-returns the existing intent. Reusing the operation ID with different values is
-an `idempotency_conflict`. A document may have only one live upload intent.
+`public.create_document_upload_intent(p_course_id, p_document_id,
+p_operation_id, p_filename, p_media_type, p_reserved_bytes)` is authenticated
+and consent-gated. The server validates filename, media type and requested
+byte reservation; PostgreSQL revalidates them, derives the object name, checks
+same-owner parents, and stores a 30-minute reservation. Repeating the same
+operation and payload returns the existing intent. Reusing the operation ID
+with different values is an `idempotency_conflict`. A document may have only
+one live upload intent.
+
+The database reservation is a worst-case 10,000,000-byte charge against both
+the 40,000,000-byte per-owner and 700,000,000-byte shared budgets, regardless
+of `p_reserved_bytes`. Locks serialize concurrent reservations in global-then-
+owner order. Failed reservations remain charged; expired reservations are
+credited only after the exact object is verified absent. Deduplication is
+limited to `(owner_key, operation_id)` idempotency and one live intent per
+document; uploads are not content-hash deduplicated.
 
 `reserved_bytes` is an expected maximum for that operation, not a trusted
 measurement. Storage applies the absolute 10,000,000-byte cap. Finalization
@@ -37,20 +46,34 @@ reads the stored object itself and rejects actual bytes above either the
 reservation or absolute cap. It verifies PDF/DOCX content rather than trusting
 the filename, MIME metadata or declared length.
 
-The worker claims `claim_document_upload(intent_id, owner_key, lease_token,
-lease_seconds)` with a lease no longer than 600 seconds. A concurrent live
-lease is rejected. An expired processing lease may be claimed again; a ready
-intent is an idempotent no-op for finalization. `complete_document_upload`
-atomically stores hash, actual bytes, format, locators, chunks and ready state.
-`fail_document_upload` records a stable parser error code and a terminal failed
-state. Invalid documents are not made ready.
+The worker calls
+`public.claim_document_upload(p_intent_id, p_owner_key, p_lease_token,
+p_lease_seconds)` with a lease no longer than 600 seconds. A concurrent live
+lease is rejected. An expired processing lease may be claimed again. The
+function returns the full persisted `public.upload_intents` row. A ready intent
+is returned unchanged, including its null lease fields.
 
-`release_expired_document_upload(intent_id)` releases only an expired
-reserved/uploading intent whose exact Storage object no longer exists. It
-returns false when the object exists; cleanup must first remove the object with
-an authorized service credential and retry the RPC. Account/course/document
-tombstone blob cleanup is a downstream cleanup responsibility; RLS denies user
-access immediately, but the object is not claimed deleted until verified.
+`public.complete_document_upload(p_intent_id, p_lease_token, p_actual_bytes,
+p_sha256, p_file_format, p_page_count, p_chunks)` atomically stores hash,
+actual bytes, format, locators, chunks and ready state, then returns the full
+persisted intent row. A retry of an already-ready intent returns that same row
+without requiring a lease or writing a second chunk set.
+`public.fail_document_upload(p_intent_id, p_lease_token, p_error_code)` returns
+void and records a stable parser error code only while the matching lease is
+live. Invalid documents are not made ready.
+
+`public.release_expired_document_upload(p_intent_id)` returns a boolean. It
+releases only an expired reserved/uploading/failed intent whose exact Storage
+object no longer exists. It returns false when the object exists or the intent
+is not yet releasable; cleanup must first remove the object with an authorized
+service credential and retry the RPC. Account/course/document tombstone blob
+cleanup is a downstream cleanup responsibility; RLS denies user access
+immediately, but the object is not claimed deleted until verified.
+
+Named JSON arguments, representative successful SQL results and stable
+SQLSTATE/message error pairs are pinned in
+[`INGEST_V2_FIXTURES.json`](./INGEST_V2_FIXTURES.json). Treat the SQL argument
+names and result fields there as the consumer contract.
 
 ## Supported content and parser bounds
 

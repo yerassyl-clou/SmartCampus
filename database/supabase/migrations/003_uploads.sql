@@ -46,7 +46,9 @@ create table if not exists public.upload_intents (
       'application/vnd.openxmlformats-officedocument.wordprocessingml.document'
     )),
   reserved_bytes bigint not null check (reserved_bytes between 1 and 10000000),
-  actual_bytes bigint check (actual_bytes between 1 and 10000000),
+    capacity_bytes bigint not null default 10000000,
+    actual_bytes bigint check (actual_bytes between 1 and 10000000),
+    object_absent_at timestamptz,
   sha256 text check (sha256 is null or sha256 ~ '^[0-9a-f]{64}$'),
   file_format text check (file_format is null or file_format in ('pdf', 'docx')),
   page_count integer check (page_count is null or page_count between 1 and 500),
@@ -64,11 +66,145 @@ create table if not exists public.upload_intents (
   foreign key (owner_key, document_id)
     references public.documents(owner_key, id) on delete cascade,
   check ((status = 'processing') = (lease_token is not null and lease_expires_at is not null)),
+  check (object_absent_at is null or status = 'expired'),
   check (
     (status = 'ready' and actual_bytes is not null and sha256 is not null and file_format is not null)
     or (status <> 'ready' and actual_bytes is null and sha256 is null and file_format is null)
   )
 );
+
+alter table public.upload_intents
+  add column if not exists capacity_bytes bigint not null default 10000000,
+  add column if not exists object_absent_at timestamptz;
+alter table public.upload_intents
+  drop constraint if exists upload_intents_capacity_bytes_check,
+  add constraint upload_intents_capacity_bytes_check
+    check (capacity_bytes = 10000000),
+  drop constraint if exists upload_intents_object_absent_at_check,
+  add constraint upload_intents_object_absent_at_check
+    check (object_absent_at is null or status = 'expired');
+
+create table if not exists public.quota_lock_rows (
+  scope text primary key check (char_length(scope) between 1 and 200)
+);
+insert into public.quota_lock_rows(scope) values ('upload:capacity:global')
+on conflict (scope) do nothing;
+alter table public.quota_lock_rows enable row level security;
+revoke all on table public.quota_lock_rows from public, anon, authenticated, service_role;
+
+create or replace function public.acquire_quota_lock(p_scope text)
+returns void
+language plpgsql
+security definer
+set search_path = pg_catalog, public, storage
+as $$
+declare
+  v_scope text;
+begin
+  if p_scope is null or char_length(p_scope) not between 1 and 200 then
+    raise exception using errcode = '22023', message = 'invalid_quota_lock';
+  end if;
+  insert into public.quota_lock_rows(scope)
+  values (p_scope)
+  on conflict (scope) do nothing;
+  select lock_row.scope into v_scope
+  from public.quota_lock_rows lock_row
+  where lock_row.scope = p_scope
+  for update;
+end;
+$$;
+
+create or replace function public.reserve_upload_capacity()
+returns trigger
+language plpgsql
+security definer
+set search_path = pg_catalog, public, storage
+as $$
+declare
+  v_user_bytes bigint;
+  v_global_bytes bigint;
+begin
+  new.capacity_bytes := 10000000;
+  perform public.acquire_quota_lock('upload:capacity:global');
+  perform public.acquire_quota_lock('upload:capacity:user:' || new.owner_key::text);
+
+  select coalesce(sum(document.source_bytes), 0) +
+         coalesce((
+           select sum(intent.capacity_bytes)
+           from public.upload_intents intent
+           where intent.owner_key = new.owner_key
+             and (
+               intent.status in ('reserved', 'uploading', 'processing', 'failed')
+               or (
+                 intent.status = 'expired'
+                 and (
+                   intent.object_absent_at is null
+                   or exists (
+                     select 1 from storage.objects object
+                     where object.bucket_id = intent.bucket_id
+                       and object.name = intent.object_key
+                   )
+                 )
+               )
+             )
+             and not exists (
+               select 1 from public.documents document
+               where document.owner_key = intent.owner_key
+                 and document.id = intent.document_id
+                 and document.source_bucket = intent.bucket_id
+                 and document.source_key = intent.object_key
+             )
+         ), 0)
+    into v_user_bytes
+  from public.documents document
+  where document.owner_key = new.owner_key
+    and document.source_key is not null;
+
+  if v_user_bytes + new.capacity_bytes > 40000000 then
+    raise exception using errcode = 'P0001', message = 'user_storage_quota_reached';
+  end if;
+
+  select coalesce(sum(document.source_bytes), 0) +
+         coalesce((
+           select sum(intent.capacity_bytes)
+           from public.upload_intents intent
+           where (
+             intent.status in ('reserved', 'uploading', 'processing', 'failed')
+             or (
+               intent.status = 'expired'
+               and (
+                 intent.object_absent_at is null
+                 or exists (
+                   select 1 from storage.objects object
+                   where object.bucket_id = intent.bucket_id
+                     and object.name = intent.object_key
+                 )
+               )
+             )
+           )
+             and not exists (
+               select 1 from public.documents document
+               where document.owner_key = intent.owner_key
+                 and document.id = intent.document_id
+                 and document.source_bucket = intent.bucket_id
+                 and document.source_key = intent.object_key
+             )
+         ), 0)
+    into v_global_bytes
+  from public.documents document
+  where document.source_key is not null;
+
+  if v_global_bytes + new.capacity_bytes > 700000000 then
+    raise exception using errcode = 'P0001', message = 'global_storage_quota_reached';
+  end if;
+  return new;
+end;
+$$;
+
+drop trigger if exists upload_intents_reserve_capacity on public.upload_intents;
+create trigger upload_intents_reserve_capacity
+  before insert on public.upload_intents
+  for each row execute function public.reserve_upload_capacity();
 
 create index if not exists upload_intents_owner_document_idx
   on public.upload_intents(owner_key, document_id, created_at desc);
@@ -92,7 +228,7 @@ create or replace function public.create_document_upload_intent(
 returns table (intent_id uuid, bucket_id text, object_key text, status text, expires_at timestamptz)
 language plpgsql
 security definer
-set search_path = pg_catalog, public
+set search_path = pg_catalog, public, storage
 as $$
 declare
   v_owner_key uuid := auth.uid();
@@ -168,11 +304,17 @@ begin
   end if;
 
   update public.upload_intents intent
-  set status = 'expired', updated_at = clock_timestamp()
+  set status = 'expired',
+      object_absent_at = clock_timestamp(),
+      updated_at = clock_timestamp()
   where intent.owner_key = v_owner_key
     and intent.document_id = p_document_id
     and intent.status in ('reserved', 'uploading')
-    and intent.expires_at <= now();
+    and intent.expires_at <= now()
+    and not exists (
+      select 1 from storage.objects object
+      where object.bucket_id = intent.bucket_id and object.name = intent.object_key
+    );
 
   if exists (
     select 1 from public.upload_intents intent
@@ -300,7 +442,8 @@ begin
 end;
 $$;
 
-create or replace function public.complete_document_upload(
+drop function if exists public.complete_document_upload(uuid, uuid, bigint, text, text, integer, jsonb);
+create function public.complete_document_upload(
   p_intent_id uuid,
   p_lease_token uuid,
   p_actual_bytes bigint,
@@ -309,7 +452,7 @@ create or replace function public.complete_document_upload(
   p_page_count integer,
   p_chunks jsonb
 )
-returns void
+returns public.upload_intents
 language plpgsql
 security definer
 set search_path = pg_catalog, public
@@ -326,7 +469,7 @@ begin
     raise exception using errcode = 'P0002', message = 'upload_intent_not_found';
   end if;
   if v_intent.status = 'ready' then
-    return;
+    return v_intent;
   end if;
   if v_intent.status <> 'processing'
      or v_intent.lease_token is distinct from p_lease_token
@@ -398,7 +541,9 @@ begin
       lease_expires_at = null,
       error_code = null,
       updated_at = clock_timestamp()
-  where id = p_intent_id;
+  where id = p_intent_id
+  returning * into v_intent;
+  return v_intent;
 end;
 $$;
 
@@ -426,6 +571,7 @@ begin
   where id = p_intent_id
     and status = 'processing'
     and lease_token = p_lease_token
+    and lease_expires_at > now()
   returning owner_key, document_id into v_owner_key, v_document_id;
   if not found then
     raise exception using errcode = '55P03', message = 'processing_lease_lost';
@@ -444,6 +590,7 @@ set search_path = pg_catalog, public, storage
 as $$
 declare
   v_intent public.upload_intents%rowtype;
+  v_document_status text;
 begin
   select * into v_intent
   from public.upload_intents intent
@@ -452,7 +599,8 @@ begin
   if not found then
     raise exception using errcode = 'P0002', message = 'upload_intent_not_found';
   end if;
-  if v_intent.status not in ('reserved', 'uploading') or v_intent.expires_at > now() then
+  if v_intent.status not in ('reserved', 'uploading', 'failed', 'expired')
+     or v_intent.expires_at > now() then
     return false;
   end if;
   if exists (
@@ -461,11 +609,15 @@ begin
   ) then
     return false;
   end if;
+  v_document_status := v_intent.status;
   update public.upload_intents
-  set status = 'expired', updated_at = clock_timestamp()
-  where id = p_intent_id;
+  set status = 'expired',
+      object_absent_at = coalesce(object_absent_at, clock_timestamp()),
+      updated_at = clock_timestamp()
+  where id = p_intent_id
+  returning * into v_intent;
   update public.documents
-  set ingestion_status = 'pending'
+  set ingestion_status = case when v_document_status = 'failed' then 'failed' else 'pending' end
   where owner_key = v_intent.owner_key
     and id = v_intent.document_id
     and deleted_at is null
@@ -474,6 +626,10 @@ begin
 end;
 $$;
 
+revoke all on function public.acquire_quota_lock(text)
+  from public, anon, authenticated, service_role;
+revoke all on function public.reserve_upload_capacity()
+  from public, anon, authenticated, service_role;
 revoke all on function public.create_document_upload_intent(uuid, uuid, uuid, text, text, bigint)
   from public, anon, authenticated, service_role;
 revoke all on function public.can_write_document_upload(text, text)
@@ -537,8 +693,8 @@ create policy smartcampus_document_upload_insert on storage.objects
 create policy smartcampus_document_upload_insert_guard on storage.objects
   as restrictive for insert to public
   with check (
-    bucket_id = 'smartcampus-documents'
-    and public.can_write_document_upload(bucket_id, name)
+    bucket_id <> 'smartcampus-documents'
+    or public.can_write_document_upload(bucket_id, name)
   );
 
 drop policy if exists smartcampus_document_upload_update on storage.objects;
@@ -556,12 +712,12 @@ create policy smartcampus_document_upload_update on storage.objects
 create policy smartcampus_document_upload_update_guard on storage.objects
   as restrictive for update to public
   using (
-    bucket_id = 'smartcampus-documents'
-    and public.can_write_document_upload(bucket_id, name)
+    bucket_id <> 'smartcampus-documents'
+    or public.can_write_document_upload(bucket_id, name)
   )
   with check (
-    bucket_id = 'smartcampus-documents'
-    and public.can_write_document_upload(bucket_id, name)
+    bucket_id <> 'smartcampus-documents'
+    or public.can_write_document_upload(bucket_id, name)
   );
 
 drop policy if exists smartcampus_document_upload_read on storage.objects;
@@ -575,13 +731,13 @@ create policy smartcampus_document_upload_read on storage.objects
 create policy smartcampus_document_upload_read_guard on storage.objects
   as restrictive for select to public
   using (
-    bucket_id = 'smartcampus-documents'
-    and public.can_read_document_upload(bucket_id, name)
+    bucket_id <> 'smartcampus-documents'
+    or public.can_read_document_upload(bucket_id, name)
   );
 
 drop policy if exists smartcampus_document_upload_delete_guard on storage.objects;
 create policy smartcampus_document_upload_delete_guard on storage.objects
   as restrictive for delete to public
-  using (false);
+  using (bucket_id <> 'smartcampus-documents');
 
 commit;
