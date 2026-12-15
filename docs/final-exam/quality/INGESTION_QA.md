@@ -21,6 +21,8 @@ personal document or production Storage object was used.
 | Limits | Actual file bytes, PDF pages, DOCX archive expansion, extracted characters and chunk count are bounded |
 | Completion/retry | Completion and retry return persisted READY with null lease; retry does not replace chunks; failure requires the current live lease |
 | Cleanup | Failed and expired reservations remain charged while the exact object exists; the charge is released only after object deletion and verified absence |
+| Parent lifecycle | Corrected FINAL-03 locks serialize inserts; ordinary linked edits do not acquire parent locks after child-row locks; unsupported parent-link changes are rejected |
+| Chunk lifecycle | Service-role chunk insertion is guarded by active course/document locks and is covered against document deletion in both transaction orders |
 
 ## Automated evidence
 
@@ -29,9 +31,9 @@ personal document or production Storage object was used.
 | Parser, contract and repository tests | `backend/.venv/bin/python -m pytest backend/tests/test_v2_ingestion.py -q` | All pass |
 | Schema + upload PostgreSQL integration | `SMARTCAMPUS_POSTGRES_TEST=1 backend/.venv/bin/python -m pytest backend/tests/test_v2_schema.py backend/tests/test_v2_schema_postgres.py -q` | Disposable PostgreSQL tests pass |
 | Backend regression | `backend/.venv/bin/python -m pytest backend/tests -q` | Existing tests remain green |
-| Migration checksum | `shasum -a 256 database/supabase/migrations/003_uploads.sql` | `49243eaef28ef7b1b598f310c2a1318925f99c7f85da139d97be5493c7fdcf9d` |
+| Migration checksums | `shasum -a 256 database/supabase/migrations/001_workspace.sql database/supabase/migrations/003_uploads.sql` | 001 `11cd1b71ec7406db7be6aebcc809ba8b213821bba5f036ae4f86f952b035f887`; 003 `49243eaef28ef7b1b598f310c2a1318925f99c7f85da139d97be5493c7fdcf9d` |
 
-Code revision: `25dc13e67c1a9014c30e99a4e9d9d54f666cd81e`.
+Code revision: `222f049dd249c3d43291ff741f14f957b7723661`.
 
 Evidence IDs for that revision:
 
@@ -46,16 +48,18 @@ Evidence IDs for that revision:
 | F07-READY-RETRY-PG-01 | First completion and retry return READY with null lease; retry leaves the original chunk unchanged |
 | F07-STORAGE-SCOPE-PG-01 | Insert, select, update and delete on a second bucket continue to work under its independent permissive policy |
 | F07-MIGRATION-REPLAY-PG-01 | Migrations 001–003 apply and replay successfully in disposable PostgreSQL, including recreation of the changed completion return type |
+| F03-LIFECYCLE-ORDER-PG-01 | Deadline/thread/message and extracted-deadline/chunk inserts are independently exercised with writer-first and delete-first lock ordering; no active child remains |
+| F03-LIFECYCLE-EDIT-DELETE-PG-01 | Deadline edits, thread renames, and deadline deletion race against course deletion in controlled order without a parent/child lock cycle |
 
 Observed for this revision:
 
 | Check | Result |
 |---|---|
 | Parser, contract and repository tests | 16 passed |
-| Schema + upload PostgreSQL integration, including migration replay | 7 passed |
+| Schema + upload PostgreSQL integration, including migration replay, deterministic lifecycle ordering, ordinary edits/deletes and chunk deletion | 7 passed |
 | Full backend suite | 151 passed, 1 opt-in PostgreSQL test skipped; the opt-in PostgreSQL test was separately run and passed |
 | JSON fixture parse, Python compilation and `git diff --check` | Passed |
-| Concurrent FINAL-03 lifecycle regression on FINAL-07 | 7 disposable PostgreSQL checks passed with corrected migration 001; concurrent course/document deletion leaves no active dependent rows |
+| Full backend suite on corrected FINAL-03 lifecycle/chunk pin | 151 passed, 1 opt-in PostgreSQL test skipped |
 
 Hosted Supabase/PostgREST, native TUS interruption/resume, actual 10 MB network
 transfer, provider Auth, Vercel body limits and production cleanup are not
@@ -68,9 +72,11 @@ consumer port is recorded; no hosted consumer receipt or acceptance exists.
 Synthetic PostgreSQL RLS does not substitute for hosted Storage policy
 acceptance.
 
-The FINAL-03 lifecycle-concurrency correction is carried on this branch at
-`babcde4cecd42e4ea7a96509392c2da6f59b143f`. Its FINAL-03 source candidate is
-`44b85273aef9987e5ce55f05469ceeee1eee9d52`, with migration 001 SHA-256
-`028981919706a47d62fab2ce7a79e07e799771db8ea00c4820d40cec1ec529c9`.
-This is local disposable PostgreSQL evidence only; exact-head CI and producer
-acceptance remain outstanding.
+The FINAL-03 lifecycle and chunk correction is carried on this branch at
+`222f049dd249c3d43291ff741f14f957b7723661`. Its source pin is
+`6093f8084f1e4aa6689ac8770a33cea9b10c1bd0`, with migration 001 SHA-256
+`11cd1b71ec7406db7be6aebcc809ba8b213821bba5f036ae4f86f952b035f887`.
+The 7-check disposable PostgreSQL integration and 151-test backend suite were
+rerun on this branch after propagation. FINAL-03 CI run `49539190448` passed
+on its earlier head `a426e12`, before this correction; exact-head CI for these
+commits and producer acceptance remain outstanding.
