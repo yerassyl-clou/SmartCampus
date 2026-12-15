@@ -10,21 +10,26 @@
 | Migration 002 SHA-256 | `5d4164198bcb575143b18a59ee240e423ee77bdbabbbdbe83b40b393d4bf0d19` |
 | Baseline CI | [49514084972](https://github.com/yerassyl-clou/SmartCampus/actions/runs/49514084972) passed on reviewed head `5ccb340`; it predates this concurrency correction |
 | Current local evidence | `F03-LOCAL-CONSENT-01`, `F03-LOCAL-LIFECYCLE-01`, `F03-LIFECYCLE-CONCURRENCY-01`, `F03-POSTGREST-2ACC-01`, `F03-RESTORE-01` in `quality/SCHEMA_QA.md` |
-| Recipients | FINAL-04, FINAL-07, FINAL-08, FINAL-09 |
+| Consumer receipts | FINAL-07 local candidate `babcde4cecd42e4ea7a96509392c2da6f59b143f` (pin/evidence update `466fd01603404934e4d5eb04f736f7232dd83f38`); FINAL-09 local candidate `bd20e996d1ee79a6e0eaf70ba9effeb07f61957e` (pin/evidence update `577bcd92a2fef2c5d67fa6940bfafd5523fe8ae6`). Local results are recorded in each consumer QA handoff; hosted receipts/acceptance remain outstanding. |
+| Other recipients | FINAL-04 and FINAL-08 consumer receipts have not been verified in this work |
 | Environment | disposable local PostgreSQL and PostgREST; no hosted apply |
 
-The prior schema revision was propagated to FINAL-07
-`126ea1a72451661bf1893537d8de19835f3a2e56` and FINAL-09
-`94f66e8cdd5adecb8c4029fc0c97d8add9221f68`. This concurrency correction has
-not yet been propagated to those branches; downstream schema pins and
-consumer tests must be updated before they rely on revision
-`44b85273aef9987e5ce55f05469ceeee1eee9d52`.
+The lifecycle-concurrency correction and migration 001 checksum have been
+propagated to the local FINAL-07 and FINAL-09 branches. FINAL-07 records 151
+backend tests and 7 disposable PostgreSQL checks; FINAL-09 records 161 backend
+tests, 1 expected opt-in skip, and 7 disposable PostgreSQL checks. See the
+[FINAL-07 handoff](../handoffs/FINAL-07.md), [FINAL-07 QA](../quality/INGESTION_QA.md),
+[FINAL-09 handoff](../handoffs/FINAL-09.md), and
+[FINAL-09 QA](../quality/DATA_OPS_QA.md) for their tested pins and evidence.
+These are local consumer receipts only, not hosted acceptance.
 
 Consumers must pin the tested revision, verify these checksums and RPC
 signatures, and rerun scoped fixtures before hosted writes. The two-account
 PostgREST test uses locally generated synthetic JWTs; the recovery test restores
 a local `pg_dump` into a separate disposable database. Neither is hosted
 acceptance. Local schema and full-backend tests pass on the corrected code;
-the exact-head CI run must be rerun because CI `49514084972` covers the prior
-reviewed head only. FINAL-07 owns upload reservations and the private Storage
-path/size policy. Keep hosted apply and release gated on FINAL-05 authorization.
+the linked baseline CI run `49514084972` covers reviewed head `5ccb340` only,
+not corrected revision `44b85273aef9987e5ce55f05469ceeee1eee9d52`. Exact-head
+CI and independent review remain pending. FINAL-07 owns upload reservations
+and the private Storage path/size policy. Keep hosted apply and release gated
+on FINAL-05 authorization.
