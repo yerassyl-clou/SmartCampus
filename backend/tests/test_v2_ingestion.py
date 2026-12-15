@@ -1,3 +1,4 @@
+from dataclasses import replace
 from datetime import datetime, timedelta, timezone
 from hashlib import sha256
 from io import BytesIO
@@ -72,6 +73,7 @@ class FakeRepository:
         self.completed = None
         self.failure = None
         self.claim_count = 0
+        self.complete_count = 0
 
     def reserve(self, **kwargs):
         return self.intent
@@ -86,6 +88,14 @@ class FakeRepository:
 
     def complete(self, **kwargs):
         self.completed = kwargs
+        self.complete_count += 1
+        self.intent = replace(
+            self.intent,
+            status=UploadStatus.READY,
+            lease_token=None,
+            lease_expires_at=None,
+        )
+        return self.intent
 
     def fail(self, **kwargs):
         self.failure = kwargs
@@ -193,10 +203,15 @@ def test_finalize_uses_reserved_object_bytes_and_persists_parser_proof():
 
     result = service.finalize(intent_id=intent.id, owner_key=intent.owner_key)
 
-    assert result == intent
+    assert result.status == UploadStatus.READY
+    assert result.lease_token is None
+    assert result.lease_expires_at is None
     assert repository.completed["actual_bytes"] == len(data)
     assert repository.completed["sha256"] == sha256(data).hexdigest()
     assert repository.completed["chunks"] == [("page:1", "verified source")]
+    assert repository.complete_count == 1
+    assert service.finalize(intent_id=intent.id, owner_key=intent.owner_key) == result
+    assert repository.complete_count == 1
 
 
 def test_finalize_rejects_bytes_above_intent_reservation_and_marks_failure():
@@ -237,3 +252,29 @@ def test_upload_contract_is_owner_scoped_private_and_limited_in_migration():
     assert "create policy smartcampus_document_upload_delete_guard" in sql
     assert "grant execute on function public.create_document_upload_intent" in sql
     assert "grant execute on function public.complete_document_upload" in sql
+
+
+def test_ingestion_rpc_fixtures_match_migration_signatures_and_errors():
+    import json
+    import re
+    from pathlib import Path
+
+    root = Path(__file__).resolve().parents[2]
+    migration = (root / "database/supabase/migrations/003_uploads.sql").read_text()
+    fixtures = json.loads((root / "contracts/INGEST_V2_FIXTURES.json").read_text())
+    normalized_migration = re.sub(r"\s+", " ", migration.lower())
+
+    for rpc_name, fixture in fixtures["rpcs"].items():
+        function = re.search(
+            rf"create(?: or replace)? function public\.{rpc_name}\((.*?)\)\s*returns\s+(.+?)\s+language",
+            migration,
+            re.IGNORECASE | re.DOTALL,
+        )
+        assert function is not None, rpc_name
+        parameter_names = re.findall(
+            r"^\s*(p_[a-z0-9_]+)\s", function.group(1), re.MULTILINE
+        )
+        assert parameter_names == list(fixture["arguments"]), rpc_name
+        assert fixture["sql_return_type"].lower() in normalized_migration
+        for error in fixture["errors"]:
+            assert f"message = '{error['message']}'".lower() in normalized_migration

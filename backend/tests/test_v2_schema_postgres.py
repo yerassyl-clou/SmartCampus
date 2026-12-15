@@ -154,6 +154,16 @@ def test_v2_schema_on_disposable_postgres():
             "database/supabase/migrations/003_uploads.sql",
         ):
             psql((ROOT / migration).read_text())
+        psql(
+            """
+            INSERT INTO storage.buckets(id, name, public)
+            VALUES ('other-bucket', 'other-bucket', false);
+            CREATE POLICY unrelated_bucket_access ON storage.objects
+              FOR ALL TO authenticated
+              USING (bucket_id = 'other-bucket')
+              WITH CHECK (bucket_id = 'other-bucket');
+            """
+        )
         for migration in (
             "database/supabase/migrations/001_workspace.sql",
             "database/supabase/migrations/002_grants.sql",
@@ -224,6 +234,35 @@ def test_v2_schema_on_disposable_postgres():
             SET request.jwt.claim.sub = '{owner_a}';
             SELECT count(*) FROM public.courses;
             """
+        ) == "0"
+        psql(
+            f"""
+            SET ROLE authenticated;
+            SET request.jwt.claim.sub = '{owner_a}';
+            INSERT INTO storage.objects(bucket_id, name)
+            VALUES ('other-bucket', 'preserve-existing-policy');
+            UPDATE storage.objects SET metadata = '{{"updated":true}}'::jsonb
+            WHERE bucket_id = 'other-bucket' AND name = 'preserve-existing-policy';
+            """
+        )
+        assert scalar(
+            f"""
+            SET ROLE authenticated;
+            SET request.jwt.claim.sub = '{owner_a}';
+            SELECT metadata FROM storage.objects
+            WHERE bucket_id = 'other-bucket' AND name = 'preserve-existing-policy';
+            """
+        ) == '{"updated": true}'
+        psql(
+            f"""
+            SET ROLE authenticated;
+            SET request.jwt.claim.sub = '{owner_a}';
+            DELETE FROM storage.objects
+            WHERE bucket_id = 'other-bucket' AND name = 'preserve-existing-policy';
+            """
+        )
+        assert scalar(
+            "SELECT count(*) FROM storage.objects WHERE bucket_id = 'other-bucket';"
         ) == "0"
 
         psql(
@@ -508,16 +547,17 @@ def test_v2_schema_on_disposable_postgres():
             WHERE bucket_id = '{bucket_id}' AND name = '{object_key}';
             """
         ) == "{}"
-        psql(
+        assert scalar(
             f"""
             SET ROLE service_role;
-            SELECT public.complete_document_upload(
+            SELECT status || ':' || coalesce(lease_token::text, 'null')
+            FROM public.complete_document_upload(
               '{upload_id}', '00000000-0000-0000-0000-000000000201',
               32, repeat('a', 64), 'pdf', 1,
               '[{{"locator":"page:1","excerpt":"Verified synthetic PDF text"}}]'::jsonb
             );
             """
-        )
+        ) == "ready:null"
         spare_document = scalar(
             f"""
             SET ROLE authenticated;
@@ -551,6 +591,439 @@ def test_v2_schema_on_disposable_postgres():
         assert scalar(
             f"SELECT status FROM public.upload_intents WHERE id = '{expired_intent}';"
         ) == "expired"
+        assert scalar(
+            f"""
+            SELECT capacity_bytes || ':' || (object_absent_at IS NOT NULL)
+            FROM public.upload_intents WHERE id = '{expired_intent}';
+            """
+        ) == "10000000:true"
+
+        stored_documents = [
+            spare_document,
+            *[
+                row
+                for row in psql(
+                    f"""
+                    SELECT id FROM public.documents
+                    WHERE owner_key = '{owner_a}' AND course_id = '{course_a}'
+                      AND id NOT IN ('{document_for_upload}', '{spare_document}')
+                    ORDER BY id LIMIT 3;
+                    """
+                ).stdout.splitlines()
+                if len(row) == 36
+            ],
+        ]
+        assert len(stored_documents) == 4
+        capacity_courses = [
+            row
+            for row in psql(
+                f"""
+                SELECT id FROM public.courses
+                WHERE owner_key = '{owner_a}' AND id <> '{course_a}'
+                ORDER BY id LIMIT 3;
+                """
+            ).stdout.splitlines()
+            if len(row) == 36
+        ]
+        assert len(capacity_courses) == 3
+        capacity_candidates = []
+        for index, course_id in enumerate(capacity_courses):
+            capacity_candidates.append(
+                (
+                    course_id,
+                    scalar(
+                    f"""
+                    SET ROLE authenticated;
+                    SET request.jwt.claim.sub = '{owner_a}';
+                    SELECT public.create_owned_document(
+                      '{course_id}', 'Capacity candidate {index}'
+                    );
+                    """
+                    ),
+                )
+            )
+        assert len(capacity_candidates) == 3
+        for index, document_id in enumerate(stored_documents):
+            psql(
+                f"""
+                UPDATE public.documents
+                SET source_bucket = 'smartcampus-documents',
+                    source_key = 'synthetic/{owner_a}/capacity-source-{index}.pdf',
+                    source_bytes = 7499992,
+                    source_sha256 = repeat('b', 64),
+                    source_format = 'pdf',
+                    page_count = 1,
+                    ingestion_status = 'ready'
+                WHERE id = '{document_id}';
+                """
+            )
+        assert scalar(
+            f"""
+            SELECT coalesce(sum(source_bytes), 0)
+            FROM public.documents WHERE owner_key = '{owner_a}' AND source_key IS NOT NULL;
+            """
+        ) == "30000000"
+
+        capacity_operations = [str(uuid4()), str(uuid4())]
+        capacity_results = [None, None]
+        capacity_barrier = threading.Barrier(2)
+
+        def reserve_capacity_slot(index):
+            candidate_course, candidate_document = capacity_candidates[index]
+            capacity_barrier.wait()
+            capacity_results[index] = psql(
+                f"""
+                SET ROLE authenticated;
+                SET request.jwt.claim.sub = '{owner_a}';
+                SELECT * FROM public.create_document_upload_intent(
+                  '{candidate_course}', '{candidate_document}',
+                  '{capacity_operations[index]}', 'capacity-{index}.pdf',
+                  'application/pdf', 1
+                );
+                """,
+                expect_success=None,
+            )
+
+        capacity_workers = [
+            threading.Thread(target=reserve_capacity_slot, args=(index,))
+            for index in range(2)
+        ]
+        for worker in capacity_workers:
+            worker.start()
+        for worker in capacity_workers:
+            worker.join()
+        assert sum(result.returncode == 0 for result in capacity_results) == 1, [
+            result.stdout + result.stderr for result in capacity_results
+        ]
+        assert sum("user_storage_quota_reached" in result.stderr for result in capacity_results) == 1
+        winning_operation, winning_result = next(
+            (operation, result)
+            for operation, result in zip(capacity_operations, capacity_results)
+            if result.returncode == 0
+        )
+        winning_values = next(
+            line for line in winning_result.stdout.splitlines() if "|" in line
+        ).split("|")
+        winning_intent, _, winning_key = winning_values[:3]
+        assert scalar(
+            f"SELECT sum(capacity_bytes) FROM public.upload_intents "
+            f"WHERE owner_key = '{owner_a}' AND status = 'reserved';"
+        ) == "10000000"
+        duplicate_intent = scalar(
+            f"""
+            SET ROLE authenticated;
+            SET request.jwt.claim.sub = '{owner_a}';
+            SELECT * FROM public.create_document_upload_intent(
+              '{capacity_candidates[capacity_operations.index(winning_operation)][0]}',
+              '{capacity_candidates[capacity_operations.index(winning_operation)][1]}',
+              '{winning_operation}', 'capacity-{capacity_operations.index(winning_operation)}.pdf',
+              'application/pdf', 1
+            );
+            """
+        ).split("|")[0]
+        assert duplicate_intent == winning_intent
+        assert scalar(
+            f"SELECT count(*) FROM public.upload_intents "
+            f"WHERE owner_key = '{owner_a}' AND status = 'reserved';"
+        ) == "1"
+        psql(
+            f"""
+            SET ROLE authenticated;
+            SET request.jwt.claim.sub = '{owner_a}';
+            INSERT INTO storage.objects(bucket_id, name)
+            VALUES ('smartcampus-documents', '{winning_key}');
+            RESET ROLE;
+            UPDATE public.upload_intents
+            SET expires_at = now() - interval '1 minute'
+            WHERE id = '{winning_intent}';
+            """
+        )
+        assert scalar(
+            f"""
+            SET ROLE service_role;
+            SELECT public.release_expired_document_upload('{winning_intent}');
+            """
+        ) == "f"
+        psql(
+            f"""
+            SET ROLE authenticated;
+            SET request.jwt.claim.sub = '{owner_a}';
+            SELECT public.create_document_upload_intent(
+              '{capacity_candidates[2][0]}', '{capacity_candidates[2][1]}', '{uuid4()}',
+              'blocked.pdf', 'application/pdf', 1
+            );
+            """,
+            expect_success=False,
+        )
+        psql(
+            f"""
+            SET ROLE service_role;
+            DELETE FROM storage.objects
+            WHERE bucket_id = 'smartcampus-documents' AND name = '{winning_key}';
+            SELECT public.release_expired_document_upload('{winning_intent}');
+            """
+        )
+        assert scalar(
+            f"SELECT object_absent_at IS NOT NULL FROM public.upload_intents "
+            f"WHERE id = '{winning_intent}';"
+        ) == "t"
+
+        failure_course, failure_document = capacity_candidates[2]
+        failure_operation = str(uuid4())
+        failure_intent = scalar(
+            f"""
+            SET ROLE authenticated;
+            SET request.jwt.claim.sub = '{owner_a}';
+            SELECT intent_id FROM public.create_document_upload_intent(
+              '{failure_course}', '{failure_document}', '{failure_operation}',
+              'failure.pdf', 'application/pdf', 1
+            );
+            """
+        )
+        failure_key = scalar(
+            f"SELECT object_key FROM public.upload_intents WHERE id = '{failure_intent}';"
+        )
+        psql(
+            f"""
+            SET ROLE authenticated;
+            SET request.jwt.claim.sub = '{owner_a}';
+            INSERT INTO storage.objects(bucket_id, name)
+            VALUES ('smartcampus-documents', '{failure_key}');
+            SET ROLE service_role;
+            SELECT public.claim_document_upload(
+              '{failure_intent}', '{owner_a}', '00000000-0000-0000-0000-000000000221', 120
+            );
+            """
+        )
+        psql(
+            f"""
+            SET ROLE service_role;
+            SELECT public.fail_document_upload(
+              '{failure_intent}', '00000000-0000-0000-0000-000000000222', 'wrong_lease'
+            );
+            """,
+            expect_success=False,
+        )
+        psql(
+            f"""
+            UPDATE public.upload_intents
+            SET lease_expires_at = now() - interval '1 second', expires_at = now() - interval '1 second'
+            WHERE id = '{failure_intent}';
+            SET ROLE service_role;
+            SELECT public.fail_document_upload(
+              '{failure_intent}', '00000000-0000-0000-0000-000000000221', 'expired_lease'
+            );
+            """,
+            expect_success=False,
+        )
+        assert scalar(
+            f"SELECT status FROM public.upload_intents WHERE id = '{failure_intent}';"
+        ) == "processing"
+        psql(
+            f"""
+            SET ROLE service_role;
+            SELECT public.claim_document_upload(
+              '{failure_intent}', '{owner_a}', '00000000-0000-0000-0000-000000000223', 120
+            );
+            SELECT public.fail_document_upload(
+              '{failure_intent}', '00000000-0000-0000-0000-000000000223', 'parser_failed'
+            );
+            """
+        )
+        assert scalar(
+            f"SELECT status || ':' || error_code FROM public.upload_intents "
+            f"WHERE id = '{failure_intent}';"
+        ) == "failed:parser_failed"
+        assert scalar(
+            f"""
+            SET ROLE service_role;
+            SELECT public.release_expired_document_upload('{failure_intent}');
+            """
+        ) == "f"
+        psql(
+            f"""
+            UPDATE public.upload_intents
+            SET expires_at = now() - interval '1 minute'
+            WHERE id = '{failure_intent}';
+            """
+        )
+        psql(
+            f"""
+            SET ROLE service_role;
+            DELETE FROM storage.objects
+            WHERE bucket_id = 'smartcampus-documents' AND name = '{failure_key}';
+            SELECT public.release_expired_document_upload('{failure_intent}');
+            """
+        )
+        assert scalar(
+            f"SELECT status || ':' || (object_absent_at IS NOT NULL) "
+            f"FROM public.upload_intents WHERE id = '{failure_intent}';"
+        ) == "expired:true"
+        assert scalar(
+            f"SELECT ingestion_status FROM public.documents WHERE id = '{failure_document}';"
+        ) == "failed"
+        psql(
+            f"""
+            UPDATE public.upload_intents
+            SET created_at = now() - interval '1 day'
+            WHERE owner_key = '{owner_a}';
+            DO $$
+            BEGIN
+              IF to_regclass('public.upload_processing_attempts') IS NOT NULL THEN
+                UPDATE public.upload_processing_attempts
+                SET almaty_day = (now() at time zone 'Asia/Almaty')::date - 1
+                WHERE owner_key = '{owner_a}';
+              END IF;
+            END $$;
+            """
+        )
+
+        owner_c = str(uuid4())
+        psql(
+            f"""
+            INSERT INTO auth.users(id, raw_user_meta_data)
+            VALUES ('{owner_c}', '{{"name":"Synthetic C"}}');
+            SET ROLE authenticated;
+            SET request.jwt.claim.sub = '{owner_c}';
+            SELECT public.accept_current_user_consent('privacy-v3');
+            SELECT public.create_owned_course('Capacity course');
+            """
+        )
+        course_c = scalar(
+            f"SELECT id FROM public.courses WHERE owner_key = '{owner_c}';"
+        )
+        document_c = scalar(
+            f"""
+            SET ROLE authenticated;
+            SET request.jwt.claim.sub = '{owner_c}';
+            SELECT public.create_owned_document('{course_c}', 'Capacity document');
+            """
+        )
+        psql(
+            """
+            DO $$
+            DECLARE
+              v_owner uuid;
+              v_course uuid;
+              v_document uuid;
+              n integer;
+            BEGIN
+              FOR n IN 1..66 LOOP
+                v_owner := md5('global-capacity-owner-' || n)::uuid;
+                v_course := gen_random_uuid();
+                v_document := gen_random_uuid();
+                INSERT INTO auth.users(id, raw_user_meta_data)
+                VALUES (v_owner, jsonb_build_object('name', 'Capacity fixture ' || n));
+                INSERT INTO public.courses(owner_key, id, title)
+                VALUES (v_owner, v_course, 'Capacity fixture');
+                INSERT INTO public.documents(
+                  owner_key, id, course_id, title, source_bucket, source_key,
+                  source_bytes, source_sha256, source_format, page_count, ingestion_status
+                ) VALUES (
+                  v_owner, v_document, v_course, 'Capacity fixture',
+                  'smartcampus-documents', 'synthetic/global/' || n || '.pdf',
+                  10000000,
+                  repeat('c', 64), 'pdf', 1, 'ready'
+                );
+              END LOOP;
+            END $$;
+            """
+        )
+        assert scalar(
+            "SELECT sum(source_bytes) FROM public.documents WHERE source_key like 'synthetic/global/%';"
+        ) == "660000000"
+        global_operations = [str(uuid4()), str(uuid4())]
+        global_candidates = [
+            (owner_a, other_course, other_course_document),
+            (owner_c, course_c, document_c),
+        ]
+        global_results = [None, None]
+        global_barrier = threading.Barrier(2)
+
+        def reserve_global_slot(index):
+            owner, course, document = global_candidates[index]
+            global_barrier.wait()
+            global_results[index] = psql(
+                f"""
+                SET ROLE authenticated;
+                SET request.jwt.claim.sub = '{owner}';
+                SELECT * FROM public.create_document_upload_intent(
+                  '{course}', '{document}', '{global_operations[index]}',
+                  'global-{index}.pdf', 'application/pdf', 1
+                );
+                """,
+                expect_success=None,
+            )
+
+        global_workers = [
+            threading.Thread(target=reserve_global_slot, args=(index,))
+            for index in range(2)
+        ]
+        for worker in global_workers:
+            worker.start()
+        for worker in global_workers:
+            worker.join()
+        assert sum(result.returncode == 0 for result in global_results) == 1, [
+            result.stdout + result.stderr for result in global_results
+        ]
+        assert sum("global_storage_quota_reached" in result.stderr for result in global_results) == 1
+        accepted_global_operation = next(
+            operation
+            for operation, result in zip(global_operations, global_results)
+            if result.returncode == 0
+        )
+        assert scalar(
+            """
+            SELECT coalesce(sum(source_bytes), 0) +
+              (SELECT coalesce(sum(capacity_bytes), 0)
+               FROM public.upload_intents
+               WHERE status IN ('reserved', 'uploading', 'processing', 'failed'))
+            FROM public.documents WHERE source_key IS NOT NULL;
+            """
+        ) == "700000000"
+        global_intent = scalar(
+            f"SELECT id FROM public.upload_intents WHERE operation_id = '{accepted_global_operation}';"
+        )
+        psql(
+            f"""
+            UPDATE public.upload_intents SET expires_at = now() - interval '1 minute'
+            WHERE id = '{global_intent}';
+            SET ROLE service_role;
+            SELECT public.release_expired_document_upload('{global_intent}');
+            """
+        )
+        assert scalar(
+            f"SELECT object_absent_at IS NOT NULL FROM public.upload_intents "
+            f"WHERE id = '{global_intent}';"
+        ) == "t"
+        psql(
+            f"""
+            DELETE FROM auth.users WHERE id = '{owner_c}';
+            DELETE FROM auth.users
+            WHERE id IN (
+              SELECT md5('global-capacity-owner-' || n)::uuid
+              FROM generate_series(1, 66) n
+            );
+            """
+        )
+
+        assert scalar(
+            f"""
+            SET ROLE service_role;
+            SELECT status || ':' || coalesce(lease_token::text, 'null')
+            FROM public.complete_document_upload(
+              '{upload_id}', '00000000-0000-0000-0000-000000000000',
+              32, repeat('a', 64), 'pdf', 1,
+              '[{{"locator":"page:1","excerpt":"Retry must not replace the completed chunk"}}]'::jsonb
+            );
+            """
+        ) == "ready:null"
+        assert scalar(
+            f"""
+            SELECT excerpt FROM public.document_chunks
+            WHERE document_id = '{document_for_upload}' AND chunk_index = 0;
+            """
+        ) == "Verified synthetic PDF text"
         assert scalar(
             f"""
             SELECT ingestion_status || ':' || source_format || ':' || source_bytes

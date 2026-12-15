@@ -247,7 +247,7 @@ class DocumentIngestionService:
             result = ingest_document(data, intent.original_filename, intent.media_type)
             if result.actual_bytes > intent.reserved_bytes:
                 raise IngestionError("upload_size_reservation_mismatch")
-            self._repository.complete(
+            return self._repository.complete(
                 intent=intent,
                 lease_token=token,
                 actual_bytes=result.actual_bytes,
@@ -259,4 +259,3 @@ class DocumentIngestionService:
         except IngestionError as error:
             self._repository.fail(intent=intent, lease_token=token, error_code=error.code)
             raise
-        return intent
