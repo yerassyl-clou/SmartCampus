@@ -5,7 +5,7 @@
 | State | implemented and locally verified; pending independent review and CI |
 | Contract | SCHEMA_V2.md v2.1.0 |
 | Migrations | `database/supabase/migrations/001_workspace.sql`, `002_grants.sql` |
-| Tested revision | `d8470f9c77cd8beb3f1e2bd0a29bfc05e7ee6c77` on `feature/FINAL-03-postgresql-freeze` |
+| Tested revision | `d8470f933718588afe0097be3dcdac0985f2fb80` on `feature/FINAL-03-postgresql-freeze` |
 | Migration 001 SHA-256 | `baf97e5b47ea852097856c60a1ab547e2ad99356df437533097b8d88f95638a5` |
 | Migration 002 SHA-256 | `5d4164198bcb575143b18a59ee240e423ee77bdbabbbdbe83b40b393d4bf0d19` |
 | Evidence | `F03-LOCAL-CONSENT-01`, `F03-LOCAL-LIFECYCLE-01`, `F03-POSTGREST-2ACC-01`, `F03-RESTORE-01` in `quality/SCHEMA_QA.md` |

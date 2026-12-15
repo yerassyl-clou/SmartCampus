@@ -53,12 +53,14 @@ and two synthetic HS256 JWT subjects. No hosted project or personal data.
 | Quotas | 10th course and 5th document succeed; next inserts fail; two concurrent requests at each boundary commit only one row | Passed |
 | Lifecycle and roles | Course/document/deadline tombstones; parent-linked writes are rejected after deletion; course-less threads and their messages remain; anon denied; message writes are service-role INSERT-only | Passed |
 | Existing behavior and file integrity | Full backend suite, JSON/CSV parsing, newline/trailing-whitespace checks | Passed |
+| FINAL-07 branch regression | `feature/FINAL-07-document-ingestion`, `backend/.venv/bin/python -m pytest backend/tests -q` | 150 passed, 1 opt-in PostgreSQL test skipped |
+| FINAL-07 branch integration | `SMARTCAMPUS_POSTGRES_TEST=1 backend/.venv/bin/python -m pytest backend/tests/test_v2_schema.py backend/tests/test_v2_schema_postgres.py -q` | 7 passed with upload lifecycle coverage |
 
 ## Tested revision and migration checksums
 
 | Item | Value |
 |---|---|
-| Tested implementation revision | `d8470f9c77cd8beb3f1e2bd0a29bfc05e7ee6c77` |
+| Tested implementation revision | `d8470f933718588afe0097be3dcdac0985f2fb80` |
 | `001_workspace.sql` SHA-256 | `baf97e5b47ea852097856c60a1ab547e2ad99356df437533097b8d88f95638a5` |
 | `002_grants.sql` SHA-256 | `5d4164198bcb575143b18a59ee240e423ee77bdbabbbdbe83b40b393d4bf0d19` |
 | Pull-request CI integration step | `.github/workflows/pull-request.yml`, PostgreSQL/PostgREST/recovery integration |
