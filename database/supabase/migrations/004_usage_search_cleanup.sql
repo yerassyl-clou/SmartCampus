@@ -154,6 +154,7 @@ declare
   v_user_bytes bigint;
   v_global_bytes bigint;
 begin
+  new.capacity_bytes := 10000000;
   perform public.acquire_quota_lock('upload:capacity:global');
   perform public.acquire_quota_lock('upload:capacity:user:' || new.owner_key::text);
   select count(*) into v_user_starts
@@ -165,13 +166,27 @@ begin
 
   select coalesce(sum(document.source_bytes), 0) +
          coalesce((
-           select sum(intent.reserved_bytes)
+           select sum(intent.capacity_bytes)
            from public.upload_intents intent
-           where intent.status in ('reserved', 'uploading', 'processing', 'failed')
+           where (
+             intent.status in ('reserved', 'uploading', 'processing', 'failed')
+             or (
+               intent.status = 'expired'
+               and (
+                 intent.object_absent_at is null
+                 or exists (
+                   select 1 from storage.objects object
+                   where object.bucket_id = intent.bucket_id
+                     and object.name = intent.object_key
+                 )
+               )
+             )
+           )
              and not exists (
                select 1 from public.documents document
                where document.owner_key = intent.owner_key
                  and document.id = intent.document_id
+                 and document.source_bucket = intent.bucket_id
                  and document.source_key = intent.object_key
              )
          ), 0)
@@ -180,24 +195,38 @@ begin
   where document.source_key is not null;
   select coalesce(sum(document.source_bytes), 0) +
          coalesce((
-           select sum(intent.reserved_bytes)
+           select sum(intent.capacity_bytes)
            from public.upload_intents intent
            where intent.owner_key = new.owner_key
-             and intent.status in ('reserved', 'uploading', 'processing', 'failed')
+             and (
+               intent.status in ('reserved', 'uploading', 'processing', 'failed')
+               or (
+                 intent.status = 'expired'
+                 and (
+                   intent.object_absent_at is null
+                   or exists (
+                     select 1 from storage.objects object
+                     where object.bucket_id = intent.bucket_id
+                       and object.name = intent.object_key
+                   )
+                 )
+               )
+             )
              and not exists (
                select 1 from public.documents owned_document
                where owned_document.owner_key = intent.owner_key
                  and owned_document.id = intent.document_id
+                 and owned_document.source_bucket = intent.bucket_id
                  and owned_document.source_key = intent.object_key
              )
          ), 0)
     into v_user_bytes
   from public.documents document
   where document.owner_key = new.owner_key and document.source_key is not null;
-  if v_user_bytes + new.reserved_bytes > 40000000 then
+  if v_user_bytes + new.capacity_bytes > 40000000 then
     raise exception using errcode = 'P0001', message = 'user_storage_quota_reached';
   end if;
-  if v_global_bytes + new.reserved_bytes > 700000000 then
+  if v_global_bytes + new.capacity_bytes > 700000000 then
     raise exception using errcode = 'P0001', message = 'global_storage_quota_reached';
   end if;
   return new;

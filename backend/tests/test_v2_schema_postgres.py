@@ -864,6 +864,16 @@ def test_v2_schema_on_disposable_postgres():
         assert scalar(
             f"SELECT ingestion_status FROM public.documents WHERE id = '{failure_document}';"
         ) == "failed"
+        stored_document_ids = ", ".join(f"'{document_id}'" for document_id in stored_documents)
+        psql(
+            f"""
+            UPDATE public.documents
+            SET source_bucket = null, source_key = null, source_bytes = null,
+                source_sha256 = null, source_format = null, page_count = null,
+                ingestion_status = 'pending'
+            WHERE id IN ({stored_document_ids});
+            """
+        )
         psql(
             f"""
             UPDATE public.upload_intents
@@ -910,7 +920,7 @@ def test_v2_schema_on_disposable_postgres():
               v_document uuid;
               n integer;
             BEGIN
-              FOR n IN 1..66 LOOP
+              FOR n IN 1..69 LOOP
                 v_owner := md5('global-capacity-owner-' || n)::uuid;
                 v_course := gen_random_uuid();
                 v_document := gen_random_uuid();
@@ -924,7 +934,7 @@ def test_v2_schema_on_disposable_postgres():
                 ) VALUES (
                   v_owner, v_document, v_course, 'Capacity fixture',
                   'smartcampus-documents', 'synthetic/global/' || n || '.pdf',
-                  10000000,
+                  case when n = 69 then 9999968 else 10000000 end,
                   repeat('c', 64), 'pdf', 1, 'ready'
                 );
               END LOOP;
@@ -933,7 +943,7 @@ def test_v2_schema_on_disposable_postgres():
         )
         assert scalar(
             "SELECT sum(source_bytes) FROM public.documents WHERE source_key like 'synthetic/global/%';"
-        ) == "660000000"
+        ) == "689999968"
         global_operations = [str(uuid4()), str(uuid4())]
         global_candidates = [
             (owner_a, other_course, other_course_document),
@@ -1004,7 +1014,7 @@ def test_v2_schema_on_disposable_postgres():
             DELETE FROM auth.users
             WHERE id IN (
               SELECT md5('global-capacity-owner-' || n)::uuid
-              FROM generate_series(1, 66) n
+              FROM generate_series(1, 69) n
             );
             """
         )
@@ -1230,7 +1240,7 @@ def test_v2_schema_on_disposable_postgres():
         ]
         capacity_documents = [spare_document] + other_pending_documents
         assert len(capacity_documents) == 4
-        capacity_sizes = [10000000, 10000000, 10000000, 9999968]
+        capacity_sizes = [10000000, 10000000, 10000000]
         capacity_intents = []
         for document_id, reserved_bytes in zip(capacity_documents, capacity_sizes):
             capacity_intents.append(
@@ -1249,13 +1259,25 @@ def test_v2_schema_on_disposable_postgres():
         assert scalar(
             f"""
             SELECT coalesce(sum(source_bytes), 0) +
-              (SELECT coalesce(sum(reserved_bytes), 0) FROM public.upload_intents
+              (SELECT coalesce(sum(capacity_bytes), 0) FROM public.upload_intents
                WHERE owner_key = '{owner_a}'
                  AND status IN ('reserved', 'uploading', 'processing', 'failed'))
             FROM public.documents
             WHERE owner_key = '{owner_a}' AND source_key IS NOT NULL;
             """
-        ) == "40000000"
+        ) == "30000032"
+        rejected_capacity = psql(
+            f"""
+            SET ROLE authenticated;
+            SET request.jwt.claim.sub = '{owner_a}';
+            SELECT public.create_document_upload_intent(
+              '{course_a}', '{capacity_documents[3]}', '{uuid4()}',
+              'over-cap.pdf', 'application/pdf', 1
+            );
+            """,
+            expect_success=None,
+        )
+        assert "user_storage_quota_reached" in rejected_capacity.stderr
         psql(
             f"""
             INSERT INTO public.upload_intents(
@@ -1276,7 +1298,7 @@ def test_v2_schema_on_disposable_postgres():
             )
             SELECT md5('seed-attempt-' || n)::uuid, md5('seed-intent-' || n)::uuid,
               null, (now() at time zone 'Asia/Almaty')::date
-            FROM generate_series(1, 36) n;
+            FROM generate_series(1, 37) n;
             """
         )
         lease_one, lease_two, lease_three, lease_four = [str(uuid4()) for _ in range(4)]
@@ -1326,7 +1348,7 @@ def test_v2_schema_on_disposable_postgres():
             WHERE id = '{capacity_intents[2]}';
             SET ROLE service_role;
             SELECT public.claim_document_upload(
-              '{capacity_intents[3]}', '{owner_a}', '{lease_four}', 120
+              '{capacity_intents[2]}', '{owner_a}', '{lease_four}', 120
             );
             """,
             expect_success=False,
