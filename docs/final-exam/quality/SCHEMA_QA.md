@@ -65,6 +65,7 @@ and two synthetic HS256 JWT subjects. No hosted project or personal data.
 | `002_grants.sql` SHA-256 | `5d4164198bcb575143b18a59ee240e423ee77bdbabbbdbe83b40b393d4bf0d19` |
 | Pull-request CI integration step | `.github/workflows/pull-request.yml`, PostgreSQL/PostgREST/recovery integration |
 | Prior exact-head CI | [Run 49514084972](https://github.com/yerassyl-clou/SmartCampus/actions/runs/49514084972), passed for reviewed head `5ccb340`; it does not include revision `44b85273aef9987e5ce55f05469ceeee1eee9d52` |
+| Subsequent CI startup failure | [Run 49538213681](https://github.com/yerassyl-clou/SmartCampus/actions/runs/49538213681) failed during disposable PostgreSQL setup, before schema assertions: socket-based `pg_isready` could succeed against the image's temporary initialization server, which exits before the regular server starts. The readiness probe now checks TCP, which that temporary server does not listen on; local integration passes, but the hosted rerun is still pending. |
 
 Hosted Supabase migration, Supabase-issued JWT behavior, hosted backup/restore,
 and release authorization remain blocked until FINAL-05 approves an isolated
@@ -79,5 +80,9 @@ code, `backend/.venv/bin/python -m pytest backend/tests -q` passed with 135
 passed and 1 expected opt-in skip. The disposable PostgreSQL command
 `SMARTCAMPUS_POSTGRES_TEST=1 backend/.venv/bin/python -m pytest backend/tests/test_v2_schema.py backend/tests/test_v2_schema_postgres.py -q`
 passed all 7 checks. The integration was repeated separately for the concurrent
-lifecycle regression and passed. Python compilation and `git diff --check`
-passed. This is local evidence only; exact-head hosted CI remains outstanding.
+lifecycle regression and passed. After CI run `49538213681` exposed the
+socket-readiness race, the test was changed to poll the server over TCP. With
+that fix, the same disposable integration command again passed all 7 checks,
+and the full backend suite passed with 135 passed and 1 expected opt-in skip.
+Python compilation and `git diff --check` passed. This is local evidence only;
+exact-head hosted CI remains outstanding.

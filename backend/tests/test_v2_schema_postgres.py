@@ -117,7 +117,16 @@ def test_v2_schema_on_disposable_postgres():
     try:
         for _ in range(60):
             ready = command(
-                ["docker", "exec", container, "pg_isready", "-U", "postgres"],
+                [
+                    "docker",
+                    "exec",
+                    container,
+                    "pg_isready",
+                    "-h",
+                    "127.0.0.1",
+                    "-U",
+                    "postgres",
+                ],
                 check=False,
             )
             if ready.returncode == 0:
