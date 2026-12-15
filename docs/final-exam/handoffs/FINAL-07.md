@@ -2,23 +2,24 @@
 
 | Item | Value |
 |---|---|
-| State | implemented locally; pending independent review and exact-head CI |
+| State | FINAL-03 lifecycle/chunk correction propagated and scoped tests rerun locally; exact-head CI and independent review pending |
 | Branch | `feature/FINAL-07-document-ingestion` |
-| Code revision | `25dc13e67c1a9014c30e99a4e9d9d54f666cd81e` |
-| FINAL-03 schema pin | Candidate `44b85273aef9987e5ce55f05469ceeee1eee9d52`; migration 001 SHA-256 `028981919706a47d62fab2ce7a79e07e799771db8ea00c4820d40cec1ec529c9`; local concurrent lifecycle integration passed on this branch |
+| Code revision | `222f049dd249c3d43291ff741f14f957b7723661` |
+| FINAL-07 QA revision | `236f1bec24a3914bb37a82d43bd742e2c3377102` |
+| FINAL-03 schema pin | `6093f8084f1e4aa6689ac8770a33cea9b10c1bd0`; migration 001 SHA-256 `11cd1b71ec7406db7be6aebcc809ba8b213821bba5f036ae4f86f952b035f887`; deterministic insert/delete orderings, chunk lifecycle, edit/delete race tests passed locally |
 | Contract | `contracts/INGEST_V2.md` v2.2.0; named RPC fixtures in `contracts/INGEST_V2_FIXTURES.json` |
 | Migration | `database/supabase/migrations/003_uploads.sql`; SHA-256 `49243eaef28ef7b1b598f310c2a1318925f99c7f85da139d97be5493c7fdcf9d` |
 | Python modules | `backend/app/data/upload_repository.py`, `backend/app/services/document_ingestion.py` |
-| Verification | 151 backend tests passed, one expected opt-in test skipped; disposable PostgreSQL schema/upload/lifecycle integration passed (7 checks); exact-head CI for this propagated pin remains pending |
+| Verification | 151 backend tests passed, 1 expected opt-in PostgreSQL test skipped; disposable PostgreSQL schema/upload/lifecycle integration passed (7 checks); exact-head CI for this propagated pin remains pending |
 | Hosted environment | not configured or tested; requires FINAL-05 authorization |
 | FINAL-09 consumer receipt | Local port at `c497d4dd88531c18e4e9203875781c46ae2e8952`, integrated with migration 004 at `6b822dcf748bef76587ca872c7d52f7c59bf5396`; 159 backend tests and 7 disposable PostgreSQL checks passed. Hosted receipt/acceptance is outstanding. |
 | Downstream | FINAL-09 API/provider adapter; FINAL-10/11/13/14 consume stable statuses, errors and locators |
 
 ### Consumer actions
 
-1. Review code revision `25dc13e67c1a9014c30e99a4e9d9d54f666cd81e` together
-   with FINAL-03 schema pin `44b85273aef9987e5ce55f05469ceeee1eee9d52`.
-   The latter is a tested local candidate, not an accepted or hosted revision.
+1. Review code revision `222f049dd249c3d43291ff741f14f957b7723661` together
+   with FINAL-03 schema pin `6093f8084f1e4aa6689ac8770a33cea9b10c1bd0`.
+   Both are tested local candidates, not accepted or hosted revisions.
 2. Verify FINAL-05's approved project, Auth subject mapping, private bucket and
    TUS support before creating a hosted bucket or testing provider behavior.
 3. Implement `UploadRepository` and `PrivateObjectStore` adapters in the
