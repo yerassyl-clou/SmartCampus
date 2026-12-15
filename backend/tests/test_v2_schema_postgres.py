@@ -77,6 +77,25 @@ def test_v2_schema_on_disposable_postgres():
         assert lines, sql
         return lines[-1]
 
+    def run_concurrently(*named_sql):
+        barrier = threading.Barrier(len(named_sql))
+        results = {}
+
+        def run(name, sql):
+            barrier.wait()
+            results[name] = psql(sql, expect_success=None)
+
+        workers = [
+            threading.Thread(target=run, args=(name, sql))
+            for name, sql in named_sql
+        ]
+        for worker in workers:
+            worker.start()
+        for worker in workers:
+            worker.join(timeout=120)
+        assert all(not worker.is_alive() for worker in workers), "concurrent SQL timed out"
+        return results
+
     command(["docker", "network", "create", network])
     command(
         [
@@ -489,6 +508,156 @@ def test_v2_schema_on_disposable_postgres():
             SELECT count(*) FROM public.courses WHERE owner_key = '{owner_b}';
             """
         ) == "0"
+
+        course_race = scalar(
+            f"""
+            SET ROLE authenticated;
+            SET request.jwt.claim.sub = '{owner_b}';
+            SELECT public.create_owned_course('Concurrent lifecycle course');
+            """
+        )
+        preexisting_thread = scalar(
+            f"""
+            SET ROLE authenticated;
+            SET request.jwt.claim.sub = '{owner_b}';
+            INSERT INTO public.threads(owner_key, course_id, title)
+            VALUES ('{owner_b}', '{course_race}', 'Concurrent lifecycle thread')
+            RETURNING id;
+            """
+        )
+        course_race_results = run_concurrently(
+            (
+                "write",
+                f"""
+                BEGIN;
+                SET ROLE authenticated;
+                SET request.jwt.claim.sub = '{owner_b}';
+                INSERT INTO public.deadlines(owner_key, course_id, title, due_on)
+                VALUES ('{owner_b}', '{course_race}', 'Concurrent deadline', '2026-12-24');
+                INSERT INTO public.threads(owner_key, course_id, title)
+                VALUES ('{owner_b}', '{course_race}', 'Concurrent thread');
+                RESET ROLE;
+                SET ROLE service_role;
+                INSERT INTO public.messages(owner_key, thread_id, role, content)
+                VALUES ('{owner_b}', '{preexisting_thread}', 'assistant', 'Concurrent message');
+                SELECT pg_sleep(0.1);
+                COMMIT;
+                """,
+            ),
+            (
+                "delete",
+                f"""
+                BEGIN;
+                SET ROLE authenticated;
+                SET request.jwt.claim.sub = '{owner_b}';
+                SELECT public.delete_owned_course('{course_race}');
+                SELECT pg_sleep(0.1);
+                COMMIT;
+                """,
+            ),
+        )
+        assert course_race_results["delete"].returncode == 0, (
+            course_race_results["delete"].stdout + course_race_results["delete"].stderr
+        )
+        if course_race_results["write"].returncode != 0:
+            assert "active_course_required" in course_race_results["write"].stderr, (
+                course_race_results["write"].stdout + course_race_results["write"].stderr
+            )
+        assert scalar(
+            f"""
+            SELECT (
+              (SELECT deleted_at IS NOT NULL FROM public.courses WHERE id = '{course_race}')
+              AND NOT EXISTS (
+                SELECT 1 FROM public.deadlines
+                WHERE owner_key = '{owner_b}' AND course_id = '{course_race}'
+                  AND deleted_at IS NULL
+              )
+              AND NOT EXISTS (
+                SELECT 1 FROM public.threads
+                WHERE owner_key = '{owner_b}' AND course_id = '{course_race}'
+                  AND deleted_at IS NULL
+              )
+              AND NOT EXISTS (
+                SELECT 1 FROM public.messages message
+                JOIN public.threads thread
+                  ON thread.owner_key = message.owner_key AND thread.id = message.thread_id
+                WHERE thread.owner_key = '{owner_b}' AND thread.course_id = '{course_race}'
+                  AND message.deleted_at IS NULL
+              )
+            );
+            """
+        ) == "t"
+
+        document_race_course = scalar(
+            f"""
+            SET ROLE authenticated;
+            SET request.jwt.claim.sub = '{owner_b}';
+            SELECT public.create_owned_course('Concurrent source course');
+            """
+        )
+        source_document_race = scalar(
+            f"""
+            SET ROLE authenticated;
+            SET request.jwt.claim.sub = '{owner_b}';
+            SELECT public.create_owned_document('{document_race_course}', 'Concurrent source');
+            """
+        )
+        document_race_results = run_concurrently(
+            (
+                "write",
+                f"""
+                BEGIN;
+                SET ROLE service_role;
+                INSERT INTO public.deadlines(
+                  owner_key, course_id, title, due_on, origin, source_document_id, source_locator
+                ) VALUES (
+                  '{owner_b}', '{document_race_course}', 'Concurrent extracted deadline',
+                  '2026-12-25', 'extracted', '{source_document_race}', 'page:2'
+                );
+                SELECT pg_sleep(0.1);
+                COMMIT;
+                """,
+            ),
+            (
+                "delete",
+                f"""
+                BEGIN;
+                SET ROLE authenticated;
+                SET request.jwt.claim.sub = '{owner_b}';
+                SELECT public.delete_owned_document('{source_document_race}');
+                SELECT pg_sleep(0.1);
+                COMMIT;
+                """,
+            ),
+        )
+        assert document_race_results["delete"].returncode == 0, (
+            document_race_results["delete"].stdout + document_race_results["delete"].stderr
+        )
+        if document_race_results["write"].returncode != 0:
+            assert "active_source_document_required" in document_race_results["write"].stderr, (
+                document_race_results["write"].stdout + document_race_results["write"].stderr
+            )
+        assert scalar(
+            f"""
+            SELECT (
+              (SELECT deleted_at IS NOT NULL FROM public.documents
+               WHERE id = '{source_document_race}')
+              AND NOT EXISTS (
+                SELECT 1 FROM public.deadlines
+                WHERE owner_key = '{owner_b}'
+                  AND source_document_id = '{source_document_race}'
+                  AND deleted_at IS NULL
+              )
+            );
+            """
+        ) == "t"
+        psql(
+            f"""
+            SET ROLE authenticated;
+            SET request.jwt.claim.sub = '{owner_b}';
+            SELECT public.delete_owned_course('{document_race_course}');
+            """
+        )
 
         psql(
             f"""

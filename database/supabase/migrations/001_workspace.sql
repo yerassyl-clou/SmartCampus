@@ -313,10 +313,41 @@ set search_path = pg_catalog, public
 as $$
 declare
   v_owner_key uuid := auth.uid();
+  v_course_id uuid;
   v_deleted_at timestamptz := clock_timestamp();
 begin
   if v_owner_key is null or not public.current_user_has_active_consent() then
     raise exception using errcode = '42501', message = 'verified_consent_required';
+  end if;
+
+  select document.course_id into v_course_id
+  from public.documents document
+  where document.owner_key = v_owner_key
+    and document.id = p_document_id
+    and document.deleted_at is null;
+  if not found then
+    raise exception using errcode = 'P0002', message = 'document_not_found';
+  end if;
+
+  perform 1
+  from public.courses course
+  where course.owner_key = v_owner_key
+    and course.id = v_course_id
+    and course.deleted_at is null
+  for update;
+  if not found then
+    raise exception using errcode = 'P0002', message = 'document_not_found';
+  end if;
+
+  perform 1
+  from public.documents document
+  where document.owner_key = v_owner_key
+    and document.id = p_document_id
+    and document.course_id = v_course_id
+    and document.deleted_at is null
+  for update;
+  if not found then
+    raise exception using errcode = 'P0002', message = 'document_not_found';
   end if;
 
   update public.deadlines
@@ -421,50 +452,70 @@ set search_path = pg_catalog, public
 as $$
 declare
   v_course_id uuid;
+  v_locked_course_id uuid;
 begin
   if tg_table_name = 'deadlines' then
-    if not exists (
-      select 1 from public.courses course
-      where course.owner_key = new.owner_key
-        and course.id = new.course_id
-        and course.deleted_at is null
-    ) then
+    perform 1
+    from public.courses course
+    where course.owner_key = new.owner_key
+      and course.id = new.course_id
+      and course.deleted_at is null
+    for update;
+    if not found then
       raise exception using errcode = '23503', message = 'active_course_required';
     end if;
-    if new.source_document_id is not null and not exists (
-      select 1 from public.documents document
+    if new.source_document_id is not null then
+      perform 1
+      from public.documents document
       where document.owner_key = new.owner_key
         and document.course_id = new.course_id
         and document.id = new.source_document_id
         and document.deleted_at is null
-    ) then
-      raise exception using errcode = '23503', message = 'active_source_document_required';
+      for update;
+      if not found then
+        raise exception using errcode = '23503', message = 'active_source_document_required';
+      end if;
     end if;
   elsif tg_table_name = 'threads' then
-    if new.course_id is not null and not exists (
-      select 1 from public.courses course
+    if new.course_id is not null then
+      perform 1
+      from public.courses course
       where course.owner_key = new.owner_key
         and course.id = new.course_id
         and course.deleted_at is null
-    ) then
-      raise exception using errcode = '23503', message = 'active_course_required';
+      for update;
+      if not found then
+        raise exception using errcode = '23503', message = 'active_course_required';
+      end if;
     end if;
   elsif tg_table_name = 'messages' then
     select thread.course_id into v_course_id
     from public.threads thread
     where thread.owner_key = new.owner_key
-      and thread.id = new.thread_id
-      and thread.deleted_at is null;
+      and thread.id = new.thread_id;
     if not found then
       raise exception using errcode = '23503', message = 'active_thread_required';
     end if;
-    if v_course_id is not null and not exists (
-      select 1 from public.courses course
+    if v_course_id is not null then
+      perform 1
+      from public.courses course
       where course.owner_key = new.owner_key
         and course.id = v_course_id
         and course.deleted_at is null
-    ) then
-      raise exception using errcode = '23503', message = 'active_course_required';
+      for update;
+      if not found then
+        raise exception using errcode = '23503', message = 'active_course_required';
+      end if;
+    end if;
+
+    select thread.course_id into v_locked_course_id
+    from public.threads thread
+    where thread.owner_key = new.owner_key
+      and thread.id = new.thread_id
+      and thread.deleted_at is null
+    for update;
+    if not found or v_locked_course_id is distinct from v_course_id then
+      raise exception using errcode = '23503', message = 'active_thread_required';
     end if;
   end if;
   return new;
