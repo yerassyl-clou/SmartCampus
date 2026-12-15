@@ -453,7 +453,7 @@ def test_v2_schema_on_disposable_postgres():
             f"""
             SET ROLE authenticated;
             SET request.jwt.claim.sub = '{owner_b}';
-            SELECT public.accept_current_user_consent('privacy-v2');
+            SELECT public.accept_current_user_consent('privacy-v3');
             SELECT public.create_document_upload_intent(
               '{course_a}', '{document_for_upload}',
               '00000000-0000-0000-0000-000000000103',
@@ -1434,7 +1434,7 @@ def test_v2_schema_on_disposable_postgres():
 
         def postgrest_courses(subject):
             request = Request(
-                f"{api_root}/courses?select=id,title",
+                f"{api_root}/courses?select=id,title,owner_key",
                 headers={"Authorization": f"Bearer {authenticated_token(subject)}"},
             )
             with urlopen(request, timeout=10) as response:
@@ -1443,8 +1443,9 @@ def test_v2_schema_on_disposable_postgres():
 
         courses_a = postgrest_courses(owner_a)
         courses_b = postgrest_courses(owner_b)
-        assert courses_a and all(row["title"] != "B course" for row in courses_a)
-        assert [row["title"] for row in courses_b] == ["B course"]
+        assert courses_a and courses_b
+        assert all(row["owner_key"] == owner_a for row in courses_a)
+        assert all(row["owner_key"] == owner_b for row in courses_b)
 
         account_event = scalar(
             f"""
