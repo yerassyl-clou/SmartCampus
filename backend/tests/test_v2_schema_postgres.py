@@ -1,9 +1,15 @@
+import base64
+import hashlib
+import hmac
+import json
 import os
 from pathlib import Path
 import shutil
 import subprocess
 import threading
 import time
+from urllib.error import URLError
+from urllib.request import Request, urlopen
 from uuid import uuid4
 
 import pytest
@@ -22,6 +28,9 @@ def test_v2_schema_on_disposable_postgres():
         pytest.skip("Docker is required for disposable PostgreSQL integration")
 
     container = f"smartcampus-schema-{uuid4().hex[:10]}"
+    network = f"smartcampus-schema-net-{uuid4().hex[:8]}"
+    postgrest_container = f"smartcampus-postgrest-{uuid4().hex[:8]}"
+    postgrest_started = False
 
     def command(args, *, input_text=None, check=True):
         result = subprocess.run(
@@ -68,6 +77,7 @@ def test_v2_schema_on_disposable_postgres():
         assert lines, sql
         return lines[-1]
 
+    command(["docker", "network", "create", network])
     command(
         [
             "docker",
@@ -76,6 +86,10 @@ def test_v2_schema_on_disposable_postgres():
             "--rm",
             "--name",
             container,
+            "--network",
+            network,
+            "--network-alias",
+            "schema-db",
             "-e",
             "POSTGRES_PASSWORD=local-test-only",
             "postgres:16-alpine",
@@ -98,6 +112,8 @@ def test_v2_schema_on_disposable_postgres():
             CREATE ROLE anon NOLOGIN;
             CREATE ROLE authenticated NOLOGIN;
             CREATE ROLE service_role NOLOGIN BYPASSRLS;
+            CREATE ROLE authenticator LOGIN NOINHERIT PASSWORD 'local-postgrest-only';
+            GRANT anon, authenticated TO authenticator;
             CREATE SCHEMA auth;
             CREATE TABLE auth.users (
               id uuid PRIMARY KEY,
@@ -106,7 +122,10 @@ def test_v2_schema_on_disposable_postgres():
             CREATE FUNCTION auth.uid() RETURNS uuid
             LANGUAGE sql STABLE
             AS $fn$
-              SELECT nullif(current_setting('request.jwt.claim.sub', true), '')::uuid
+              SELECT coalesce(
+                nullif(current_setting('request.jwt.claim.sub', true), ''),
+                nullif(current_setting('request.jwt.claims', true), '')::jsonb ->> 'sub'
+              )::uuid
             $fn$;
             CREATE SCHEMA storage;
             CREATE TABLE storage.buckets (
@@ -215,6 +234,42 @@ def test_v2_schema_on_disposable_postgres():
             SET request.jwt.claim.sub = '{owner_a}';
             SELECT public.accept_current_user_consent('privacy-v2');
             SELECT public.create_owned_course('Course 1');
+            """
+        )
+        psql(
+            "UPDATE public.consent_policy SET current_version = 'privacy-v3' WHERE policy_key = 1;"
+        )
+        assert scalar(
+            f"""
+            SET ROLE authenticated;
+            SET request.jwt.claim.sub = '{owner_a}';
+            SELECT public.current_user_has_active_consent();
+            """
+        ) == "f"
+        psql(
+            f"""
+            SET ROLE authenticated;
+            SET request.jwt.claim.sub = '{owner_a}';
+            SELECT public.accept_current_user_consent('privacy-v2');
+            """,
+            expect_success=False,
+        )
+        psql(
+            f"""
+            SET ROLE authenticated;
+            SET request.jwt.claim.sub = '{owner_a}';
+            SELECT public.create_owned_course('Stale consent');
+            """,
+            expect_success=False,
+        )
+        assert scalar(
+            f"SELECT count(*) FROM public.courses WHERE owner_key = '{owner_a}';"
+        ) == "1"
+        psql(
+            f"""
+            SET ROLE authenticated;
+            SET request.jwt.claim.sub = '{owner_a}';
+            SELECT public.accept_current_user_consent('privacy-v3');
             SELECT public.create_owned_course('Course ' || n)
             FROM generate_series(2, 10) n;
             """
@@ -272,6 +327,63 @@ def test_v2_schema_on_disposable_postgres():
             SELECT count(*) FROM public.documents WHERE course_id = '{course_a}';
             """
         ) == "5"
+        other_course = scalar(
+            f"""
+            SET ROLE authenticated;
+            SET request.jwt.claim.sub = '{owner_a}';
+            SELECT id FROM public.courses
+            WHERE id <> '{course_a}' AND deleted_at IS NULL
+            ORDER BY id LIMIT 1;
+            """
+        )
+        other_course_document = scalar(
+            f"""
+            SET ROLE authenticated;
+            SET request.jwt.claim.sub = '{owner_a}';
+            SELECT public.create_owned_document('{other_course}', 'Other course source');
+            """
+        )
+        psql(
+            f"""
+            SET ROLE service_role;
+            INSERT INTO public.deadlines(
+              owner_key, course_id, title, due_on, origin, source_document_id, source_locator
+            ) VALUES (
+              '{owner_a}', '{course_a}', 'Mismatched extraction', '2026-12-20',
+              'extracted', '{other_course_document}', 'page:1'
+            );
+            """,
+            expect_success=False,
+        )
+        manual_deadline = scalar(
+            f"""
+            SET ROLE authenticated;
+            SET request.jwt.claim.sub = '{owner_a}';
+            INSERT INTO public.deadlines(owner_key, course_id, title, due_on)
+            VALUES ('{owner_a}', '{course_a}', 'Manual deadline', '2026-12-20')
+            RETURNING id;
+            """
+        )
+        course_less_thread = scalar(
+            f"""
+            SET ROLE authenticated;
+            SET request.jwt.claim.sub = '{owner_a}';
+            INSERT INTO public.threads(owner_key, course_id, title)
+            VALUES ('{owner_a}', null, 'Course-less thread')
+            RETURNING id;
+            """
+        )
+        psql(
+            f"""
+            SET ROLE service_role;
+            INSERT INTO public.messages(owner_key, thread_id, role, content)
+            VALUES ('{owner_a}', '{course_less_thread}', 'assistant', 'Standalone thread');
+            """
+        )
+        assert scalar(
+            f"SELECT count(*) FROM public.deadlines WHERE id = '{manual_deadline}' "
+            "AND origin = 'manual' AND source_document_id IS NULL;"
+        ) == "1"
 
         document_for_upload = scalar(
             f"""
@@ -987,7 +1099,7 @@ def test_v2_schema_on_disposable_postgres():
             f"""
             SET ROLE authenticated;
             SET request.jwt.claim.sub = '{owner_b}';
-            SELECT public.accept_current_user_consent('privacy-v2');
+            SELECT public.accept_current_user_consent('privacy-v3');
             SELECT public.create_owned_course('B course');
             """
         )
@@ -1087,11 +1199,32 @@ def test_v2_schema_on_disposable_postgres():
         )
         psql(
             f"""
+            SET ROLE service_role;
+            INSERT INTO public.deadlines(
+              owner_key, course_id, title, due_on, origin, source_document_id, source_locator
+            ) VALUES (
+              '{owner_a}', '{course_a}', 'Source-backed deadline', '2026-12-22',
+              'extracted', '{document_a}', 'page:3'
+            );
+            """
+        )
+        source_deadline = scalar(
+            f"""
+            SELECT id FROM public.deadlines
+            WHERE owner_key = '{owner_a}' AND source_document_id = '{document_a}';
+            """
+        )
+        psql(
+            f"""
             SET ROLE authenticated;
             SET request.jwt.claim.sub = '{owner_a}';
             SELECT public.delete_owned_document('{document_a}');
             """
         )
+        assert scalar(
+            f"SELECT count(*) FROM public.deadlines WHERE id = '{source_deadline}' "
+            "AND deleted_at IS NOT NULL;"
+        ) == "1"
         barrier = threading.Barrier(2)
         document_results = []
 
@@ -1146,6 +1279,28 @@ def test_v2_schema_on_disposable_postgres():
             SELECT public.delete_owned_course('{course_a}');
             """
         )
+        psql(
+            f"""
+            SET ROLE authenticated;
+            SET request.jwt.claim.sub = '{owner_a}';
+            INSERT INTO public.deadlines(owner_key, course_id, title, due_on)
+            VALUES ('{owner_a}', '{course_a}', 'Deleted course deadline', '2026-12-23');
+            """,
+            expect_success=False,
+        )
+        psql(
+            f"""
+            SET ROLE authenticated;
+            SET request.jwt.claim.sub = '{owner_a}';
+            INSERT INTO public.threads(owner_key, course_id, title)
+            VALUES ('{owner_a}', '{course_a}', 'Deleted course thread');
+            """,
+            expect_success=False,
+        )
+        assert scalar(
+            f"SELECT count(*) FROM public.deadlines WHERE id = '{manual_deadline}' "
+            "AND deleted_at IS NOT NULL;"
+        ) == "1"
         assert scalar(
             f"""
             SET ROLE authenticated;
@@ -1178,6 +1333,26 @@ def test_v2_schema_on_disposable_postgres():
             WHERE thread_id = '{thread_id}' AND deleted_at IS NOT NULL;
             """
         ) == "1"
+        assert scalar(
+            f"""
+            SELECT count(*) FROM public.threads
+            WHERE id = '{course_less_thread}' AND deleted_at IS NULL;
+            """
+        ) == "1"
+        assert scalar(
+            f"""
+            SELECT count(*) FROM public.messages
+            WHERE thread_id = '{course_less_thread}' AND deleted_at IS NULL;
+            """
+        ) == "1"
+        psql(
+            f"""
+            SET ROLE service_role;
+            INSERT INTO public.messages(owner_key, thread_id, role, content)
+            VALUES ('{owner_a}', '{thread_id}', 'assistant', 'Write to deleted thread');
+            """,
+            expect_success=False,
+        )
 
         assert scalar(
             """
@@ -1197,6 +1372,80 @@ def test_v2_schema_on_disposable_postgres():
             "SET ROLE anon; SELECT public.create_owned_course('Anonymous');",
             expect_success=False,
         )
+        jwt_secret = "local-postgrest-test-secret-32-bytes-minimum"
+        command(
+            [
+                "docker",
+                "run",
+                "-d",
+                "--rm",
+                "--name",
+                postgrest_container,
+                "--network",
+                network,
+                "-p",
+                "127.0.0.1::3000",
+                "-e",
+                f"PGRST_DB_URI=postgres://authenticator:local-postgrest-only@{container}:5432/postgres",
+                "-e",
+                "PGRST_DB_SCHEMAS=public",
+                "-e",
+                "PGRST_DB_ANON_ROLE=anon",
+                "-e",
+                f"PGRST_JWT_SECRET={jwt_secret}",
+                "-e",
+                "PGRST_LOG_LEVEL=error",
+                "postgrest/postgrest:v12.2.3",
+            ]
+        )
+        postgrest_started = True
+        mapped_port = command(
+            ["docker", "port", postgrest_container, "3000/tcp"]
+        ).stdout.strip().rsplit(":", 1)[1]
+        api_root = f"http://127.0.0.1:{mapped_port}"
+        for _ in range(60):
+            try:
+                with urlopen(api_root, timeout=2):
+                    break
+            except URLError:
+                time.sleep(1)
+        else:
+            pytest.fail("isolated PostgREST did not become ready")
+
+        def authenticated_token(subject):
+            def encode(value):
+                return base64.urlsafe_b64encode(value).rstrip(b"=").decode("ascii")
+
+            header = encode(json.dumps({"alg": "HS256", "typ": "JWT"}).encode())
+            payload = encode(
+                json.dumps(
+                    {
+                        "role": "authenticated",
+                        "sub": subject,
+                        "exp": int(time.time()) + 60,
+                    }
+                ).encode()
+            )
+            unsigned = f"{header}.{payload}"
+            signature = hmac.new(
+                jwt_secret.encode(), unsigned.encode(), hashlib.sha256
+            ).digest()
+            return f"{unsigned}.{encode(signature)}"
+
+        def postgrest_courses(subject):
+            request = Request(
+                f"{api_root}/courses?select=id,title",
+                headers={"Authorization": f"Bearer {authenticated_token(subject)}"},
+            )
+            with urlopen(request, timeout=10) as response:
+                assert response.status == 200
+                return json.loads(response.read())
+
+        courses_a = postgrest_courses(owner_a)
+        courses_b = postgrest_courses(owner_b)
+        assert courses_a and all(row["title"] != "B course" for row in courses_a)
+        assert [row["title"] for row in courses_b] == ["B course"]
+
         account_event = scalar(
             f"""
             SET ROLE service_role;
@@ -1237,5 +1486,55 @@ def test_v2_schema_on_disposable_postgres():
         assert scalar(
             f"SELECT count(*) FROM public.auth_profiles WHERE owner_key = '{owner_b}';"
         ) == "0"
+
+        command(
+            ["docker", "exec", container, "createdb", "-U", "postgres", "recovery_check"]
+        )
+        backup = subprocess.run(
+            ["docker", "exec", container, "pg_dump", "-U", "postgres", "-Fc", "postgres"],
+            capture_output=True,
+            timeout=120,
+        )
+        assert backup.returncode == 0, backup.stderr.decode(errors="replace")
+        restored = subprocess.run(
+            [
+                "docker",
+                "exec",
+                "-i",
+                container,
+                "pg_restore",
+                "-U",
+                "postgres",
+                "-d",
+                "recovery_check",
+                "--no-owner",
+            ],
+            input=backup.stdout,
+            capture_output=True,
+            timeout=120,
+        )
+        assert restored.returncode == 0, restored.stderr.decode(errors="replace")
+        assert command(
+            [
+                "docker",
+                "exec",
+                container,
+                "psql",
+                "-U",
+                "postgres",
+                "-d",
+                "recovery_check",
+                "-X",
+                "-At",
+                "-c",
+                "SELECT count(*) || ':' || "
+                "(SELECT current_version FROM public.consent_policy WHERE policy_key = 1) "
+                "FROM public.auth_profiles;",
+            ]
+        ).stdout.strip() == "1:privacy-v3"
+
     finally:
+        if postgrest_started:
+            command(["docker", "rm", "-f", postgrest_container], check=False)
         command(["docker", "rm", "-f", container], check=False)
+        command(["docker", "network", "rm", network], check=False)
