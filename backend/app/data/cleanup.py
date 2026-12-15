@@ -32,7 +32,7 @@ class CleanupJob:
     target_type: str
     target_id: UUID
     state: str
-    object_keys: List[str]
+    objects: List[Dict[str, str]]
     lease_token: UUID
 
 
@@ -78,12 +78,25 @@ class CleanupRepository:
         job = rows[0]
         if job["state"] == "completed":
             return "completed"
-        keys = job["object_keys"] or []
-        if not isinstance(keys, list) or any(not isinstance(key, str) for key in keys):
+        objects = job["objects"] or []
+        if not isinstance(objects, list) or any(
+            not isinstance(item, dict)
+            or set(item) != {"bucket_id", "object_key"}
+            or item["bucket_id"] != self.BUCKET_ID
+            or not isinstance(item["object_key"], str)
+            for item in objects
+        ):
             raise CleanupFailure("invalid_cleanup_object_list")
         try:
-            for object_key in keys:
-                self._storage.delete_object(self.BUCKET_ID, object_key)
+            for item in objects:
+                self._storage.delete_object(item["bucket_id"], item["object_key"])
+            storage_verified = call_rpc(
+                self._service_client,
+                "verify_cleanup_storage",
+                {"p_job_id": str(job_id), "p_lease_token": str(lease_token)},
+            )
+            if not storage_verified:
+                raise CleanupDependencyError("storage object remains after delete")
             if job["target_type"] == "account":
                 self._auth_admin.delete_user(UUID(job["owner_key"]))
         except CleanupDependencyError:

@@ -8,6 +8,7 @@ import shutil
 import subprocess
 import threading
 import time
+from datetime import datetime, timedelta, timezone
 from urllib.error import URLError
 from urllib.request import Request, urlopen
 from uuid import uuid4
@@ -117,7 +118,9 @@ def test_v2_schema_on_disposable_postgres():
             CREATE SCHEMA auth;
             CREATE TABLE auth.users (
               id uuid PRIMARY KEY,
-              raw_user_meta_data jsonb
+              raw_user_meta_data jsonb,
+              email_confirmed_at timestamptz,
+              created_at timestamptz NOT NULL DEFAULT now()
             );
             CREATE FUNCTION auth.uid() RETURNS uuid
             LANGUAGE sql STABLE
@@ -177,9 +180,9 @@ def test_v2_schema_on_disposable_postgres():
         owner_b = "00000000-0000-0000-0000-000000000002"
         psql(
             f"""
-            INSERT INTO auth.users VALUES
-              ('{owner_a}', '{{"name":"Synthetic A"}}'),
-              ('{owner_b}', '{{"name":"Synthetic B"}}');
+            INSERT INTO auth.users(id, raw_user_meta_data, email_confirmed_at) VALUES
+              ('{owner_a}', '{{"name":"Synthetic A"}}', now()),
+              ('{owner_b}', '{{"name":"Synthetic B"}}', now());
             """
         )
         assert scalar(
@@ -277,6 +280,18 @@ def test_v2_schema_on_disposable_postgres():
         )
         psql(
             "UPDATE public.consent_policy SET current_version = 'privacy-v3' WHERE policy_key = 1;"
+        )
+        psql(
+            f"""
+            SET ROLE service_role;
+            SELECT public.append_event(
+              '00000000-0000-0000-0000-000000000250',
+              'course_created', '{owner_a}', null, 'consent-rotation', 'live', null,
+              (SELECT id FROM public.courses
+               WHERE owner_key = '{owner_a}' AND title = 'Course 1')
+            );
+            """,
+            expect_success=False,
         )
         assert scalar(
             f"""
@@ -1083,6 +1098,100 @@ def test_v2_schema_on_disposable_postgres():
             """
         ) == "0"
 
+        locale_document = spare_document
+        inactive_document = scalar(
+            f"""
+            SELECT id FROM public.documents
+            WHERE owner_key = '{owner_a}' AND course_id = '{course_a}'
+              AND id NOT IN ('{document_for_upload}', '{locale_document}')
+              AND ingestion_status = 'pending'
+            ORDER BY id LIMIT 1;
+            """
+        )
+        deleted_document = scalar(
+            f"""
+            SELECT id FROM public.documents
+            WHERE owner_key = '{owner_a}' AND course_id = '{course_a}'
+              AND id NOT IN (
+                '{document_for_upload}', '{locale_document}', '{inactive_document}'
+              )
+              AND ingestion_status = 'pending'
+            ORDER BY id LIMIT 1;
+            """
+        )
+        retrieval_chunks = [
+            (locale_document, 1, "locale-en-1", "Internationalization fallback candidate 1."),
+            (locale_document, 2, "locale-en-2", "Internationalization fallback candidate 2."),
+            (locale_document, 3, "locale-en-3", "Internationalization fallback candidate 3."),
+            (locale_document, 4, "locale-en-4", "Internationalization fallback candidate 4."),
+            (locale_document, 5, "locale-en-5", "Internationalization fallback candidate 5."),
+            (locale_document, 6, "locale-ru", "Международный поиск с русским запросом."),
+            (locale_document, 7, "locale-kk", "Университеттік материалдардағы іздеу."),
+            (other_course_document, 0, "other-course", "crosscourseonly marker"),
+            (inactive_document, 0, "inactive-document", "inactiveonlyword"),
+            (deleted_document, 0, "deleted-document", "deletedonlyword"),
+        ]
+        chunk_values = ",\n".join(
+            f"('{owner_a}', '{document_id}', {chunk_index}, '{locator}', '{excerpt}')"
+            for document_id, chunk_index, locator, excerpt in retrieval_chunks
+        )
+        psql(
+            f"""
+            UPDATE public.documents SET ingestion_status = 'ready'
+            WHERE id = '{locale_document}';
+            UPDATE public.documents SET ingestion_status = 'ready'
+            WHERE id = '{other_course_document}';
+            UPDATE public.documents
+            SET ingestion_status = 'ready', deleted_at = clock_timestamp()
+            WHERE id = '{deleted_document}';
+            INSERT INTO public.document_chunks(
+              owner_key, document_id, chunk_index, locator, excerpt
+            ) VALUES {chunk_values};
+            """
+        )
+        assert scalar(
+            f"""
+            SET ROLE authenticated;
+            SET request.jwt.claim.sub = '{owner_a}';
+            SELECT count(*) || ':' || bool_and(locator LIKE 'locale-en-%')
+            FROM public.read_context('{course_a}', 'internation', 4);
+            """
+        ) == "4:true"
+        assert scalar(
+            f"""
+            SET ROLE authenticated;
+            SET request.jwt.claim.sub = '{owner_a}';
+            SELECT locator FROM public.read_context('{course_a}', 'междунаро', 4);
+            """
+        ) == "locale-ru"
+        assert scalar(
+            f"""
+            SET ROLE authenticated;
+            SET request.jwt.claim.sub = '{owner_a}';
+            SELECT locator FROM public.read_context('{course_a}', 'университет', 4);
+            """
+        ) == "locale-kk"
+        for excluded_term in ("crosscourseonly", "inactiveonlyword", "deletedonlyword"):
+            assert scalar(
+                f"""
+                SET ROLE authenticated;
+                SET request.jwt.claim.sub = '{owner_a}';
+                SELECT count(*) FROM public.read_context('{course_a}', '{excluded_term}', 4);
+                """
+            ) == "0"
+        psql(
+            f"""
+            UPDATE public.documents
+            SET ingestion_status = 'pending', deleted_at = null
+            WHERE id = '{deleted_document}';
+            UPDATE public.documents SET ingestion_status = 'pending'
+            WHERE id = '{locale_document}';
+            DELETE FROM public.document_chunks
+            WHERE locator LIKE 'locale-%'
+               OR locator IN ('other-course', 'inactive-document', 'deleted-document');
+            """
+        )
+
         concurrent_operation = str(uuid4())
         reservation_results = []
         reservation_barrier = threading.Barrier(2)
@@ -1199,6 +1308,83 @@ def test_v2_schema_on_disposable_postgres():
             """
         ) == "400"
 
+        expired_reservation = str(uuid4())
+        psql(
+            f"""
+            SET ROLE service_role;
+            SELECT * FROM public.reserve_ai(
+              '{expired_reservation}', 'ops', '{uuid4()}', 100
+            );
+            RESET ROLE;
+            UPDATE public.ai_usage_ledger
+            SET reservation_expires_at = clock_timestamp() - interval '1 second'
+            WHERE operation_id = '{expired_reservation}';
+            """
+        )
+        assert scalar(
+            f"""
+            SET ROLE service_role;
+            SELECT public.begin_ai_send('{expired_reservation}');
+            """
+        ) == "f"
+        assert scalar(
+            f"""
+            SELECT state FROM public.ai_usage_ledger
+            WHERE operation_id = '{expired_reservation}';
+            """
+        ) == "rejected"
+
+        concurrent_subject = str(uuid4())
+        concurrent_overage_ops = [str(uuid4()) for _ in range(3)]
+        for operation in concurrent_overage_ops[:2]:
+            psql(
+                f"""
+                SET ROLE service_role;
+                SELECT * FROM public.reserve_ai(
+                  '{operation}', 'ops', '{concurrent_subject}', 100
+                );
+                SELECT public.begin_ai_send('{operation}');
+                """
+            )
+        psql(
+            f"""
+            SET ROLE service_role;
+            SELECT * FROM public.reserve_ai(
+              '{concurrent_overage_ops[2]}', 'ops', '{concurrent_subject}', 100
+            );
+            """
+        )
+        psql(
+            f"""
+            SET ROLE service_role;
+            SELECT public.begin_ai_send('{concurrent_overage_ops[2]}');
+            """,
+            expect_success=False,
+        )
+        assert scalar(
+            f"""
+            SET ROLE service_role;
+            SELECT charged_tokens || ':' || overage_tokens || ':' || overage_status
+            FROM public.settle_ai('{concurrent_overage_ops[0]}', 350, 'success', false);
+            """
+        ) == "350:250:pending"
+        assert scalar(
+            f"""
+            SET ROLE service_role;
+            SELECT overage_tokens || ':' || overage_status
+            FROM public.reconcile_ai_overage(
+              '{concurrent_overage_ops[0]}', 'provider_bill_reconciled'
+            );
+            """
+        ) == "250:reconciled"
+        assert scalar(
+            f"""
+            SELECT overage_reconciliation_code
+            FROM public.ai_usage_ledger
+            WHERE operation_id = '{concurrent_overage_ops[0]}';
+            """
+        ) == "provider_bill_reconciled"
+
         admission_operation = str(uuid4())
         admission_identity = str(uuid4())
         assert scalar(
@@ -1222,6 +1408,10 @@ def test_v2_schema_on_disposable_postgres():
             f"""
             UPDATE public.upload_intents
             SET created_at = now() - interval '1 day'
+            WHERE owner_key = '{owner_a}';
+            UPDATE public.upload_admission_receipts
+            SET admitted_at = now() - interval '1 day',
+                almaty_day = ((now() - interval '1 day') at time zone 'Asia/Almaty')::date
             WHERE owner_key = '{owner_a}';
             """
         )
@@ -1354,20 +1544,90 @@ def test_v2_schema_on_disposable_postgres():
             expect_success=False,
         )
 
+        grounded_thread = scalar(
+            f"""
+            SET ROLE authenticated;
+            SET request.jwt.claim.sub = '{owner_a}';
+            INSERT INTO public.threads(owner_key, course_id, title)
+            VALUES ('{owner_a}', '{course_a}', 'Grounded metrics fixture')
+            RETURNING id;
+            """
+        )
+        grounded_chunk = scalar(
+            f"""
+            SELECT id FROM public.document_chunks
+            WHERE document_id = '{document_for_upload}' AND deleted_at IS NULL
+            ORDER BY chunk_index LIMIT 1;
+            """
+        )
+        grounded_messages = []
+        for answer in ("Grounded answer one", "Grounded answer two", "Grounded answer three"):
+            grounded_messages.append(
+                scalar(
+                    f"""
+                    INSERT INTO public.messages(owner_key, thread_id, role, content)
+                    VALUES ('{owner_a}', '{grounded_thread}', 'assistant', '{answer}')
+                    RETURNING id;
+                    """
+                )
+            )
+        psql(
+            f"""
+            INSERT INTO public.message_citations(owner_key, message_id, chunk_id, document_id)
+            VALUES
+              ('{owner_a}', '{grounded_messages[0]}', '{grounded_chunk}', '{document_for_upload}'),
+              ('{owner_a}', '{grounded_messages[1]}', '{grounded_chunk}', '{document_for_upload}'),
+              ('{owner_a}', '{grounded_messages[2]}', '{grounded_chunk}', '{document_for_upload}');
+            """
+        )
+
         event_ids = {}
-        for event_type, operation in (
-            ("course_created", "00000000-0000-0000-0000-000000000301"),
-            ("document_ready", "00000000-0000-0000-0000-000000000302"),
-            ("grounded_chat", "00000000-0000-0000-0000-000000000303"),
+        for event_type, operation, activity in (
+            ("course_created", "00000000-0000-0000-0000-000000000301", course_a),
+            ("document_ready", "00000000-0000-0000-0000-000000000302", document_for_upload),
+            ("grounded_chat", "00000000-0000-0000-0000-000000000303", grounded_messages[0]),
         ):
             event_ids[event_type] = scalar(
                 f"""
                 SET ROLE service_role;
                 SELECT public.append_event(
-                  '{operation}', '{event_type}', '{owner_a}', null, 'release-test', 'live', null
+                  '{operation}', '{event_type}', '{owner_a}', null,
+                  'release-test', 'live', null, '{activity}'
                 );
                 """
             )
+        assert scalar(
+            f"""
+            SET ROLE service_role;
+            SELECT public.append_event(
+              '00000000-0000-0000-0000-000000000301',
+              'course_created', '{owner_a}', null, 'release-test', 'live', null, '{course_a}'
+            );
+            """
+        ) == event_ids["course_created"]
+        second_release_event = scalar(
+            f"""
+            SET ROLE service_role;
+            SELECT public.append_event(
+              '00000000-0000-0000-0000-000000000301',
+              'course_created', '{owner_a}', null, 'release-next', 'live', null, '{course_a}'
+            );
+            """
+        )
+        assert second_release_event != event_ids["course_created"]
+        for index, message_id in enumerate(grounded_messages[1:], start=4):
+            psql(
+                f"""
+                SET ROLE service_role;
+                SELECT public.append_event(
+                  '00000000-0000-0000-0000-00000000030{index}',
+                  'grounded_chat', '{owner_a}', null, 'release-test', 'live', null,
+                  '{message_id}'
+                );
+                """
+            )
+        metrics_from = datetime.now(timezone.utc) - timedelta(hours=30)
+        metrics_until = datetime.now(timezone.utc) + timedelta(hours=1)
         psql(
             f"""
             UPDATE public.product_events
@@ -1378,52 +1638,139 @@ def test_v2_schema_on_disposable_postgres():
             WHERE event_id = '{event_ids['document_ready']}';
             SET ROLE service_role;
             SELECT public.append_event(
-              '00000000-0000-0000-0000-000000000304',
-              'grounded_chat', '{owner_a}', null, 'release-test', 'live', null
+              '{concurrent_operation}', 'ai_admitted', '{owner_a}', null,
+              'release-test', 'live'
             );
             SELECT public.append_event(
-              '00000000-0000-0000-0000-000000000305',
-              'grounded_chat', '{owner_a}', null, 'release-test', 'live', null
+              '{concurrent_operation}', 'operation_error', '{owner_a}', null,
+              'release-test', 'live', 'provider_timeout'
             );
             SELECT public.append_event(
               '00000000-0000-0000-0000-000000000306',
-              'operation_error', null, 'demo', 'release-test', 'demo', 'rate_limited'
+              'rate_limited', null, 'demo', 'release-test', 'demo', 'request_quota'
             );
             SELECT public.append_event(
               '00000000-0000-0000-0000-000000000307',
               'grounded_chat', null, 'staff', 'release-test', 'ops', null
             );
             RESET ROLE;
-            INSERT INTO public.operator_acl(owner_key) VALUES ('{owner_a}');
             """
         )
+        psql(
+            f"""
+            SET ROLE service_role;
+            SELECT public.append_event(
+              '00000000-0000-0000-0000-000000000308',
+              'operation_error', '{owner_a}', null, 'release-test', 'live', 'provider_timeout'
+            );
+            """,
+            expect_success=False,
+        )
+        psql(
+            f"""
+            UPDATE public.auth_profiles SET is_admin = true WHERE owner_key = '{owner_b}';
+            INSERT INTO public.operator_acl(owner_key) VALUES ('{owner_b}');
+            """
+        )
+        metrics_from_text = metrics_from.isoformat()
+        metrics_until_text = metrics_until.isoformat()
+        psql(
+            f"""
+            SET ROLE service_role;
+            SELECT public.record_metric_coverage(
+              'active_accounts', 'release-test', 'live',
+              '{metrics_from_text}', '{metrics_until_text}',
+              'complete', 100, 'fixture-v1'
+            );
+            SELECT public.record_metric_coverage(
+              'returned_accounts', 'release-test', 'live',
+              '{metrics_from_text}', '{metrics_until_text}',
+              'complete', 100, 'fixture-v1'
+            );
+            SELECT public.record_metric_coverage(
+              'demo_events', 'release-test', 'demo',
+              '{metrics_from_text}', '{metrics_until_text}',
+              'complete', 100, 'fixture-v1'
+            );
+            SELECT public.record_metric_coverage(
+              'ai_admitted', 'release-test', 'live',
+              '{metrics_from_text}', '{metrics_until_text}',
+              'complete', 100, 'fixture-v1'
+            );
+            SELECT public.record_metric_coverage(
+              'operation_error', 'release-test', 'live',
+              '{metrics_from_text}', '{metrics_until_text}',
+              'complete', 100, 'fixture-v1'
+            );
+            SELECT public.record_metric_coverage(
+              'rate_limited', 'release-test', 'demo',
+              '{metrics_from_text}', '{metrics_until_text}',
+              'complete', 100, 'fixture-v1'
+            );
+            """
+        )
+        for metric, expected in (("active_accounts", "1"), ("returned_accounts", "1")):
+            assert scalar(
+                f"""
+                SET ROLE authenticated;
+                SET request.jwt.claim.sub = '{owner_b}';
+                SELECT value FROM public.summarize(
+                  '{metrics_from_text}', '{metrics_until_text}', 'release-test'
+                ) WHERE metric = '{metric}' AND mode = 'live';
+                """
+            ) == expected
         assert scalar(
             f"""
             SET ROLE authenticated;
-            SET request.jwt.claim.sub = '{owner_a}';
+            SET request.jwt.claim.sub = '{owner_b}';
             SELECT value FROM public.summarize(
-              now() - interval '3 days', now() + interval '1 day', 'release-test'
-            ) WHERE metric = 'active_accounts';
+              '{metrics_from_text}', '{metrics_until_text}', 'release-test'
+            ) WHERE metric = 'demo_events' AND mode = 'demo';
             """
         ) == "1"
         assert scalar(
             f"""
             SET ROLE authenticated;
-            SET request.jwt.claim.sub = '{owner_a}';
+            SET request.jwt.claim.sub = '{owner_b}';
+            SELECT value || ':' || denominator FROM public.summarize(
+              '{metrics_from_text}', '{metrics_until_text}', 'release-test'
+            ) WHERE metric = 'operation_error' AND mode = 'live';
+            """
+        ) == "1:1"
+        assert scalar(
+            f"""
+            SET ROLE authenticated;
+            SET request.jwt.claim.sub = '{owner_b}';
             SELECT value FROM public.summarize(
-              now() - interval '3 days', now() + interval '1 day', 'release-test'
-            ) WHERE metric = 'returned_accounts';
+              '{metrics_from_text}', '{metrics_until_text}', 'release-test'
+            ) WHERE metric = 'rate_limited' AND mode = 'demo';
             """
         ) == "1"
         assert scalar(
             f"""
             SET ROLE authenticated;
-            SET request.jwt.claim.sub = '{owner_a}';
-            SELECT value FROM public.summarize(
-              now() - interval '3 days', now() + interval '1 day', 'release-test'
-            ) WHERE metric = 'demo_events';
+            SET request.jwt.claim.sub = '{owner_b}';
+            SELECT coverage_status || ':' || coalesce(value::text, 'null')
+            FROM public.summarize(
+              '{metrics_from_text}', '{metrics_until_text}', 'release-test'
+            ) WHERE metric = 'total_registered' AND mode = 'live';
             """
-        ) == "1"
+        ) == "unavailable:null"
+        psql(
+            f"""
+            UPDATE public.operator_acl SET active = false WHERE owner_key = '{owner_b}';
+            """
+        )
+        psql(
+            f"""
+            SET ROLE authenticated;
+            SET request.jwt.claim.sub = '{owner_b}';
+            SELECT * FROM public.summarize(
+              '{metrics_from_text}', '{metrics_until_text}', 'release-test'
+            );
+            """,
+            expect_success=False,
+        )
 
         cleanup_course = str(uuid4())
         cleanup_document = str(uuid4())
@@ -1481,10 +1828,39 @@ def test_v2_schema_on_disposable_postgres():
             f"""
             SET ROLE authenticated;
             SET request.jwt.claim.sub = '{owner_b}';
+            RESET ROLE;
+            INSERT INTO public.threads(owner_key, course_id, title)
+            VALUES ('{owner_b}', '{cleanup_course}', 'Keep unrelated chat');
+            INSERT INTO public.messages(owner_key, thread_id, role, content)
+            SELECT '{owner_b}', id, 'user', 'Retain conversation after document removal'
+            FROM public.threads WHERE owner_key = '{owner_b}'
+              AND title = 'Keep unrelated chat';
+            RESET ROLE;
+            SET ROLE authenticated;
+            SET request.jwt.claim.sub = '{owner_b}';
             SELECT job_id FROM public.request_cleanup(
               'document', '{cleanup_document}', '00000000-0000-0000-0000-000000000402'
             );
             """
+        )
+        cleanup_lease = str(uuid4())
+        psql(
+            f"""
+            SET ROLE service_role;
+            SELECT * FROM public.claim_cleanup('{cleanup_job}', '{cleanup_lease}', 120);
+            """
+        )
+        psql(
+            f"""
+            UPDATE public.cleanup_jobs
+            SET lease_expires_at = clock_timestamp() - interval '1 second'
+            WHERE id = '{cleanup_job}';
+            SET ROLE service_role;
+            SELECT public.fail_cleanup(
+              '{cleanup_job}', '{cleanup_lease}', 'expired_lease'
+            );
+            """,
+            expect_success=False,
         )
         cleanup_lease = str(uuid4())
         psql(
@@ -1505,6 +1881,7 @@ def test_v2_schema_on_disposable_postgres():
             SET ROLE service_role;
             DELETE FROM storage.objects
             WHERE bucket_id = 'smartcampus-documents' AND name = '{cleanup_key}';
+            SELECT public.verify_cleanup_storage('{cleanup_job}', '{cleanup_lease}');
             SELECT public.complete_cleanup('{cleanup_job}', '{cleanup_lease}');
             """
         )
@@ -1514,6 +1891,21 @@ def test_v2_schema_on_disposable_postgres():
         assert scalar(
             f"SELECT count(*) FROM public.documents WHERE id = '{cleanup_document}';"
         ) == "0"
+        assert scalar(
+            f"""
+            SELECT count(*) FROM public.messages message
+            JOIN public.threads thread
+              ON thread.owner_key = message.owner_key AND thread.id = message.thread_id
+            WHERE thread.owner_key = '{owner_b}' AND thread.title = 'Keep unrelated chat'
+              AND message.deleted_at IS NULL AND thread.deleted_at IS NULL;
+            """
+        ) == "1"
+        assert scalar(
+            """
+            SELECT count(*) FROM public.upload_admission_receipts
+            WHERE operation_id = '00000000-0000-0000-0000-000000000401';
+            """
+        ) == "1"
         deadline_id = scalar(
             f"""
             SET ROLE authenticated;
@@ -1942,12 +2334,47 @@ def test_v2_schema_on_disposable_postgres():
         assert all(row["owner_key"] == owner_a for row in courses_a)
         assert all(row["owner_key"] == owner_b for row in courses_b)
 
+        psql(
+            f"""
+            SET ROLE authenticated;
+            SET request.jwt.claim.sub = '{owner_b}';
+            SELECT public.create_owned_document('{cleanup_course}', 'Account cleanup source');
+            """
+        )
+        account_document = scalar(
+            f"""
+            SET ROLE authenticated;
+            SET request.jwt.claim.sub = '{owner_b}';
+            SELECT id FROM public.documents WHERE title = 'Account cleanup source';
+            """
+        )
+        account_intent = scalar(
+            f"""
+            SET ROLE authenticated;
+            SET request.jwt.claim.sub = '{owner_b}';
+            SELECT intent_id FROM public.create_document_upload_intent(
+              '{cleanup_course}', '{account_document}',
+              '00000000-0000-0000-0000-000000000405',
+              'account-cleanup.pdf', 'application/pdf', 1000
+            );
+            """
+        )
+        account_object_key = scalar(
+            f"SELECT object_key FROM public.upload_intents WHERE id = '{account_intent}';"
+        )
+        psql(
+            f"""
+            INSERT INTO storage.objects(bucket_id, name)
+            VALUES ('smartcampus-documents', '{account_object_key}');
+            """
+        )
         account_event = scalar(
             f"""
             SET ROLE service_role;
             SELECT public.append_event(
               '00000000-0000-0000-0000-000000000403',
-              'course_created', '{owner_b}', null, 'release-test', 'live', null
+              'course_created', '{owner_b}', null, 'release-test', 'live', null,
+              '{cleanup_course}'
             );
             """
         )
@@ -1969,6 +2396,20 @@ def test_v2_schema_on_disposable_postgres():
             f"""
             SET ROLE service_role;
             SELECT * FROM public.claim_cleanup('{account_job}', '{account_lease}', 120);
+            """
+        )
+        assert scalar(
+            f"""
+            SET ROLE service_role;
+            SELECT public.verify_cleanup_storage('{account_job}', '{account_lease}');
+            """
+        ) == "f"
+        psql(
+            f"""
+            SET ROLE service_role;
+            DELETE FROM storage.objects
+            WHERE bucket_id = 'smartcampus-documents' AND name = '{account_object_key}';
+            SELECT public.verify_cleanup_storage('{account_job}', '{account_lease}');
             RESET ROLE;
             DELETE FROM auth.users WHERE id = '{owner_b}';
             SET ROLE service_role;
@@ -1982,6 +2423,20 @@ def test_v2_schema_on_disposable_postgres():
         assert scalar(
             f"SELECT count(*) FROM public.auth_profiles WHERE owner_key = '{owner_b}';"
         ) == "0"
+        assert scalar(
+            f"""
+            SELECT count(*) FROM public.cleanup_job_objects
+            WHERE job_id = '{account_job}' AND bucket_id = 'smartcampus-documents'
+              AND object_key = '{account_object_key}' AND verified_absent_at IS NOT NULL;
+            """
+        ) == "1"
+        assert scalar(
+            f"""
+            SELECT count(*) FROM public.upload_admission_receipts
+            WHERE operation_id = '00000000-0000-0000-0000-000000000401'
+              AND owner_key IS NULL;
+            """
+        ) == "1"
 
         command(
             ["docker", "exec", container, "createdb", "-U", "postgres", "recovery_check"]

@@ -1,6 +1,6 @@
 # DATA_OPS_V2
 
-Version: v2.2.0 · FINAL-09 retrieval, quotas, metrics and cleanup contract
+Version: v2.3.0 · FINAL-09 retrieval, quotas, metrics and cleanup contract
 
 ## Trust and access
 
@@ -67,17 +67,67 @@ worst-case storage reservation accounting.
 
 ## Events and metrics
 
-`append_event` accepts only enumerated event and actor types. Events carry a
-stable operation identifier, optional release, mode and bounded outcome code;
-registered owner identity is stored only when applicable. Owner-linked
-identifiers are anonymized as part of account cleanup.
+`append_event` accepts only enumerated event and actor types. Events carry a stable operation identifier, optional release, mode and bounded
+outcome code; registered owner identity is stored only when applicable.
+Registered events require an active verified account with the current consent
+version. Meaningful-activity eligibility is snapshotted only after the
+database verifies the owned document, grounded same-course citation or saved
+deadline. Owner-linked identifiers and activity locators are anonymized or
+cleared as part of account cleanup.
 
-`summarize(from, until, release_id)` uses a half-open time window. Registered
-production metrics require `mode='live'`; demo, preview, test and ops traffic
-are excluded from those aggregates and reported separately where applicable.
-Day-based summaries use Asia/Almaty. Access is restricted to the explicit
-operator ACL. These are aggregate product counters, not a general analytics or
-event-export interface.
+`summarize(p_from, p_until, p_release_id)` uses a half-open time window.
+Registered production metrics require `mode='live'`; demo, preview, test and
+ops traffic are excluded from those aggregates. Demo and ops rows are separate.
+Day-based summaries use Asia/Almaty. Access requires an active, unexpired
+operator ACL entry and a confirmed active admin account. Coverage is keyed by
+the exact metric, release, mode and time window; unavailable values and
+denominators are `null`, never an observed zero. Partial coverage is labeled
+and carries its as-of time, source version and limitation.
+
+The current release-scoped mapping is:
+
+| Event | Producer evidence | Metric treatment |
+|---|---|---|
+| `course_created` | Owned active course verified by the RPC | Live course-creation count; not meaningful activity by itself |
+| `document_ready` | Ready owned document, source object metadata present | Eligible meaningful activity, after event-time consent validation |
+| `grounded_chat` | Saved assistant message with a valid same-owner, same-course citation to a ready document | Eligible meaningful activity |
+| `deadline_saved` | Active owned deadline linked to an active course | Eligible meaningful activity |
+| `ai_admitted` | Durable, non-rejected AI ledger reservation | Denominator for admitted AI attempts |
+| `operation_error` | Must match a persisted `ai_admitted` event on operation, owner, release and mode | AI provider error count over admitted AI attempts |
+| `rate_limited` | Server-confirmed rejected request | Separate count; excluded from admitted-attempt denominator |
+| `delete_completed` | Completed cleanup job | Anonymized ops aggregate |
+| `signup_admitted`, `ai_settled` | Durable admission/settlement state | Operational event only; not a meaningful-activity metric |
+
+`release_id` is part of event deduplication. Replaying the same operation and
+event for the same release is idempotent; attempting to reuse it with different
+attributes raises `idempotency_conflict`. The metrics RPC is an aggregate
+projection only; API, UI and CSV consumers must preserve its values,
+denominators, coverage and as-of fields without substituting zero for null.
+
+## Frozen RPC interface
+
+The named SQL arguments below are the PostgREST argument keys. Function return
+shapes and stable SQLSTATE/message errors are defined by migration 004; they
+are not positional JSON contracts.
+
+| RPC | Named arguments | Result / key errors |
+|---|---|---|
+| `reserve_ai` | `p_operation_id`, `p_actor_class`, `p_subject_key`, `p_reserved_tokens` | One row: `operation_id`, `state`, `reserved_tokens`, `charged_tokens`, `created`; quota errors include `ai_quota_reached` and `ai_in_flight_limit_reached` |
+| `begin_ai_send` | `p_operation_id` | Boolean send-once transition; `false` means no provider send |
+| `settle_ai` | `p_operation_id`, `p_consumed_tokens`, `p_outcome_code`, `p_uncertain` | One row: `operation_id`, `state`, `charged_tokens`, `overage_tokens`, `overage_status`; errors include `ai_reservation_not_found` and `ai_send_not_started` |
+| `append_event` | `p_operation_id`, `p_event_type`, `p_owner_key`, `p_actor_class`, `p_release_id`, `p_mode`, `p_outcome_code`, `p_activity_id` | Event UUID; rejects unverified activity/admission and conflicting replay |
+| `record_metric_coverage` | `p_metric`, `p_release_id`, `p_mode`, `p_window_from`, `p_window_until`, `p_coverage_status`, `p_coverage_percent`, `p_source_version`, `p_limitation`, `p_as_of` | `void`; invalid or inconsistent coverage raises `invalid_metric_coverage` |
+| `summarize` | `p_from`, `p_until`, `p_release_id` | Rows include metric/window/timezone/as-of/classification/release/mode/value/denominator/coverage/source/limitation; requires operator authorization |
+| `request_cleanup` | `p_target_type`, `p_target_id`, `p_operation_id` | One row: `job_id`, `state`, `created`; idempotency mismatch raises `idempotency_conflict` |
+| `claim_cleanup` | `p_job_id`, `p_lease_token`, `p_lease_seconds` | One row with state and exact `objects` snapshot; active competing lease raises `cleanup_in_progress` |
+| `verify_cleanup_storage` | `p_job_id`, `p_lease_token` | Boolean; `true` only after all snapshotted exact keys are absent |
+| `complete_cleanup` | `p_job_id`, `p_lease_token` | Text state; rejects stale lease, unverified Storage or pending Auth deletion |
+| `fail_cleanup` | `p_job_id`, `p_lease_token`, `p_error_code` | `void`; only the matching unexpired lease may fail the job |
+
+Service-role RPCs are not client-callable. Keep exact response fixtures and
+error mappings in [DATA_OPS_V2_FIXTURES.json](./DATA_OPS_V2_FIXTURES.json) and
+downstream adapter tests; schema replay alone does not verify consumer
+compatibility.
 
 ## Cleanup lifecycle
 
@@ -87,8 +137,11 @@ records before asynchronous deletion. A service worker claims a leased job,
 deletes only the exact private Storage object keys returned by the database,
 and for account deletion invokes the Auth Admin adapter. It then calls
 `complete_cleanup`; the database verifies that Storage objects are absent
-before finalizing deletion. Dependency failures are recorded and remain
-retryable. A delete request is not a deletion receipt.
+before finalizing deletion. The exact-key snapshot remains durable across
+retries even after parent mappings are removed. A failed worker transition
+requires the matching live lease. Document cleanup deletes linked citations
+and chunks, not unrelated course chats. Dependency failures are recorded and
+remain retryable. A delete request is not a deletion receipt.
 
 The Python `CleanupRepository` uses `PrivateStorageCleanup` and
 `AuthIdentityCleanup` protocols. Production adapters must make object deletion

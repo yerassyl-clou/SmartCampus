@@ -2,77 +2,94 @@
 
 ## Scope and safety
 
-The PostgreSQL integration test replays migrations 001–004 in a disposable
-PostgreSQL 16 Docker container with synthetic Auth and Storage schemas. Python
-unit tests use fake RPC, Storage and Auth adapters. No hosted Supabase project,
-real account, provider credential, personal document or production Storage
-object is used.
+The integration test replays migrations 001–004 in a disposable PostgreSQL 16
+Docker container with synthetic Auth and Storage schemas. Python unit tests use
+fake RPC, Storage and Auth adapters. No hosted Supabase project, real account,
+provider credential, personal document or production Storage object is used.
+
+The tested source was the uncommitted working tree based on branch
+`feature/FINAL-09-implement-retrieval`, HEAD
+`552ffd22e8b0ecda7d25e3fb132ddf8dcfd23239`. It is not a new commit or CI
+candidate; the working tree must be committed and CI rerun before a revision
+can be submitted for review.
+
+Source fingerprints for the tested implementation and tests:
+
+| File | SHA-256 |
+|---|---|
+| `backend/app/data/cleanup.py` | `5faf7f62434234dd609c25bab38c2aa3d6203af2189ad936d1ab52e7f6d32c08` |
+| `backend/app/data/usage.py` | `2de12c31ecddfd74ac7291f12b7bd469d6d0438083ef5191a9ba0bb8f56be597` |
+| `backend/tests/test_v2_data_ops.py` | `d5030b02361b8a8d7e18d04d0fe3b75c1a5c22d28ca5e3c256274e9ca6e7f842` |
+| `backend/tests/test_v2_schema_postgres.py` | `17fa03036bb04c32f8ff3474bbbb256acbf38d9fdef54b994382e205410da865` |
+| `database/supabase/migrations/004_usage_search_cleanup.sql` | `2c9102dc3a58a606af7f00a155ebc8b17bc1212a289e4b6651092fd92e45e3d4` |
 
 ## Required behavior
 
 | Area | Verification |
 |---|---|
-| Retrieval | Ready, non-deleted chunks are owner/course scoped, ranked, bounded to four, and preserve source locators |
-| AI ledger | Idempotent reservations, one provider-send transition, settlement and uncertain-charge retention |
-| Concurrency | Competing quota reservations serialize; rejected requests do not oversubscribe per-subject or global limits |
-| Signup | Identity/operation replay is idempotent and admission caps are enforced |
-| Upload capacity | Daily start limits remain; each in-flight upload charges a worst-case 10,000,000 bytes against serialized 40,000,000 per-owner and 700,000,000 shared limits |
+| Retrieval | Owner/course scope, 1–4 limit, English fallback, Russian and Kazakh matches, source locators, and exclusion of same-owner cross-course, inactive and deleted documents |
+| AI ledger | Idempotent reservations, one provider-send transition, settlement, uncertain-charge retention, stale reservation expiry, two in-flight limit and explicit overage reconciliation |
+| Upload quota | Durable daily admission receipts remain after upload-intent cleanup; time is captured after serialized lock acquisition across Almaty day boundaries |
+| Upload capacity | Each in-flight upload charges a worst-case 10,000,000 bytes against serialized 40,000,000 per-owner and 700,000,000 shared limits |
 | Upload reconciliation | Completed objects reconcile to actual bytes; failed and expired objects remain charged until exact-object absence is verified |
 | Upload leases | Failure requires the matching live lease; completed retries return persisted READY with no lease and do not rewrite chunks |
-| Metrics | Half-open windows, live registered traffic, separate non-live classes and explicit operator ACL |
-| Cleanup | Tombstone/access revocation precedes leased work; exact Storage deletion is verified before completion; dependency failures remain retryable |
-| Python adapters | RPC errors are surfaced; normalized search, idempotency, exact object keys and failure paths are tested |
+| Metrics eligibility | Verified account, current consent at event time and server-verified meaningful activity; same-course grounded citations; operator ACL is active and unexpired |
+| Metrics denominators | `operation_error` requires a matching persisted AI admission and uses admitted attempts as denominator; `rate_limited` is a separate count |
+| Metrics completeness | Release-scoped event deduplication; exact window/release/mode coverage and as-of; unavailable values and denominators remain null |
+| Cleanup | Durable exact-key snapshots survive retries; Storage absence is verified before Auth removal/completion; failed transitions need the live matching lease |
+| Retention | Document cleanup removes linked citations/chunks without deleting unrelated course chats; account cleanup anonymizes owner/activity identifiers |
+| Python adapters | RPC errors are surfaced; normalized search, idempotency, exact object keys and dependency failure paths are tested |
 
 ## Automated evidence
 
 | Check | Command | Observed result |
 |---|---|---|
-| Adapter unit tests | `backend/.venv/bin/python -m pytest backend/tests/test_v2_data_ops.py -q` | 8 passed |
-| Schema and data-operations PostgreSQL integration | `SMARTCAMPUS_POSTGRES_TEST=1 backend/.venv/bin/python -m pytest backend/tests/test_v2_schema.py backend/tests/test_v2_schema_postgres.py -q` | 7 passed, including migration replay and account cleanup |
-| Python compilation | `backend/.venv/bin/python -m compileall -q backend/app/data/rpc.py backend/app/data/search.py backend/app/data/usage.py backend/app/data/cleanup.py backend/tests/test_v2_data_ops.py backend/tests/test_v2_schema_postgres.py` | Passed |
-| Backend regression | `backend/.venv/bin/python -m pytest backend/tests -q` | 159 passed, 1 opt-in PostgreSQL test skipped; separately run above |
+| Full backend suite | `backend/.venv/bin/python -m pytest backend/tests -q` | 161 passed, 1 expected opt-in PostgreSQL test skipped |
+| Disposable PostgreSQL integration | `SMARTCAMPUS_POSTGRES_TEST=1 backend/.venv/bin/python -m pytest backend/tests/test_v2_schema_postgres.py -q` | 1 passed; ordered migrations 001–004 replayed twice |
+| Python compilation | `backend/.venv/bin/python -m compileall -q backend/app/data backend/tests/test_v2_data_ops.py backend/tests/test_v2_schema_postgres.py` | Passed |
+| JSON contract fixture | `backend/.venv/bin/python -m json.tool contracts/DATA_OPS_V2_FIXTURES.json` | Passed |
 | Diff whitespace validation | `git diff --check` | Passed |
 
-FINAL-09 local port revision: `6b822dcf748bef76587ca872c7d52f7c59bf5396`.
-The shared upload migration originated at FINAL-07 revision
-`25dc13e67c1a9014c30e99a4e9d9d54f666cd81e` and its local FINAL-09 port is
-`c497d4dd88531c18e4e9203875781c46ae2e8952`. Migration checksums:
-
-| Migration | SHA-256 |
-|---|---|
-| `003_uploads.sql` | `49243eaef28ef7b1b598f310c2a1318925f99c7f85da139d97be5493c7fdcf9d` |
-| `004_usage_search_cleanup.sql` | `24f194cac902ac448ccbf24579bc7f0a60b30bb1553f42bde1f1811bcf587d2a` |
-
-Additional evidence for the FINAL-09 port:
+## Evidence IDs
 
 | Evidence ID | Observed result |
 |---|---|
-| F09-CAPACITY-MERGE-PG-01 | Migration 004's daily-upload and processing limits coexist with FINAL-07 worst-case capacity accounting; 003–004 replay succeeds |
-| F09-CAPACITY-OWNER-PG-01 | Concurrent near-limit reservations in the shared test harness cannot exceed the 40 MB owner cap |
+| F09-CAPACITY-MERGE-PG-01 | Migration 004 daily-upload and processing limits coexist with FINAL-07 capacity accounting; 003–004 replay succeeds |
+| F09-CAPACITY-OWNER-PG-01 | Concurrent near-limit reservations cannot exceed the 40 MB owner cap |
 | F09-CAPACITY-GLOBAL-PG-01 | Concurrent requests from distinct owners cannot exceed the 700 MB shared cap |
+| F09-QUOTA-RECEIPT-PG-01 | Verified cleanup does not erase the independent daily upload admission receipt |
+| F09-QUOTA-ROLLING-PG-01 | Serialized admission and processing quotas use the post-lock Almaty time across date boundaries |
 | F09-INGESTION-LEASE-PG-01 | Wrong/expired failure leases are rejected; a reclaimed live lease succeeds |
 | F09-INGESTION-RETRY-PG-01 | Completion and retry return persisted READY/null lease and preserve the original chunk |
 | F09-STORAGE-SCOPE-PG-01 | Other-bucket permissive policy remains effective for insert/select/update/delete |
+| F09-RETRIEVAL-LOCALE-PG-01 | English fallback returns at most four chunks; Russian and Kazakh queries match; cross-course, inactive and deleted sources are excluded |
+| F09-CLEANUP-KEYS-PG-01 | Exact Storage-key snapshot persists across retries; Auth deletion/completion waits for verified object absence |
+| F09-CLEANUP-LEASE-PG-01 | Failure with a wrong or expired lease is rejected; current lease remains retryable |
+| F09-CLEANUP-RETENTION-PG-01 | Document cleanup preserves unrelated course chats and clears linked source citations |
+| F09-METRICS-EVENT-PG-01 | Event-time consent and server-confirmed activity gate live metrics; release replay is idempotent |
+| F09-METRICS-DENOM-PG-01 | Admitted AI error is reported over its matching admission; a request without admission is rejected |
+| F09-METRICS-RATELIMIT-PG-01 | Rate-limited request is counted separately and excluded from admitted-attempt denominator |
+| F09-METRICS-COVERAGE-PG-01 | Active operator receives exact-window coverage/as-of fields; unknown coverage is null rather than zero |
 
-Observed for FINAL-09 revision `6b822dcf748bef76587ca872c7d52f7c59bf5396`:
+The English presentation's 10/20/30-user and 100-user stress figures are
+planning estimates only. No load or resource measurement for those cohorts
+was run in this work.
 
-| Check | Result |
+## Migration hashes and pins
+
+| Ordered migration | SHA-256 |
 |---|---|
-| Full backend suite | 159 passed, 1 opt-in PostgreSQL test skipped |
-| Schema + disposable PostgreSQL integration | 7 passed, including migrations 001–004 replay |
-| JSON fixture parse, Python compilation and `git diff --check` | Passed |
+| `001_workspace.sql` | `baf97e5b47ea852097856c60a1ab547e2ad99356df437533097b8d88f95638a5` |
+| `002_grants.sql` | `5d4164198bcb575143b18a59ee240e423ee77bdbabbbdbe83b40b393d4bf0d19` |
+| `003_uploads.sql` | `49243eaef28ef7b1b598f310c2a1318925f99c7f85da139d97be5493c7fdcf9d` |
+| `004_usage_search_cleanup.sql` | `2c9102dc3a58a606af7f00a155ebc8b17bc1212a289e4b6651092fd92e45e3d4` |
 
-The PostgreSQL integration is opt-in locally and has a dedicated CI step in
-`.github/workflows/pull-request.yml`. The opt-in job ran explicitly above; the
-skip in the default full-suite command is expected and is not used as
-PostgreSQL evidence.
+FINAL-03 PR #68 and FINAL-07 PR #69 were not available as accepted producer
+pins in the local evidence when this handoff was prepared. The prior check
+reported them pending; the required rebase and consumer receipt remain open.
+No hosted consumer, Storage/Auth adapter or provider acceptance is claimed.
 
-## Release gates and limitations
-
-No hosted Supabase/PostgREST, Storage deletion, Auth Admin deletion, provider
-dispatch, API route, or V2 end-to-end behavior is verified by this work.
-FINAL-05 environment authorization and concrete route/provider adapters are
-prerequisites. Synthetic PostgreSQL and fake adapters do not substitute for
-two-account hosted RLS, remote cleanup receipts, or production quota
-monitoring. The FINAL-09 local consumer port is complete; hosted consumer
-receipt and acceptance remain outstanding.
+The English slide summary and speaker notes were not present in the workspace.
+They must be linked from the [FINAL-09 ClickUp task](https://app.clickup.com/t/z8q7hby8dr);
+ClickUp attachment discovery was blocked by the previously reported daily API
+limit. This is an outstanding handoff item, not an accepted omission.

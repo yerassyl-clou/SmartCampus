@@ -93,6 +93,23 @@ class UsageRepository:
         )
         return rows[0]
 
+    def reconcile_ai_overage(
+        self,
+        operation_id: UUID,
+        reconciliation_code: str,
+    ) -> Dict[str, Any]:
+        if not reconciliation_code or len(reconciliation_code) > 80:
+            raise ValueError("invalid_overage_reconciliation")
+        rows = call_rpc(
+            self._service_client,
+            "reconcile_ai_overage",
+            {
+                "p_operation_id": str(operation_id),
+                "p_reconciliation_code": reconciliation_code,
+            },
+        )
+        return rows[0]
+
     def reserve_signup(self, operation_id: UUID, identity_key: UUID) -> SignupAdmission:
         rows = call_rpc(
             self._service_client,
@@ -119,6 +136,7 @@ class UsageRepository:
         release_id: Optional[str] = None,
         mode: str = "live",
         outcome_code: Optional[str] = None,
+        activity_id: Optional[UUID] = None,
     ) -> UUID:
         result = call_rpc(
             self._service_client,
@@ -131,9 +149,41 @@ class UsageRepository:
                 "p_release_id": release_id,
                 "p_mode": mode,
                 "p_outcome_code": outcome_code,
+                "p_activity_id": str(activity_id) if activity_id else None,
             },
         )
         return UUID(result)
+
+    def record_metric_coverage(
+        self,
+        metric: str,
+        mode: str,
+        window_from: datetime,
+        window_until: datetime,
+        coverage_status: str,
+        coverage_percent: Optional[float],
+        source_version: Optional[str],
+        *,
+        release_id: Optional[str] = None,
+        limitation: Optional[str] = None,
+        as_of: Optional[datetime] = None,
+    ) -> None:
+        call_rpc(
+            self._service_client,
+            "record_metric_coverage",
+            {
+                "p_metric": metric,
+                "p_release_id": release_id,
+                "p_mode": mode,
+                "p_window_from": window_from.isoformat(),
+                "p_window_until": window_until.isoformat(),
+                "p_coverage_status": coverage_status,
+                "p_coverage_percent": coverage_percent,
+                "p_source_version": source_version,
+                "p_limitation": limitation,
+                "p_as_of": as_of.isoformat() if as_of else None,
+            },
+        )
 
     def summarize(
         self,

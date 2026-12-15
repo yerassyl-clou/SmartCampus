@@ -138,6 +138,35 @@ def test_usage_reservation_is_send_once_and_settlement_is_explicit():
     assert client.calls[-1][1]["p_uncertain"] is True
 
 
+def test_usage_reconciles_provider_settlement_overage():
+    operation_id = uuid4()
+    client = FakeRpc(
+        [
+            FakeResponse(
+                [
+                    {
+                        "operation_id": str(operation_id),
+                        "overage_tokens": 25,
+                        "overage_status": "reconciled",
+                    }
+                ]
+            )
+        ]
+    )
+    repository = UsageRepository(client)
+
+    result = repository.reconcile_ai_overage(operation_id, "billing_reviewed")
+
+    assert result["overage_tokens"] == 25
+    assert client.calls[0] == (
+        "reconcile_ai_overage",
+        {
+            "p_operation_id": str(operation_id),
+            "p_reconciliation_code": "billing_reviewed",
+        },
+    )
+
+
 def test_signup_and_metrics_use_durable_rpc_contract():
     client = FakeRpc(
         [
@@ -170,10 +199,16 @@ def test_cleanup_deletes_exact_storage_keys_before_completing_rows():
                         "target_type": "document",
                         "target_id": str(uuid4()),
                         "state": "claimed",
-                        "object_keys": ["owner/course/document/object.pdf"],
+                        "objects": [
+                            {
+                                "bucket_id": "smartcampus-documents",
+                                "object_key": "owner/course/document/object.pdf",
+                            }
+                        ],
                     }
                 ]
             ),
+            FakeResponse(True),
             FakeResponse("completed"),
         ]
     )
@@ -186,7 +221,11 @@ def test_cleanup_deletes_exact_storage_keys_before_completing_rows():
         ("smartcampus-documents", "owner/course/document/object.pdf")
     ]
     assert auth_admin.deleted == []
-    assert [call[0] for call in service.calls] == ["claim_cleanup", "complete_cleanup"]
+    assert [call[0] for call in service.calls] == [
+        "claim_cleanup",
+        "verify_cleanup_storage",
+        "complete_cleanup",
+    ]
 
 
 def test_cleanup_dependency_failure_is_recorded_and_never_completes():
@@ -201,7 +240,12 @@ def test_cleanup_dependency_failure_is_recorded_and_never_completes():
                         "target_type": "document",
                         "target_id": str(uuid4()),
                         "state": "claimed",
-                        "object_keys": ["owner/course/document/object.pdf"],
+                        "objects": [
+                            {
+                                "bucket_id": "smartcampus-documents",
+                                "object_key": "owner/course/document/object.pdf",
+                            }
+                        ],
                     }
                 ]
             ),
@@ -216,6 +260,47 @@ def test_cleanup_dependency_failure_is_recorded_and_never_completes():
         repository.process(job_id)
 
     assert [call[0] for call in service.calls] == ["claim_cleanup", "fail_cleanup"]
+
+
+def test_cleanup_refuses_auth_removal_when_storage_verification_fails():
+    job_id, owner_key = uuid4(), uuid4()
+    service = FakeRpc(
+        [
+            FakeResponse(
+                [
+                    {
+                        "job_id": str(job_id),
+                        "owner_key": str(owner_key),
+                        "target_type": "account",
+                        "target_id": str(owner_key),
+                        "state": "claimed",
+                        "objects": [
+                            {
+                                "bucket_id": "smartcampus-documents",
+                                "object_key": "owner/course/document/object.pdf",
+                            }
+                        ],
+                    }
+                ]
+            ),
+            FakeResponse(False),
+            FakeResponse(None),
+        ]
+    )
+    auth_admin = FakeAuthAdmin()
+    repository = CleanupRepository(
+        FakeRpc([]), service, FakeStorage(), auth_admin
+    )
+
+    with pytest.raises(CleanupDependencyError, match="storage object remains"):
+        repository.process(job_id)
+
+    assert auth_admin.deleted == []
+    assert [call[0] for call in service.calls] == [
+        "claim_cleanup",
+        "verify_cleanup_storage",
+        "fail_cleanup",
+    ]
 
 
 def test_rpc_errors_are_not_returned_as_success_shaped_fallbacks():

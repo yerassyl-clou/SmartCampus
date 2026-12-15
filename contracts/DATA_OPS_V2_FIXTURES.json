@@ -1,0 +1,211 @@
+{
+  "contract": "DATA_OPS_V2",
+  "version": "v2.3.0",
+  "migration": "database/supabase/migrations/004_usage_search_cleanup.sql",
+  "release_status": "local-contract-fixture; not hosted acceptance",
+  "rpcs": {
+    "reserve_ai": {
+      "arguments": {
+        "p_operation_id": "00000000-0000-0000-0000-000000000201",
+        "p_actor_class": "registered",
+        "p_subject_key": "00000000-0000-0000-0000-000000000001",
+        "p_reserved_tokens": 500
+      },
+      "success": [
+        {
+          "operation_id": "00000000-0000-0000-0000-000000000201",
+          "state": "reserved",
+          "reserved_tokens": 500,
+          "charged_tokens": 0,
+          "created": true
+        }
+      ],
+      "errors": [
+        {"sqlstate": "42501", "message": "trusted_service_required"},
+        {"sqlstate": "22023", "message": "invalid_ai_reservation"},
+        {"sqlstate": "23505", "message": "idempotency_conflict"},
+        {"sqlstate": "P0001", "message": "ai_quota_reached"},
+        {"sqlstate": "P0001", "message": "ai_in_flight_limit_reached"}
+      ]
+    },
+    "append_event": {
+      "arguments": {
+        "p_operation_id": "00000000-0000-0000-0000-000000000201",
+        "p_event_type": "operation_error",
+        "p_owner_key": "00000000-0000-0000-0000-000000000001",
+        "p_actor_class": null,
+        "p_release_id": "release-abc",
+        "p_mode": "live",
+        "p_outcome_code": "provider_timeout",
+        "p_activity_id": null
+      },
+      "precondition": "An ai_admitted event exists with the same operation, owner, release and mode.",
+      "success": "event UUID",
+      "errors": [
+        {"sqlstate": "42501", "message": "trusted_service_required"},
+        {"sqlstate": "42501", "message": "verified_consent_required"},
+        {"sqlstate": "22023", "message": "invalid_product_event"},
+        {"sqlstate": "P0002", "message": "event_admission_not_found"},
+        {"sqlstate": "23505", "message": "idempotency_conflict"}
+      ]
+    },
+    "record_metric_coverage": {
+      "arguments": {
+        "p_metric": "active_accounts",
+        "p_release_id": "release-abc",
+        "p_mode": "live",
+        "p_window_from": "2030-01-01T00:00:00Z",
+        "p_window_until": "2030-01-02T00:00:00Z",
+        "p_coverage_status": "complete",
+        "p_coverage_percent": 100,
+        "p_source_version": "fixture-v1",
+        "p_limitation": "Synthetic fixture",
+        "p_as_of": "2030-01-02T00:00:30Z"
+      },
+      "success": null,
+      "errors": [
+        {"sqlstate": "42501", "message": "trusted_service_required"},
+        {"sqlstate": "22023", "message": "invalid_metric_coverage"}
+      ]
+    },
+    "summarize": {
+      "arguments": {
+        "p_from": "2030-01-01T00:00:00Z",
+        "p_until": "2030-01-02T00:00:00Z",
+        "p_release_id": "release-abc"
+      },
+      "success_row": {
+        "metric": "operation_error",
+        "window_from": "2030-01-01T00:00:00Z",
+        "window_until": "2030-01-02T00:00:00Z",
+        "timezone": "Asia/Almaty",
+        "as_of": "2030-01-02T00:01:00Z",
+        "classification": "aggregate",
+        "release_id": "release-abc",
+        "mode": "live",
+        "value": 1,
+        "denominator": 5,
+        "coverage_status": "complete",
+        "coverage_percent": 100,
+        "coverage_as_of": "2030-01-02T00:00:30Z",
+        "source_version": "fixture-v1",
+        "limitation": "AI provider operation errors over admitted AI reservations; rate limits are excluded."
+      },
+      "unavailable_row": {
+        "metric": "active_accounts",
+        "value": null,
+        "denominator": null,
+        "coverage_status": "unavailable",
+        "coverage_percent": null,
+        "coverage_as_of": null,
+        "source_version": null
+      },
+      "errors": [
+        {"sqlstate": "42501", "message": "operator_required"},
+        {"sqlstate": "22023", "message": "invalid_metrics_window"}
+      ]
+    },
+    "request_cleanup": {
+      "arguments": {
+        "p_target_type": "document",
+        "p_target_id": "00000000-0000-0000-0000-000000000301",
+        "p_operation_id": "00000000-0000-0000-0000-000000000302"
+      },
+      "success": [
+        {
+          "job_id": "00000000-0000-0000-0000-000000000303",
+          "state": "pending",
+          "created": true
+        }
+      ],
+      "errors": [
+        {"sqlstate": "42501", "message": "verified_consent_required"},
+        {"sqlstate": "22023", "message": "invalid_cleanup_request"},
+        {"sqlstate": "23505", "message": "idempotency_conflict"},
+        {"sqlstate": "P0002", "message": "cleanup_target_not_found"}
+      ]
+    },
+    "claim_cleanup": {
+      "arguments": {
+        "p_job_id": "00000000-0000-0000-0000-000000000303",
+        "p_lease_token": "00000000-0000-0000-0000-000000000304",
+        "p_lease_seconds": 120
+      },
+      "success_row": {
+        "job_id": "00000000-0000-0000-0000-000000000303",
+        "owner_key": "00000000-0000-0000-0000-000000000001",
+        "target_type": "document",
+        "target_id": "00000000-0000-0000-0000-000000000301",
+        "state": "claimed",
+        "objects": [
+          {
+            "bucket_id": "smartcampus-documents",
+            "object_key": "00000000-0000-0000-0000-000000000001/course/document/object.pdf"
+          }
+        ],
+        "lease_token": "00000000-0000-0000-0000-000000000304",
+        "lease_expires_at": "2030-01-01T00:02:00Z"
+      },
+      "errors": [
+        {"sqlstate": "42501", "message": "trusted_service_required"},
+        {"sqlstate": "22023", "message": "invalid_cleanup_lease"},
+        {"sqlstate": "P0002", "message": "cleanup_job_not_found"},
+        {"sqlstate": "55P03", "message": "cleanup_in_progress"}
+      ]
+    },
+    "verify_cleanup_storage": {
+      "arguments": {
+        "p_job_id": "00000000-0000-0000-0000-000000000303",
+        "p_lease_token": "00000000-0000-0000-0000-000000000304"
+      },
+      "success": true,
+      "false_case": "At least one snapshotted exact Storage key still exists.",
+      "errors": [
+        {"sqlstate": "42501", "message": "trusted_service_required"},
+        {"sqlstate": "55P03", "message": "cleanup_lease_lost"}
+      ]
+    },
+    "complete_cleanup": {
+      "arguments": {
+        "p_job_id": "00000000-0000-0000-0000-000000000303",
+        "p_lease_token": "00000000-0000-0000-0000-000000000304"
+      },
+      "success": "completed",
+      "errors": [
+        {"sqlstate": "42501", "message": "trusted_service_required"},
+        {"sqlstate": "55P03", "message": "cleanup_lease_lost"},
+        {"sqlstate": "P0001", "message": "storage_cleanup_unverified"},
+        {"sqlstate": "P0001", "message": "auth_identity_cleanup_pending"}
+      ]
+    },
+    "fail_cleanup": {
+      "arguments": {
+        "p_job_id": "00000000-0000-0000-0000-000000000303",
+        "p_lease_token": "00000000-0000-0000-0000-000000000304",
+        "p_error_code": "storage_unavailable"
+      },
+      "success": null,
+      "errors": [
+        {"sqlstate": "42501", "message": "trusted_service_required"},
+        {"sqlstate": "55P03", "message": "cleanup_lease_lost"}
+      ]
+    }
+  },
+  "event_mapping": {
+    "operation_error": "AI provider error; must follow matching ai_admitted event and is divided by admitted AI attempts.",
+    "rate_limited": "Rejected request; separately counted and excluded from admitted-attempt denominator.",
+    "meaningful_live_activity": [
+      "document_ready with verified source bytes",
+      "grounded_chat with valid citation in the same course",
+      "deadline_saved on an active course"
+    ],
+    "excluded_from_meaningful_activity": [
+      "course_created",
+      "ai_admitted",
+      "ai_settled",
+      "signup_admitted",
+      "rate_limited",
+      "operation_error"
+    ]
+  }
+}
