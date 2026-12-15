@@ -8,9 +8,9 @@ fake RPC, Storage and Auth adapters. No hosted Supabase project, real account,
 provider credential, personal document or production Storage object is used.
 
 The tested source was committed on branch `feature/FINAL-09-implement-retrieval`
-as revision `bd20e996d1ee79a6e0eaf70ba9effeb07f61957e`. The branch also carries
-the FINAL-09 review correction commit `78fc650e26a87d6c164ddf2c5ab7c4178492cdbd`.
-These are local commits; exact-head CI and independent review remain pending.
+as revision `7aae268fb342a28d14a9cf04f18497b37b522ec2`, following schema
+propagation commit `794c8c6`. These are local commits; exact-head CI and
+independent review remain pending.
 
 Source fingerprints for the tested implementation and tests:
 
@@ -19,8 +19,8 @@ Source fingerprints for the tested implementation and tests:
 | `backend/app/data/cleanup.py` | `5faf7f62434234dd609c25bab38c2aa3d6203af2189ad936d1ab52e7f6d32c08` |
 | `backend/app/data/usage.py` | `2de12c31ecddfd74ac7291f12b7bd469d6d0438083ef5191a9ba0bb8f56be597` |
 | `backend/tests/test_v2_data_ops.py` | `d5030b02361b8a8d7e18d04d0fe3b75c1a5c22d28ca5e3c256274e9ca6e7f842` |
-| `backend/tests/test_v2_schema_postgres.py` | `926723c3566d1ccac0ccdcf900d1b5ed4f4bfdbe59e9a8762dd5c4cee59498d2` |
-| `database/supabase/migrations/001_workspace.sql` | `028981919706a47d62fab2ce7a79e07e799771db8ea00c4820d40cec1ec529c9` |
+| `backend/tests/test_v2_schema_postgres.py` | `b609510868ab11ed2d0eda5cacfe0187188f0076cb615001cc855e6845da44e6` |
+| `database/supabase/migrations/001_workspace.sql` | `11cd1b71ec7406db7be6aebcc809ba8b213821bba5f036ae4f86f952b035f887` |
 | `database/supabase/migrations/004_usage_search_cleanup.sql` | `2c9102dc3a58a606af7f00a155ebc8b17bc1212a289e4b6651092fd92e45e3d4` |
 
 ## Required behavior
@@ -45,7 +45,7 @@ Source fingerprints for the tested implementation and tests:
 | Check | Command | Observed result |
 |---|---|---|
 | Full backend suite | `backend/.venv/bin/python -m pytest backend/tests -q` | 161 passed, 1 expected opt-in PostgreSQL test skipped |
-| Disposable PostgreSQL integration | `SMARTCAMPUS_POSTGRES_TEST=1 backend/.venv/bin/python -m pytest backend/tests/test_v2_schema_postgres.py -q` | 1 passed; ordered migrations 001–004 replayed twice |
+| Disposable PostgreSQL integration | `SMARTCAMPUS_POSTGRES_TEST=1 backend/.venv/bin/python -m pytest backend/tests/test_v2_schema.py backend/tests/test_v2_schema_postgres.py -q` | 7 passed; ordered migrations 001–004 replayed twice, local PostgREST and recovery included |
 | Python compilation | `backend/.venv/bin/python -m compileall -q backend/app/data backend/tests/test_v2_data_ops.py backend/tests/test_v2_schema_postgres.py` | Passed |
 | JSON contract fixture | `backend/.venv/bin/python -m json.tool contracts/DATA_OPS_V2_FIXTURES.json` | Passed |
 | Diff whitespace validation | `git diff --check` | Passed |
@@ -70,7 +70,8 @@ Source fingerprints for the tested implementation and tests:
 | F09-METRICS-DENOM-PG-01 | Admitted AI error is reported over its matching admission; a request without admission is rejected |
 | F09-METRICS-RATELIMIT-PG-01 | Rate-limited request is counted separately and excluded from admitted-attempt denominator |
 | F09-METRICS-COVERAGE-PG-01 | Active operator receives exact-window coverage/as-of fields; unknown coverage is null rather than zero |
-| F03-LIFECYCLE-CONCURRENCY-PORT-PG-01 | The FINAL-03 course/document parent locks are propagated; concurrent course deletion versus deadline/thread/message writes and document deletion versus extracted-deadline writes leave no active child |
+| F03-LIFECYCLE-ORDER-PG-01 | FINAL-03 deadline/thread/message and extracted-deadline/chunk inserts are tested in deterministic writer-first and delete-first order; no active dependent remains |
+| F03-LIFECYCLE-EDIT-DELETE-PG-01 | Ordinary deadline edits, thread renames, and deadline deletion race course deletion in both controlled orders without parent/child lock cycles |
 
 The English presentation's 10/20/30-user and 100-user stress figures are
 planning estimates only. No load or resource measurement for those cohorts
@@ -80,16 +81,20 @@ was run in this work.
 
 | Ordered migration | SHA-256 |
 |---|---|
-| `001_workspace.sql` | `028981919706a47d62fab2ce7a79e07e799771db8ea00c4820d40cec1ec529c9` |
+| `001_workspace.sql` | `11cd1b71ec7406db7be6aebcc809ba8b213821bba5f036ae4f86f952b035f887` |
 | `002_grants.sql` | `5d4164198bcb575143b18a59ee240e423ee77bdbabbbdbe83b40b393d4bf0d19` |
 | `003_uploads.sql` | `49243eaef28ef7b1b598f310c2a1318925f99c7f85da139d97be5493c7fdcf9d` |
 | `004_usage_search_cleanup.sql` | `2c9102dc3a58a606af7f00a155ebc8b17bc1212a289e4b6651092fd92e45e3d4` |
 
-The FINAL-03 lifecycle candidate pin is
-`44b85273aef9987e5ce55f05469ceeee1eee9d52`; FINAL-07 local downstream pin
-update is recorded in its handoff. Neither producer review/acceptance nor exact
-head CI for this propagation is established by these local tests. No hosted
-consumer, Storage/Auth adapter or provider acceptance is claimed.
+The FINAL-03 tested schema/code pin is
+`6093f8084f1e4aa6689ac8770a33cea9b10c1bd0`. FINAL-07's refreshed local
+consumer pin and QA record are `07361820721b167e8462a46a519bb2550360efd3`
+and `236f1bec24a3914bb37a82d43bd742e2c3377102`, respectively. The 7-check
+disposable PostgreSQL integration and 161-test backend suite were rerun on
+this FINAL-09 revision. FINAL-03 CI `49539190448` passed on earlier head
+`a426e12`, before this schema correction; exact-head CI and independent review
+for these FINAL-09/03 revisions remain pending. No hosted consumer, Storage/Auth
+adapter or provider acceptance is claimed.
 
 The English slide summary and speaker notes were not present in the workspace.
 They must be linked from the [FINAL-09 ClickUp task](https://app.clickup.com/t/z8q7hby8dr);
