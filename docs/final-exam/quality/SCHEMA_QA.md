@@ -62,7 +62,7 @@ and two synthetic HS256 JWT subjects. No hosted project or personal data.
 
 | Item | Value |
 |---|---|
-| Tested implementation revision | `6093f80` (`fix(schema): serialize lifecycle edits and chunk writes`) |
+| Tested implementation revision | `6093f8084f1e4aa6689ac8770a33cea9b10c1bd0` (`fix(schema): serialize lifecycle edits and chunk writes`) |
 | PostgreSQL regression source SHA-256 | `8620fe1426b6e5145375d07aeaacd9e278bebe84af64a3ed5a196147221b199b` |
 | `001_workspace.sql` SHA-256 | `11cd1b71ec7406db7be6aebcc809ba8b213821bba5f036ae4f86f952b035f887` |
 | `002_grants.sql` SHA-256 | `5d4164198bcb575143b18a59ee240e423ee77bdbabbbdbe83b40b393d4bf0d19` |
@@ -78,11 +78,13 @@ implementation revision and migration checksums are also recorded in the
 
 ## Targeted lifecycle correction verification
 
-The current corrected code pin is `6093f80`. On that code,
+The current corrected code pin is
+`6093f8084f1e4aa6689ac8770a33cea9b10c1bd0`. On that code,
 `backend/.venv/bin/python -m pytest backend/tests -q` passed with 135 passed
 and 1 expected opt-in skip. The disposable PostgreSQL command
 `SMARTCAMPUS_POSTGRES_TEST=1 backend/.venv/bin/python -m pytest backend/tests/test_v2_schema.py backend/tests/test_v2_schema_postgres.py -q`
 passed all 7 checks, including deterministic writer-first/delete-first
 interleavings for all linked insert types, ordinary edits/deletes, and chunk
 tombstoning. Python compilation and `git diff --check` passed. This is local
-evidence only; exact-head hosted CI for `6093f80` remains outstanding.
+evidence only; exact-head hosted CI for
+`6093f8084f1e4aa6689ac8770a33cea9b10c1bd0` remains outstanding.
