@@ -2,28 +2,26 @@
 
 | Item | Value |
 |---|---|
-| State | Local review corrections implemented and tested; not committed or pushed; independent review and exact-head CI remain pending |
+| State | FINAL-09 corrections and propagated FINAL-03 lifecycle pin are committed locally; not pushed; independent review and exact-head CI remain pending |
 | Branch | `feature/FINAL-09-implement-retrieval` |
-| Tested base revision | `552ffd22e8b0ecda7d25e3fb132ddf8dcfd23239` |
-| Tested source state | Base revision plus the working-tree changes listed in the [DATA_OPS_QA.md](../quality/DATA_OPS_QA.md); this is not a commit or CI candidate |
-| Local FINAL-03 branch tip | `5ccb340`; local branch reference only, not a confirmed accepted PR pin |
-| Local FINAL-07 branch tip | `8ca1ab6`; local branch reference only, not a confirmed accepted PR pin |
+| Tested revision | `bd20e996d1ee79a6e0eaf70ba9effeb07f61957e` |
+| FINAL-03 schema pin | Candidate `44b85273aef9987e5ce55f05469ceeee1eee9d52`; migration 001 SHA-256 `028981919706a47d62fab2ce7a79e07e799771db8ea00c4820d40cec1ec529c9`; propagated with concurrent lifecycle regression coverage |
+| Local FINAL-07 branch tip | `466fd01603404934e4d5eb04f736f7232dd83f38`; local branch reference only, not a confirmed accepted PR pin |
 | Producer review gates | [FINAL-03 PR #68](https://github.com/yerassyl-clou/SmartCampus/pull/68) and [FINAL-07 PR #69](https://github.com/yerassyl-clou/SmartCampus/pull/69) were pending at the last status check; acceptance and refreshed pins are outstanding |
 | Contracts | [DATA_OPS_V2.md](../../../contracts/DATA_OPS_V2.md) v2.3.0; [DATA_OPS_V2_FIXTURES.json](../../../contracts/DATA_OPS_V2_FIXTURES.json); [INGEST_V2.md](../../../contracts/INGEST_V2.md) v2.2.0 |
 | Ordered migrations | 001–004; exact SHA-256 values are recorded in [DATA_OPS_QA.md](../quality/DATA_OPS_QA.md) |
-| Evidence | Full backend 161 passed / 1 expected skip; disposable PostgreSQL integration 1 passed; evidence IDs in [DATA_OPS_QA.md](../quality/DATA_OPS_QA.md) |
+| Evidence | Full backend 161 passed / 1 expected opt-in skip; disposable PostgreSQL integration 7 passed; evidence IDs in [DATA_OPS_QA.md](../quality/DATA_OPS_QA.md) |
 | Consumer receipt | Local adapter and disposable PostgreSQL evidence only; no hosted consumer receipt or acceptance |
 | Hosted environment | Not configured or tested; requires FINAL-05 authorization |
 | English presentation | The slide summary and speaker notes were not present in the workspace; attachment discovery for the [FINAL-09 ClickUp task](https://app.clickup.com/t/z8q7hby8dr) was blocked by the previously reported daily API limit |
 
 ## Consumer actions
 
-1. Recheck acceptance and pin the corrected FINAL-03 and FINAL-07 producer
-   revisions before rebasing this branch. The current local branch tips are
-   not evidence of producer acceptance.
-2. Commit this tested working tree and rerun CI on the exact commit before
-   submitting it for review. The current test results do not describe an
-   immutable commit or hosted acceptance.
+1. Recheck acceptance of the FINAL-03 candidate pin and FINAL-07 producer
+   revision before treating downstream integration as accepted. Local branch
+   refs and disposable tests are not evidence of producer acceptance.
+2. Push/review the current FINAL-09 revision and rerun CI on its exact head.
+   The local test results do not establish hosted acceptance.
 3. Apply migrations 001–004 in order. The exact ordered migration hashes are
    recorded in the QA handoff.
 4. Keep `owner_key` sourced only from verified Auth context. Do not expose
