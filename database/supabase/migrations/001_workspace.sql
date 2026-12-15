@@ -46,6 +46,7 @@ create table if not exists public.documents (
   deleted_at timestamptz,
   created_at timestamptz not null default now(),
   unique (owner_key, id),
+  unique (owner_key, course_id, id),
   foreign key (owner_key, course_id)
     references public.courses(owner_key, id) on delete cascade
 );
@@ -78,8 +79,8 @@ create table if not exists public.deadlines (
   created_at timestamptz not null default now(),
   foreign key (owner_key, course_id)
     references public.courses(owner_key, id) on delete cascade,
-  foreign key (owner_key, source_document_id)
-    references public.documents(owner_key, id) on delete cascade,
+  foreign key (owner_key, course_id, source_document_id)
+    references public.documents(owner_key, course_id, id) on delete cascade,
   check (
     (origin = 'manual' and source_document_id is null and source_locator is null)
     or (origin = 'extracted' and source_document_id is not null and source_locator is not null)
@@ -156,10 +157,11 @@ as $$
   select exists (
     select 1
     from public.auth_profiles profile
+    join public.consent_policy policy on policy.policy_key = 1
     where profile.owner_key = auth.uid()
       and profile.account_status = 'active'
       and profile.verified_consent
-      and profile.consent_version is not null
+      and profile.consent_version = policy.current_version
       and profile.consent_accepted_at is not null
   );
 $$;
@@ -230,6 +232,9 @@ begin
   if not found then
     raise exception using errcode = '42501', message = 'verified_consent_required';
   end if;
+  if not public.current_user_has_active_consent() then
+    raise exception using errcode = '42501', message = 'verified_consent_required';
+  end if;
 
   select count(*) into v_course_count
   from public.courses course
@@ -278,6 +283,9 @@ begin
   if not found then
     raise exception using errcode = 'P0002', message = 'course_not_found';
   end if;
+  if not public.current_user_has_active_consent() then
+    raise exception using errcode = '42501', message = 'verified_consent_required';
+  end if;
 
   select count(*) into v_document_count
   from public.documents document
@@ -311,6 +319,11 @@ begin
     raise exception using errcode = '42501', message = 'verified_consent_required';
   end if;
 
+  update public.deadlines
+  set deleted_at = clock_timestamp()
+  where owner_key = v_owner_key
+    and source_document_id = p_document_id
+    and deleted_at is null;
   update public.document_chunks
   set deleted_at = v_deleted_at
   where owner_key = v_owner_key and document_id = p_document_id and deleted_at is null;
@@ -358,6 +371,9 @@ begin
   update public.threads
   set deleted_at = v_deleted_at
   where owner_key = v_owner_key and course_id = p_course_id and deleted_at is null;
+  update public.deadlines
+  set deleted_at = v_deleted_at
+  where owner_key = v_owner_key and course_id = p_course_id and deleted_at is null;
   update public.document_chunks chunk
   set deleted_at = v_deleted_at
   from public.documents document
@@ -367,9 +383,6 @@ begin
     and chunk.document_id = document.id
     and chunk.deleted_at is null;
   update public.documents
-  set deleted_at = v_deleted_at
-  where owner_key = v_owner_key and course_id = p_course_id and deleted_at is null;
-  update public.deadlines
   set deleted_at = v_deleted_at
   where owner_key = v_owner_key and course_id = p_course_id and deleted_at is null;
   update public.courses
@@ -400,8 +413,82 @@ begin
 end;
 $$;
 
+create or replace function public.enforce_active_lifecycle_parent()
+returns trigger
+language plpgsql
+security definer
+set search_path = pg_catalog, public
+as $$
+declare
+  v_course_id uuid;
+begin
+  if tg_table_name = 'deadlines' then
+    if not exists (
+      select 1 from public.courses course
+      where course.owner_key = new.owner_key
+        and course.id = new.course_id
+        and course.deleted_at is null
+    ) then
+      raise exception using errcode = '23503', message = 'active_course_required';
+    end if;
+    if new.source_document_id is not null and not exists (
+      select 1 from public.documents document
+      where document.owner_key = new.owner_key
+        and document.course_id = new.course_id
+        and document.id = new.source_document_id
+        and document.deleted_at is null
+    ) then
+      raise exception using errcode = '23503', message = 'active_source_document_required';
+    end if;
+  elsif tg_table_name = 'threads' then
+    if new.course_id is not null and not exists (
+      select 1 from public.courses course
+      where course.owner_key = new.owner_key
+        and course.id = new.course_id
+        and course.deleted_at is null
+    ) then
+      raise exception using errcode = '23503', message = 'active_course_required';
+    end if;
+  elsif tg_table_name = 'messages' then
+    select thread.course_id into v_course_id
+    from public.threads thread
+    where thread.owner_key = new.owner_key
+      and thread.id = new.thread_id
+      and thread.deleted_at is null;
+    if not found then
+      raise exception using errcode = '23503', message = 'active_thread_required';
+    end if;
+    if v_course_id is not null and not exists (
+      select 1 from public.courses course
+      where course.owner_key = new.owner_key
+        and course.id = v_course_id
+        and course.deleted_at is null
+    ) then
+      raise exception using errcode = '23503', message = 'active_course_required';
+    end if;
+  end if;
+  return new;
+end;
+$$;
+
+drop trigger if exists deadlines_active_parent on public.deadlines;
+create trigger deadlines_active_parent
+  before insert or update on public.deadlines
+  for each row execute function public.enforce_active_lifecycle_parent();
+
+drop trigger if exists threads_active_parent on public.threads;
+create trigger threads_active_parent
+  before insert or update on public.threads
+  for each row execute function public.enforce_active_lifecycle_parent();
+
+drop trigger if exists messages_active_parent on public.messages;
+create trigger messages_active_parent
+  before insert or update on public.messages
+  for each row execute function public.enforce_active_lifecycle_parent();
+
 revoke all on function public.provision_auth_profile() from public, anon, authenticated, service_role;
 revoke all on function public.current_user_has_active_consent() from public, anon, authenticated;
+revoke all on function public.enforce_active_lifecycle_parent() from public, anon, authenticated, service_role;
 revoke all on function public.accept_current_user_consent(text) from public, anon, authenticated, service_role;
 revoke all on function public.create_owned_course(text) from public, anon, authenticated, service_role;
 revoke all on function public.create_owned_document(uuid, text) from public, anon, authenticated, service_role;
