@@ -54,8 +54,17 @@ and two synthetic HS256 JWT subjects. No hosted project or personal data.
 | Lifecycle and roles | Course/document/deadline tombstones; parent-linked writes are rejected after deletion; course-less threads and their messages remain; anon denied; message writes are service-role INSERT-only | Passed |
 | Existing behavior and file integrity | Full backend suite, JSON/CSV parsing, newline/trailing-whitespace checks | Passed |
 
+## Tested revision and migration checksums
+
+| Item | Value |
+|---|---|
+| Tested implementation revision | `d8470f9c77cd8beb3f1e2bd0a29bfc05e7ee6c77` |
+| `001_workspace.sql` SHA-256 | `baf97e5b47ea852097856c60a1ab547e2ad99356df437533097b8d88f95638a5` |
+| `002_grants.sql` SHA-256 | `5d4164198bcb575143b18a59ee240e423ee77bdbabbbdbe83b40b393d4bf0d19` |
+| Pull-request CI integration step | `.github/workflows/pull-request.yml`, PostgreSQL/PostgREST/recovery integration |
+
 Hosted Supabase migration, Supabase-issued JWT behavior, hosted backup/restore,
 and release authorization remain blocked until FINAL-05 approves an isolated
 project. Local PostgREST and restore evidence are not hosted acceptance. The
-exact implementation revision and migration checksums are recorded in the
-handoff after the code commit.
+implementation revision and migration checksums are also recorded in the
+[FINAL-03 consumer handoff](../handoffs/FINAL-03.md).
