@@ -6,7 +6,7 @@
 | Contract | SCHEMA_V2.md v2.1.0 |
 | Migrations | `database/supabase/migrations/001_workspace.sql`, `002_grants.sql` |
 | Tested code revision | `6093f8084f1e4aa6689ac8770a33cea9b10c1bd0` on `feature/FINAL-03-postgresql-freeze` |
-| QA record revision | `28d76fb39f4192cf4b3e0633b26264fe1ca0a6b5` |
+| QA record revision | `362b5c72f7f75016afcd8c23bb78eec6f99f2af3` |
 | Migration 001 SHA-256 | `11cd1b71ec7406db7be6aebcc809ba8b213821bba5f036ae4f86f952b035f887` |
 | Migration 002 SHA-256 | `5d4164198bcb575143b18a59ee240e423ee77bdbabbbdbe83b40b393d4bf0d19` |
 | Latest completed PR CI | [49539190448](https://github.com/yerassyl-clou/SmartCampus/actions/runs/49539190448) passed on `a426e12073cee433cf205f05371a9febc913add0`: 135 backend passed, 1 opt-in skip, 7 PostgreSQL/PostgREST/recovery checks, frontend build and 85 browser tests. It predates the tested code revision above. |
