@@ -12,6 +12,11 @@
 | Recipients | FINAL-04, FINAL-07, FINAL-08, FINAL-09 |
 | Environment | disposable local PostgreSQL and PostgREST; no hosted apply |
 
+The same schema corrections were propagated and validated on the downstream
+branches: FINAL-07 `126ea1a72451661bf1893537d8de19835f3a2e56` (150 backend tests,
+7 integration tests) and FINAL-09 `94f66e8cdd5adecb8c4029fc0c97d8add9221f68`
+(158 backend tests, 7 integration tests).
+
 Consumers must pin the tested revision, verify these checksums and RPC
 signatures, and rerun scoped fixtures before hosted writes. The two-account
 PostgREST test uses locally generated synthetic JWTs; the recovery test restores
