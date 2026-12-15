@@ -30,7 +30,8 @@ production backup, or real user token is involved.
 | Concurrent quota requests | Serialized transaction/RPC never commits above either cap |
 | Logical deletion | Document/course descendants are tombstoned atomically and hidden from ordinary reads |
 | Source and active-parent lifecycle | Cross-course extracted source and inactive linked parents are rejected; manual deadlines and course-less threads are supported |
-| Concurrent parent/child lifecycle | Dependent inserts lock active parents in the same course → document/thread order used by soft deletion; no active dependent remains after concurrent parent deletion |
+| Concurrent parent/child lifecycle | New linked inserts lock parents in course → document/thread order. Ordinary updates that preserve links validate active parents without taking parent locks; parent-link changes are rejected. Soft deletion uses course → document order. |
+| Chunk lifecycle | Service-role chunk inserts lock the active course then document; a concurrent document/course deletion either waits for the insert and tombstones the chunk or completes first and causes the insert to fail |
 | Grants | No schema-wide revokes; service role has column-scoped INSERT only on chunks/messages and no reads |
 
 ## Observed results
@@ -53,19 +54,21 @@ and two synthetic HS256 JWT subjects. No hosted project or personal data.
 | Ownership | Two synthetic actors; cross-owner reads are empty, forged RPC parent is rejected, and composite FK rejects a cross-owner document/course link | Passed |
 | Quotas | 10th course and 5th document succeed; next inserts fail; two concurrent requests at each boundary commit only one row | Passed |
 | Lifecycle and roles | Course/document/deadline tombstones; parent-linked writes are rejected after deletion; course-less threads and their messages remain; anon denied; message writes are service-role INSERT-only | Passed |
-| Concurrent lifecycle | `F03-LIFECYCLE-CONCURRENCY-01`, in `test_v2_schema_on_disposable_postgres` | Concurrent course deletion against deadline/thread/message writes, and document deletion against extracted-deadline writes, leave no active child after parent deletion; both interleavings pass |
+| Deterministic lifecycle ordering | `F03-LIFECYCLE-CONCURRENCY-01`, in `test_v2_schema_on_disposable_postgres` | For course deadline/thread/message inserts and document extracted-deadline/chunk inserts, the test independently pauses the first transaction after it acquires locks, then starts the competing deletion/insertion. Writer-first commits are swept by deletion; delete-first commits cause the insert to reject the inactive parent. No active child remains |
+| Ordinary edits and deletion | `F03-LIFECYCLE-EDIT-DELETE-01`, in `test_v2_schema_on_disposable_postgres` | Deadline edits, thread renames, and `delete_owned_deadline` race against course deletion in controlled writer-first and delete-first order; no parent/child lock cycle occurs, and no active child remains |
 | Existing behavior and file integrity | Full backend suite, JSON/CSV parsing, newline/trailing-whitespace checks | Passed |
 
 ## Tested revision and migration checksums
 
 | Item | Value |
 |---|---|
-| Tested implementation revision | `44b85273aef9987e5ce55f05469ceeee1eee9d52` |
-| `001_workspace.sql` SHA-256 | `028981919706a47d62fab2ce7a79e07e799771db8ea00c4820d40cec1ec529c9` |
+| Tested implementation revision | `6093f80` (`fix(schema): serialize lifecycle edits and chunk writes`) |
+| PostgreSQL regression source SHA-256 | `8620fe1426b6e5145375d07aeaacd9e278bebe84af64a3ed5a196147221b199b` |
+| `001_workspace.sql` SHA-256 | `11cd1b71ec7406db7be6aebcc809ba8b213821bba5f036ae4f86f952b035f887` |
 | `002_grants.sql` SHA-256 | `5d4164198bcb575143b18a59ee240e423ee77bdbabbbdbe83b40b393d4bf0d19` |
 | Pull-request CI integration step | `.github/workflows/pull-request.yml`, PostgreSQL/PostgREST/recovery integration |
-| Prior exact-head CI | [Run 49514084972](https://github.com/yerassyl-clou/SmartCampus/actions/runs/49514084972), passed for reviewed head `5ccb340`; it does not include revision `44b85273aef9987e5ce55f05469ceeee1eee9d52` |
-| Subsequent CI startup failure | [Run 49538213681](https://github.com/yerassyl-clou/SmartCampus/actions/runs/49538213681) failed during disposable PostgreSQL setup, before schema assertions: socket-based `pg_isready` could succeed against the image's temporary initialization server, which exits before the regular server starts. The readiness probe now checks TCP, which that temporary server does not listen on; local integration passes, but the hosted rerun is still pending. |
+| Latest successful PR verification before this correction | [Run 49539190448](https://github.com/yerassyl-clou/SmartCampus/actions/runs/49539190448) passed for head `a426e12073cee433cf205f05371a9febc913add0`: 135 backend passed, 1 opt-in skip, 7 PostgreSQL/PostgREST/recovery checks, frontend build and 85 browser tests. It predates revision `6093f80`. |
+| Prior CI startup failure | [Run 49538213681](https://github.com/yerassyl-clou/SmartCampus/actions/runs/49538213681) failed during disposable PostgreSQL setup before schema assertions. Its socket-readiness race was fixed by polling TCP and passed in the successful run above. |
 
 Hosted Supabase migration, Supabase-issued JWT behavior, hosted backup/restore,
 and release authorization remain blocked until FINAL-05 approves an isolated
@@ -75,14 +78,11 @@ implementation revision and migration checksums are also recorded in the
 
 ## Targeted lifecycle correction verification
 
-The corrected code pin is `44b85273aef9987e5ce55f05469ceeee1eee9d52`. On that
-code, `backend/.venv/bin/python -m pytest backend/tests -q` passed with 135
-passed and 1 expected opt-in skip. The disposable PostgreSQL command
+The current corrected code pin is `6093f80`. On that code,
+`backend/.venv/bin/python -m pytest backend/tests -q` passed with 135 passed
+and 1 expected opt-in skip. The disposable PostgreSQL command
 `SMARTCAMPUS_POSTGRES_TEST=1 backend/.venv/bin/python -m pytest backend/tests/test_v2_schema.py backend/tests/test_v2_schema_postgres.py -q`
-passed all 7 checks. The integration was repeated separately for the concurrent
-lifecycle regression and passed. After CI run `49538213681` exposed the
-socket-readiness race, the test was changed to poll the server over TCP. With
-that fix, the same disposable integration command again passed all 7 checks,
-and the full backend suite passed with 135 passed and 1 expected opt-in skip.
-Python compilation and `git diff --check` passed. This is local evidence only;
-exact-head hosted CI remains outstanding.
+passed all 7 checks, including deterministic writer-first/delete-first
+interleavings for all linked insert types, ordinary edits/deletes, and chunk
+tombstoning. Python compilation and `git diff --check` passed. This is local
+evidence only; exact-head hosted CI for `6093f80` remains outstanding.
