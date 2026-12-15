@@ -28,7 +28,8 @@ active profile with accepted, versioned consent.
 - `courses`: owner-scoped title and soft-delete timestamp.
 - `documents` and `document_chunks`: same-owner course/document relationships,
   source locator, excerpt, and soft deletion. Storage object details and
-  upload reservations are owned by FINAL-07.
+  upload reservations are owned by FINAL-07 in
+  [INGEST_V2.md](INGEST_V2.md) and migration `003_uploads.sql`.
 - `deadlines`: owner/course, date, manual or extracted origin, and optional
   same-owner document source.
 - `threads` and `messages`: owner/course/thread relationships and persisted
@@ -49,8 +50,9 @@ non-deleted rows.
 - `create_owned_document(course_id, title)` serializes creates on the course
   row. Both operations check consent and quota in the same transaction as the
   insert; clients cannot bypass the limits with direct table inserts.
-- Document reservations later enforce the FINAL-05 private Storage ceiling of
-  10,000,000 bytes; that upload state is not created by this migration.
+- FINAL-07 reserves and verifies private Storage objects with an exact
+  10,000,000-byte ceiling; see the ingestion contract. Its upload state is not
+  created by migrations 001 or 002.
 
 Repository error codes: `cross_owner_denied`,
 `verified_consent_required`, `course_cap_reached`,
@@ -59,8 +61,9 @@ Repository error codes: `cross_owner_denied`,
 
 ## Migrations and grants
 
-Apply `001_workspace.sql` then `002_grants.sql` to an isolated Supabase/Postgres
-project. The migrations grant only on these named tables/functions; they do
+Apply `001_workspace.sql`, `002_grants.sql`, then
+`003_uploads.sql` to an isolated Supabase/Postgres project. The migrations
+grant only on these named tables/functions; they do
 not revoke privileges across the `public` schema. Anonymous access is denied.
 The service role receives only INSERT/UPDATE on worker-written chunks and
 messages, and no table reads. User reads are always RLS-scoped.

@@ -108,16 +108,37 @@ def test_v2_schema_on_disposable_postgres():
             AS $fn$
               SELECT nullif(current_setting('request.jwt.claim.sub', true), '')::uuid
             $fn$;
+            CREATE SCHEMA storage;
+            CREATE TABLE storage.buckets (
+              id text PRIMARY KEY,
+              name text NOT NULL,
+              public boolean NOT NULL,
+              file_size_limit bigint,
+              allowed_mime_types text[]
+            );
+            CREATE TABLE storage.objects (
+              id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+              bucket_id text NOT NULL REFERENCES storage.buckets(id),
+              name text NOT NULL,
+              owner_id uuid,
+              metadata jsonb NOT NULL DEFAULT '{}'::jsonb,
+              UNIQUE (bucket_id, name)
+            );
+            ALTER TABLE storage.objects ENABLE ROW LEVEL SECURITY;
+            GRANT USAGE ON SCHEMA storage TO anon, authenticated, service_role;
+            GRANT SELECT, INSERT, UPDATE, DELETE ON storage.objects TO anon, authenticated, service_role;
             """
         )
         for migration in (
             "database/supabase/migrations/001_workspace.sql",
             "database/supabase/migrations/002_grants.sql",
+            "database/supabase/migrations/003_uploads.sql",
         ):
             psql((ROOT / migration).read_text())
         for migration in (
             "database/supabase/migrations/001_workspace.sql",
             "database/supabase/migrations/002_grants.sql",
+            "database/supabase/migrations/003_uploads.sql",
         ):
             psql((ROOT / migration).read_text())
 
@@ -249,6 +270,203 @@ def test_v2_schema_on_disposable_postgres():
             SELECT count(*) FROM public.documents WHERE course_id = '{course_a}';
             """
         ) == "5"
+
+        document_for_upload = scalar(
+            f"""
+            SET ROLE authenticated;
+            SET request.jwt.claim.sub = '{owner_a}';
+            SELECT id FROM public.documents
+            WHERE owner_key = '{owner_a}' AND course_id = '{course_a}'
+            ORDER BY created_at, id LIMIT 1;
+            """
+        )
+        operation_id = "00000000-0000-0000-0000-000000000101"
+        upload_values = scalar(
+            f"""
+            SET ROLE authenticated;
+            SET request.jwt.claim.sub = '{owner_a}';
+            SELECT * FROM public.create_document_upload_intent(
+              '{course_a}', '{document_for_upload}', '{operation_id}',
+              'lecture.pdf', 'application/pdf', 1000
+            );
+            """
+        )
+        upload_id, bucket_id, object_key, upload_status, _ = upload_values.split("|")
+        assert bucket_id == "smartcampus-documents"
+        assert upload_status == "reserved"
+        assert object_key.startswith(f"{owner_a}/{course_a}/{document_for_upload}/{upload_id}.pdf")
+        assert scalar(
+            """
+            SELECT file_size_limit || ':' || public FROM storage.buckets
+            WHERE id = 'smartcampus-documents';
+            """
+        ) == "10000000:false"
+        assert scalar(
+            f"""
+            SET ROLE authenticated;
+            SET request.jwt.claim.sub = '{owner_a}';
+            SELECT * FROM public.create_document_upload_intent(
+              '{course_a}', '{document_for_upload}', '{operation_id}',
+              'lecture.pdf', 'application/pdf', 1000
+            );
+            """
+        ) == upload_values
+        psql(
+            f"""
+            SET ROLE authenticated;
+            SET request.jwt.claim.sub = '{owner_a}';
+            SELECT public.create_document_upload_intent(
+              '{course_a}', '{document_for_upload}',
+              '00000000-0000-0000-0000-000000000102',
+              'large.pdf', 'application/pdf', 10000001
+            );
+            """,
+            expect_success=False,
+        )
+        psql(
+            f"""
+            SET ROLE authenticated;
+            SET request.jwt.claim.sub = '{owner_a}';
+            SELECT public.create_document_upload_intent(
+              '{course_a}', '{document_for_upload}',
+              '{operation_id}',
+              'lecture.pdf', 'application/pdf', 1001
+            );
+            """,
+            expect_success=False,
+        )
+        psql(
+            f"""
+            SET ROLE authenticated;
+            SET request.jwt.claim.sub = '{owner_b}';
+            SELECT public.accept_current_user_consent('privacy-v2');
+            SELECT public.create_document_upload_intent(
+              '{course_a}', '{document_for_upload}',
+              '00000000-0000-0000-0000-000000000103',
+              'forged.pdf', 'application/pdf', 1000
+            );
+            """,
+            expect_success=False,
+        )
+        psql(
+            f"""
+            SET ROLE authenticated;
+            SET request.jwt.claim.sub = '{owner_a}';
+            INSERT INTO storage.objects(bucket_id, name)
+            VALUES ('{bucket_id}', '{object_key}');
+            """,
+        )
+        psql(
+            f"""
+            SET ROLE authenticated;
+            SET request.jwt.claim.sub = '{owner_a}';
+            INSERT INTO storage.objects(bucket_id, name)
+            VALUES ('{bucket_id}', '{object_key}');
+            """,
+            expect_success=False,
+        )
+        assert scalar(
+            f"""
+            SET ROLE authenticated;
+            SET request.jwt.claim.sub = '{owner_b}';
+            SELECT count(*) FROM storage.objects
+            WHERE bucket_id = '{bucket_id}' AND name = '{object_key}';
+            """
+        ) == "0"
+        psql(
+            f"""
+            SET ROLE service_role;
+            SELECT public.claim_document_upload(
+              '{upload_id}', '{owner_a}',
+              '00000000-0000-0000-0000-000000000201', 120
+            );
+            """
+        )
+        psql(
+            f"""
+            SET ROLE authenticated;
+            SET request.jwt.claim.sub = '{owner_a}';
+            UPDATE storage.objects SET metadata = '{{"changed":true}}'::jsonb
+            WHERE bucket_id = '{bucket_id}' AND name = '{object_key}';
+            """
+        )
+        assert scalar(
+            f"""
+            SELECT metadata FROM storage.objects
+            WHERE bucket_id = '{bucket_id}' AND name = '{object_key}';
+            """
+        ) == "{}"
+        psql(
+            f"""
+            SET ROLE service_role;
+            SELECT public.complete_document_upload(
+              '{upload_id}', '00000000-0000-0000-0000-000000000201',
+              32, repeat('a', 64), 'pdf', 1,
+              '[{{"locator":"page:1","excerpt":"Verified synthetic PDF text"}}]'::jsonb
+            );
+            """
+        )
+        spare_document = scalar(
+            f"""
+            SET ROLE authenticated;
+            SET request.jwt.claim.sub = '{owner_a}';
+            SELECT id FROM public.documents
+            WHERE owner_key = '{owner_a}' AND course_id = '{course_a}'
+              AND id <> '{document_for_upload}'
+            ORDER BY created_at, id LIMIT 1;
+            """
+        )
+        expired_intent = scalar(
+            f"""
+            SET ROLE authenticated;
+            SET request.jwt.claim.sub = '{owner_a}';
+            SELECT intent_id FROM public.create_document_upload_intent(
+              '{course_a}', '{spare_document}',
+              '00000000-0000-0000-0000-000000000104',
+              'max.pdf', 'application/pdf', 10000000
+            );
+            """
+        )
+        psql(
+            f"""
+            UPDATE public.upload_intents
+            SET expires_at = now() - interval '1 minute'
+            WHERE id = '{expired_intent}';
+            SET ROLE service_role;
+            SELECT public.release_expired_document_upload('{expired_intent}');
+            """
+        )
+        assert scalar(
+            f"SELECT status FROM public.upload_intents WHERE id = '{expired_intent}';"
+        ) == "expired"
+        assert scalar(
+            f"""
+            SELECT ingestion_status || ':' || source_format || ':' || source_bytes
+            FROM public.documents WHERE id = '{document_for_upload}';
+            """
+        ) == "ready:pdf:32"
+        assert scalar(
+            f"""
+            SELECT status || ':' || actual_bytes FROM public.upload_intents
+            WHERE id = '{upload_id}';
+            """
+        ) == "ready:32"
+        assert scalar(
+            f"""
+            SELECT locator || ':' || excerpt FROM public.document_chunks
+            WHERE document_id = '{document_for_upload}' AND chunk_index = 0;
+            """
+        ) == "page:1:Verified synthetic PDF text"
+        psql(
+            f"""
+            SET ROLE service_role;
+            SELECT public.complete_document_upload(
+              '{upload_id}', '00000000-0000-0000-0000-000000000201',
+              32, repeat('a', 64), 'pdf', 1,
+              '[{{"locator":"page:1","excerpt":"Verified synthetic PDF text"}}]'::jsonb
+            );
+            """
+        )
 
         deadline_id = scalar(
             f"""
@@ -508,7 +726,7 @@ def test_v2_schema_on_disposable_postgres():
             SELECT count(*) FROM public.document_chunks
             WHERE owner_key = '{owner_a}' AND deleted_at IS NOT NULL;
             """
-        ) == "1"
+        ) == "2"
         assert scalar(
             f"""
             SELECT count(*) FROM public.deadlines
