@@ -1,6 +1,6 @@
 # DATA_OPS_V2
 
-Version: v2.1.0 · FINAL-09 retrieval, quotas, metrics and cleanup contract
+Version: v2.2.0 · FINAL-09 retrieval, quotas, metrics and cleanup contract
 
 ## Trust and access
 
@@ -51,12 +51,19 @@ Signup admission is idempotent by operation and identity, capped at 60/day and
 
 ## Upload capacity and processing limits
 
-Migration 004 extends FINAL-07 upload reservations. A user may start at most
-five uploads per Almaty day and hold at most 40,000,000 bytes of stored plus
-reserved content; the global ceiling is 700,000,000 bytes. Deletion-pending
-objects remain charged until cleanup verifies their removal. Processing is
-limited to 40 attempts/day, one active attempt per user and two active
-platform-wide attempts. Database row locks serialize relevant capacity checks.
+Migration 004 extends FINAL-07 upload reservations. Each new intent reserves
+the worst-case 10,000,000 bytes against both the 40,000,000-byte per-owner and
+700,000,000-byte shared stored-plus-reserved ceilings, independent of the
+client's requested maximum. Global and owner locks serialize concurrent
+reservations. Ready uploads reconcile their reservation to actual source bytes;
+failed uploads remain charged, and expired intents remain charged until the
+exact object is confirmed absent. Deduplication is by owner-scoped operation
+idempotency and one live intent per document, not by content hash.
+
+A user may start at most five uploads per Almaty day. Processing is limited to
+40 attempts/day, one active attempt per user and two active platform-wide
+attempts. Daily start and processing limits remain in force alongside the
+worst-case storage reservation accounting.
 
 ## Events and metrics
 
