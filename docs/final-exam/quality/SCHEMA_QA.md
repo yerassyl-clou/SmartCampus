@@ -30,6 +30,7 @@ production backup, or real user token is involved.
 | Concurrent quota requests | Serialized transaction/RPC never commits above either cap |
 | Logical deletion | Document/course descendants are tombstoned atomically and hidden from ordinary reads |
 | Source and active-parent lifecycle | Cross-course extracted source and inactive linked parents are rejected; manual deadlines and course-less threads are supported |
+| Concurrent parent/child lifecycle | Dependent inserts lock active parents in the same course → document/thread order used by soft deletion; no active dependent remains after concurrent parent deletion |
 | Grants | No schema-wide revokes; service role has column-scoped INSERT only on chunks/messages and no reads |
 
 ## Observed results
@@ -52,19 +53,31 @@ and two synthetic HS256 JWT subjects. No hosted project or personal data.
 | Ownership | Two synthetic actors; cross-owner reads are empty, forged RPC parent is rejected, and composite FK rejects a cross-owner document/course link | Passed |
 | Quotas | 10th course and 5th document succeed; next inserts fail; two concurrent requests at each boundary commit only one row | Passed |
 | Lifecycle and roles | Course/document/deadline tombstones; parent-linked writes are rejected after deletion; course-less threads and their messages remain; anon denied; message writes are service-role INSERT-only | Passed |
+| Concurrent lifecycle | `F03-LIFECYCLE-CONCURRENCY-01`, in `test_v2_schema_on_disposable_postgres` | Concurrent course deletion against deadline/thread/message writes, and document deletion against extracted-deadline writes, leave no active child after parent deletion; both interleavings pass |
 | Existing behavior and file integrity | Full backend suite, JSON/CSV parsing, newline/trailing-whitespace checks | Passed |
 
 ## Tested revision and migration checksums
 
 | Item | Value |
 |---|---|
-| Tested implementation revision | `d8470f9c77cd8beb3f1e2bd0a29bfc05e7ee6c77` |
-| `001_workspace.sql` SHA-256 | `baf97e5b47ea852097856c60a1ab547e2ad99356df437533097b8d88f95638a5` |
+| Tested implementation revision | `44b85273aef9987e5ce55f05469ceeee1eee9d52` |
+| `001_workspace.sql` SHA-256 | `028981919706a47d62fab2ce7a79e07e799771db8ea00c4820d40cec1ec529c9` |
 | `002_grants.sql` SHA-256 | `5d4164198bcb575143b18a59ee240e423ee77bdbabbbdbe83b40b393d4bf0d19` |
 | Pull-request CI integration step | `.github/workflows/pull-request.yml`, PostgreSQL/PostgREST/recovery integration |
+| Prior exact-head CI | [Run 49514084972](https://github.com/yerassyl-clou/SmartCampus/actions/runs/49514084972), passed for reviewed head `5ccb340`; it does not include revision `44b85273aef9987e5ce55f05469ceeee1eee9d52` |
 
 Hosted Supabase migration, Supabase-issued JWT behavior, hosted backup/restore,
 and release authorization remain blocked until FINAL-05 approves an isolated
 project. Local PostgREST and restore evidence are not hosted acceptance. The
 implementation revision and migration checksums are also recorded in the
 [FINAL-03 consumer handoff](../handoffs/FINAL-03.md).
+
+## Targeted lifecycle correction verification
+
+The corrected code pin is `44b85273aef9987e5ce55f05469ceeee1eee9d52`. On that
+code, `backend/.venv/bin/python -m pytest backend/tests -q` passed with 135
+passed and 1 expected opt-in skip. The disposable PostgreSQL command
+`SMARTCAMPUS_POSTGRES_TEST=1 backend/.venv/bin/python -m pytest backend/tests/test_v2_schema.py backend/tests/test_v2_schema_postgres.py -q`
+passed all 7 checks. The integration was repeated separately for the concurrent
+lifecycle regression and passed. Python compilation and `git diff --check`
+passed. This is local evidence only; exact-head hosted CI remains outstanding.
