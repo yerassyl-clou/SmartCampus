@@ -55,6 +55,7 @@ Observed for this revision:
 | Schema + upload PostgreSQL integration, including migration replay | 7 passed |
 | Full backend suite | 151 passed, 1 opt-in PostgreSQL test skipped; the opt-in PostgreSQL test was separately run and passed |
 | JSON fixture parse, Python compilation and `git diff --check` | Passed |
+| Concurrent FINAL-03 lifecycle regression on FINAL-07 | 7 disposable PostgreSQL checks passed with corrected migration 001; concurrent course/document deletion leaves no active dependent rows |
 
 Hosted Supabase/PostgREST, native TUS interruption/resume, actual 10 MB network
 transfer, provider Auth, Vercel body limits and production cleanup are not
@@ -66,3 +67,10 @@ at `6b822dcf748bef76587ca872c7d52f7c59bf5396`, was separately verified with
 consumer port is recorded; no hosted consumer receipt or acceptance exists.
 Synthetic PostgreSQL RLS does not substitute for hosted Storage policy
 acceptance.
+
+The FINAL-03 lifecycle-concurrency correction is carried on this branch at
+`babcde4cecd42e4ea7a96509392c2da6f59b143f`. Its FINAL-03 source candidate is
+`44b85273aef9987e5ce55f05469ceeee1eee9d52`, with migration 001 SHA-256
+`028981919706a47d62fab2ce7a79e07e799771db8ea00c4820d40cec1ec529c9`.
+This is local disposable PostgreSQL evidence only; exact-head CI and producer
+acceptance remain outstanding.
