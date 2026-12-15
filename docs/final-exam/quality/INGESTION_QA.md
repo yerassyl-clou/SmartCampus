@@ -59,6 +59,10 @@ Observed for this revision:
 Hosted Supabase/PostgREST, native TUS interruption/resume, actual 10 MB network
 transfer, provider Auth, Vercel body limits and production cleanup are not
 verified. FINAL-05 authorization and FINAL-09 API/provider adapter are
-prerequisites. The FINAL-09 consumer receipt is pending; this correction has
-not yet been ported to that branch. Synthetic PostgreSQL RLS does not
-substitute for hosted Storage policy acceptance.
+prerequisites. FINAL-09 port commit
+`c497d4dd88531c18e4e9203875781c46ae2e8952`, including migration 004 alignment
+at `6b822dcf748bef76587ca872c7d52f7c59bf5396`, was separately verified with
+159 backend tests and 7 disposable PostgreSQL integration checks. The local
+consumer port is recorded; no hosted consumer receipt or acceptance exists.
+Synthetic PostgreSQL RLS does not substitute for hosted Storage policy
+acceptance.

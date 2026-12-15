@@ -10,7 +10,7 @@
 | Python modules | `backend/app/data/upload_repository.py`, `backend/app/services/document_ingestion.py` |
 | Verification | 151 backend tests passed, one opt-in test skipped; schema and disposable PostgreSQL checks separately passed (7 tests); evidence IDs in `quality/INGESTION_QA.md` |
 | Hosted environment | not configured or tested; requires FINAL-05 authorization |
-| FINAL-09 consumer receipt | Not received; this correction is not yet ported to the FINAL-09 branch |
+| FINAL-09 consumer receipt | Local port at `c497d4dd88531c18e4e9203875781c46ae2e8952`, integrated with migration 004 at `6b822dcf748bef76587ca872c7d52f7c59bf5396`; 159 backend tests and 7 disposable PostgreSQL checks passed. Hosted receipt/acceptance is outstanding. |
 | Downstream | FINAL-09 API/provider adapter; FINAL-10/11/13/14 consume stable statuses, errors and locators |
 
 ### Consumer actions
