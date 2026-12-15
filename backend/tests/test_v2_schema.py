@@ -14,9 +14,13 @@ def test_schema_migrations_define_composite_ownership_and_consented_rls():
     assert "references auth.users(id)" in sql
     assert "create table if not exists public.consent_policy" in sql
     assert "consent_version_not_current" in sql
+    assert "profile.consent_version = policy.current_version" in sql
     assert "foreign key (owner_key, course_id)" in sql
+    assert "foreign key (owner_key, course_id, source_document_id)" in sql
     assert "foreign key (owner_key, document_id)" in sql
     assert "current_user_has_active_consent()" in sql
+    assert "enforce_active_lifecycle_parent()" in sql
+    assert "active_source_document_required" in sql
     assert "auth_profile_owner_read" in sql
     assert "enable row level security" in sql
     assert "create policy auth_profile_owner_read" in sql
@@ -30,6 +34,9 @@ def test_grants_are_scoped_and_protected_profile_fields_are_not_writable():
     assert "grant select (" in sql
     assert "grant insert (owner_key, document_id, chunk_index, locator, excerpt)" in sql
     assert "grant insert (owner_key, thread_id, role, content)" in sql
+    assert "grant insert (owner_key, course_id, title, due_on, origin, source_document_id, source_locator)" in sql
+    assert "grant update (owner_key, document_id" not in sql
+    assert "grant update (owner_key, thread_id" not in sql
     assert "grant execute on function public.accept_current_user_consent(text)" in sql
     assert "grant execute on function public.create_owned_course(text)" in sql
     assert "grant execute on function public.create_owned_document(uuid, text)" in sql

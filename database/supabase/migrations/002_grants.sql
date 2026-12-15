@@ -28,6 +28,8 @@ grant update (title) on public.courses, public.documents, public.threads to auth
 grant insert (owner_key, course_id, title, due_on),
   update (title, due_on, status, completed_at)
   on public.deadlines to authenticated;
+grant insert (owner_key, course_id, title, due_on, origin, source_document_id, source_locator)
+  on public.deadlines to service_role;
 grant insert (owner_key, course_id, title) on public.threads to authenticated;
 
 grant insert (owner_key, document_id, chunk_index, locator, excerpt)
