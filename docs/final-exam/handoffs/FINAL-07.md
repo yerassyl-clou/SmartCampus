@@ -2,18 +2,21 @@
 
 | Item | Value |
 |---|---|
-| State | implemented locally; pending independent review |
+| State | implemented locally; pending independent review and exact-head CI |
 | Branch | `feature/FINAL-07-document-ingestion` |
-| Contract | `contracts/INGEST_V2.md` v2.1.0 |
-| Migration | `database/supabase/migrations/003_uploads.sql` |
+| Code revision | `25dc13e67c1a9014c30e99a4e9d9d54f666cd81e` |
+| Contract | `contracts/INGEST_V2.md` v2.2.0; named RPC fixtures in `contracts/INGEST_V2_FIXTURES.json` |
+| Migration | `database/supabase/migrations/003_uploads.sql`; SHA-256 `49243eaef28ef7b1b598f310c2a1318925f99c7f85da139d97be5493c7fdcf9d` |
 | Python modules | `backend/app/data/upload_repository.py`, `backend/app/services/document_ingestion.py` |
-| Verification | synthetic parser/unit tests and disposable PostgreSQL; details in `quality/INGESTION_QA.md` |
+| Verification | 151 backend tests passed, one opt-in test skipped; schema and disposable PostgreSQL checks separately passed (7 tests); evidence IDs in `quality/INGESTION_QA.md` |
 | Hosted environment | not configured or tested; requires FINAL-05 authorization |
+| FINAL-09 consumer receipt | Not received; this correction is not yet ported to the FINAL-09 branch |
 | Downstream | FINAL-09 API/provider adapter; FINAL-10/11/13/14 consume stable statuses, errors and locators |
 
 ### Consumer actions
 
-1. Pin and review the exact accepted commit before integration.
+1. Review and pin code revision `25dc13e67c1a9014c30e99a4e9d9d54f666cd81e`
+   before integration. This is local evidence, not an accepted or hosted revision.
 2. Verify FINAL-05's approved project, Auth subject mapping, private bucket and
    TUS support before creating a hosted bucket or testing provider behavior.
 3. Implement `UploadRepository` and `PrivateObjectStore` adapters in the
@@ -23,8 +26,12 @@
    authorized disposable environment. Do not treat synthetic PostgreSQL proof
    as hosted acceptance.
 5. Cleanup must delete the exact private object before
-   `release_expired_document_upload` can release an expired reservation. Course
-   and account deletion still require a separately verified blob-cleanup
+   `release_expired_document_upload` can release an expired reservation.
+   Reservations charge 10,000,000 bytes until completion reconciles them to
+   actual storage or absence is verified. Per-owner and shared capacity limits
+   are 40,000,000 and 700,000,000 bytes respectively. Deduplication is scoped
+   to operation idempotency and one live intent per document, not file content.
+   Course and account deletion still require a separately verified blob-cleanup
    receipt from the downstream cleanup owner.
 
 This branch does not contain provider secrets, project identifiers, an API

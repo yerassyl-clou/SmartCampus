@@ -1,6 +1,6 @@
 # INGEST_V2
 
-Version: v2.1.0 · FINAL-07 upload and document-ingestion contract
+Version: v2.2.0 · FINAL-07 upload and document-ingestion contract
 
 ## Trust boundaries
 
