@@ -22,6 +22,10 @@ jobs:
           python-version: '3.12'
       - run: python -m pip install -r backend/requirements.txt
       - run: python -m pytest backend/tests -q
+      - name: PostgreSQL schema and data-operations integration
+        env:
+          SMARTCAMPUS_POSTGRES_TEST: '1'
+        run: python -m pytest backend/tests/test_v2_schema.py backend/tests/test_v2_schema_postgres.py -q
 
   frontend:
     name: Frontend build

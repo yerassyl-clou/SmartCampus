@@ -133,12 +133,14 @@ def test_v2_schema_on_disposable_postgres():
             "database/supabase/migrations/001_workspace.sql",
             "database/supabase/migrations/002_grants.sql",
             "database/supabase/migrations/003_uploads.sql",
+            "database/supabase/migrations/004_usage_search_cleanup.sql",
         ):
             psql((ROOT / migration).read_text())
         for migration in (
             "database/supabase/migrations/001_workspace.sql",
             "database/supabase/migrations/002_grants.sql",
             "database/supabase/migrations/003_uploads.sql",
+            "database/supabase/migrations/004_usage_search_cleanup.sql",
         ):
             psql((ROOT / migration).read_text())
 
@@ -467,7 +469,444 @@ def test_v2_schema_on_disposable_postgres():
             );
             """
         )
+        assert scalar(
+            f"""
+            SET ROLE authenticated;
+            SET request.jwt.claim.sub = '{owner_a}';
+            SELECT locator || ':' || excerpt FROM public.read_context(
+              '{course_a}', 'Verified synthetic PDF text', 4
+            ) LIMIT 1;
+            """
+        ) == "page:1:Verified synthetic PDF text"
+        assert scalar(
+            f"""
+            SET ROLE authenticated;
+            SET request.jwt.claim.sub = '{owner_b}';
+            SELECT count(*) FROM public.read_context(
+              '{course_a}', 'Verified synthetic PDF text', 4
+            );
+            """
+        ) == "0"
 
+        concurrent_operation = str(uuid4())
+        reservation_results = []
+        reservation_barrier = threading.Barrier(2)
+
+        def reserve_same_operation():
+            reservation_barrier.wait()
+            reservation_results.append(
+                psql(
+                    f"""
+                    SET ROLE service_role;
+                    SELECT * FROM public.reserve_ai(
+                      '{concurrent_operation}', 'registered', '{owner_a}', 500
+                    );
+                    """
+                ).stdout.strip().splitlines()[-1].split("|")[-1]
+            )
+
+        reservation_workers = [
+            threading.Thread(target=reserve_same_operation) for _ in range(2)
+        ]
+        for worker in reservation_workers:
+            worker.start()
+        for worker in reservation_workers:
+            worker.join()
+        assert sorted(reservation_results) == ["f", "t"]
+        assert scalar(
+            f"""
+            SET ROLE service_role;
+            SELECT created FROM public.reserve_ai(
+              '{concurrent_operation}', 'registered', '{owner_a}', 500
+            );
+            """
+        ) == "f"
+        psql(
+            f"""
+            UPDATE public.ai_usage_ledger
+            SET created_at = now() - interval '2 minutes'
+            WHERE actor_class = 'registered' AND subject_key = '{owner_a}';
+            """
+        )
+        extra_operations = [str(uuid4()) for _ in range(3)]
+        for operation in extra_operations:
+            psql(
+                f"""
+                SET ROLE service_role;
+                SELECT * FROM public.reserve_ai(
+                  '{operation}', 'registered', '{owner_a}', 500
+                );
+                """
+            )
+        psql(
+            f"""
+            SET ROLE service_role;
+            SELECT * FROM public.reserve_ai(
+              '{uuid4()}', 'registered', '{owner_a}', 500
+            );
+            """
+        )
+        psql(
+            f"""
+            SET ROLE service_role;
+            SELECT * FROM public.reserve_ai(
+              '{uuid4()}', 'registered', '{owner_a}', 500
+            );
+            """,
+            expect_success=False,
+        )
+        psql(
+            f"""
+            UPDATE public.ai_usage_ledger
+            SET created_at = now() - interval '2 minutes'
+            WHERE actor_class = 'registered' AND subject_key = '{owner_a}';
+            SET ROLE service_role;
+            SELECT * FROM public.reserve_ai(
+              '{uuid4()}', 'registered', '{owner_a}', 500
+            );
+            """
+        )
+        psql(
+            f"""
+            SET ROLE service_role;
+            SELECT * FROM public.reserve_ai(
+              '{uuid4()}', 'registered', '{owner_a}', 500
+            );
+            """,
+            expect_success=False,
+        )
+        assert scalar(
+            f"""
+            SET ROLE service_role;
+            SELECT public.begin_ai_send('{concurrent_operation}');
+            """
+        ) == "t"
+        assert scalar(
+            f"""
+            SET ROLE service_role;
+            SELECT public.begin_ai_send('{concurrent_operation}');
+            """
+        ) == "f"
+        psql(
+            f"""
+            SET ROLE service_role;
+            SELECT * FROM public.settle_ai(
+              '{concurrent_operation}', 400, 'success', false
+            );
+            """
+        )
+        assert scalar(
+            f"""
+            SET ROLE service_role;
+            SELECT charged_tokens FROM public.settle_ai(
+              '{concurrent_operation}', 900, 'retry', false
+            );
+            """
+        ) == "400"
+
+        admission_operation = str(uuid4())
+        admission_identity = str(uuid4())
+        assert scalar(
+            f"""
+            SET ROLE service_role;
+            SELECT admitted FROM public.reserve_signup(
+              '{admission_operation}', '{admission_identity}'
+            );
+            """
+        ) == "t"
+        assert scalar(
+            f"""
+            SET ROLE service_role;
+            SELECT created FROM public.reserve_signup(
+              '{admission_operation}', '{admission_identity}'
+            );
+            """
+        ) == "f"
+
+        psql(
+            f"""
+            UPDATE public.upload_intents
+            SET created_at = now() - interval '1 day'
+            WHERE owner_key = '{owner_a}';
+            """
+        )
+        other_pending_documents = [
+            line
+            for line in psql(
+                f"""
+                SELECT id FROM public.documents
+                WHERE owner_key = '{owner_a}' AND course_id = '{course_a}'
+                  AND ingestion_status = 'pending'
+                  AND id <> '{spare_document}'
+                ORDER BY id;
+                """
+            ).stdout.splitlines()
+            if len(line) == 36
+        ]
+        capacity_documents = [spare_document] + other_pending_documents
+        assert len(capacity_documents) == 4
+        capacity_sizes = [10000000, 10000000, 10000000, 9999968]
+        capacity_intents = []
+        for document_id, reserved_bytes in zip(capacity_documents, capacity_sizes):
+            capacity_intents.append(
+                scalar(
+                    f"""
+                    SET ROLE authenticated;
+                    SET request.jwt.claim.sub = '{owner_a}';
+                    SELECT intent_id FROM public.create_document_upload_intent(
+                      '{course_a}', '{document_id}', '{uuid4()}',
+                      'capacity-{len(capacity_intents)}.pdf', 'application/pdf',
+                      {reserved_bytes}
+                    );
+                    """
+                )
+            )
+        assert scalar(
+            f"""
+            SELECT coalesce(sum(source_bytes), 0) +
+              (SELECT coalesce(sum(reserved_bytes), 0) FROM public.upload_intents
+               WHERE owner_key = '{owner_a}'
+                 AND status IN ('reserved', 'uploading', 'processing', 'failed'))
+            FROM public.documents
+            WHERE owner_key = '{owner_a}' AND source_key IS NOT NULL;
+            """
+        ) == "40000000"
+        psql(
+            f"""
+            INSERT INTO public.upload_intents(
+              operation_id, owner_key, course_id, document_id, bucket_id, object_key,
+              original_filename, media_type, reserved_bytes
+            ) VALUES (
+              '{uuid4()}', '{owner_a}', '{course_a}', '{capacity_documents[0]}',
+              'smartcampus-documents', '{owner_a}/{course_a}/{uuid4()}.pdf',
+              'over-cap.pdf', 'application/pdf', 1
+            );
+            """,
+            expect_success=False,
+        )
+        psql(
+            f"""
+            INSERT INTO public.upload_processing_attempts(
+              lease_token, intent_id, owner_key, almaty_day
+            )
+            SELECT md5('seed-attempt-' || n)::uuid, md5('seed-intent-' || n)::uuid,
+              null, (now() at time zone 'Asia/Almaty')::date
+            FROM generate_series(1, 36) n;
+            """
+        )
+        lease_one, lease_two, lease_three, lease_four = [str(uuid4()) for _ in range(4)]
+        psql(
+            f"""
+            SET ROLE service_role;
+            SELECT public.claim_document_upload(
+              '{capacity_intents[0]}', '{owner_a}', '{lease_one}', 120
+            );
+            """
+        )
+        psql(
+            f"""
+            SET ROLE service_role;
+            SELECT public.claim_document_upload(
+              '{capacity_intents[1]}', '{owner_a}', '{lease_two}', 120
+            );
+            """,
+            expect_success=False,
+        )
+        psql(
+            f"""
+            UPDATE public.upload_intents
+            SET lease_expires_at = now() - interval '1 second'
+            WHERE id = '{capacity_intents[0]}';
+            SET ROLE service_role;
+            SELECT public.claim_document_upload(
+              '{capacity_intents[1]}', '{owner_a}', '{lease_two}', 120
+            );
+            """
+        )
+        psql(
+            f"""
+            UPDATE public.upload_intents
+            SET lease_expires_at = now() - interval '1 second'
+            WHERE id = '{capacity_intents[1]}';
+            SET ROLE service_role;
+            SELECT public.claim_document_upload(
+              '{capacity_intents[2]}', '{owner_a}', '{lease_three}', 120
+            );
+            """
+        )
+        psql(
+            f"""
+            UPDATE public.upload_intents
+            SET lease_expires_at = now() - interval '1 second'
+            WHERE id = '{capacity_intents[2]}';
+            SET ROLE service_role;
+            SELECT public.claim_document_upload(
+              '{capacity_intents[3]}', '{owner_a}', '{lease_four}', 120
+            );
+            """,
+            expect_success=False,
+        )
+
+        event_ids = {}
+        for event_type, operation in (
+            ("course_created", "00000000-0000-0000-0000-000000000301"),
+            ("document_ready", "00000000-0000-0000-0000-000000000302"),
+            ("grounded_chat", "00000000-0000-0000-0000-000000000303"),
+        ):
+            event_ids[event_type] = scalar(
+                f"""
+                SET ROLE service_role;
+                SELECT public.append_event(
+                  '{operation}', '{event_type}', '{owner_a}', null, 'release-test', 'live', null
+                );
+                """
+            )
+        psql(
+            f"""
+            UPDATE public.product_events
+            SET occurred_at = now() - interval '28 hours'
+            WHERE event_id = '{event_ids['course_created']}';
+            UPDATE public.product_events
+            SET occurred_at = now() - interval '27 hours'
+            WHERE event_id = '{event_ids['document_ready']}';
+            SET ROLE service_role;
+            SELECT public.append_event(
+              '00000000-0000-0000-0000-000000000304',
+              'grounded_chat', '{owner_a}', null, 'release-test', 'live', null
+            );
+            SELECT public.append_event(
+              '00000000-0000-0000-0000-000000000305',
+              'grounded_chat', '{owner_a}', null, 'release-test', 'live', null
+            );
+            SELECT public.append_event(
+              '00000000-0000-0000-0000-000000000306',
+              'operation_error', null, 'demo', 'release-test', 'demo', 'rate_limited'
+            );
+            SELECT public.append_event(
+              '00000000-0000-0000-0000-000000000307',
+              'grounded_chat', null, 'staff', 'release-test', 'ops', null
+            );
+            RESET ROLE;
+            INSERT INTO public.operator_acl(owner_key) VALUES ('{owner_a}');
+            """
+        )
+        assert scalar(
+            f"""
+            SET ROLE authenticated;
+            SET request.jwt.claim.sub = '{owner_a}';
+            SELECT value FROM public.summarize(
+              now() - interval '3 days', now() + interval '1 day', 'release-test'
+            ) WHERE metric = 'active_accounts';
+            """
+        ) == "1"
+        assert scalar(
+            f"""
+            SET ROLE authenticated;
+            SET request.jwt.claim.sub = '{owner_a}';
+            SELECT value FROM public.summarize(
+              now() - interval '3 days', now() + interval '1 day', 'release-test'
+            ) WHERE metric = 'returned_accounts';
+            """
+        ) == "1"
+        assert scalar(
+            f"""
+            SET ROLE authenticated;
+            SET request.jwt.claim.sub = '{owner_a}';
+            SELECT value FROM public.summarize(
+              now() - interval '3 days', now() + interval '1 day', 'release-test'
+            ) WHERE metric = 'demo_events';
+            """
+        ) == "1"
+
+        cleanup_course = str(uuid4())
+        cleanup_document = str(uuid4())
+        psql(
+            f"""
+            SET ROLE authenticated;
+            SET request.jwt.claim.sub = '{owner_b}';
+            SELECT public.create_owned_course('Cleanup fixture');
+            """
+        )
+        cleanup_course = scalar(
+            f"""
+            SET ROLE authenticated;
+            SET request.jwt.claim.sub = '{owner_b}';
+            SELECT id FROM public.courses WHERE title = 'Cleanup fixture';
+            """
+        )
+        psql(
+            f"""
+            SET ROLE authenticated;
+            SET request.jwt.claim.sub = '{owner_b}';
+            SELECT public.create_owned_document('{cleanup_course}', 'Cleanup source');
+            """
+        )
+        cleanup_document = scalar(
+            f"""
+            SET ROLE authenticated;
+            SET request.jwt.claim.sub = '{owner_b}';
+            SELECT id FROM public.documents WHERE title = 'Cleanup source';
+            """
+        )
+        cleanup_intent = scalar(
+            f"""
+            SET ROLE authenticated;
+            SET request.jwt.claim.sub = '{owner_b}';
+            SELECT intent_id FROM public.create_document_upload_intent(
+              '{cleanup_course}', '{cleanup_document}',
+              '00000000-0000-0000-0000-000000000401',
+              'remove.pdf', 'application/pdf', 1000
+            );
+            """
+        )
+        cleanup_key = scalar(
+            f"SELECT object_key FROM public.upload_intents WHERE id = '{cleanup_intent}';"
+        )
+        psql(
+            f"""
+            SET ROLE authenticated;
+            SET request.jwt.claim.sub = '{owner_b}';
+            INSERT INTO storage.objects(bucket_id, name)
+            VALUES ('smartcampus-documents', '{cleanup_key}');
+            """
+        )
+        cleanup_job = scalar(
+            f"""
+            SET ROLE authenticated;
+            SET request.jwt.claim.sub = '{owner_b}';
+            SELECT job_id FROM public.request_cleanup(
+              'document', '{cleanup_document}', '00000000-0000-0000-0000-000000000402'
+            );
+            """
+        )
+        cleanup_lease = str(uuid4())
+        psql(
+            f"""
+            SET ROLE service_role;
+            SELECT * FROM public.claim_cleanup('{cleanup_job}', '{cleanup_lease}', 120);
+            """
+        )
+        psql(
+            f"""
+            SET ROLE service_role;
+            SELECT public.complete_cleanup('{cleanup_job}', '{cleanup_lease}');
+            """,
+            expect_success=False,
+        )
+        psql(
+            f"""
+            SET ROLE service_role;
+            DELETE FROM storage.objects
+            WHERE bucket_id = 'smartcampus-documents' AND name = '{cleanup_key}';
+            SELECT public.complete_cleanup('{cleanup_job}', '{cleanup_lease}');
+            """
+        )
+        assert scalar(
+            f"SELECT state FROM public.cleanup_jobs WHERE id = '{cleanup_job}';"
+        ) == "completed"
+        assert scalar(
+            f"SELECT count(*) FROM public.documents WHERE id = '{cleanup_document}';"
+        ) == "0"
         deadline_id = scalar(
             f"""
             SET ROLE authenticated;
@@ -758,5 +1197,45 @@ def test_v2_schema_on_disposable_postgres():
             "SET ROLE anon; SELECT public.create_owned_course('Anonymous');",
             expect_success=False,
         )
+        account_event = scalar(
+            f"""
+            SET ROLE service_role;
+            SELECT public.append_event(
+              '00000000-0000-0000-0000-000000000403',
+              'course_created', '{owner_b}', null, 'release-test', 'live', null
+            );
+            """
+        )
+        account_job = scalar(
+            f"""
+            SET ROLE authenticated;
+            SET request.jwt.claim.sub = '{owner_b}';
+            SELECT job_id FROM public.request_cleanup(
+              'account', '{owner_b}', '00000000-0000-0000-0000-000000000404'
+            );
+            """
+        )
+        assert scalar(
+            f"SELECT owner_key IS NULL || ':' || actor_class || ':' || mode "
+            f"FROM public.product_events WHERE event_id = '{account_event}';"
+        ) == "true:automated:ops"
+        account_lease = str(uuid4())
+        psql(
+            f"""
+            SET ROLE service_role;
+            SELECT * FROM public.claim_cleanup('{account_job}', '{account_lease}', 120);
+            RESET ROLE;
+            DELETE FROM auth.users WHERE id = '{owner_b}';
+            SET ROLE service_role;
+            SELECT public.complete_cleanup('{account_job}', '{account_lease}');
+            """
+        )
+        assert scalar(
+            f"SELECT state || ':' || (owner_key IS NULL) "
+            f"FROM public.cleanup_jobs WHERE id = '{account_job}';"
+        ) == "completed:true"
+        assert scalar(
+            f"SELECT count(*) FROM public.auth_profiles WHERE owner_key = '{owner_b}';"
+        ) == "0"
     finally:
         command(["docker", "rm", "-f", container], check=False)

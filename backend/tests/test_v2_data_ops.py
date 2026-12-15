@@ -1,0 +1,225 @@
+from datetime import datetime, timezone
+from uuid import uuid4
+
+import pytest
+
+from backend.app.data.cleanup import (
+    CleanupDependencyError,
+    CleanupRepository,
+)
+from backend.app.data.rpc import DataOperationError
+from backend.app.data.search import SearchRepository
+from backend.app.data.usage import UsageRepository
+
+
+class FakeResponse:
+    def __init__(self, data=None, error=None):
+        self.data = data
+        self.error = error
+
+
+class FakeCall:
+    def __init__(self, response):
+        self.response = response
+
+    def execute(self):
+        return self.response
+
+
+class FakeRpc:
+    def __init__(self, responses):
+        self.responses = list(responses)
+        self.calls = []
+
+    def rpc(self, function_name, params):
+        self.calls.append((function_name, params))
+        return FakeCall(self.responses.pop(0))
+
+
+class FakeStorage:
+    def __init__(self, fail=False):
+        self.fail = fail
+        self.deleted = []
+
+    def delete_object(self, bucket_id, object_key):
+        if self.fail:
+            raise CleanupDependencyError("storage unavailable")
+        self.deleted.append((bucket_id, object_key))
+
+
+class FakeAuthAdmin:
+    def __init__(self):
+        self.deleted = []
+
+    def delete_user(self, owner_key):
+        self.deleted.append(owner_key)
+
+
+def test_search_normalizes_unicode_and_preserves_owned_locators():
+    chunk_id, document_id, course_id = uuid4(), uuid4(), uuid4()
+    client = FakeRpc(
+        [
+            FakeResponse(
+                [
+                    {
+                        "chunk_id": str(chunk_id),
+                        "document_id": str(document_id),
+                        "course_id": str(course_id),
+                        "document_title": "Syllabus",
+                        "locator": "page:3",
+                        "excerpt": "Source passage",
+                        "rank": 0.75,
+                    }
+                ]
+            )
+        ]
+    )
+    chunks = SearchRepository(client).read_context(course_id, "  Ａssignment  ")
+
+    assert chunks[0].chunk_id == chunk_id
+    assert chunks[0].locator == "page:3"
+    assert client.calls[0][1]["p_query"] == "Assignment"
+
+
+def test_search_rejects_invalid_limit_before_rpc():
+    client = FakeRpc([])
+    with pytest.raises(ValueError, match="invalid_context_limit"):
+        SearchRepository(client).read_context(uuid4(), "question", limit=5)
+    assert client.calls == []
+
+
+def test_usage_duplicate_reservation_must_not_start_provider_call():
+    operation_id = uuid4()
+    row = {
+        "operation_id": str(operation_id),
+        "state": "reserved",
+        "reserved_tokens": 1200,
+        "charged_tokens": 0,
+        "created": False,
+    }
+    repository = UsageRepository(FakeRpc([FakeResponse([row])]))
+
+    reservation = repository.reserve_ai(operation_id, "registered", uuid4(), 1200)
+
+    assert not reservation.may_start_provider_call
+
+
+def test_usage_reservation_is_send_once_and_settlement_is_explicit():
+    operation_id = uuid4()
+    client = FakeRpc(
+        [
+            FakeResponse(
+                [
+                    {
+                        "operation_id": str(operation_id),
+                        "state": "reserved",
+                        "reserved_tokens": 1000,
+                        "charged_tokens": 0,
+                        "created": True,
+                    }
+                ]
+            ),
+            FakeResponse(True),
+            FakeResponse(False),
+            FakeResponse(
+                [{"operation_id": str(operation_id), "state": "uncertain", "charged_tokens": 1000}]
+            ),
+        ]
+    )
+    repository = UsageRepository(client)
+
+    assert repository.reserve_ai(operation_id, "registered", uuid4(), 1000).may_start_provider_call
+    assert repository.begin_ai_send(operation_id)
+    assert not repository.begin_ai_send(operation_id)
+    settled = repository.settle_ai(operation_id, 0, "provider_timeout", uncertain=True)
+
+    assert settled["state"] == "uncertain"
+    assert settled["charged_tokens"] == 1000
+    assert client.calls[-1][1]["p_uncertain"] is True
+
+
+def test_signup_and_metrics_use_durable_rpc_contract():
+    client = FakeRpc(
+        [
+            FakeResponse([{"admitted": True, "created": True, "retry_after_seconds": None}]),
+            FakeResponse([{"metric": "active_accounts", "value": 2}]),
+        ]
+    )
+    repository = UsageRepository(client)
+    admission = repository.reserve_signup(uuid4(), uuid4())
+    metrics = repository.summarize(
+        datetime(2026, 12, 1, tzinfo=timezone.utc),
+        datetime(2026, 12, 2, tzinfo=timezone.utc),
+        "release-id",
+    )
+
+    assert admission.admitted and admission.created
+    assert metrics[0]["value"] == 2
+    assert client.calls[1][1]["p_from"] == "2026-12-01T00:00:00+00:00"
+
+
+def test_cleanup_deletes_exact_storage_keys_before_completing_rows():
+    job_id, owner_key = uuid4(), uuid4()
+    service = FakeRpc(
+        [
+            FakeResponse(
+                [
+                    {
+                        "job_id": str(job_id),
+                        "owner_key": str(owner_key),
+                        "target_type": "document",
+                        "target_id": str(uuid4()),
+                        "state": "claimed",
+                        "object_keys": ["owner/course/document/object.pdf"],
+                    }
+                ]
+            ),
+            FakeResponse("completed"),
+        ]
+    )
+    storage = FakeStorage()
+    auth_admin = FakeAuthAdmin()
+    repository = CleanupRepository(FakeRpc([]), service, storage, auth_admin)
+
+    assert repository.process(job_id) == "completed"
+    assert storage.deleted == [
+        ("smartcampus-documents", "owner/course/document/object.pdf")
+    ]
+    assert auth_admin.deleted == []
+    assert [call[0] for call in service.calls] == ["claim_cleanup", "complete_cleanup"]
+
+
+def test_cleanup_dependency_failure_is_recorded_and_never_completes():
+    job_id, owner_key = uuid4(), uuid4()
+    service = FakeRpc(
+        [
+            FakeResponse(
+                [
+                    {
+                        "job_id": str(job_id),
+                        "owner_key": str(owner_key),
+                        "target_type": "document",
+                        "target_id": str(uuid4()),
+                        "state": "claimed",
+                        "object_keys": ["owner/course/document/object.pdf"],
+                    }
+                ]
+            ),
+            FakeResponse(None),
+        ]
+    )
+    repository = CleanupRepository(
+        FakeRpc([]), service, FakeStorage(fail=True), FakeAuthAdmin()
+    )
+
+    with pytest.raises(CleanupDependencyError):
+        repository.process(job_id)
+
+    assert [call[0] for call in service.calls] == ["claim_cleanup", "fail_cleanup"]
+
+
+def test_rpc_errors_are_not_returned_as_success_shaped_fallbacks():
+    client = FakeRpc([FakeResponse(error=RuntimeError("private provider details"))])
+
+    with pytest.raises(DataOperationError, match="data_operation_unavailable"):
+        SearchRepository(client).read_context(uuid4(), "query")
