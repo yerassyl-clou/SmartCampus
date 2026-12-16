@@ -2,29 +2,32 @@
 
 | Item | Value |
 |---|---|
-| State | FINAL-03 lifecycle/chunk correction propagated; scoped local checks include upload finalization lock-order regression; exact-head CI and independent review pending |
+| State | Accepted FINAL-03 lifecycle/chunk schema pin propagated; upload finalization lock order verified locally. Exact-head GitHub CI remains pending. |
 | Branch | `feature/FINAL-09-implement-retrieval` |
 | Tested revision | `40dffc4477b16354ec0fcc8c5f91bf7db13feb14` |
-| FINAL-09 QA revision | `fdf5209643e47aafd523b01ecc978571769c3a14` |
-| FINAL-03 schema pin | `6093f8084f1e4aa6689ac8770a33cea9b10c1bd0`; migration 001 SHA-256 `11cd1b71ec7406db7be6aebcc809ba8b213821bba5f036ae4f86f952b035f887`; deterministic lifecycle and chunk checks propagated |
-| FINAL-07 consumer pin | Tested code `d3368fa573ce217c5fa2636f41197a8978d464ba`; handoff `70a7cf2cc9c10de789b3eb80d3766599e05c993e`; QA `66bcc9cafa26f19285c7e22f2635edb99d2f0c2e`; local scoped verification passed, including completion/delete lock-order cases |
-| Producer review gates | [FINAL-03 PR #68](https://github.com/yerassyl-clou/SmartCampus/pull/68), [FINAL-07 PR #69](https://github.com/yerassyl-clou/SmartCampus/pull/69), and [FINAL-09 PR #70](https://github.com/yerassyl-clou/SmartCampus/pull/70) still require exact-head CI/review for these refreshed pins |
+| FINAL-09 QA revision | `f0ddb65fbfb75ce2b2130d8d5eff0b7d5d28aa43` |
+| FINAL-03 schema pin | Tested code `6093f8084f1e4aa6689ac8770a33cea9b10c1bd0`; accepted producer correction CI `49543122254` on `c4df5cce9629b1fdef1e621eba3254998eccdfbb`; migration 001 SHA-256 `11cd1b71ec7406db7be6aebcc809ba8b213821bba5f036ae4f86f952b035f887`; lifecycle and chunk lock cases passed |
+| FINAL-07 ingestion pin | Tested code `d3368fa573ce217c5fa2636f41197a8978d464ba`; QA `913a8d3b9175c8b3ff2dce67fedf683c78040ea9`; actual upload completion/document-delete lock ordering passed locally |
+| FINAL-03 candidate verification | [CI run 49794045688](https://github.com/yerassyl-clou/SmartCampus/actions/runs/49794045688) passed on `c9c58328fb772366cc66ba5dc35019c2050ae958`: 135 backend, 1 expected skip, 7 disposable PostgreSQL/PostgREST/recovery, 19 offline metrics, frontend build and 85 browser tests. This verifies the producer candidate, not exact-head CI for this branch. |
 | Contracts | [DATA_OPS_V2.md](../../../contracts/DATA_OPS_V2.md) v2.3.0; [DATA_OPS_V2_FIXTURES.json](../../../contracts/DATA_OPS_V2_FIXTURES.json); [INGEST_V2.md](../../../contracts/INGEST_V2.md) v2.2.0 |
 | Ordered migrations | 001–004; exact SHA-256 values are recorded in [DATA_OPS_QA.md](../quality/DATA_OPS_QA.md) |
-| Evidence | Full backend 161 passed / 1 expected opt-in skip; disposable PostgreSQL/PostgREST/recovery integration 7 passed, including actual upload completion racing document deletion in both controlled orders; evidence IDs in [DATA_OPS_QA.md](../quality/DATA_OPS_QA.md) |
+| Revalidated branch tip | `17b63905a2cd865f5ba612214a34e677a010495e`; full backend 161 passed / 1 expected opt-in skip; disposable PostgreSQL/PostgREST/recovery integration 7 passed, including actual upload completion racing document deletion in both controlled orders |
+| Evidence | Local results and evidence IDs in [DATA_OPS_QA.md](../quality/DATA_OPS_QA.md); exact-head GitHub CI remains pending |
 | Consumer receipt | Local adapter and disposable PostgreSQL evidence only; no hosted consumer receipt or acceptance |
 | Hosted environment | Not configured or tested; requires FINAL-05 authorization |
 | English presentation | The slide summary and speaker notes were not present in the workspace; attachment discovery for the [FINAL-09 ClickUp task](https://app.clickup.com/t/z8q7hby8dr) was blocked by the previously reported daily API limit |
 
 ## Consumer actions
 
-1. Recheck acceptance of FINAL-03 schema pin
-   `6093f8084f1e4aa6689ac8770a33cea9b10c1bd0` and FINAL-07 handoff
-   `07361820721b167e8462a46a519bb2550360efd3` before treating downstream
-   integration as accepted. Local branch refs and disposable tests are not
-   evidence of producer acceptance.
-2. Push/review the current FINAL-09 revision and rerun CI on its exact head.
-   The local test results do not establish hosted acceptance.
+1. Use schema pin `6093f8084f1e4aa6689ac8770a33cea9b10c1bd0` with migration
+   001 SHA-256 `11cd1b71ec7406db7be6aebcc809ba8b213821bba5f036ae4f86f952b035f887`.
+   The FINAL-03 producer CI is recorded above; its accepted disposable schema
+   evidence is not hosted acceptance.
+2. The FINAL-09 code was revalidated locally at branch tip
+   `17b63905a2cd865f5ba612214a34e677a010495e`: 161 backend tests passed with
+   one expected opt-in skip, and all 7 disposable PostgreSQL/PostgREST/recovery
+   checks passed, including upload finalization lock ordering. Exact-head
+   GitHub CI remains pending publication of this revision.
 3. Apply migrations 001–004 in order. The exact ordered migration hashes are
    recorded in the QA handoff.
 4. Keep `owner_key` sourced only from verified Auth context. Do not expose
