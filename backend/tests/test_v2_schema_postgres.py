@@ -1057,6 +1057,107 @@ def test_v2_schema_on_disposable_postgres():
         ) == "pending"
         psql(
             f"""
+            UPDATE public.upload_intents
+            SET object_absent_at = NULL
+            WHERE id = '{failure_intent}';
+            """
+        )
+        legacy_successor_intent = scalar(
+            f"""
+            SET ROLE authenticated;
+            SET request.jwt.claim.sub = '{owner_a}';
+            SELECT intent_id FROM public.create_document_upload_intent(
+              '{failure_course}', '{failure_document}', '{uuid4()}',
+              'legacy-successor.pdf', 'application/pdf', 1
+            );
+            """
+        )
+        assert scalar(
+            f"SELECT ingestion_status FROM public.documents WHERE id = '{failure_document}';"
+        ) == "uploading"
+        legacy_charge_query = f"""
+            SELECT coalesce(sum(intent.capacity_bytes), 0)
+            FROM public.upload_intents intent
+            WHERE intent.owner_key = '{owner_a}'
+              AND (
+                intent.status IN ('reserved', 'uploading', 'processing', 'failed')
+                OR (
+                  intent.status = 'expired'
+                  AND (
+                    intent.object_absent_at IS NULL
+                    OR EXISTS (
+                      SELECT 1 FROM storage.objects object
+                      WHERE object.bucket_id = intent.bucket_id
+                        AND object.name = intent.object_key
+                    )
+                  )
+                )
+              );
+        """
+        assert scalar(legacy_charge_query) == "20000000"
+        assert scalar(
+            f"""
+            SET ROLE service_role;
+            SELECT public.release_expired_document_upload('{failure_intent}');
+            """
+        ) == "t"
+        assert scalar(
+            f"SELECT status || ':' || (object_absent_at IS NOT NULL) "
+            f"FROM public.upload_intents WHERE id = '{failure_intent}';"
+        ) == "expired:true"
+        assert scalar(
+            f"SELECT status FROM public.upload_intents WHERE id = '{legacy_successor_intent}';"
+        ) == "reserved"
+        assert scalar(
+            f"SELECT ingestion_status FROM public.documents WHERE id = '{failure_document}';"
+        ) == "uploading"
+        assert scalar(legacy_charge_query) == "10000000"
+        legacy_old_intent_snapshot = scalar(
+            f"""
+            SELECT status || ':' || capacity_bytes || ':' || object_absent_at::text || ':' || updated_at::text
+            FROM public.upload_intents WHERE id = '{failure_intent}';
+            """
+        )
+        legacy_successor_snapshot = scalar(
+            f"""
+            SELECT status || ':' || updated_at::text
+            FROM public.upload_intents WHERE id = '{legacy_successor_intent}';
+            """
+        )
+        assert scalar(
+            f"""
+            SET ROLE service_role;
+            SELECT public.release_expired_document_upload('{failure_intent}');
+            """
+        ) == "f"
+        assert scalar(
+            f"""
+            SELECT status || ':' || capacity_bytes || ':' || object_absent_at::text || ':' || updated_at::text
+            FROM public.upload_intents WHERE id = '{failure_intent}';
+            """
+        ) == legacy_old_intent_snapshot
+        assert scalar(
+            f"SELECT status || ':' || updated_at::text "
+            f"FROM public.upload_intents WHERE id = '{legacy_successor_intent}';"
+        ) == legacy_successor_snapshot
+        assert scalar(
+            f"SELECT ingestion_status FROM public.documents WHERE id = '{failure_document}';"
+        ) == "uploading"
+        assert scalar(legacy_charge_query) == "10000000"
+        psql(
+            f"""
+            UPDATE public.upload_intents
+            SET expires_at = now() - interval '1 minute'
+            WHERE id = '{legacy_successor_intent}';
+            SET ROLE service_role;
+            SELECT public.release_expired_document_upload('{legacy_successor_intent}');
+            """
+        )
+        assert scalar(
+            f"SELECT ingestion_status FROM public.documents WHERE id = '{failure_document}';"
+        ) == "pending"
+        psql(
+            f"""
             UPDATE public.documents
             SET source_bytes = 7499992
             WHERE owner_key = '{owner_a}'
