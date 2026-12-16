@@ -1079,6 +1079,10 @@ def test_v2_schema_on_disposable_postgres():
             UPDATE public.upload_intents
             SET created_at = now() - interval '1 day'
             WHERE owner_key = '{owner_a}';
+            UPDATE public.upload_admission_receipts
+            SET admitted_at = now() - interval '1 day',
+                almaty_day = ((now() - interval '1 day') at time zone 'Asia/Almaty')::date
+            WHERE owner_key = '{owner_a}';
             DO $$
             BEGIN
               IF to_regclass('public.upload_processing_attempts') IS NOT NULL THEN
