@@ -599,6 +599,9 @@ begin
   if not found then
     raise exception using errcode = 'P0002', message = 'upload_intent_not_found';
   end if;
+  if v_intent.status = 'expired' and v_intent.object_absent_at is not null then
+    return false;
+  end if;
   if v_intent.status not in ('reserved', 'uploading', 'failed', 'expired')
      or v_intent.expires_at > now() then
     return false;
@@ -621,7 +624,11 @@ begin
   where owner_key = v_intent.owner_key
     and id = v_intent.document_id
     and deleted_at is null
-    and source_key is null;
+    and source_key is null
+    and ingestion_status = case
+      when v_document_status = 'failed' then 'failed'
+      else 'uploading'
+    end;
   return true;
 end;
 $$;
