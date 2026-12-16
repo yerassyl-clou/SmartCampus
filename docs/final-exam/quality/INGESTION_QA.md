@@ -31,9 +31,9 @@ personal document or production Storage object was used.
 | Parser, contract and repository tests | `backend/.venv/bin/python -m pytest backend/tests/test_v2_ingestion.py -q` | All pass |
 | Schema + upload PostgreSQL integration | `SMARTCAMPUS_POSTGRES_TEST=1 backend/.venv/bin/python -m pytest backend/tests/test_v2_schema.py backend/tests/test_v2_schema_postgres.py -q` | Disposable PostgreSQL tests pass |
 | Backend regression | `backend/.venv/bin/python -m pytest backend/tests -q` | Existing tests remain green |
-| Migration checksums | `shasum -a 256 database/supabase/migrations/001_workspace.sql database/supabase/migrations/003_uploads.sql` | 001 `11cd1b71ec7406db7be6aebcc809ba8b213821bba5f036ae4f86f952b035f887`; 003 `49243eaef28ef7b1b598f310c2a1318925f99c7f85da139d97be5493c7fdcf9d` |
+| Migration checksums | `shasum -a 256 database/supabase/migrations/001_workspace.sql database/supabase/migrations/003_uploads.sql` | 001 `11cd1b71ec7406db7be6aebcc809ba8b213821bba5f036ae4f86f952b035f887`; 003 `891d39c4481ba3bec947d077ef47960c07e4ca0f43888d5dc163faf3c66b7076` |
 
-Code revision: `d3368fa573ce217c5fa2636f41197a8978d464ba`.
+Code revision: `6e07087c3a53764705c07478c8e13cd6ff2c1b18`.
 
 Evidence IDs for that revision:
 
@@ -51,13 +51,14 @@ Evidence IDs for that revision:
 | F03-LIFECYCLE-ORDER-PG-01 | Deadline/thread/message and extracted-deadline/chunk inserts are independently exercised with writer-first and delete-first lock ordering; no active child remains |
 | F03-LIFECYCLE-EDIT-DELETE-PG-01 | Deadline edits, thread renames, and deadline deletion race against course deletion in controlled order without a parent/child lock cycle |
 | F07-FINALIZE-CHUNK-LIFECYCLE-PG-01 | `complete_document_upload` inserts chunks under the same course → document trigger locks; writer-first completion is swept by document deletion, while delete-first completion rejects the inactive parent; no active chunk remains |
+| F07-CLEANUP-02-PG-01 | Releasing an expired failed intent while a newer upload is active preserves the newer `uploading` state; retrying the released intent returns false and leaves intent timestamps, capacity charge, document state, newer intent, and active capacity accounting unchanged |
 
 Observed for this revision:
 
 | Check | Result |
 |---|---|
 | Parser, contract and repository tests | 16 passed |
-| Schema + upload PostgreSQL integration, including migration replay, deterministic lifecycle ordering, ordinary edits/deletes, direct chunk insertion and upload finalization races | 7 passed |
+| Schema + upload PostgreSQL integration, including migration replay, deterministic lifecycle ordering, ordinary edits/deletes, direct chunk insertion, upload finalization races and terminal cleanup retry | 7 passed |
 | Full backend suite | 151 passed, 1 opt-in PostgreSQL test skipped; the opt-in PostgreSQL test was separately run and passed |
 | JSON fixture parse, Python compilation and `git diff --check` | Passed |
 | Full backend suite on corrected FINAL-03 lifecycle/chunk pin | 151 passed, 1 opt-in PostgreSQL test skipped |
@@ -82,9 +83,11 @@ acceptance.
 The FINAL-03 tested schema/code pin is
 `6093f8084f1e4aa6689ac8770a33cea9b10c1bd0`, with migration 001 SHA-256
 `11cd1b71ec7406db7be6aebcc809ba8b213821bba5f036ae4f86f952b035f887`.
-Upload-finalization lock ordering is covered by code revision
-`d3368fa573ce217c5fa2636f41197a8978d464ba`. The full backend suite and 7-check
-disposable PostgreSQL/PostgREST/recovery integration were rerun locally at
-FINAL-07 branch tip `70a7cf2cc9c10de789b3eb80d3766599e05c993e`. Producer
-CI runs are listed above; exact-head GitHub CI for this consumer branch and
-hosted acceptance remain outstanding.
+Upload-finalization lock ordering is covered by `F07-FINALIZE-CHUNK-LIFECYCLE-PG-01`.
+FINAL-07 commit `6e07087c3a53764705c07478c8e13cd6ff2c1b18` updates migration
+003 and adds `F07-CLEANUP-02-PG-01`. The full backend suite passed with 151
+passed and 1 expected opt-in skip; the disposable PostgreSQL/PostgREST/recovery
+integration passed all 7 checks. The integration test source SHA-256 is
+`6f4529a6cf8246e4c3fa8cd9a789a013404e9d148be1ed8dd05db1521b5042ec`.
+These results are local; exact-head GitHub CI and hosted acceptance remain
+outstanding.
