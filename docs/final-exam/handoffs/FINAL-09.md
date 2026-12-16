@@ -2,16 +2,16 @@
 
 | Item | Value |
 |---|---|
-| State | Accepted FINAL-03 lifecycle/chunk schema pin propagated; upload finalization lock order verified locally. Exact-head GitHub CI remains pending. |
+| State | Accepted FINAL-03 lifecycle/chunk schema pin propagated; FINAL-07 terminal cleanup fix carried forward; upload finalization and cleanup lifecycle regressions pass locally. Exact-head GitHub CI remains pending. |
 | Branch | `feature/FINAL-09-implement-retrieval` |
-| Tested revision | `40dffc4477b16354ec0fcc8c5f91bf7db13feb14` |
-| FINAL-09 QA revision | `e3bc97f82cdb16113262ffd3c02496e57efe978a` |
+| Tested code/test revision | `29be236dd60869092997b94f79ad7e6e76a15d7c` |
+| FINAL-09 QA revision | `e3b7bf54bbcedc14f4dd5dabed09bdcdfc01d25a` |
 | FINAL-03 schema pin | Tested code `6093f8084f1e4aa6689ac8770a33cea9b10c1bd0`; accepted producer correction CI `49543122254` on `c4df5cce9629b1fdef1e621eba3254998eccdfbb`; migration 001 SHA-256 `11cd1b71ec7406db7be6aebcc809ba8b213821bba5f036ae4f86f952b035f887`; lifecycle and chunk lock cases passed |
 | FINAL-07 ingestion pin | Tested code `d3368fa573ce217c5fa2636f41197a8978d464ba`; QA `1b62bdcb74dd4810d2d562dfc6364a13d3ea93a4`; actual upload completion/document-delete lock ordering passed locally |
 | FINAL-03 candidate verification | [CI run 49794045688](https://github.com/yerassyl-clou/SmartCampus/actions/runs/49794045688) passed on `c9c58328fb772366cc66ba5dc35019c2050ae958`: 135 backend, 1 expected skip, 7 disposable PostgreSQL/PostgREST/recovery, 19 offline metrics, frontend build and 85 browser tests. This verifies the producer candidate, not exact-head CI for this branch. |
 | Contracts | [DATA_OPS_V2.md](../../../contracts/DATA_OPS_V2.md) v2.3.0; [DATA_OPS_V2_FIXTURES.json](../../../contracts/DATA_OPS_V2_FIXTURES.json); [INGEST_V2.md](../../../contracts/INGEST_V2.md) v2.2.0 |
 | Ordered migrations | 001–004; exact SHA-256 values are recorded in [DATA_OPS_QA.md](../quality/DATA_OPS_QA.md) |
-| Revalidated branch tip | `17b63905a2cd865f5ba612214a34e677a010495e`; full backend 161 passed / 1 expected opt-in skip; disposable PostgreSQL/PostgREST/recovery integration 7 passed, including actual upload completion racing document deletion in both controlled orders |
+| Revalidated branch tip | `29be236dd60869092997b94f79ad7e6e76a15d7c`; full backend 161 passed / 1 expected opt-in skip; disposable PostgreSQL/PostgREST/recovery integration 7 passed, including terminal cleanup retry/newer-upload ownership and actual upload completion racing document deletion in both controlled orders |
 | Evidence | Local results and evidence IDs in [DATA_OPS_QA.md](../quality/DATA_OPS_QA.md); exact-head GitHub CI remains pending |
 | Consumer receipt | Local adapter and disposable PostgreSQL evidence only; no hosted consumer receipt or acceptance |
 | Hosted environment | Not configured or tested; requires FINAL-05 authorization |
@@ -23,11 +23,12 @@
    001 SHA-256 `11cd1b71ec7406db7be6aebcc809ba8b213821bba5f036ae4f86f952b035f887`.
    The FINAL-03 producer CI is recorded above; its accepted disposable schema
    evidence is not hosted acceptance.
-2. The FINAL-09 code was revalidated locally at branch tip
-   `17b63905a2cd865f5ba612214a34e677a010495e`: 161 backend tests passed with
+2. The FINAL-09 code was revalidated locally at code/test revision
+   `29be236dd60869092997b94f79ad7e6e76a15d7c`: 161 backend tests passed with
    one expected opt-in skip, and all 7 disposable PostgreSQL/PostgREST/recovery
-   checks passed, including upload finalization lock ordering. Exact-head
-   GitHub CI remains pending publication of this revision.
+   checks passed, including upload finalization lock ordering and the carried
+   terminal-cleanup regression. Exact-head GitHub CI remains pending; these
+   local checks are not hosted acceptance.
 3. Apply migrations 001–004 in order. The exact ordered migration hashes are
    recorded in the QA handoff.
 4. Keep `owner_key` sourced only from verified Auth context. Do not expose
