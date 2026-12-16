@@ -959,6 +959,27 @@ def test_v2_schema_on_disposable_postgres():
         )
         psql(
             f"""
+            UPDATE public.documents
+            SET source_bytes = 1
+            WHERE owner_key = '{owner_a}'
+              AND source_key LIKE 'synthetic/%capacity-source-%';
+            """
+        )
+        newer_intent = scalar(
+            f"""
+            SET ROLE authenticated;
+            SET request.jwt.claim.sub = '{owner_a}';
+            SELECT intent_id FROM public.create_document_upload_intent(
+              '{failure_course}', '{failure_document}', '{uuid4()}',
+              'newer.pdf', 'application/pdf', 1
+            );
+            """
+        )
+        assert scalar(
+            f"SELECT ingestion_status FROM public.documents WHERE id = '{failure_document}';"
+        ) == "uploading"
+        psql(
+            f"""
             SET ROLE service_role;
             DELETE FROM storage.objects
             WHERE bucket_id = 'smartcampus-documents' AND name = '{failure_key}';
@@ -971,7 +992,78 @@ def test_v2_schema_on_disposable_postgres():
         ) == "expired:true"
         assert scalar(
             f"SELECT ingestion_status FROM public.documents WHERE id = '{failure_document}';"
-        ) == "failed"
+        ) == "uploading"
+        old_intent_snapshot = scalar(
+            f"""
+            SELECT status || ':' || capacity_bytes || ':' || object_absent_at::text || ':' || updated_at::text
+            FROM public.upload_intents WHERE id = '{failure_intent}';
+            """
+        )
+        document_snapshot = scalar(
+            f"""
+            SELECT ingestion_status
+            FROM public.documents WHERE id = '{failure_document}';
+            """
+        )
+        newer_intent_snapshot = scalar(
+            f"""
+            SELECT status || ':' || updated_at::text
+            FROM public.upload_intents WHERE id = '{newer_intent}';
+            """
+        )
+        charged_capacity = scalar(
+            f"""
+            SELECT coalesce(sum(capacity_bytes), 0)
+            FROM public.upload_intents
+            WHERE owner_key = '{owner_a}'
+              AND status IN ('reserved', 'uploading', 'processing', 'failed');
+            """
+        )
+        assert charged_capacity == "10000000"
+        assert scalar(
+            f"""
+            SET ROLE service_role;
+            SELECT public.release_expired_document_upload('{failure_intent}');
+            """
+        ) == "f"
+        assert scalar(
+            f"""
+            SELECT status || ':' || capacity_bytes || ':' || object_absent_at::text || ':' || updated_at::text
+            FROM public.upload_intents WHERE id = '{failure_intent}';
+            """
+        ) == old_intent_snapshot
+        assert scalar(
+            f"""
+            SELECT ingestion_status
+            FROM public.documents WHERE id = '{failure_document}';
+            """
+        ) == document_snapshot
+        assert scalar(
+            f"""
+            SELECT status || ':' || updated_at::text
+            FROM public.upload_intents WHERE id = '{newer_intent}';
+            """
+        ) == newer_intent_snapshot
+        assert scalar(
+            f"""
+            SELECT coalesce(sum(capacity_bytes), 0)
+            FROM public.upload_intents
+            WHERE owner_key = '{owner_a}'
+              AND status IN ('reserved', 'uploading', 'processing', 'failed');
+            """
+        ) == charged_capacity
+        psql(
+            f"""
+            UPDATE public.upload_intents
+            SET expires_at = now() - interval '1 minute'
+            WHERE id = '{newer_intent}';
+            SET ROLE service_role;
+            SELECT public.release_expired_document_upload('{newer_intent}');
+            """
+        )
+        assert scalar(
+            f"SELECT ingestion_status FROM public.documents WHERE id = '{failure_document}';"
+        ) == "pending"
         stored_document_ids = ", ".join(f"'{document_id}'" for document_id in stored_documents)
         psql(
             f"""
