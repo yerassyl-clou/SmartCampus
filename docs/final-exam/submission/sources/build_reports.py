@@ -221,16 +221,10 @@ s += [
                 "30 Nov baseline; predates 16 Dec #55-#58 updates",
             ],
             [
-                "16 Dec contracts & parity",
-                "FINAL-04 9df9119; test_v2_contracts.py & check_metrics.py",
-                "5 contract tests + 19 metrics parity checks passed locally",
-                "Python 3.9.6 stdlib/contract validation; no hosted DB",
-            ],
-            [
-                "16 Dec stacked API fixes",
-                "FINAL-08 c00d314, FINAL-11 aff14e6, FINAL-14 release suite",
-                "py_compile clean locally; Python 3.12 pytest queued on PR CI",
-                "Full Python 3.12 pytest + Node 22 Playwright run via PR push",
+                "16 Dec stacked API & CI",
+                "FINAL-04 9df9119, FINAL-08 c00d314, FINAL-11 aff14e6, FINAL-14 release suite",
+                "151 backend pytest passed (Python 3.12.16) + 19 check_metrics.py passed; Frontend build Playwright passed (run 49778967069)",
+                "Local Python 3.12.16 fixture + PR #58 Playwright; hosted DB/Groq held",
             ],
             [
                 "Danaya & stage checkpoints",
@@ -517,9 +511,9 @@ issue_rows = [
     ],
     [
         "I-07",
-        "Two npm ci dependency advisories, Starlette TestClient deprecation, and local Python 3.9.6 vs CI Python 3.12 runtime gap.",
+        "Two npm ci dependency advisories and Starlette TestClient deprecation warning observed in Python 3.12 pytest.",
         "Quality / Tech Debt",
-        "Assess advisories separately in frontend dependency review; execute full suite in CI Python 3.12.",
+        "Assess npm advisories and TestClient deprecation separately from functional pass results.",
         "Open",
     ],
 ]

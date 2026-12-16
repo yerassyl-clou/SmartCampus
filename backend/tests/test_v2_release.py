@@ -38,12 +38,15 @@ def test_release_candidate_enforces_consent_rollover_and_chunk_grounding(workspa
             headers=key(),
         )
         assert declined.status_code == 200
-        assert declined.json()["data"]["consent_state"] == "declined"
+        assert declined.json()["data"] == {"accepted": False}
+        assert c.get("session").json()["data"]["consent_state"] == "declined"
         assert c.get("courses").status_code == 403
 
         consent(c, "v2.0.0")
         course = c.post("courses", json={"name": "Release Check"}, headers=key()).json()["data"]
-        assert course["course_limit"] == 10 and course["owned_count"] == 1
+        assert course["document_count"] == 0 and course["created_at"]
+        listing = c.get("courses").json()["data"]
+        assert listing["course_limit"] == 10 and listing["owned_count"] == 1
 
         doc_id = str(uuid4())
         chunk_1 = "00000000-0000-4000-8000-000000000101"
