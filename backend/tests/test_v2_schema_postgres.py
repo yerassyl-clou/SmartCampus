@@ -2430,6 +2430,71 @@ def test_v2_schema_on_disposable_postgres():
                 psql(delete_race_course(course_id))
 
         for writer_first in (True, False):
+            finalize_course = new_race_course(
+                f"Upload finalization ordering {writer_first}"
+            )
+            finalize_document = scalar(
+                f"""
+                SET ROLE authenticated;
+                SET request.jwt.claim.sub = '{owner_b}';
+                SELECT public.create_owned_document(
+                  '{finalize_course}', 'Upload finalization ordering'
+                );
+                """
+            )
+            finalize_intent = scalar(
+                f"""
+                SET ROLE authenticated;
+                SET request.jwt.claim.sub = '{owner_b}';
+                SELECT intent_id FROM public.create_document_upload_intent(
+                  '{finalize_course}', '{finalize_document}',
+                  '{uuid4()}', 'finalize.pdf', 'application/pdf', 32
+                );
+                """
+            )
+            finalize_lease = str(uuid4())
+            psql(
+                f"""
+                SET ROLE service_role;
+                SELECT public.claim_document_upload(
+                  '{finalize_intent}', '{owner_b}', '{finalize_lease}', 120
+                );
+                """
+            )
+            run_ordered_race(
+                f"""
+                    SET ROLE service_role;
+                    SELECT public.complete_document_upload(
+                      '{finalize_intent}', '{finalize_lease}', 32,
+                      repeat('b', 64), 'pdf', 1,
+                      '[{{"locator":"page:1","excerpt":"Finalized upload chunk"}}]'::jsonb
+                    );
+                """,
+                f"""
+                    SET ROLE authenticated;
+                    SET request.jwt.claim.sub = '{owner_b}';
+                    SELECT public.delete_owned_document('{finalize_document}');
+                """,
+                writer_first=writer_first,
+                writer_error=(
+                    None if writer_first else "active_source_document_required"
+                ),
+            )
+            assert scalar(
+                f"""
+                SELECT (
+                  (SELECT deleted_at IS NOT NULL FROM public.documents
+                   WHERE id = '{finalize_document}')
+                  AND NOT EXISTS (
+                    SELECT 1 FROM public.document_chunks
+                    WHERE document_id = '{finalize_document}' AND deleted_at IS NULL
+                  )
+                );
+                """
+            ) == "t"
+            psql(delete_race_course(finalize_course))
+
+        for writer_first in (True, False):
             edit_course = new_race_course(f"Ordered ordinary edits {writer_first}")
             edit_deadline = scalar(
                 f"""
