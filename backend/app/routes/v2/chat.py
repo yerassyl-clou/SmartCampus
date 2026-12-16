@@ -124,10 +124,11 @@ def send(request:Request,ident:UUID,body:Question,key:Key,actor=Depends(consente
                        (json.dumps(code),status,actor,str(key)))
         raise HTTPException(status,code) from None
     result["id"] = str(uuid4())
+    result["role"] = "assistant"
     with source.connection() as db:
         db.execute("BEGIN IMMEDIATE")
         owned_thread(db,actor,ident)
-        for msg in ({"id":str(uuid4()),"role":"user","text":body.question},dict(result,role="assistant")):
+        for msg in ({"id":str(uuid4()),"role":"user","text":body.question},dict(result)):
             db.execute("INSERT INTO messages(thread_id,payload) VALUES (?,?)",(str(ident),json.dumps(msg)))
         db.execute("UPDATE sends SET result=? WHERE owner=? AND key=?",(json.dumps(result),actor,str(key)))
     return response(request,result)
