@@ -9,7 +9,9 @@ provider credential, personal document or production Storage object is used.
 
 The tested source was committed on branch `feature/FINAL-09-implement-retrieval`
 as revision `40dffc4477b16354ec0fcc8c5f91bf7db13feb14`, following schema
-propagation commit `794c8c6`. The disposable regression invokes the actual
+propagation commit `794c8c6`. Full backend and disposable integration checks
+were rerun locally at branch tip `17b63905a2cd865f5ba612214a34e677a010495e`.
+The disposable regression invokes the actual
 `complete_document_upload` RPC concurrently with document deletion in both
 controlled transaction orders. These are local commits; exact-head CI and
 independent review remain pending.
@@ -90,20 +92,22 @@ was run in this work.
 | `004_usage_search_cleanup.sql` | `2c9102dc3a58a606af7f00a155ebc8b17bc1212a289e4b6651092fd92e45e3d4` |
 
 The FINAL-09 code/test pin is
-`40dffc4477b16354ec0fcc8c5f91bf7db13feb14`; backend regression was 161 passed
-with one expected opt-in skip, and disposable integration was 7 passed,
-including `F07-FINALIZE-ORDER-PG-01`. The FINAL-03 tested schema/code pin is
-`6093f8084f1e4aa6689ac8770a33cea9b10c1bd0`. FINAL-07's refreshed local
-consumer pin and QA record are `07361820721b167e8462a46a519bb2550360efd3`
-and `236f1bec24a3914bb37a82d43bd742e2c3377102`, respectively. The 7-check
-disposable PostgreSQL integration and 161-test backend suite were rerun on
-this FINAL-09 revision. FINAL-03 CI `49543122254` passed on earlier producer
-head `c4df5cc`, before this FINAL-09 upload-finalization regression; it is
-local/disposable evidence, not exact-head consumer CI. FINAL-03 CI
-`49539190448` passed on earlier head
-`a426e12`, before this schema correction; exact-head CI and independent review
-for these FINAL-09/03 revisions remain pending. No hosted consumer, Storage/Auth
-adapter or provider acceptance is claimed.
+`40dffc4477b16354ec0fcc8c5f91bf7db13feb14`; full backend regression passed
+with 161 passed and 1 expected opt-in skip, and disposable integration passed
+all 7 checks, including `F07-FINALIZE-ORDER-PG-01`. These checks were rerun
+locally at branch tip `17b63905a2cd865f5ba612214a34e677a010495e`. The tested
+FINAL-03 schema/code pin is `6093f8084f1e4aa6689ac8770a33cea9b10c1bd0`;
+accepted producer correction CI
+[49543122254](https://github.com/yerassyl-clou/SmartCampus/actions/runs/49543122254)
+passed on `c4df5cce9629b1fdef1e621eba3254998eccdfbb`, and producer candidate CI
+[49794045688](https://github.com/yerassyl-clou/SmartCampus/actions/runs/49794045688)
+passed on `c9c58328fb772366cc66ba5dc35019c2050ae958`. FINAL-07's local tested
+code is `d3368fa573ce217c5fa2636f41197a8978d464ba`; its updated QA pin is
+`913a8d3b9175c8b3ff2dce67fedf683c78040ea9`. The FINAL-07 branch was also
+revalidated locally: 151 backend passed with 1 expected opt-in skip and all
+7 disposable PostgreSQL/PostgREST/recovery checks passed. These producer runs
+do not constitute exact-head CI for FINAL-09. Exact-head consumer CI and
+hosted Storage/Auth/provider acceptance remain pending.
 
 The English slide summary and speaker notes were not present in the workspace.
 They must be linked from the [FINAL-09 ClickUp task](https://app.clickup.com/t/z8q7hby8dr);
