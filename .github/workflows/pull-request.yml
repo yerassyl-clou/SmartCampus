@@ -26,6 +26,7 @@ jobs:
         env:
           SMARTCAMPUS_POSTGRES_TEST: '1'
         run: python -m pytest backend/tests/test_v2_schema.py backend/tests/test_v2_schema_postgres.py -q
+      - run: python docs/final-exam/pilot/check_metrics.py
 
   frontend:
     name: Frontend build
