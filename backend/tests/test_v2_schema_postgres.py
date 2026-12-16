@@ -2429,6 +2429,13 @@ def test_v2_schema_on_disposable_postgres():
                 ) == "t"
                 psql(delete_race_course(course_id))
 
+        # The FINAL-09 quota fixtures above exercise the daily cap separately.
+        psql(
+            """
+            UPDATE public.upload_processing_attempts
+            SET almaty_day = (now() at time zone 'Asia/Almaty')::date - 1;
+            """
+        )
         for writer_first in (True, False):
             finalize_course = new_race_course(
                 f"Upload finalization ordering {writer_first}"
@@ -2493,6 +2500,21 @@ def test_v2_schema_on_disposable_postgres():
                 """
             ) == "t"
             psql(delete_race_course(finalize_course))
+            if not writer_first:
+                psql(
+                    f"""
+                    SET ROLE service_role;
+                    SELECT public.fail_document_upload(
+                      '{finalize_intent}', '{finalize_lease}', 'parent_deleted'
+                    );
+                    RESET ROLE;
+                    UPDATE public.upload_intents
+                    SET expires_at = now() - interval '1 minute'
+                    WHERE id = '{finalize_intent}';
+                    SET ROLE service_role;
+                    SELECT public.release_expired_document_upload('{finalize_intent}');
+                    """
+                )
 
         for writer_first in (True, False):
             edit_course = new_race_course(f"Ordered ordinary edits {writer_first}")
