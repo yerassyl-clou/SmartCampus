@@ -5,9 +5,9 @@
 | State | Accepted FINAL-03 lifecycle/chunk schema pin propagated; upload finalization lock order verified locally. Exact-head GitHub CI remains pending. |
 | Branch | `feature/FINAL-09-implement-retrieval` |
 | Tested revision | `40dffc4477b16354ec0fcc8c5f91bf7db13feb14` |
-| FINAL-09 QA revision | `f0ddb65fbfb75ce2b2130d8d5eff0b7d5d28aa43` |
+| FINAL-09 QA revision | `e3bc97f82cdb16113262ffd3c02496e57efe978a` |
 | FINAL-03 schema pin | Tested code `6093f8084f1e4aa6689ac8770a33cea9b10c1bd0`; accepted producer correction CI `49543122254` on `c4df5cce9629b1fdef1e621eba3254998eccdfbb`; migration 001 SHA-256 `11cd1b71ec7406db7be6aebcc809ba8b213821bba5f036ae4f86f952b035f887`; lifecycle and chunk lock cases passed |
-| FINAL-07 ingestion pin | Tested code `d3368fa573ce217c5fa2636f41197a8978d464ba`; QA `913a8d3b9175c8b3ff2dce67fedf683c78040ea9`; actual upload completion/document-delete lock ordering passed locally |
+| FINAL-07 ingestion pin | Tested code `d3368fa573ce217c5fa2636f41197a8978d464ba`; QA `1b62bdcb74dd4810d2d562dfc6364a13d3ea93a4`; actual upload completion/document-delete lock ordering passed locally |
 | FINAL-03 candidate verification | [CI run 49794045688](https://github.com/yerassyl-clou/SmartCampus/actions/runs/49794045688) passed on `c9c58328fb772366cc66ba5dc35019c2050ae958`: 135 backend, 1 expected skip, 7 disposable PostgreSQL/PostgREST/recovery, 19 offline metrics, frontend build and 85 browser tests. This verifies the producer candidate, not exact-head CI for this branch. |
 | Contracts | [DATA_OPS_V2.md](../../../contracts/DATA_OPS_V2.md) v2.3.0; [DATA_OPS_V2_FIXTURES.json](../../../contracts/DATA_OPS_V2_FIXTURES.json); [INGEST_V2.md](../../../contracts/INGEST_V2.md) v2.2.0 |
 | Ordered migrations | 001–004; exact SHA-256 values are recorded in [DATA_OPS_QA.md](../quality/DATA_OPS_QA.md) |
