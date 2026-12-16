@@ -8,8 +8,10 @@ fake RPC, Storage and Auth adapters. No hosted Supabase project, real account,
 provider credential, personal document or production Storage object is used.
 
 The tested source was committed on branch `feature/FINAL-09-implement-retrieval`
-as revision `7aae268fb342a28d14a9cf04f18497b37b522ec2`, following schema
-propagation commit `794c8c6`. These are local commits; exact-head CI and
+as revision `40dffc4477b16354ec0fcc8c5f91bf7db13feb14`, following schema
+propagation commit `794c8c6`. The disposable regression invokes the actual
+`complete_document_upload` RPC concurrently with document deletion in both
+controlled transaction orders. These are local commits; exact-head CI and
 independent review remain pending.
 
 Source fingerprints for the tested implementation and tests:
@@ -19,7 +21,7 @@ Source fingerprints for the tested implementation and tests:
 | `backend/app/data/cleanup.py` | `5faf7f62434234dd609c25bab38c2aa3d6203af2189ad936d1ab52e7f6d32c08` |
 | `backend/app/data/usage.py` | `2de12c31ecddfd74ac7291f12b7bd469d6d0438083ef5191a9ba0bb8f56be597` |
 | `backend/tests/test_v2_data_ops.py` | `d5030b02361b8a8d7e18d04d0fe3b75c1a5c22d28ca5e3c256274e9ca6e7f842` |
-| `backend/tests/test_v2_schema_postgres.py` | `b609510868ab11ed2d0eda5cacfe0187188f0076cb615001cc855e6845da44e6` |
+| `backend/tests/test_v2_schema_postgres.py` | `d3798ff087491d63a9f4828e474376ec15e16b8dd031a9c5a648e2c50a959d01` |
 | `database/supabase/migrations/001_workspace.sql` | `11cd1b71ec7406db7be6aebcc809ba8b213821bba5f036ae4f86f952b035f887` |
 | `database/supabase/migrations/004_usage_search_cleanup.sql` | `2c9102dc3a58a606af7f00a155ebc8b17bc1212a289e4b6651092fd92e45e3d4` |
 
@@ -72,6 +74,7 @@ Source fingerprints for the tested implementation and tests:
 | F09-METRICS-COVERAGE-PG-01 | Active operator receives exact-window coverage/as-of fields; unknown coverage is null rather than zero |
 | F03-LIFECYCLE-ORDER-PG-01 | FINAL-03 deadline/thread/message and extracted-deadline/chunk inserts are tested in deterministic writer-first and delete-first order; no active dependent remains |
 | F03-LIFECYCLE-EDIT-DELETE-PG-01 | Ordinary deadline edits, thread renames, and deadline deletion race course deletion in both controlled orders without parent/child lock cycles |
+| F07-FINALIZE-ORDER-PG-01 | Actual `complete_document_upload` runs against document deletion in both controlled orders; writer-first completes before tombstoning, delete-first rejects with `active_source_document_required`, and neither leaves an active chunk |
 
 The English presentation's 10/20/30-user and 100-user stress figures are
 planning estimates only. No load or resource measurement for those cohorts
@@ -86,12 +89,18 @@ was run in this work.
 | `003_uploads.sql` | `49243eaef28ef7b1b598f310c2a1318925f99c7f85da139d97be5493c7fdcf9d` |
 | `004_usage_search_cleanup.sql` | `2c9102dc3a58a606af7f00a155ebc8b17bc1212a289e4b6651092fd92e45e3d4` |
 
-The FINAL-03 tested schema/code pin is
+The FINAL-09 code/test pin is
+`40dffc4477b16354ec0fcc8c5f91bf7db13feb14`; backend regression was 161 passed
+with one expected opt-in skip, and disposable integration was 7 passed,
+including `F07-FINALIZE-ORDER-PG-01`. The FINAL-03 tested schema/code pin is
 `6093f8084f1e4aa6689ac8770a33cea9b10c1bd0`. FINAL-07's refreshed local
 consumer pin and QA record are `07361820721b167e8462a46a519bb2550360efd3`
 and `236f1bec24a3914bb37a82d43bd742e2c3377102`, respectively. The 7-check
 disposable PostgreSQL integration and 161-test backend suite were rerun on
-this FINAL-09 revision. FINAL-03 CI `49539190448` passed on earlier head
+this FINAL-09 revision. FINAL-03 CI `49543122254` passed on earlier producer
+head `c4df5cc`, before this FINAL-09 upload-finalization regression; it is
+local/disposable evidence, not exact-head consumer CI. FINAL-03 CI
+`49539190448` passed on earlier head
 `a426e12`, before this schema correction; exact-head CI and independent review
 for these FINAL-09/03 revisions remain pending. No hosted consumer, Storage/Auth
 adapter or provider acceptance is claimed.
