@@ -79,14 +79,12 @@ acceptance remain outstanding.
 Synthetic PostgreSQL RLS does not substitute for hosted Storage policy
 acceptance.
 
-The FINAL-03 lifecycle and chunk correction is carried on this branch at
-`222f049dd249c3d43291ff741f14f957b7723661`; upload-finalization lock ordering
-is additionally covered at `d3368fa573ce217c5fa2636f41197a8978d464ba`.
-The source pin is
+The FINAL-03 tested schema/code pin is
 `6093f8084f1e4aa6689ac8770a33cea9b10c1bd0`, with migration 001 SHA-256
 `11cd1b71ec7406db7be6aebcc809ba8b213821bba5f036ae4f86f952b035f887`.
-The 7-check disposable PostgreSQL integration and 151-test backend suite were
-rerun on this branch after propagation and the finalize-RPC lifecycle test.
-FINAL-03 CI run `49539190448` passed
-on its earlier head `a426e12`, before this correction; exact-head CI for these
-commits and producer acceptance remain outstanding.
+Upload-finalization lock ordering is covered by code revision
+`d3368fa573ce217c5fa2636f41197a8978d464ba`. The full backend suite and 7-check
+disposable PostgreSQL/PostgREST/recovery integration were rerun locally at
+FINAL-07 branch tip `70a7cf2cc9c10de789b3eb80d3766599e05c993e`. Producer
+CI runs are listed above; exact-head GitHub CI for this consumer branch and
+hosted acceptance remain outstanding.
