@@ -64,14 +64,18 @@ Observed for this revision:
 
 Hosted Supabase/PostgREST, native TUS interruption/resume, actual 10 MB network
 transfer, provider Auth, Vercel body limits and production cleanup are not
-verified. FINAL-05 authorization and FINAL-09 API/provider adapter are
-prerequisites. The latest local FINAL-09 consumer code pin is
-`40dffc4477b16354ec0fcc8c5f91bf7db13feb14`; its handoff
-`51674d6ee9fc352a9da8dcfdfac196b0ef8c5da0` and QA
-`fdf5209643e47aafd523b01ecc978571769c3a14` record 161 backend tests passed,
-1 expected opt-in skip, and 7 disposable PostgreSQL/PostgREST/recovery checks
-passed, including upload finalization lock ordering. These commits are local;
-exact-head CI and hosted consumer receipt/acceptance remain outstanding.
+verified. FINAL-05 authorization and downstream API/provider integration are
+prerequisites. The local producer check most relevant to this consumer is
+FINAL-03 CI [49543122254](https://github.com/yerassyl-clou/SmartCampus/actions/runs/49543122254)
+on accepted producer head `c4df5cce9629b1fdef1e621eba3254998eccdfbb`;
+FINAL-03 candidate CI
+[49794045688](https://github.com/yerassyl-clou/SmartCampus/actions/runs/49794045688)
+also passed on `c9c58328fb772366cc66ba5dc35019c2050ae958`. These runs verify
+the producer candidate, not this consumer head. FINAL-07 branch tests were
+rerun locally: 151 backend passed with 1 expected opt-in skip, and all 7
+disposable PostgreSQL/PostgREST/recovery checks passed, including upload
+finalization lock ordering. Exact-head GitHub CI and hosted consumer
+acceptance remain outstanding.
 Synthetic PostgreSQL RLS does not substitute for hosted Storage policy
 acceptance.
 
