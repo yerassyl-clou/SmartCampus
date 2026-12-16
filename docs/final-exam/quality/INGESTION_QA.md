@@ -31,11 +31,15 @@ personal document or production Storage object was used.
 | Parser, contract and repository tests | `backend/.venv/bin/python -m pytest backend/tests/test_v2_ingestion.py -q` | All pass |
 | Schema + upload PostgreSQL integration | `SMARTCAMPUS_POSTGRES_TEST=1 backend/.venv/bin/python -m pytest backend/tests/test_v2_schema.py backend/tests/test_v2_schema_postgres.py -q` | Disposable PostgreSQL tests pass |
 | Backend regression | `backend/.venv/bin/python -m pytest backend/tests -q` | Existing tests remain green |
-| Migration checksums | `shasum -a 256 database/supabase/migrations/001_workspace.sql database/supabase/migrations/003_uploads.sql` | 001 `11cd1b71ec7406db7be6aebcc809ba8b213821bba5f036ae4f86f952b035f887`; 003 `891d39c4481ba3bec947d077ef47960c07e4ca0f43888d5dc163faf3c66b7076` |
+| Migration checksums | `shasum -a 256 database/supabase/migrations/001_workspace.sql database/supabase/migrations/003_uploads.sql` | 001 `11cd1b71ec7406db7be6aebcc809ba8b213821bba5f036ae4f86f952b035f887`; current 003 `e7308b0987cc3b5ef79a3b9c2f86f6c270bb96dda68d4d2c9188d0649af69e1c`. Prior 003 digest `891d39c4481ba3bec947d077ef47960c07e4ca0f43888d5dc163faf3c66b7076` is historical. |
 
-Code revision: `6e07087c3a53764705c07478c8e13cd6ff2c1b18`.
+Published tested implementation: `3cd3edde35fc4966ffc506d25172b37e61625f0b`.
+Exact CI receipt: [Run 49817191566](https://github.com/yerassyl-clou/SmartCampus/actions/runs/49817191566)
+passed on merge candidate `96cfe4c0`. The earlier [run 49811831990](https://github.com/yerassyl-clou/SmartCampus/actions/runs/49811831990)
+on `5c156ac2782783c0a06b3181c837a1694c79272a` is historical and predates the
+legacy-intent compatibility correction.
 
-Evidence IDs for that revision:
+Evidence IDs for the published tested implementation:
 
 | Evidence ID | Observed result |
 |---|---|
@@ -51,14 +55,14 @@ Evidence IDs for that revision:
 | F03-LIFECYCLE-ORDER-PG-01 | Deadline/thread/message and extracted-deadline/chunk inserts are independently exercised with writer-first and delete-first lock ordering; no active child remains |
 | F03-LIFECYCLE-EDIT-DELETE-PG-01 | Deadline edits, thread renames, and deadline deletion race against course deletion in controlled order without a parent/child lock cycle |
 | F07-FINALIZE-CHUNK-LIFECYCLE-PG-01 | `complete_document_upload` inserts chunks under the same course → document trigger locks; writer-first completion is swept by document deletion, while delete-first completion rejects the inactive parent; no active chunk remains |
-| F07-CLEANUP-02-PG-01 | Releasing an expired failed intent while a newer upload is active preserves the newer `uploading` state; retrying the released intent returns false and leaves intent timestamps, capacity charge, document state, newer intent, and active capacity accounting unchanged |
+| F07-CLEANUP-02-PG-01 | Disposable migration/replay acceptance: a pre-existing `expired` intent without an absence receipt records verified absence and settles only its own accounting without writing document state; the successor intent, document state, and successor charge remain unchanged on first cleanup and retry |
 
-Observed for this revision:
+Previously recorded local test results for earlier revisions:
 
 | Check | Result |
 |---|---|
 | Parser, contract and repository tests | 16 passed |
-| Schema + upload PostgreSQL integration, including migration replay, deterministic lifecycle ordering, ordinary edits/deletes, direct chunk insertion, upload finalization races and terminal cleanup retry | 7 passed |
+| Schema + upload PostgreSQL integration, including migration replay, deterministic lifecycle ordering, ordinary edits/deletes, direct chunk insertion, upload finalization races and terminal cleanup retry | 7 passed on earlier revision; not a new rerun for the current documentation update |
 | Full backend suite | 151 passed, 1 opt-in PostgreSQL test skipped; the opt-in PostgreSQL test was separately run and passed |
 | JSON fixture parse, Python compilation and `git diff --check` | Passed |
 | Full backend suite on corrected FINAL-03 lifecycle/chunk pin | 151 passed, 1 opt-in PostgreSQL test skipped |
@@ -66,17 +70,18 @@ Observed for this revision:
 Hosted Supabase/PostgREST, native TUS interruption/resume, actual 10 MB network
 transfer, provider Auth, Vercel body limits and production cleanup are not
 verified. FINAL-05 authorization and downstream API/provider integration are
-prerequisites. The local producer check most relevant to this consumer is
+prerequisites. The passing [FINAL-07 run 49817191566](https://github.com/yerassyl-clou/SmartCampus/actions/runs/49817191566)
+is on merge candidate `96cfe4c0`; the published tested implementation is
+`3cd3edde35fc4966ffc506d25172b37e61625f0b`. No tests were rerun solely to
+update these documents. The local producer check most relevant to this consumer is
 FINAL-03 CI [49543122254](https://github.com/yerassyl-clou/SmartCampus/actions/runs/49543122254)
 on accepted producer head `c4df5cce9629b1fdef1e621eba3254998eccdfbb`;
 FINAL-03 candidate CI
 [49794045688](https://github.com/yerassyl-clou/SmartCampus/actions/runs/49794045688)
-also passed on `c9c58328fb772366cc66ba5dc35019c2050ae958`. These runs verify
-the producer candidate, not this consumer head. FINAL-07 branch tests were
-rerun locally: 151 backend passed with 1 expected opt-in skip, and all 7
-disposable PostgreSQL/PostgREST/recovery checks passed, including upload
-finalization lock ordering. Exact-head GitHub CI and hosted consumer
-acceptance remain outstanding.
+also passed on `c9c58328fb772366cc66ba5dc35019c2050ae958`. These runs verify the producer candidate, not this consumer head. The older
+local FINAL-07 branch evidence below records historical test results; exact
+consumer acceptance is represented by the linked run above, not by those older
+local runs. Hosted consumer acceptance remains outstanding.
 Synthetic PostgreSQL RLS does not substitute for hosted Storage policy
 acceptance.
 
@@ -84,10 +89,20 @@ The FINAL-03 tested schema/code pin is
 `6093f8084f1e4aa6689ac8770a33cea9b10c1bd0`, with migration 001 SHA-256
 `11cd1b71ec7406db7be6aebcc809ba8b213821bba5f036ae4f86f952b035f887`.
 Upload-finalization lock ordering is covered by `F07-FINALIZE-CHUNK-LIFECYCLE-PG-01`.
-FINAL-07 commit `6e07087c3a53764705c07478c8e13cd6ff2c1b18` updates migration
-003 and adds `F07-CLEANUP-02-PG-01`. The full backend suite passed with 151
-passed and 1 expected opt-in skip; the disposable PostgreSQL/PostgREST/recovery
-integration passed all 7 checks. The integration test source SHA-256 is
+Historical FINAL-07 commit `6e07087c3a53764705c07478c8e13cd6ff2c1b18` updated
+migration 003 and introduced cleanup lifecycle coverage. The full backend
+suite passed with 151 passed and 1 expected opt-in skip; the disposable
+PostgreSQL/PostgREST/recovery integration passed all 7 checks. The integration
+test source SHA-256 is
 `6f4529a6cf8246e4c3fa8cd9a789a013404e9d148be1ed8dd05db1521b5042ec`.
-These results are local; exact-head GitHub CI and hosted acceptance remain
-outstanding.
+Those results are historical local evidence and are superseded for published
+implementation identification by `3cd3edde35fc4966ffc506d25172b37e61625f0b`
+and CI run 49817191566.
+
+## Downstream migration carry-forward
+
+The live FINAL-09 head `524b260` still contains the previous migration 003.
+Carry the corrected migration forward there and record the FINAL-09 PR and
+its exact CI receipt separately. This does not depend on FINAL-07 #70 merging.
+Hosted Storage/TUS acceptance remains unverified and on HOLD; this update does
+not authorize a merge or task completion.
