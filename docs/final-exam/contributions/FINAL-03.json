@@ -1,0 +1,28 @@
+{
+  "task_id": "FINAL-03",
+  "role": "schema and ownership implementation",
+  "work_items": [
+    "Corrected owner-scoped PostgreSQL schema and consent contract",
+    "Added transactional course/document quota RPCs and logical deletion functions",
+    "Added targeted RLS/grants and portable repository guards",
+    "Added schema contract, tests, QA record, and consumer handoff"
+  ],
+  "proof": [
+    "database/supabase/migrations/001_workspace.sql",
+    "database/supabase/migrations/002_grants.sql",
+    "backend/app/data/repository.py",
+    "backend/tests/test_v2_schema.py",
+    "contracts/SCHEMA_V2.md",
+    "docs/final-exam/quality/SCHEMA_QA.md"
+  ],
+  "estimated_minutes": 240,
+  "actual_owner_minutes": null,
+  "method": "AI-assisted implementation with synthetic local verification; human effort not independently measured",
+  "date": "2026-12-15",
+  "ai_tools_and_purpose": "Copilot SDK in VS Code for codebase inspection, migration implementation, tests, and documentation",
+  "english_slide_summary": "The V2 PostgreSQL model binds every row to the verified account, blocks cross-owner links, requires consent, and enforces 10-course and 5-document quotas transactionally.",
+  "speaker_notes": "Explain the two-account denial checks and distinguish local disposable PostgreSQL proof from hosted acceptance.",
+  "approved_visuals": [],
+  "confirmed_by": null,
+  "confirmed_at": null
+}
