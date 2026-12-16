@@ -3,19 +3,20 @@
   "role": "backend / technical evidence",
   "owner": "Ratislav",
   "work_items": [
-    "See contracts/API_V2.md, contracts/api-v2-fixtures.json and quality/BASELINE_CI.md for the v2.0.0 contract and legacy crosswalk."
+    "See contracts/API_V2.md, contracts/api-v2-fixtures.json (v2.1.0), backend/tests/test_v2_contracts.py, and quality/BASELINE_CI.md."
   ],
-  "proof": "Python 3.12: 129 backend tests passed. npm ci and npm run build passed. JSON catalog parses.",
-  "estimated_minutes": 75,
+  "proof": "Local Python 3.9.6: test_v2_contracts.py 5/5 passed, check_metrics.py 19/19 passed. Baseline 30 Nov GitHub CI run 46459621982: 129 backend tests, frontend build and Playwright passed; PR #55 updated CI pending on pushed SHA.",
+  "estimated_minutes": 115,
   "actual_minutes": null,
-  "method": "observed local checks",
-  "date": "2026-11-30T21:13:55+05:00",
+  "method": "observed local checks and PR CI",
+  "date": "2026-12-16T15:35:00+05:00",
   "ai_tools": [
-    "Codex: implementation and verification"
+    "Codex: 30 Nov baseline implementation and verification",
+    "Antigravity: 16 Dec v2.1.0 contract remediation (F04-CONTRACT-01) and tests"
   ],
-  "slide_summary": "Python 3.12: 129 backend tests passed. npm ci and npm run build passed. JSON catalog parses.",
-  "speaker_notes": "Reconcile the decimal upload ceiling with Gleb\u2019s storage migration and confirm the CI head with Yerassyl.",
-  "visual": "See contracts/API_V2.md, contracts/api-v2-fixtures.json and quality/BASELINE_CI.md for the v2.0.0 contract and legacy crosswalk.",
+  "slide_summary": "API v2.1.0 contracts freeze versioned session/consent, course counts, chunk-scoped source excerpts, message roles, deadline states, candidate fields, admin metrics JSON/CSV parity, and case-mapped failures.",
+  "speaker_notes": "Present v2.1.0 contract coverage across #54/#60 decoders and offline CI boundaries; note human hours unconfirmed.",
+  "visual": "See contracts/API_V2.md, contracts/api-v2-fixtures.json and quality/BASELINE_CI.md.",
   "confirmed_by": null,
   "confirmed_at": null
 }

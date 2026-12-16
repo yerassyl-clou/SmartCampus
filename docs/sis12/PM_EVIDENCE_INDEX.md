@@ -42,3 +42,43 @@ Exceptions: human availability unconfirmed (all four owners to confirm); current
 
 
 Validation performed on 17 November: all nine Markdown tables across the five PM files have consistent column counts; all relative document links resolve locally; every one of the 20 historical source task URLs appears in the workload table; independent integer-minute sums match 1,640 historical and 785 current project minutes. Historical lifecycle timestamps were converted to Asia/Almaty and distinguish 9 November creation, 10 November formal start/closure/deadline, and unverified labor dates. All nine current tasks were created and due 17 November. Application tests were not rerun because this change contains only scoped Markdown documents.
+
+## Historical evidence follow-up — 8 December 2026
+
+The 17 November decisions still govern the accepted work from [PR #27](https://github.com/yerassyl-clou/SmartCampus/pull/27), merged as [`926ef532`](https://github.com/yerassyl-clou/SmartCampus/commit/926ef53230a5a35c415b7219d811480747e2ebba). The PM [accepted the workload documents](https://app.clickup.com/t/z8q7hbw36q#comment-1100310000189462) and [accepted the logging policy](https://app.clickup.com/t/z8q7hbw386#comment-1100310000189463), with separate conditions on actual effort and the pilot checkpoint. This follow-up records what is visible on 8 December. The planned 24 November checkpoint still has no dated completion evidence.
+
+Reviewed all nine SIS12 task comment histories and the local SIS12 package, report draft and evidence register. A ClickUp time-entry query for the four named participants covering 4 November 00:00 through 24 November 00:00 Almaty returned `You have no access`. Closure timestamps establish the following board coverage for the planned pilot window, 17 November 00:00 through 24 November 00:00 Almaty, end exclusive.
+
+| Measure | Observation | Evidence boundary |
+|---|---|---|
+| Estimate setup | 9/9 positive baseline task estimates | 17 November baseline. The three December follow-up estimates describe different work. |
+| Tasks recorded as closed during the window | 6/9 planned SIS12 tasks | [01](https://app.clickup.com/t/z8q7hbw321), [05](https://app.clickup.com/t/z8q7hbw376), [06](https://app.clickup.com/t/z8q7hbw37w) and [07](https://app.clickup.com/t/z8q7hbw37x) closed 17 November. [03](https://app.clickup.com/t/z8q7hbw36w) and [04](https://app.clickup.com/t/z8q7hbw371) closed 18 November. The other three current records have no closure timestamp. |
+| Completion comments with human minutes and a documented basis | 0/6 among the observed closures | Manual comment coverage only. The time-entry query did not yield data. Actual end-record coverage across all sources remains unknown. |
+| Measured-log adoption among actual pilot starts | Unknown eligible starts and unknown tracker numerator | Planned start dates, comments announcing PR review, and closure timestamps provide no human start measurement. |
+| Historical actuals, variability and capacity | Unknown for all four members | A report draft assigns each completed task its original estimate. That completion proxy preserves 1,640 planned minutes and supplies no independent labor estimate. No comparable duration variance, verified utilization or ranked deviation is available. |
+
+For FINAL-19, use 1,640 historical and 785 SIS12 **planned** minutes from the accepted matrix. The 480 minutes per person is historical assumed capacity. Preserve actual human minutes, variances, adoption and verified spend as unknown. The Groq inventory and the report draft provide no primary account usage or spending record. The dated exceptions for PM review are missing start/end coverage, restricted access to time entries, unconfirmed capacity and unverified provider actuals. A later owner-supplied time estimate needs a dated basis such as contemporaneous session notes before it can be considered under the original PM decision.
+
+### SIS12-08 presentation provenance
+
+The local `SmartCampus_SIS12_FINAL (1).pptx` is the candidate for review. Its SHA-256 is `ba4f5b1facb6916e4be0e02271bd2012c2f93890e83a3a9da52cac1f74a732ff`. It has 10 editable slides, 10 slide notes, native slide timing elements and Morph on slides 2–10. The notes assign all four presenters and total 6 minutes 45 seconds of planned speaking time. The slides leave human actuals and Groq actuals unverified, in line with the sources above.
+
+The newer `SmartCampus_SIS12.pptx` copy (`e0549b53224faf206dff12da558d6e5519700bfbcad4bc3cf5c0bafc37f56628`) conflicts with its own notes. Slide 5 uses unsupported actuals of 180/150/165/180 minutes and shows +20 minutes. The figures sum to 675 minutes, or +10 against the displayed plan of 665. Slide 9 shows unsupported zeroes for Groq account usage and spending. The archived `SIS12_Deliverables/07_Team_Presentation` deck (`888fe85c2942a80542d761a136ffcde7465e7f5a761b343b1fa0a48fc08f17a7`) matches the preliminary folder copy byte for byte and retains a pending handoff. The [SIS12-08 task](https://app.clickup.com/t/z8q7hbw37y) and the inspected local records supplied no submitted-file receipt, dated four-person timed rehearsal or verified human effort.
+
+## Findings follow-up · 11 December 2026 (Asia/Almaty)
+
+The three task details exposed no attachments, Git links or linked tasks. The authorized workspace time-entry query covering the historical and pilot periods returned `You have no access`. The visible scalar time-spent value provides no entry-level evidence. The original work logs and meeting or submission records were unavailable in the readable archive.
+
+| Finding | Evidence and correction recorded | Remaining historical evidence |
+| --- | --- | --- |
+| [H12-WORKLOAD-01](https://app.clickup.com/t/z8q7hbw36q#comment-1100310000270313) | Retain the accepted matrix and 1,640 historical / 785 SIS12 planned minutes. No comparable dated start/stop records or manually logged minutes were accessible. | Actual human minutes, verified capacity and actual-minus-plan variance remain unknown. |
+| [H12-CHECKPOINT-01](https://app.clickup.com/t/z8q7hbw386#comment-1100310000270311) | Retain the published policy, 9/9 positive estimate setup, six observed closures and 0/6 complete manual logs in their completion comments. | The 24 November checkpoint record, attendees, decision and 17–23 November time entries are missing. Overall end-record coverage, adoption and variance remain unknown. |
+| [H12-DEFENSE-01](https://app.clickup.com/t/z8q7hbw37y#comment-1100310000270310) | The local candidate matched the recorded SHA-256. Its ten slides, four planned speaking roles and 6:45 planned run remain the evidence available for review. | The submitted revision and receipt, dated four-person attendance, observed duration and human-effort records remain unverified. |
+
+### PM decisions · 11 December 2026, Asia/Almaty
+
+Yerassyl Babayev explicitly approved the following limited evidence for independent review. Each historical gap above remains open in the evidence record.
+
+- **H12-WORKLOAD-01.** Accept the workload matrix and the two planned-effort totals.
+- **H12-CHECKPOINT-01.** Accept the logging policy, estimate setup and the measured manual-comment coverage.
+- **H12-DEFENSE-01.** Accept the checksum-pinned ten-slide candidate and planned 6:45 run with four speaking roles.

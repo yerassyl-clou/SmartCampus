@@ -1,9 +1,10 @@
 """Owned workspace operations. The SQLite adapter is injected in isolated QA only."""
 import hashlib
 import json
+import os
 import sqlite3
 from contextlib import contextmanager
-from datetime import date as CalendarDate, datetime
+from datetime import date as CalendarDate, datetime, timezone
 from pathlib import Path
 from uuid import UUID, uuid4
 from zoneinfo import ZoneInfo
@@ -16,6 +17,7 @@ from ...auth_v2 import require_actor
 
 router = APIRouter()
 Name = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=80)]
+DEFAULT_NOTICE_VERSION = "v2.0.0"
 
 
 class Payload(BaseModel):
@@ -42,13 +44,34 @@ class DeadlinePatch(Payload):
     completed: StrictBool | None = None
 
 
+def active_notice_version() -> str:
+    raw = os.getenv("SMARTCAMPUS_NOTICE_VERSION")
+    if raw is None:
+        return DEFAULT_NOTICE_VERSION
+    version = raw.strip()
+    if not version:
+        raise HTTPException(503, "notice_unavailable")
+    return version
+
+
 class FixtureStore:
     def __init__(self, path: Path):
         self.path = path
         with self.connection() as db:
             db.executescript("""
-            CREATE TABLE IF NOT EXISTS consents(owner TEXT PRIMARY KEY);
-            CREATE TABLE IF NOT EXISTS courses(id TEXT PRIMARY KEY, owner TEXT NOT NULL, name TEXT NOT NULL);
+            CREATE TABLE IF NOT EXISTS consents(
+                owner TEXT NOT NULL,
+                notice_version TEXT NOT NULL,
+                accepted INTEGER NOT NULL DEFAULT 1,
+                updated_at TEXT NOT NULL,
+                PRIMARY KEY(owner, notice_version)
+            );
+            CREATE TABLE IF NOT EXISTS courses(
+                id TEXT PRIMARY KEY,
+                owner TEXT NOT NULL,
+                name TEXT NOT NULL,
+                created_at TEXT NOT NULL DEFAULT ''
+            );
             CREATE TABLE IF NOT EXISTS deadlines(id TEXT PRIMARY KEY,course_id TEXT REFERENCES courses(id) ON DELETE CASCADE,
                 title TEXT NOT NULL,date TEXT NOT NULL,completed INTEGER NOT NULL DEFAULT 0,origin TEXT NOT NULL DEFAULT 'manual');
             CREATE TABLE IF NOT EXISTS threads(id TEXT PRIMARY KEY,course_id TEXT REFERENCES courses(id) ON DELETE CASCADE);
@@ -59,6 +82,27 @@ class FixtureStore:
             CREATE TABLE IF NOT EXISTS messages(seq INTEGER PRIMARY KEY,thread_id TEXT REFERENCES threads(id) ON DELETE CASCADE,payload TEXT NOT NULL);
             CREATE TABLE IF NOT EXISTS requests(owner TEXT, key TEXT, digest TEXT, result TEXT, PRIMARY KEY(owner,key));
             """)
+            consent_cols = [r[1] for r in db.execute("PRAGMA table_info(consents)").fetchall()]
+            if "notice_version" not in consent_cols:
+                db.execute("ALTER TABLE consents RENAME TO consents_legacy")
+                db.execute("""
+                    CREATE TABLE consents(
+                        owner TEXT NOT NULL,
+                        notice_version TEXT NOT NULL,
+                        accepted INTEGER NOT NULL DEFAULT 1,
+                        updated_at TEXT NOT NULL,
+                        PRIMARY KEY(owner, notice_version)
+                    )
+                """)
+                db.execute(
+                    "INSERT OR IGNORE INTO consents(owner, notice_version, accepted, updated_at) "
+                    "SELECT owner, ?, 1, '' FROM consents_legacy",
+                    (DEFAULT_NOTICE_VERSION,),
+                )
+                db.execute("DROP TABLE consents_legacy")
+            course_cols = [r[1] for r in db.execute("PRAGMA table_info(courses)").fetchall()]
+            if "created_at" not in course_cols:
+                db.execute("ALTER TABLE courses ADD COLUMN created_at TEXT NOT NULL DEFAULT ''")
 
     @contextmanager
     def connection(self):
@@ -82,14 +126,39 @@ def response(request, data):
 
 
 def session(actor=Depends(require_actor), source=Depends(store)):
+    current = active_notice_version()
     with source.connection() as db:
-        accepted = db.execute("SELECT 1 FROM consents WHERE owner=?", (actor,)).fetchone()
-    return {"role":"student","verified":True,"allowed_mode":"workspace",
-            "notice_version":"v2.0.0" if accepted else None}
+        row = db.execute(
+            "SELECT notice_version, accepted FROM consents WHERE owner=? AND notice_version=?",
+            (actor, current),
+        ).fetchone()
+        if row and row["accepted"]:
+            accepted_version, consent_state = current, "accepted"
+        else:
+            prior = db.execute(
+                "SELECT notice_version FROM consents WHERE owner=? AND accepted=1 ORDER BY updated_at DESC, rowid DESC LIMIT 1",
+                (actor,),
+            ).fetchone()
+            prior_version = prior["notice_version"] if prior else None
+            if row and not row["accepted"]:
+                accepted_version, consent_state = prior_version, "declined"
+            elif prior_version is not None:
+                accepted_version, consent_state = prior_version, "stale"
+            else:
+                accepted_version, consent_state = None, "missing"
+    return {
+        "role": "student",
+        "verified": True,
+        "allowed_mode": "workspace",
+        "current_notice_version": current,
+        "notice_version": accepted_version,
+        "consent_state": consent_state,
+        "prefs": {"locale": "en", "theme": "light"},
+    }
 
 
 def consented(actor=Depends(require_actor), state=Depends(session)):
-    if state["notice_version"] is None:
+    if state["notice_version"] != state["current_notice_version"]:
         raise HTTPException(403, "consent_required")
     return actor
 
@@ -117,20 +186,43 @@ def get_session(request: Request, state=Depends(session)):
 
 @router.post("/session/consent")
 def give_consent(body: Consent, request: Request, key: Key, actor=Depends(require_actor), source=Depends(store)):
-    if body.notice_version != "v2.0.0" or not body.accepted:
+    current = active_notice_version()
+    if body.notice_version != current:
         raise HTTPException(422,"consent_invalid")
     with source.connection() as db:
         def save():
-            db.execute("INSERT OR IGNORE INTO consents VALUES (?)",(actor,))
-            return {"accepted": True}
+            now = datetime.now(timezone.utc).isoformat()
+            db.execute(
+                "INSERT INTO consents(owner, notice_version, accepted, updated_at) VALUES (?,?,?,?) "
+                "ON CONFLICT(owner, notice_version) DO UPDATE SET accepted=excluded.accepted, updated_at=excluded.updated_at",
+                (actor, current, int(body.accepted), now),
+            )
+            return {"accepted": body.accepted}
         return response(request,mutate(db,request,actor,key,body.model_dump(),save))
 
 
+def _document_count(db, course_id: str) -> int:
+    has_chunks = db.execute(
+        "SELECT 1 FROM sqlite_master WHERE type='table' AND name='chunks'"
+    ).fetchone()
+    if not has_chunks:
+        return 0
+    return db.execute(
+        "SELECT count(DISTINCT document_id) FROM chunks WHERE course_id=?",
+        (course_id,),
+    ).fetchone()[0]
+
+
 def owned_course(db, actor, ident):
-    row = db.execute("SELECT id,name FROM courses WHERE owner=? AND id=?",(actor,str(ident))).fetchone()
+    row = db.execute("SELECT id,name,created_at FROM courses WHERE owner=? AND id=?",(actor,str(ident))).fetchone()
     if not row:
         raise HTTPException(404,"resource_missing")
-    return dict(row)
+    return {
+        "id": row["id"],
+        "name": row["name"],
+        "document_count": _document_count(db, row["id"]),
+        "created_at": row["created_at"] or datetime.now(ZoneInfo("Asia/Almaty")).isoformat(),
+    }
 
 
 def page(rows,limit):
@@ -141,9 +233,16 @@ def page(rows,limit):
 def courses(request: Request, cursor: UUID | None=None, limit: int=Query(20,ge=1,le=50),
             actor=Depends(consented),source=Depends(store)):
     with source.connection() as db:
-        rows = db.execute("SELECT id,name FROM courses WHERE owner=? AND id>? ORDER BY id LIMIT ?",
+        total = db.execute("SELECT count(*) FROM courses WHERE owner=?", (actor,)).fetchone()[0]
+        rows = db.execute("SELECT id,name,created_at FROM courses WHERE owner=? AND id>? ORDER BY id LIMIT ?",
                           (actor,str(cursor or ""),limit+1))
-        return response(request,page([dict(r) for r in rows],limit))
+        items = [{
+            "id": r["id"],
+            "name": r["name"],
+            "document_count": _document_count(db, r["id"]),
+            "created_at": r["created_at"] or datetime.now(ZoneInfo("Asia/Almaty")).isoformat(),
+        } for r in rows]
+        return response(request, {**page(items, limit), "owned_count": total, "course_limit": 10})
 
 
 @router.post("/courses",status_code=201)
@@ -153,7 +252,8 @@ def create_course(body: Course,request: Request,key: Key,actor=Depends(consented
             if db.execute("SELECT count(*) FROM courses WHERE owner=?",(actor,)).fetchone()[0]>=10:
                 raise HTTPException(429,"course_limit")
             ident = str(uuid4())
-            db.execute("INSERT INTO courses VALUES (?,?,?)",(ident,actor,body.name))
+            created_at = datetime.now(ZoneInfo("Asia/Almaty")).isoformat()
+            db.execute("INSERT INTO courses(id, owner, name, created_at) VALUES (?,?,?,?)",(ident,actor,body.name,created_at))
             return owned_course(db,actor,ident)
         return response(request,mutate(db,request,actor,key,body.model_dump(),save))
 
