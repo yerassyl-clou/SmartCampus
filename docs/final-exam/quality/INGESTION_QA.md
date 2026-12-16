@@ -33,11 +33,18 @@ personal document or production Storage object was used.
 | Backend regression | `backend/.venv/bin/python -m pytest backend/tests -q` | Existing tests remain green |
 | Migration checksums | `shasum -a 256 database/supabase/migrations/001_workspace.sql database/supabase/migrations/003_uploads.sql` | 001 `11cd1b71ec7406db7be6aebcc809ba8b213821bba5f036ae4f86f952b035f887`; current 003 `e7308b0987cc3b5ef79a3b9c2f86f6c270bb96dda68d4d2c9188d0649af69e1c`. Prior 003 digest `891d39c4481ba3bec947d077ef47960c07e4ca0f43888d5dc163faf3c66b7076` is historical. |
 
-Published tested implementation: `3cd3edde35fc4966ffc506d25172b37e61625f0b`.
+Published tested implementation:
+[`3cd3edde35fc4966ffc506d25172b37e61625f0b`](https://github.com/yerassyl-clou/SmartCampus/commit/3cd3edde35fc4966ffc506d25172b37e61625f0b).
 Exact CI receipt: [Run 49817191566](https://github.com/yerassyl-clou/SmartCampus/actions/runs/49817191566)
 passed on merge candidate `96cfe4c0`. The earlier [run 49811831990](https://github.com/yerassyl-clou/SmartCampus/actions/runs/49811831990)
 on `5c156ac2782783c0a06b3181c837a1694c79272a` is historical and predates the
 legacy-intent compatibility correction.
+
+Documentation review: [Run 49831736427](https://github.com/yerassyl-clou/SmartCampus/actions/runs/49831736427)
+passed for the two-file docs-only delta at reviewed head
+`57f33dde94052aa40171bafa67216a4d85c9420d`. The later recipient-row and
+reference corrections are not covered by that run. No tests were rerun solely
+for this documentation update.
 
 Evidence IDs for the published tested implementation:
 
@@ -84,6 +91,8 @@ consumer acceptance is represented by the linked run above, not by those older
 local runs. Hosted consumer acceptance remains outstanding.
 Synthetic PostgreSQL RLS does not substitute for hosted Storage policy
 acceptance.
+The exact two-account hosted Storage isolation and 10 MB TUS resume remain
+unverified; both require FINAL-05 authorization and recorded evidence.
 
 The FINAL-03 tested schema/code pin is
 `6093f8084f1e4aa6689ac8770a33cea9b10c1bd0`, with migration 001 SHA-256
@@ -99,10 +108,18 @@ Those results are historical local evidence and are superseded for published
 implementation identification by `3cd3edde35fc4966ffc506d25172b37e61625f0b`
 and CI run 49817191566.
 
-## Downstream migration carry-forward
+## Offline-only closeout and recipient fallback
 
-The live FINAL-09 head `524b260` still contains the previous migration 003.
-Carry the corrected migration forward there and record the FINAL-09 PR and
-its exact CI receipt separately. This does not depend on FINAL-07 #70 merging.
-Hosted Storage/TUS acceptance remains unverified and on HOLD; this update does
-not authorize a merge or task completion.
+Coordinator-approved fallback for an offline-only closeout: use the published
+immutable tested pin, generated fixtures and disposable PostgreSQL only. Keep
+hosted two-account Storage isolation and 10 MB TUS resume unverified and on
+HOLD until FINAL-05 authorizes the environment and evidence is collected.
+Synthetic PostgreSQL/RLS evidence is not hosted acceptance. This fallback does
+not authorize a merge, task completion or public release. This QA accompanies
+[FINAL-07 PR #69](https://github.com/yerassyl-clou/SmartCampus/pull/69); this
+pass does not merge it or mark the task Done.
+
+As of 2026-12-16 (Asia/Almaty), recipient acceptance for FINAL-10, FINAL-11,
+FINAL-13 and FINAL-14 has not been verified. See the dated receipt table in the
+[FINAL-07 handoff](../handoffs/FINAL-07.md);
+each recipient must record its own receipt against the pinned implementation.
