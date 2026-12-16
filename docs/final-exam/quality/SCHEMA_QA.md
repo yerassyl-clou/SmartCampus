@@ -57,6 +57,8 @@ and two synthetic HS256 JWT subjects. No hosted project or personal data.
 | Deterministic lifecycle ordering | `F03-LIFECYCLE-CONCURRENCY-01`, in `test_v2_schema_on_disposable_postgres` | For course deadline/thread/message inserts and document extracted-deadline/chunk inserts, the test independently pauses the first transaction after it acquires locks, then starts the competing deletion/insertion. Writer-first commits are swept by deletion; delete-first commits cause the insert to reject the inactive parent. No active child remains |
 | Ordinary edits and deletion | `F03-LIFECYCLE-EDIT-DELETE-01`, in `test_v2_schema_on_disposable_postgres` | Deadline edits, thread renames, and `delete_owned_deadline` race against course deletion in controlled writer-first and delete-first order; no parent/child lock cycle occurs, and no active child remains |
 | Existing behavior and file integrity | Full backend suite, JSON/CSV parsing, newline/trailing-whitespace checks | Passed |
+| FINAL-07 upload-finalization integration | Local FINAL-07 code `d3368fa573ce217c5fa2636f41197a8978d464ba`; `F07-FINALIZE-CHUNK-LIFECYCLE-PG-01` | 151 backend tests passed, 1 expected opt-in skip; 7 disposable PostgreSQL checks passed. The actual `complete_document_upload` RPC is tested against document deletion in both controlled lock orders; no active chunk remains |
+| FINAL-09 upload-finalization integration | Local FINAL-09 code `40dffc4477b16354ec0fcc8c5f91bf7db13feb14`; `F07-FINALIZE-ORDER-PG-01` | 161 backend tests passed, 1 expected opt-in skip; 7 disposable PostgreSQL/PostgREST/recovery checks passed. The actual completion RPC completes before deletion or rejects after deletion; no active chunk remains |
 
 ## Tested revision and migration checksums
 
