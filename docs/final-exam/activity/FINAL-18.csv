@@ -1,0 +1,2 @@
+local_date,stable_id,owner,started_at,end,planned_minutes,hands_on_minutes_or_null,effort_type,from_status,to_status,blocker,source
+2026-12-08,FINAL-18,Yerassyl,,,75,null,agent-assisted,,,"Actual instrumentation, release ID, protected SQL/API/UI/CSV, dashboard proof and any observed count depend on the qualified release and observation period.",pilot/METRICS_RUNBOOK.md

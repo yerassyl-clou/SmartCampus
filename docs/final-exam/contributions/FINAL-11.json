@@ -3,19 +3,21 @@
   "role": "backend / technical evidence",
   "owner": "Ratislav",
   "work_items": [
-    "quality/AI_SERVICE_QA.md and the v2 chat, document and date tests show the synthetic API behavior."
+    "quality/AI_SERVICE_QA.md and the v2 chat, document and date tests show the synthetic API behavior.",
+    "Resolved F11-SOURCE-01 via optional chunk_id lookup on GET /api/v2/documents/{id}/source, assistant role on POST /threads/{id}/messages, and two-section chat/date regression coverage."
   ],
-  "proof": "139 backend tests passed. Guest examples cover three locales, and confirmed dates retain document origin.",
+  "proof": "Contract suite and synthetic py_compile pass locally; F11-SOURCE-01 fixes validated in backend/app/routes/v2/documents.py, chat.py, test_v2_dates.py, and test_v2_chat.py; Python 3.12 pytest runs on PR #57 CI.",
   "estimated_minutes": 185,
   "actual_minutes": null,
-  "method": "observed local checks",
-  "date": "2026-11-30T21:18:59+05:00",
+  "method": "AI-assisted implementation and PR CI verification",
+  "date": "2026-12-16T15:50:00+05:00",
   "ai_tools": [
-    "Codex: implementation and verification"
+    "Codex: initial 2026-11-30 implementation and verification",
+    "Antigravity: 2026-12-16 F11-SOURCE-01 remediation and regression tests"
   ],
-  "slide_summary": "139 backend tests passed. Guest examples cover three locales, and confirmed dates retain document origin.",
-  "speaker_notes": "Bind the accepted G07/G09 storage and quota services before enabling a provider or any hosted personal-data path.",
-  "visual": "quality/AI_SERVICE_QA.md and the v2 chat, document and date tests show the synthetic API behavior.",
+  "slide_summary": "Grounded citations and date candidates resolve exact section chunks under owner and consent checks; F11-PROVIDER-01 stays fail-closed awaiting G07/G09.",
+  "speaker_notes": "Bind the accepted G07/G09 storage and quota services (FINAL-03/05/07/09) before enabling a provider or any hosted personal-data path.",
+  "visual": "quality/AI_SERVICE_QA.md and two-section grounded source excerpt tests",
   "confirmed_by": null,
   "confirmed_at": null
 }

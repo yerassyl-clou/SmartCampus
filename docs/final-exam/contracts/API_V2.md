@@ -1,11 +1,29 @@
-# SmartCampus HTTP API v2.0.0
+# SmartCampus HTTP API v2.1.0
 
-Base path `/api/v2`. The fixture catalog gives one synthetic exchange per operation. UUIDs in the examples are deterministic identifiers, never credentials. The catalog describes the target interface; a fixture is not evidence of a deployed route.
+Base path `/api/v2`. The fixture catalog (`docs/final-exam/contracts/api-v2-fixtures.json`) gives synthetic exchanges and case-mapped negative examples across `T01–T16`. UUIDs in the examples are deterministic identifiers, never credentials. The catalog describes the target interface; a fixture is not evidence of a deployed route.
 
-Return `{data,request_id}` on success and `{error:{code,message_key,retry_after_seconds?},request_id}` on failure. All responses use Cache-Control: no-store. Accept JSON control requests only, at most 64 KiB. Files go directly to private Storage after an authorized reservation. Upload ceiling 10,000,000 bytes. PR #43 currently uses 10 MiB; operator must reconcile both guards before enabling uploads.
+## Envelope, Headers and Idempotency
 
-For a private operation derive the actor from the verified server session. A missing or expired session returns 401; insufficient consent or role returns 403; a missing or another owner's object returns 404. Reject invalid input with 422. Bound collection pages to 20 by default, maximum 50, with opaque next_cursor or null. Mutations require a UUID Idempotency-Key scoped to actor, method and route. Replay the same outcome for identical input; conflicting input returns 409. Do not send a second provider request after an uncertain timeout. Classify quota exhaustion as 429 and unavailable integrations as 503.
+- Success responses return `{data, request_id}` (`application/json`) or CSV (`text/csv`) for `/admin/metrics/export`.
+- Failure responses return `{error: {code, message_key, retry_after_seconds?}, request_id}`.
+- All `/api/v2` responses include `Cache-Control: no-store`.
+- JSON control requests are capped at `65,536` bytes (`413 body_too_large`) and non-empty bodies require `Content-Type: application/json` (`415 json_required`).
+- File bytes go directly from the browser to private Supabase Storage via TUS after an authorized reservation. Upload ceiling is `10,000,000` bytes inclusive (`413 upload_size_limit_exceeded`).
+- Collection pagination uses opaque `cursor` + `limit` (default `20`, max `50`), returning `{items, next_cursor}`.
+- Every mutation (`POST`, `PATCH`, `DELETE`) requires a UUID `Idempotency-Key` header scoped to `(actor, method, route)`: identical input replays the recorded result; conflicting payload returns `409 idempotency_conflict`; concurrent in-flight chat send returns `409 send_pending`. Do not send a second provider request after `503 provider_timeout`.
 
-Legacy /api/health, /api/chat, /api/deadlines and feedback retain their existing shapes. V2 adds session/consent, course ownership, document source locators, per-thread messages, candidate confirmation and role-protected aggregate reporting. A legacy answer cannot establish V2 citation provenance. Public-demo replay may show authored examples only; it never accepts real uploads or signs students in.
+## Versioned Session, Consent and Producer Alignment (v2.1.0)
 
-Canonical sample: Design Research, research-brief-due, section 3, 2026-11-30. Locale en, ru or kk. V2-US01…09. See the approved Product, API, Data and Resource Contract in ClickUp and the historical docs/API_CONTRACT.md.
+- **Session (`GET /api/v2/session`):** Returns `{role, verified, allowed_mode, current_notice_version, notice_version, prefs}`. `current_notice_version` identifies the active server notice (configurable via `SMARTCAMPUS_NOTICE_VERSION`, default `v2.0.0`); `notice_version` is the version accepted by the authenticated actor or `null` if missing or stale. `prefs` holds `{locale, theme}`.
+- **Consent (`POST /api/v2/session/consent`):** Accepts `{notice_version, accepted}` with `accepted: true` and `notice_version == current_notice_version`; stale or declined submissions return `422 consent_invalid`. Protected routes return `403 consent_required` until consent matches `current_notice_version`.
+- **Courses (`GET /api/v2/courses`, `/courses/{id}`):** Course objects include `{id, name, document_count, created_at}`; the `GET /courses` collection also exposes `{owned_count, course_limit: 10}`.
+- **Exact Source Locator (`GET /api/v2/documents/{id}/source?chunk_id=...`):** Accepts optional `chunk_id` UUID query parameter so chat citations and deadline candidates resolve their exact cited section (`{document_id, chunk_id, page_or_section, quote}`). Unknown, foreign, or cross-document `chunk_id` returns `404 resource_missing`.
+- **Messages (`GET /api/v2/threads/{id}/messages`, `POST .../messages`):** Every message item carries `role` (`"user"` or `"assistant"`). Assistant messages carry `kind` (`"grounded"` or `"insufficient"`), `locale` (`"en" | "ru" | "kk"`), `text`, and `citations`.
+- **Deadlines & Candidates:** Every deadline response (`GET /deadlines`, `POST /courses/{id}/deadlines`, `PATCH /deadlines/{id}`, `POST /candidates/{id}/confirm`) includes `state` (`"upcoming" | "due_today" | "overdue" | "completed"`) and `origin` (`"manual" | "document"`). Every candidate item in `GET /courses/{id}/candidates` includes `{id, course_id, title, date, literal, source}`. Relative expressions such as `"Week 8"` keep `date: null` and return `422 explicit_date_required` if confirmed.
+- **Protected Admin Metrics (`GET /api/v2/admin/metrics`, `GET /api/v2/admin/metrics/export`):** Protected by `admin_required` (`403` for non-admin/student, `401` if unauthenticated) and `Cache-Control: no-store`. JSON `{meta, metrics}` and CSV export share the exact `snapshot_id`, `as_of`, `release_id`, `timezone` (`Asia/Almaty`), `observed_from`, `classification`, `source_version`, and per-metric `{metric, from, until, value, denominator, availability, limitation}`. Unavailable sources return `value: null`, `denominator: null` (blank cells in CSV), never `0`.
+
+## Legacy Endpoints & Reference Links
+
+Legacy `/api/health`, `/api/chat`, `/api/deadlines`, and `/api/feedback` retain their existing shapes for local baseline fixtures. A legacy answer cannot establish V2 citation provenance. Public-demo replay serves authored examples only (`mode: "demo_example"`), never accepts real uploads, and never signs students in.
+
+Canonical sample: `Design Research`, `research-brief-due`, `section 3`, `2026-11-30`, locales `en`, `ru`, `kk`, stories `V2-US01…09`. See the approved Product, API, Data and Resource Contract in ClickUp and historical `docs/API_CONTRACT.md`.

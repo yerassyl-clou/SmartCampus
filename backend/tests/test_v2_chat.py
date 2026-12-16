@@ -84,3 +84,29 @@ def test_timeout_is_terminal_for_the_admitted_request(workspace):
         r=c.post(f"threads/{tid}/messages",json={"question":"When?"},headers=h)
         assert r.status_code==503 and r.json()["error"]["code"]=="provider_timeout"
     assert calls==[1]
+
+
+def test_chat_citation_resolves_non_first_chunk_excerpt(workspace):
+    c, _ = workspace
+    consent(c)
+    course = c.post("courses", json={"name": "Two-Section Seminar"}, headers=key()).json()["data"]["id"]
+    tid = c.post(f"courses/{course}/threads", headers=key()).json()["data"]["id"]
+    doc_id = str(uuid4())
+    chunk_1 = "00000000-0000-4000-8000-000000000011"
+    chunk_2 = "00000000-0000-4000-8000-000000000012"
+    with api.dependency_overrides[store]().connection() as db:
+        db.execute("INSERT INTO chunks VALUES (?,?,?,?,?)", (chunk_1, doc_id, course, "section 1", "General reading list."))
+        db.execute("INSERT INTO chunks VALUES (?,?,?,?,?)", (chunk_2, doc_id, course, "section 2", "Oral defense on December 21."))
+
+    api.dependency_overrides[selector] = lambda: (lambda q, locale, sources: chunk_2)
+    reply = c.post(f"threads/{tid}/messages", json={"question": "When is the defense?", "locale": "en"}, headers=key())
+    assert reply.status_code == 200
+    data = reply.json()["data"]
+    assert data["role"] == "assistant"
+    cited = data["citations"][0]
+    assert cited["chunk_id"] == chunk_2
+
+    exact = c.get(f"documents/{cited['document_id']}/source", params={"chunk_id": cited["chunk_id"]})
+    assert exact.status_code == 200 and exact.json()["data"] == cited
+    first_only = c.get(f"documents/{cited['document_id']}/source")
+    assert first_only.status_code == 200 and first_only.json()["data"]["chunk_id"] == chunk_1

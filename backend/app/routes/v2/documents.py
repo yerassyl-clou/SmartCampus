@@ -8,14 +8,35 @@ router = APIRouter()
 
 
 @router.get("/documents/{ident}/source")
-def source_excerpt(ident: UUID, request: Request, actor=Depends(consented), source=Depends(store)):
+def source_excerpt(
+    ident: UUID,
+    request: Request,
+    chunk_id: UUID | None = None,
+    actor=Depends(consented),
+    source=Depends(store),
+):
+    target_chunk = chunk_id
+    if target_chunk is None:
+        raw_chunk = request.query_params.get("chunk_id")
+        if raw_chunk is not None:
+            try:
+                target_chunk = UUID(raw_chunk)
+            except ValueError:
+                raise HTTPException(422, "invalid_request") from None
+    where = "WHERE c.owner=? AND x.document_id=?"
+    params = [actor, str(ident)]
+    if target_chunk is not None:
+        where += " AND x.chunk_id=?"
+        params.append(str(target_chunk))
     with source.connection() as db:
-        row=db.execute("""SELECT document_id,chunk_id,page_or_section,quote FROM chunks x
-            JOIN courses c ON c.id=x.course_id WHERE c.owner=? AND x.document_id=?
-            ORDER BY x.chunk_id LIMIT 1""",(actor,str(ident))).fetchone()
+        row = db.execute(
+            f"SELECT document_id,chunk_id,page_or_section,quote FROM chunks x "
+            f"JOIN courses c ON c.id=x.course_id {where} ORDER BY x.chunk_id LIMIT 1",
+            tuple(params),
+        ).fetchone()
         if not row:
-            raise HTTPException(404,"resource_missing")
-        return response(request,dict(row))
+            raise HTTPException(404, "resource_missing")
+        return response(request, dict(row))
 
 
 @router.get("/courses/{ident}/documents")
