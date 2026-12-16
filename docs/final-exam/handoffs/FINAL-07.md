@@ -12,7 +12,7 @@
 | Python modules | `backend/app/data/upload_repository.py`, `backend/app/services/document_ingestion.py` |
 | Verification | Revalidated locally on this branch: 151 backend tests passed, 1 expected opt-in PostgreSQL test skipped; disposable PostgreSQL schema/upload/lifecycle integration passed (7 checks), including actual `complete_document_upload` against document deletion in both lock orders. Exact-head GitHub CI remains pending. |
 | Hosted environment | not configured or tested; requires FINAL-05 authorization |
-| FINAL-09 consumer receipt | Local tested code `40dffc4477b16354ec0fcc8c5f91bf7db13feb14`; latest handoff `17b63905a2cd865f5ba612214a34e677a010495e`; QA `fdf5209643e47aafd523b01ecc978571769c3a14`. Full backend: 161 passed, 1 expected opt-in skip; disposable PostgreSQL/PostgREST/recovery: 7 passed, including the actual `complete_document_upload` RPC racing document deletion in both controlled orders. These are local results; exact-head CI and hosted acceptance remain pending. |
+| FINAL-09 consumer receipt | Local tested code `40dffc4477b16354ec0fcc8c5f91bf7db13feb14`; QA `f0ddb65fbfb75ce2b2130d8d5eff0b7d5d28aa43`; handoff `eecbcdf098acd166cc53fc17c88360c985bfad15`. Revalidated locally: 161 backend passed, 1 expected opt-in skip; 7 disposable PostgreSQL/PostgREST/recovery checks passed, including the actual `complete_document_upload` RPC racing document deletion in both controlled orders. Exact-head GitHub CI and hosted acceptance remain pending. |
 | Downstream | FINAL-09 API/provider adapter; FINAL-10/11/13/14 consume stable statuses, errors and locators |
 
 ### Consumer actions
