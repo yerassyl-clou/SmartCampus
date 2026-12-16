@@ -33,7 +33,7 @@ personal document or production Storage object was used.
 | Backend regression | `backend/.venv/bin/python -m pytest backend/tests -q` | Existing tests remain green |
 | Migration checksums | `shasum -a 256 database/supabase/migrations/001_workspace.sql database/supabase/migrations/003_uploads.sql` | 001 `11cd1b71ec7406db7be6aebcc809ba8b213821bba5f036ae4f86f952b035f887`; 003 `49243eaef28ef7b1b598f310c2a1318925f99c7f85da139d97be5493c7fdcf9d` |
 
-Code revision: `222f049dd249c3d43291ff741f14f957b7723661`.
+Code revision: `d3368fa573ce217c5fa2636f41197a8978d464ba`.
 
 Evidence IDs for that revision:
 
@@ -50,13 +50,14 @@ Evidence IDs for that revision:
 | F07-MIGRATION-REPLAY-PG-01 | Migrations 001–003 apply and replay successfully in disposable PostgreSQL, including recreation of the changed completion return type |
 | F03-LIFECYCLE-ORDER-PG-01 | Deadline/thread/message and extracted-deadline/chunk inserts are independently exercised with writer-first and delete-first lock ordering; no active child remains |
 | F03-LIFECYCLE-EDIT-DELETE-PG-01 | Deadline edits, thread renames, and deadline deletion race against course deletion in controlled order without a parent/child lock cycle |
+| F07-FINALIZE-CHUNK-LIFECYCLE-PG-01 | `complete_document_upload` inserts chunks under the same course → document trigger locks; writer-first completion is swept by document deletion, while delete-first completion rejects the inactive parent; no active chunk remains |
 
 Observed for this revision:
 
 | Check | Result |
 |---|---|
 | Parser, contract and repository tests | 16 passed |
-| Schema + upload PostgreSQL integration, including migration replay, deterministic lifecycle ordering, ordinary edits/deletes and chunk deletion | 7 passed |
+| Schema + upload PostgreSQL integration, including migration replay, deterministic lifecycle ordering, ordinary edits/deletes, direct chunk insertion and upload finalization races | 7 passed |
 | Full backend suite | 151 passed, 1 opt-in PostgreSQL test skipped; the opt-in PostgreSQL test was separately run and passed |
 | JSON fixture parse, Python compilation and `git diff --check` | Passed |
 | Full backend suite on corrected FINAL-03 lifecycle/chunk pin | 151 passed, 1 opt-in PostgreSQL test skipped |
@@ -73,10 +74,13 @@ Synthetic PostgreSQL RLS does not substitute for hosted Storage policy
 acceptance.
 
 The FINAL-03 lifecycle and chunk correction is carried on this branch at
-`222f049dd249c3d43291ff741f14f957b7723661`. Its source pin is
+`222f049dd249c3d43291ff741f14f957b7723661`; upload-finalization lock ordering
+is additionally covered at `d3368fa573ce217c5fa2636f41197a8978d464ba`.
+The source pin is
 `6093f8084f1e4aa6689ac8770a33cea9b10c1bd0`, with migration 001 SHA-256
 `11cd1b71ec7406db7be6aebcc809ba8b213821bba5f036ae4f86f952b035f887`.
 The 7-check disposable PostgreSQL integration and 151-test backend suite were
-rerun on this branch after propagation. FINAL-03 CI run `49539190448` passed
+rerun on this branch after propagation and the finalize-RPC lifecycle test.
+FINAL-03 CI run `49539190448` passed
 on its earlier head `a426e12`, before this correction; exact-head CI for these
 commits and producer acceptance remain outstanding.
