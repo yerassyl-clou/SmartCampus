@@ -7,7 +7,7 @@
 | Tested revision | `40dffc4477b16354ec0fcc8c5f91bf7db13feb14` |
 | FINAL-09 QA revision | `fdf5209643e47aafd523b01ecc978571769c3a14` |
 | FINAL-03 schema pin | `6093f8084f1e4aa6689ac8770a33cea9b10c1bd0`; migration 001 SHA-256 `11cd1b71ec7406db7be6aebcc809ba8b213821bba5f036ae4f86f952b035f887`; deterministic lifecycle and chunk checks propagated |
-| FINAL-07 consumer pin | Handoff `07361820721b167e8462a46a519bb2550360efd3`; QA `236f1bec24a3914bb37a82d43bd742e2c3377102`; local scoped verification passed |
+| FINAL-07 consumer pin | Tested code `d3368fa573ce217c5fa2636f41197a8978d464ba`; handoff `70a7cf2cc9c10de789b3eb80d3766599e05c993e`; QA `66bcc9cafa26f19285c7e22f2635edb99d2f0c2e`; local scoped verification passed, including completion/delete lock-order cases |
 | Producer review gates | [FINAL-03 PR #68](https://github.com/yerassyl-clou/SmartCampus/pull/68), [FINAL-07 PR #69](https://github.com/yerassyl-clou/SmartCampus/pull/69), and [FINAL-09 PR #70](https://github.com/yerassyl-clou/SmartCampus/pull/70) still require exact-head CI/review for these refreshed pins |
 | Contracts | [DATA_OPS_V2.md](../../../contracts/DATA_OPS_V2.md) v2.3.0; [DATA_OPS_V2_FIXTURES.json](../../../contracts/DATA_OPS_V2_FIXTURES.json); [INGEST_V2.md](../../../contracts/INGEST_V2.md) v2.2.0 |
 | Ordered migrations | 001–004; exact SHA-256 values are recorded in [DATA_OPS_QA.md](../quality/DATA_OPS_QA.md) |
