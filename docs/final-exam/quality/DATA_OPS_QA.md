@@ -7,11 +7,12 @@ Docker container with synthetic Auth and Storage schemas. Python unit tests use
 fake RPC, Storage and Auth adapters. No hosted Supabase project, real account,
 provider credential, personal document or production Storage object is used.
 
-The tested source was committed on branch `feature/FINAL-09-implement-retrieval`
-as revision `40dffc4477b16354ec0fcc8c5f91bf7db13feb14`, following schema
-propagation commit `794c8c6`. Full backend and disposable integration checks
-were rerun locally at branch tip `17b63905a2cd865f5ba612214a34e677a010495e`.
-The disposable regression invokes the actual
+The tested source is committed on branch `feature/FINAL-09-implement-retrieval`
+at `29be236dd60869092997b94f79ad7e6e76a15d7c`, carrying the FINAL-07 upload
+cleanup fix from `1c82dd6` and isolating its admission-receipt fixture from the
+subsequent daily-quota regression. Full backend and disposable integration
+checks passed locally on this exact code/test content. The disposable regression
+invokes the actual
 `complete_document_upload` RPC concurrently with document deletion in both
 controlled transaction orders. These are local commits; exact-head CI and
 independent review remain pending.
@@ -23,8 +24,9 @@ Source fingerprints for the tested implementation and tests:
 | `backend/app/data/cleanup.py` | `5faf7f62434234dd609c25bab38c2aa3d6203af2189ad936d1ab52e7f6d32c08` |
 | `backend/app/data/usage.py` | `2de12c31ecddfd74ac7291f12b7bd469d6d0438083ef5191a9ba0bb8f56be597` |
 | `backend/tests/test_v2_data_ops.py` | `d5030b02361b8a8d7e18d04d0fe3b75c1a5c22d28ca5e3c256274e9ca6e7f842` |
-| `backend/tests/test_v2_schema_postgres.py` | `d3798ff087491d63a9f4828e474376ec15e16b8dd031a9c5a648e2c50a959d01` |
+| `backend/tests/test_v2_schema_postgres.py` | `eaabc6a9b577dbd144e2dc7a05fedaad6203b7c81dad5312b4bfa17359fdd0c7` |
 | `database/supabase/migrations/001_workspace.sql` | `11cd1b71ec7406db7be6aebcc809ba8b213821bba5f036ae4f86f952b035f887` |
+| `database/supabase/migrations/003_uploads.sql` | `891d39c4481ba3bec947d077ef47960c07e4ca0f43888d5dc163faf3c66b7076` |
 | `database/supabase/migrations/004_usage_search_cleanup.sql` | `2c9102dc3a58a606af7f00a155ebc8b17bc1212a289e4b6651092fd92e45e3d4` |
 
 ## Required behavior
@@ -41,6 +43,7 @@ Source fingerprints for the tested implementation and tests:
 | Metrics denominators | `operation_error` requires a matching persisted AI admission and uses admitted attempts as denominator; `rate_limited` is a separate count |
 | Metrics completeness | Release-scoped event deduplication; exact window/release/mode coverage and as-of; unavailable values and denominators remain null |
 | Cleanup | Durable exact-key snapshots survive retries; Storage absence is verified before Auth removal/completion; failed transitions need the live matching lease |
+| Upload cleanup retry | Released intents are terminal no-ops on retry; an old failed intent cannot overwrite a newer upload state or change its capacity accounting |
 | Retention | Document cleanup removes linked citations/chunks without deleting unrelated course chats; account cleanup anonymizes owner/activity identifiers |
 | Python adapters | RPC errors are surfaced; normalized search, idempotency, exact object keys and dependency failure paths are tested |
 
@@ -69,6 +72,7 @@ Source fingerprints for the tested implementation and tests:
 | F09-RETRIEVAL-LOCALE-PG-01 | English fallback returns at most four chunks; Russian and Kazakh queries match; cross-course, inactive and deleted sources are excluded |
 | F09-CLEANUP-KEYS-PG-01 | Exact Storage-key snapshot persists across retries; Auth deletion/completion waits for verified object absence |
 | F09-CLEANUP-LEASE-PG-01 | Failure with a wrong or expired lease is rejected; current lease remains retryable |
+| F07-CLEANUP-02-PG-01 | A released failed intent cannot change a newer upload or capacity accounting; a terminal cleanup retry is an unchanged `false` no-op |
 | F09-CLEANUP-RETENTION-PG-01 | Document cleanup preserves unrelated course chats and clears linked source citations |
 | F09-METRICS-EVENT-PG-01 | Event-time consent and server-confirmed activity gate live metrics; release replay is idempotent |
 | F09-METRICS-DENOM-PG-01 | Admitted AI error is reported over its matching admission; a request without admission is rejected |
@@ -88,14 +92,15 @@ was run in this work.
 |---|---|
 | `001_workspace.sql` | `11cd1b71ec7406db7be6aebcc809ba8b213821bba5f036ae4f86f952b035f887` |
 | `002_grants.sql` | `5d4164198bcb575143b18a59ee240e423ee77bdbabbbdbe83b40b393d4bf0d19` |
-| `003_uploads.sql` | `49243eaef28ef7b1b598f310c2a1318925f99c7f85da139d97be5493c7fdcf9d` |
+| `003_uploads.sql` | `891d39c4481ba3bec947d077ef47960c07e4ca0f43888d5dc163faf3c66b7076` |
 | `004_usage_search_cleanup.sql` | `2c9102dc3a58a606af7f00a155ebc8b17bc1212a289e4b6651092fd92e45e3d4` |
 
 The FINAL-09 code/test pin is
-`40dffc4477b16354ec0fcc8c5f91bf7db13feb14`; full backend regression passed
+`29be236dd60869092997b94f79ad7e6e76a15d7c`; full backend regression passed
 with 161 passed and 1 expected opt-in skip, and disposable integration passed
-all 7 checks, including `F07-FINALIZE-ORDER-PG-01`. These checks were rerun
-locally at branch tip `17b63905a2cd865f5ba612214a34e677a010495e`. The tested
+all 7 checks, including `F07-FINALIZE-ORDER-PG-01` and
+`F07-CLEANUP-02-PG-01`. These are local test results, not GitHub CI or hosted
+acceptance. The tested
 FINAL-03 schema/code pin is `6093f8084f1e4aa6689ac8770a33cea9b10c1bd0`;
 accepted producer correction CI
 [49543122254](https://github.com/yerassyl-clou/SmartCampus/actions/runs/49543122254)
