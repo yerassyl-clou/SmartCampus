@@ -12,7 +12,7 @@
 | Python modules | `backend/app/data/upload_repository.py`, `backend/app/services/document_ingestion.py` |
 | Verification | 151 backend tests passed, 1 expected opt-in PostgreSQL test skipped; disposable PostgreSQL schema/upload/lifecycle integration passed (7 checks), including actual `complete_document_upload` against document deletion in both lock orders; exact-head CI remains pending |
 | Hosted environment | not configured or tested; requires FINAL-05 authorization |
-| FINAL-09 consumer receipt | Local tested code `7aae268fb342a28d14a9cf04f18497b37b522ec2`; handoff `bd41af51b7a6f71f1a76b2a8ab4e029be14a1e5a`; QA `4b75f0b44ea424590cc9cfd227be4744b1809148`. After FINAL-03 lifecycle/chunk propagation, 161 backend tests and 7 disposable PostgreSQL/PostgREST/recovery checks passed locally. Exact-head CI and hosted receipt/acceptance remain outstanding. |
+| FINAL-09 consumer receipt | Local tested code `40dffc4477b16354ec0fcc8c5f91bf7db13feb14`; handoff `51674d6ee9fc352a9da8dcfdfac196b0ef8c5da0`; QA `fdf5209643e47aafd523b01ecc978571769c3a14`. Full backend: 161 passed, 1 expected opt-in skip; disposable PostgreSQL/PostgREST/recovery: 7 passed, including the actual `complete_document_upload` RPC racing document deletion in both controlled orders. Exact-head CI and hosted receipt/acceptance remain outstanding. |
 | Downstream | FINAL-09 API/provider adapter; FINAL-10/11/13/14 consume stable statuses, errors and locators |
 
 ### Consumer actions
