@@ -103,7 +103,7 @@ passed on `c4df5cce9629b1fdef1e621eba3254998eccdfbb`, and producer candidate CI
 [49794045688](https://github.com/yerassyl-clou/SmartCampus/actions/runs/49794045688)
 passed on `c9c58328fb772366cc66ba5dc35019c2050ae958`. FINAL-07's local tested
 code is `d3368fa573ce217c5fa2636f41197a8978d464ba`; its updated QA pin is
-`913a8d3b9175c8b3ff2dce67fedf683c78040ea9`. The FINAL-07 branch was also
+`1b62bdcb74dd4810d2d562dfc6364a13d3ea93a4`. The FINAL-07 branch was also
 revalidated locally: 151 backend passed with 1 expected opt-in skip and all
 7 disposable PostgreSQL/PostgREST/recovery checks passed. These producer runs
 do not constitute exact-head CI for FINAL-09. Exact-head consumer CI and
