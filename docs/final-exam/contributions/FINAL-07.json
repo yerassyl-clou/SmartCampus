@@ -1,0 +1,29 @@
+{
+  "task_id": "FINAL-07",
+  "role": "direct upload and bounded document ingestion",
+  "work_items": [
+    "Added owner-scoped upload intents, private Storage/TUS policies, lease and finalize RPCs",
+    "Added bounded PDF/DOCX extraction with source locators, SHA-256 and exact byte limits",
+    "Added parser, lifecycle, migration and disposable PostgreSQL tests",
+    "Added ingestion contract, QA record, task record and consumer handoff"
+  ],
+  "proof": [
+    "database/supabase/migrations/003_uploads.sql",
+    "backend/app/data/upload_repository.py",
+    "backend/app/services/document_ingestion.py",
+    "backend/tests/test_v2_ingestion.py",
+    "backend/tests/test_v2_schema_postgres.py",
+    "contracts/INGEST_V2.md",
+    "docs/final-exam/quality/INGESTION_QA.md"
+  ],
+  "estimated_minutes": 240,
+  "actual_owner_minutes": null,
+  "method": "AI-assisted implementation with synthetic local verification; human effort not independently measured",
+  "date": "2026-12-15",
+  "ai_tools_and_purpose": "Copilot SDK in VS Code for codebase inspection, migration implementation, tests, and documentation",
+  "english_slide_summary": "Private, owner-scoped resumable uploads feed a bounded PDF/DOCX parser that stores verified bytes, hashes and source locators.",
+  "speaker_notes": "Distinguish local disposable PostgreSQL/parser evidence from hosted Supabase and native TUS acceptance.",
+  "approved_visuals": [],
+  "confirmed_by": null,
+  "confirmed_at": null
+}
