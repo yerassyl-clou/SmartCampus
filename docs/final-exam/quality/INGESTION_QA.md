@@ -110,7 +110,7 @@ and CI run 49817191566.
 
 ## Offline-only closeout and recipient fallback
 
-Coordinator-approved fallback for an offline-only closeout: use the published
+Proposed offline-only fallback; coordinator approval pending. Use the published
 immutable tested pin, generated fixtures and disposable PostgreSQL only. Keep
 hosted two-account Storage isolation and 10 MB TUS resume unverified and on
 HOLD until FINAL-05 authorizes the environment and evidence is collected.
