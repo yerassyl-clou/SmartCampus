@@ -192,7 +192,16 @@ def test_v2_schema_on_disposable_postgres():
     try:
         for _ in range(60):
             ready = command(
-                ["docker", "exec", container, "pg_isready", "-U", "postgres"],
+                [
+                    "docker",
+                    "exec",
+                    container,
+                    "pg_isready",
+                    "-h",
+                    "127.0.0.1",
+                    "-U",
+                    "postgres",
+                ],
                 check=False,
             )
             if ready.returncode == 0:
@@ -3092,6 +3101,8 @@ def test_v2_schema_on_disposable_postgres():
         courses_a = postgrest_courses(owner_a)
         courses_b = postgrest_courses(owner_b)
         assert courses_a and courses_b
+        assert all(row["title"] != "B course" for row in courses_a)
+        assert any(row["title"] == "B course" for row in courses_b)
         assert all(row["owner_key"] == owner_a for row in courses_a)
         assert all(row["owner_key"] == owner_b for row in courses_b)
 
