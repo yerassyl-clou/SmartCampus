@@ -619,6 +619,9 @@ begin
       updated_at = clock_timestamp()
   where id = p_intent_id
   returning * into v_intent;
+  if v_document_status = 'expired' then
+    return true;
+  end if;
   update public.documents
   set ingestion_status = case when v_document_status = 'failed' then 'failed' else 'pending' end
   where owner_key = v_intent.owner_key
