@@ -1,7 +1,12 @@
-import React, { useEffect, useState } from 'react'
+import React, { useEffect, useMemo, useState } from 'react'
 import { allowedReturn, v2Routes } from '../../app/v2Routes.js'
 import { Action, Card } from '../../app/components.jsx'
-import { authState, readAuthConfig } from './config.js'
+import { CourseChat, ThreadChat } from '../chat/WorkspaceChat.jsx'
+import { createChatClient } from '../chat/chatClient.js'
+import { allowLocalWorkspaceService, authState, readAuthConfig } from './config.js'
+import { openWorkspaceSession } from './verifiedWorkspace.js'
+import { verifySession } from './workspaceApi.js'
+import { sampleCourseSlug } from '../demo/syntheticReplay.js'
 
 export const authConfig = readAuthConfig(import.meta.env)
 const callbackPath = v2Routes.callback.path
@@ -80,7 +85,7 @@ export function AuthCallback({ t }) {
     const controller = new AbortController()
     async function finish() {
       try {
-        const {authClient,verifySession} = await import('./client.js')
+        const {authClient} = await import('./client.js')
         if (controller.signal.aborted) return
         const {data,error} = await authClient(authConfig).auth.exchangeCodeForSession(code)
         if (controller.signal.aborted) return
@@ -115,28 +120,59 @@ const headings = {
   settings:'settings', admin:'admin', missing:'routeMissing',
 }
 
-function useEligibility(attempt) {
+const heldContent = { thread: 'chatHistoryUnavailable', admin: 'analyticsUnavailable' }
+
+function HeldWorkspaceStatus({ route, t }) {
+  return <>
+    <p role="status">{t(heldContent[route.id] ?? 'contentHold')}</p>
+    {route.id === 'thread' && <div className="sc-actions">
+      <Action href={v2Routes.course.path.replace(':id', route.params.courseId)} primary>{t('backCourse')}</Action>
+      <Action href={v2Routes.demoCourse.path.replace(':slug', sampleCourseSlug)}>{t('tryExampleChat')}</Action>
+    </div>}
+  </>
+}
+
+function useEligibility(attempt, service, suspended) {
   const [result,setResult] = useState({state:authConfig ? authState.loading : authState.held})
   useEffect(() => {
-    if (!authConfig) return
+    if (!authConfig || suspended) return
     let current
+    let currentToken
     let subscription
     let active = true
-    const verify = async (session,verifySession) => {
+    const verify = async session => {
+      if (service && current && session?.access_token === currentToken) return
       current?.abort()
       const controller = new AbortController()
       current = controller
-      if (active) setResult({state:authState.loading})
-      const next = await verifySession(authConfig,session,controller.signal)
-      if (active && !controller.signal.aborted) setResult(next)
+      currentToken = session?.access_token
+      setResult({state:authState.loading})
+      try {
+        const next = service
+          ? await openWorkspaceSession(authConfig, session, {
+            signal: controller.signal,
+            onAccessDenied: () => {
+              if (!active || controller.signal.aborted) return
+              controller.abort()
+              setResult({state:authState.denied})
+            },
+          })
+          : await verifySession(authConfig,session,controller.signal)
+        if (active && !controller.signal.aborted) {
+          setResult(service && next.state === authState.verified && next.role !== 'student'
+            ? {state:authState.denied} : next)
+        }
+      } catch {
+        if (active && !controller.signal.aborted) setResult({state:authState.unavailable})
+      }
     }
-    import('./client.js').then(({authClient,verifySession}) => {
+    import('./client.js').then(({authClient}) => {
       if (!active) return
       const sdk = authClient(authConfig)
       const {data} = sdk.auth.onAuthStateChange((event,session) => {
         // Supabase releases its auth lock after this callback returns.
         if (event !== 'USER_UPDATED') queueMicrotask(() => {
-          if (active) verify(session,verifySession)
+          if (active) verify(session)
         })
       })
       subscription = data.subscription
@@ -148,14 +184,17 @@ function useEligibility(attempt) {
       current?.abort()
       subscription?.unsubscribe()
     }
-  }, [attempt])
+  }, [attempt, service, suspended])
   return result
 }
 
-export function ProtectedPage({ route, t }) {
+export function ProtectedPage({ route, t, locale }) {
   const [attempt,setAttempt] = useState(0)
   const [logout,setLogout] = useState('')
-  const {state,role} = useEligibility(attempt)
+  const service = ['course', 'thread'].includes(route.id) &&
+    allowLocalWorkspaceService(authConfig, import.meta.env, location.origin)
+  const {state,role,call} = useEligibility(attempt, service, Boolean(logout))
+  const chat = useMemo(() => call && createChatClient(call), [call])
   const signIn = '/signin?next=' + encodeURIComponent(allowedReturn(location.pathname))
   const access = route.access === 'verified-admin' && role !== 'admin' && state === authState.verified
     ? authState.denied : state
@@ -191,15 +230,20 @@ export function ProtectedPage({ route, t }) {
   </Card>
 
   return <>
-    <p className="sc-banner">{t('personal')}</p>
+    {!call && <p className="sc-banner">{t('personal')}</p>}
     <nav aria-label={t('workspace')} className="sc-actions">
       {['courses','deadlines','settings',...(role==='admin'?['admin']:[])].map(id=>
-        <Action key={id} href={v2Routes[id].path}>{t(headings[id])}</Action>)}
+        <Action key={id} href={v2Routes[id].path} aria-current={route.id === id ? 'page' : undefined}>{t(headings[id])}</Action>)}
     </nav>
-    <Card>
+    {chat && route.id === 'thread' ? <ThreadChat client={chat} route={route} locale={locale} t={t}
+      signOut={signOut} /> : chat && route.id === 'course' ? <>
+      <p className="sc-banner">{t('chatPreview')}</p>
+      <div className="sc-heading"><h1>{t('chat')}</h1><Action onClick={signOut}>{t('logout')}</Action></div>
+      <CourseChat client={chat} courseId={route.params.id.toLowerCase()} t={t} />
+    </> : <Card>
       <h1>{t(headings[route.id])}</h1>
-      <p role="status">{t('contentHold')}</p>
+      <HeldWorkspaceStatus route={route} t={t} />
       <Action onClick={signOut}>{t('logout')}</Action>
-    </Card>
+    </Card>}
   </>
 }

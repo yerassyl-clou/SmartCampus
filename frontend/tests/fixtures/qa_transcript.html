@@ -1,0 +1,74 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Local chat fixture</title>
+<main>
+  <h1>Local chat fixture</h1>
+  <p id="status" role="status">Loading chat</p>
+  <ol aria-label="Transcript"></ol>
+  <dialog aria-labelledby="source">
+    <h2 id="source">Source excerpt</h2>
+    <p class="locator"></p>
+    <blockquote></blockquote>
+    <form method="dialog"><button>Close</button></form>
+  </dialog>
+</main>
+<script type="module">
+  import { createChatClient } from './chatClient.js'
+  import { openWorkspaceTransport } from './verifiedWorkspace.js'
+
+  const status = document.querySelector('#status')
+  const transcript = document.querySelector('ol')
+  const dialog = document.querySelector('dialog')
+  const locator = dialog.querySelector('.locator')
+  const quote = dialog.querySelector('blockquote')
+  const lifetime = new AbortController()
+  addEventListener('pagehide', () => lifetime.abort(), { once: true })
+
+  try {
+    const { token, threadId } = globalThis.chatFixture
+    delete globalThis.chatFixture
+    const call = await openWorkspaceTransport({ apiOrigin: '' }, { access_token: token }, { signal: lifetime.signal })
+    const client = createChatClient(call)
+    const { data } = await client.listMessages(threadId)
+    for (const message of data.items) {
+      const row = document.createElement('li')
+      const text = document.createElement('p')
+      text.textContent = message.text
+      if (message.locale) text.lang = message.locale
+      row.append(text)
+      for (const citation of message.citations ?? []) {
+        const trigger = document.createElement('button')
+        trigger.textContent = 'Open source'
+        trigger.addEventListener('click', async () => {
+          trigger.disabled = true
+          locator.textContent = ''
+          quote.textContent = ''
+          status.textContent = 'Loading source'
+          try {
+            const { data: source } = await client.getSource(citation.document_id)
+            for (const field of ['document_id', 'chunk_id', 'page_or_section', 'quote']) {
+              if (source[field] !== citation[field]) throw new Error('Citation mismatch')
+            }
+            locator.textContent = source.page_or_section
+            quote.textContent = source.quote
+            dialog.addEventListener('close', () => trigger.focus(), { once: true })
+            dialog.showModal()
+            status.textContent = ''
+          } catch {
+            status.textContent = 'Source unavailable'
+          } finally {
+            trigger.disabled = false
+          }
+        })
+        row.append(trigger)
+      }
+      transcript.append(row)
+    }
+    status.textContent = ''
+  } catch {
+    status.textContent = 'Chat unavailable'
+  }
+</script>
+</html>
