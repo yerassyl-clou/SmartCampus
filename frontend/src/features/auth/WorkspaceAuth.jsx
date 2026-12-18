@@ -1,33 +1,10 @@
-import React, { useEffect, useState } from 'react'
+import React, { useEffect, useRef, useState } from 'react'
 import { allowedReturn, v2Routes } from '../../app/v2Routes.js'
 import { Action, Card } from '../../app/components.jsx'
 import { authState, readAuthConfig } from './config.js'
+import { callbackError, callbackPath, clearPendingSignIn, rememberSignIn } from './oauth.js'
 
 export const authConfig = readAuthConfig(import.meta.env)
-const callbackPath = v2Routes.callback.path
-const returnKey = 'sc-v2-oauth-return'
-
-function callbackParameters() {
-  const params = new URLSearchParams(location.search)
-  const fragment = new URLSearchParams(location.hash.slice(1))
-  const error = params.get('error_code') || params.get('error') ||
-    fragment.get('error_code') || fragment.get('error')
-  const code = params.get('code')
-  if (location.search || location.hash) history.replaceState(null, '', location.pathname)
-  if (error === 'access_denied' || error === 'user_cancelled') return {state:authState.cancelled}
-  if (error) return {state:authState.failed}
-  return code ? {code} : {state:authState.expired}
-}
-
-function consumeReturn() {
-  try {
-    const next = allowedReturn(sessionStorage.getItem(returnKey))
-    sessionStorage.removeItem(returnKey)
-    return next
-  } catch {
-    return v2Routes.courses.path
-  }
-}
 
 export function SignIn({ t }) {
   const [state, setState] = useState('')
@@ -35,16 +12,23 @@ export function SignIn({ t }) {
     setState(authState.loading)
     const next = allowedReturn(new URLSearchParams(location.search).get('next'))
     try {
-      sessionStorage.setItem(returnKey, next)
+      clearPendingSignIn()
       const { authClient } = await import('./client.js')
       const { data, error } = await authClient(authConfig).auth.signInWithOAuth({
         provider: 'google',
-        options: { redirectTo: location.origin + callbackPath, skipBrowserRedirect: true },
+        options: {
+          redirectTo: location.origin + callbackPath, skipBrowserRedirect: true,
+          scopes: 'openid email profile', queryParams: {prompt: 'select_account'},
+        },
       })
-      if (error || !data?.url || new URL(data.url).origin !== authConfig.authOrigin) throw Error()
-      location.assign(data.url)
+      if (error || !data?.url) throw new Error('OAuth authorization is unavailable')
+      const url = new URL(data.url)
+      if (url.origin !== authConfig.authOrigin || url.pathname !== '/auth/v1/authorize' ||
+        url.searchParams.get('code_challenge_method') !== 's256') throw new Error('Invalid OAuth authorization URL')
+      rememberSignIn(data.flowId, next)
+      location.assign(url)
     } catch {
-      consumeReturn()
+      clearPendingSignIn()
       setState(authState.failed)
     }
   }
@@ -64,54 +48,60 @@ export function SignIn({ t }) {
   </Card>
 }
 
-export function AuthCallback({ t }) {
-  const [result, setResult] = useState(authState.loading)
+function callbackState(callback) {
+  if (!authConfig && ![authState.cancelled, authState.failed].includes(callback.state)) return authState.held
+  return callback.state || authState.loading
+}
+
+export function AuthCallback({ t, callback }) {
+  const initial = callbackState(callback)
+  const [result, setResult] = useState(initial)
+  const exchange = useRef(null)
   useEffect(() => {
-    const {code, state} = callbackParameters()
-    const next = consumeReturn()
-    if (state === authState.cancelled || state === authState.failed) {
-      setResult(state)
-      return
-    }
-    if (!authConfig || state) {
-      setResult(authConfig ? state : authState.held)
-      return
-    }
+    if (initial !== authState.loading) return
+    const {code, flowId, next} = callback
     const controller = new AbortController()
     async function finish() {
       try {
-        const {authClient,verifySession} = await import('./client.js')
+        const {authClient, verifySession} = await import('./client.js')
         if (controller.signal.aborted) return
-        const {data,error} = await authClient(authConfig).auth.exchangeCodeForSession(code)
+        const {auth} = authClient(authConfig)
+        exchange.current ??= auth.exchangeCodeForSession(code, {flowId})
+        const {data, error} = await exchange.current
         if (controller.signal.aborted) return
         if (error) {
-          const stale = ['flow_state_expired','flow_state_not_found','bad_code_verifier'].includes(error.code)
-          setResult(stale ? authState.expired : authState.failed)
+          setResult(callbackError(error.code))
           return
         }
-        const verified = await verifySession(authConfig,data.session,controller.signal)
+        const verified = await verifySession(authConfig, data.session, controller.signal)
         if (controller.signal.aborted) return
-        if (verified.state === authState.verified) location.replace(next)
-        else setResult(verified.state)
+        if (verified.state === authState.verified) {
+          location.replace(next)
+          return
+        }
+        if (verified.state === authState.denied) await auth.signOut({scope:'local'})
+        if (!controller.signal.aborted) setResult(verified.state)
       } catch {
         if (!controller.signal.aborted) setResult(authState.failed)
       }
     }
     finish()
     return () => controller.abort()
-  }, [])
+  }, [callback, initial])
+  const retry = result === authState.unavailable ? callback.next :
+    '/signin?next=' + encodeURIComponent(allowedReturn(callback.next))
   return <Card narrow>
     <h1>{t('signin')}</h1>
     <p role="status">{t(result)}</p>
     <div className="sc-actions">
-      {result !== authState.loading && authConfig && <Action href="/signin">{t('retry')}</Action>}
+      {result !== authState.loading && authConfig && <Action href={retry}>{t('retry')}</Action>}
       <Action href="/demo" primary>{t('demo')}</Action>
     </div>
   </Card>
 }
 
 const headings = {
-  courses:'courses', course:'course', thread:'chat', deadlines:'deadlines',
+  courses:'courses', course:'courseDetails', thread:'chat', deadlines:'deadlines',
   settings:'settings', admin:'admin', missing:'routeMissing',
 }
 
@@ -155,18 +145,33 @@ function useEligibility(attempt) {
 export function ProtectedPage({ route, t }) {
   const [attempt,setAttempt] = useState(0)
   const [logout,setLogout] = useState('')
-  const {state,role} = useEligibility(attempt)
+  const {state, role, displayName, email, hasSession} = useEligibility(attempt)
+  const privateContent = useRef(null)
   const signIn = '/signin?next=' + encodeURIComponent(allowedReturn(location.pathname))
   const access = route.access === 'verified-admin' && role !== 'admin' && state === authState.verified
     ? authState.denied : state
 
+  useEffect(() => {
+    const hide = () => {
+      if (privateContent.current) privateContent.current.hidden = true
+    }
+    const recheck = event => {
+      if (event.persisted) location.reload()
+    }
+    window.addEventListener('pagehide', hide)
+    window.addEventListener('pageshow', recheck)
+    return () => {
+      window.removeEventListener('pagehide', hide)
+      window.removeEventListener('pageshow', recheck)
+    }
+  }, [])
+
   async function signOut() {
-    setLogout(authState.loading)
+    setLogout('signingOut')
     try {
-      const {authClient} = await import('./client.js')
-      const {error} = await authClient(authConfig).auth.signOut({scope:'local'})
-      if (error) throw error
-      consumeReturn()
+      const {revokeSession} = await import('./client.js')
+      await revokeSession(authConfig)
+      clearPendingSignIn()
       location.replace('/signin')
     } catch {
       setLogout('logoutError')
@@ -186,11 +191,12 @@ export function ProtectedPage({ route, t }) {
       {authConfig && [authState.signedOut,authState.denied].includes(access) &&
         <Action href={signIn}>{t('signin')}</Action>}
       {access === authState.unavailable && <Action onClick={()=>setAttempt(attempt+1)}>{t('retry')}</Action>}
+      {hasSession && <Action onClick={signOut}>{t('logout')}</Action>}
       <Action href="/demo" primary>{t('demo')}</Action>
     </div>
   </Card>
 
-  return <>
+  return <div ref={privateContent}>
     <p className="sc-banner">{t('personal')}</p>
     <nav aria-label={t('workspace')} className="sc-actions">
       {['courses','deadlines','settings',...(role==='admin'?['admin']:[])].map(id=>
@@ -198,8 +204,13 @@ export function ProtectedPage({ route, t }) {
     </nav>
     <Card>
       <h1>{t(headings[route.id])}</h1>
-      <p role="status">{t('contentHold')}</p>
+      <p role="status">{t('workspaceConnected')}</p>
+      {(displayName || email) && <div>
+        {displayName && <p dir="auto"><strong>{displayName}</strong></p>}
+        {email && <p dir="auto">{email}</p>}
+      </div>}
+      {route.id !== 'settings' && <p>{t('contentHold')}</p>}
       <Action onClick={signOut}>{t('logout')}</Action>
     </Card>
-  </>
+  </div>
 }

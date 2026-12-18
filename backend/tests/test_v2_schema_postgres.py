@@ -19,6 +19,108 @@ ROOT = Path(__file__).resolve().parents[2]
 POSTGRES_TEST = os.getenv("SMARTCAMPUS_POSTGRES_TEST") == "1"
 
 
+def check_workspace_session_rls(psql, scalar, owner, outsider):
+    issuer = "https://staging.supabase.co/auth/v1"
+    owner_session, outsider_session, second_session = (str(uuid4()) for _ in range(3))
+    psql(
+        f"""
+        ALTER TABLE auth.users ADD COLUMN email text,
+          ADD COLUMN email_confirmed_at timestamptz,
+          ADD COLUMN banned_until timestamptz,
+          ADD COLUMN deleted_at timestamptz;
+        CREATE TABLE auth.sessions (
+          id uuid PRIMARY KEY,
+          user_id uuid NOT NULL REFERENCES auth.users(id),
+          not_after timestamptz
+        );
+        CREATE TABLE auth.identities (
+          user_id uuid NOT NULL REFERENCES auth.users(id),
+          provider text NOT NULL,
+          identity_data jsonb NOT NULL
+        );
+        CREATE FUNCTION auth.jwt() RETURNS jsonb LANGUAGE sql STABLE AS $$
+          SELECT nullif(current_setting('request.jwt.claims', true), '')::jsonb;
+        $$;
+        GRANT USAGE ON SCHEMA auth TO authenticated;
+        UPDATE auth.users SET email = 'owner@example.test', email_confirmed_at = now() WHERE id = '{owner}';
+        UPDATE auth.users SET email = 'other@example.test', email_confirmed_at = now() WHERE id = '{outsider}';
+        INSERT INTO auth.sessions (id, user_id) VALUES
+          ('{owner_session}', '{owner}'), ('{outsider_session}', '{outsider}'), ('{second_session}', '{owner}');
+        INSERT INTO auth.identities VALUES
+          ('{owner}', 'google', '{{"email":"owner@example.test","email_verified":true,"sub":"google-owner"}}'),
+          ('{outsider}', 'google', '{{"email":"other@example.test","email_verified":true,"sub":"google-other"}}');
+        """
+    )
+
+    def as_session(sub, session_id, **overrides):
+        claims = {
+            "sub": sub, "session_id": session_id, "role": "authenticated", "aud": "authenticated",
+            "iss": issuer, "exp": int(time.time()) + 300, "is_anonymous": False,
+            "amr": [{"method": "oauth"}], **overrides,
+        }
+        return f"SET ROLE authenticated; SET request.jwt.claims = '{json.dumps(claims)}';"
+
+    owner_request = as_session(owner, owner_session)
+    outsider_request = as_session(outsider, outsider_session)
+    verify = "SELECT public.workspace_session_access();"
+    psql((ROOT / "database/supabase/migrations/004_workspace_session.sql").read_text())
+    assert scalar(owner_request + verify) == "denied"
+    psql(
+        f"""
+        INSERT INTO smartcampus_private.workspace_owner (owner_key, google_email, issuer)
+        VALUES ('{owner}', 'owner@example.test', '{issuer}');
+        """
+    )
+    assert scalar(owner_request + verify) == "active"
+    psql((ROOT / "database/supabase/migrations/005_workspace_session_rls.sql").read_text())
+    psql("SET ROLE anon; " + verify, expect_success=False)
+    psql("SET ROLE authenticated; SELECT * FROM smartcampus_private.workspace_owner;", expect_success=False)
+
+    # A second verified Google account and an OAuth AMR from a different user
+    # cannot authorize either a private API session or access to workspace rows.
+    assert scalar(outsider_request + verify) == "denied"
+    assert scalar(as_session(outsider, owner_session) + verify) == "invalid"
+    assert scalar(as_session(owner, owner_session, amr=[{"method": "password"}]) + verify) == "denied"
+    assert scalar(as_session(owner, owner_session, iss="https://different.supabase.co/auth/v1") + verify) == "denied"
+    assert scalar(as_session(owner, owner_session, aud="anon") + verify) == "invalid"
+    assert scalar(as_session(owner, owner_session, exp=1) + verify) == "invalid"
+    psql(f"UPDATE auth.identities SET identity_data = identity_data || '{{\"email_verified\":false}}' WHERE user_id = '{owner}';")
+    assert scalar(owner_request + verify) == "denied"
+    psql(f"UPDATE auth.identities SET identity_data = identity_data || '{{\"email_verified\":true}}' WHERE user_id = '{owner}';")
+
+    consent_version = scalar("SELECT current_version FROM public.consent_policy;")
+    psql(owner_request + f"SELECT public.accept_current_user_consent('{consent_version}');")
+    psql(outsider_request + f"SELECT public.accept_current_user_consent('{consent_version}');", expect_success=False)
+    assert scalar(owner_request + verify) == "active"
+    assert scalar(owner_request + f"SELECT count(*) FROM public.courses WHERE owner_key = '{owner}';") == "1"
+    assert scalar(owner_request + f"SELECT count(*) FROM public.courses WHERE owner_key = '{outsider}';") == "0"
+    assert scalar(outsider_request + "SELECT count(*) FROM public.courses;") == "0"
+    assert scalar(outsider_request + "SELECT count(*) FROM public.auth_profiles;") == "0"
+    # The staging-like check above runs with the baseline workspace migrations.
+    # Projects that also install uploads inherit the same active-session gate.
+    psql((ROOT / "database/supabase/migrations/003_uploads.sql").read_text())
+    course_id = scalar(owner_request + "SELECT id FROM public.courses;")
+    document_id = scalar(owner_request + f"SELECT public.create_owned_document('{course_id}', 'Private document');")
+    object_key = scalar(owner_request + f"""
+        SELECT object_key FROM public.create_document_upload_intent(
+          '{course_id}', '{document_id}', '{uuid4()}', 'fixture.pdf', 'application/pdf', 1024
+        );
+        """)
+    psql(owner_request + f"""
+        INSERT INTO storage.objects (bucket_id, name) VALUES ('smartcampus-documents', '{object_key}');
+        """)
+    assert scalar(owner_request + "SELECT count(*) FROM storage.objects WHERE bucket_id = 'smartcampus-documents';") == "1"
+    assert scalar(outsider_request + "SELECT count(*) FROM storage.objects WHERE bucket_id = 'smartcampus-documents';") == "0"
+
+    psql(f"DELETE FROM auth.sessions WHERE id = '{owner_session}';")
+    assert scalar(owner_request + verify) == "invalid"
+    assert scalar(owner_request + "SELECT count(*) FROM public.courses;") == "0"
+    assert scalar(owner_request + "SELECT count(*) FROM public.auth_profiles;") == "0"
+    assert scalar(owner_request + "SELECT count(*) FROM storage.objects WHERE bucket_id = 'smartcampus-documents';") == "0"
+    psql(owner_request + "SELECT public.create_owned_course('Revoked write');", expect_success=False)
+    assert scalar(as_session(owner, second_session) + verify) == "active"
+
+
 @pytest.mark.skipif(
     not POSTGRES_TEST,
     reason="set SMARTCAMPUS_POSTGRES_TEST=1 to run disposable PostgreSQL integration",
@@ -44,7 +146,7 @@ def test_v2_schema_on_disposable_postgres():
             assert result.returncode == 0, result.stdout + result.stderr
         return result
 
-    def psql(sql, *, expect_success=True):
+    def psql(sql, *, expect_success=True, database="postgres"):
         result = command(
             [
                 "docker",
@@ -55,7 +157,7 @@ def test_v2_schema_on_disposable_postgres():
                 "-U",
                 "postgres",
                 "-d",
-                "postgres",
+                database,
                 "-X",
                 "-v",
                 "ON_ERROR_STOP=1",
@@ -68,10 +170,10 @@ def test_v2_schema_on_disposable_postgres():
             assert expect_success == (result.returncode == 0), result.stdout + result.stderr
         return result
 
-    def scalar(sql):
+    def scalar(sql, *, database="postgres"):
         lines = [
             line
-            for line in psql(sql).stdout.splitlines()
+            for line in psql(sql, database=database).stdout.splitlines()
             if line and not line.startswith(("SET", "INSERT ", "UPDATE "))
         ]
         assert lines, sql
@@ -216,6 +318,9 @@ def test_v2_schema_on_disposable_postgres():
             CREATE ROLE service_role NOLOGIN BYPASSRLS;
             CREATE ROLE authenticator LOGIN NOINHERIT PASSWORD 'local-postgrest-only';
             GRANT anon, authenticated TO authenticator;
+            """
+        )
+        auth_and_storage_schema = """
             CREATE SCHEMA auth;
             CREATE TABLE auth.users (
               id uuid PRIMARY KEY,
@@ -249,7 +354,7 @@ def test_v2_schema_on_disposable_postgres():
             GRANT USAGE ON SCHEMA storage TO anon, authenticated, service_role;
             GRANT SELECT, INSERT, UPDATE, DELETE ON storage.objects TO anon, authenticated, service_role;
             """
-        )
+        psql(auth_and_storage_schema)
         for migration in (
             "database/supabase/migrations/001_workspace.sql",
             "database/supabase/migrations/002_grants.sql",
@@ -2270,6 +2375,26 @@ def test_v2_schema_on_disposable_postgres():
                 "FROM public.auth_profiles;",
             ]
         ).stdout.strip() == "2:privacy-v3"
+
+        workspace_database = "workspace_session_check"
+        command(["docker", "exec", container, "createdb", "-U", "postgres", workspace_database])
+        psql(auth_and_storage_schema, database=workspace_database)
+        for migration in ("001_workspace.sql", "002_grants.sql"):
+            psql((ROOT / "database/supabase/migrations" / migration).read_text(), database=workspace_database)
+        psql(
+            f"""
+            INSERT INTO auth.users (id) VALUES ('{owner_a}'), ('{owner_b}');
+            INSERT INTO public.courses (owner_key, title) VALUES
+              ('{owner_a}', 'Workspace owner course'), ('{owner_b}', 'Other owner course');
+            """,
+            database=workspace_database,
+        )
+        check_workspace_session_rls(
+            lambda sql, **kwargs: psql(sql, database=workspace_database, **kwargs),
+            lambda sql: scalar(sql, database=workspace_database),
+            owner_a,
+            owner_b,
+        )
 
     finally:
         if postgrest_started:
