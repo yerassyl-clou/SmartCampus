@@ -7,17 +7,28 @@ Docker container with synthetic Auth and Storage schemas. Python unit tests use
 fake RPC, Storage and Auth adapters. No hosted Supabase project, real account,
 provider credential, personal document or production Storage object is used.
 
-The latest tested source is committed on branch
+The tested source is committed on branch
 `feature/FINAL-09-implement-retrieval` at
-`10a6969e16379db100085b223beebb48efae3781`. It carries the FINAL-07
-legacy-expired-intent cleanup compatibility fix and tests that cleanup settles
-verified absence without changing a successor upload or document. The test
-isolates its admission receipts from the daily-quota fixture. Full backend and
-disposable integration checks passed locally on this exact code/test content.
-The disposable regression invokes the actual
-`complete_document_upload` RPC concurrently with document deletion in both
-controlled transaction orders. These are local commits; exact-head CI and
-independent review remain pending.
+[`aba518c4ba23cff87440807b099e1a648c84bf9d`](https://github.com/yerassyl-clou/SmartCampus/commit/aba518c4ba23cff87440807b099e1a648c84bf9d),
+which merges current `main`
+[`96f682c82864184012dab4e3e62f0e0e2e51e89b`](https://github.com/yerassyl-clou/SmartCampus/commit/96f682c82864184012dab4e3e62f0e0e2e51e89b).
+The consumer revision carries the accepted FINAL-07 producer
+[`3cd3edde35fc4966ffc506d25172b37e61625f0b`](https://github.com/yerassyl-clou/SmartCampus/commit/3cd3edde35fc4966ffc506d25172b37e61625f0b),
+whose [producer CI 49817191566](https://github.com/yerassyl-clou/SmartCampus/actions/runs/49817191566)
+passed on merge candidate `96cfe4c0`. The older FINAL-07 pin
+`d3368fa573ce217c5fa2636f41197a8978d464ba` is historical only. Migration
+003 matches the accepted producer digest below. The legacy-expired-intent
+regression settles verified absence without changing a successor upload or
+document; its admission receipts are isolated from the daily-quota fixture.
+The disposable regression invokes the actual `complete_document_upload` RPC
+concurrently with document deletion in both controlled transaction orders.
+
+On 2026-12-18, the full backend suite passed with 161 passed and 1 expected
+opt-in skip. The disposable PostgreSQL/PostgREST/recovery integration passed
+all 7 checks. A first local attempt encountered a transient PostgREST startup
+disconnect; the isolated retry passed. These are local/disposable results,
+not hosted acceptance. Project GitHub Actions for the pushed consumer revision
+and independent review remain pending.
 
 Source fingerprints for the tested implementation and tests:
 
@@ -26,7 +37,7 @@ Source fingerprints for the tested implementation and tests:
 | `backend/app/data/cleanup.py` | `5faf7f62434234dd609c25bab38c2aa3d6203af2189ad936d1ab52e7f6d32c08` |
 | `backend/app/data/usage.py` | `2de12c31ecddfd74ac7291f12b7bd469d6d0438083ef5191a9ba0bb8f56be597` |
 | `backend/tests/test_v2_data_ops.py` | `d5030b02361b8a8d7e18d04d0fe3b75c1a5c22d28ca5e3c256274e9ca6e7f842` |
-| `backend/tests/test_v2_schema_postgres.py` | `b0305d8a43dd2df57e112ba9df33fd4536b3c39f348ae65f900d1234b5ddd0bd` |
+| `backend/tests/test_v2_schema_postgres.py` | `0cdd4ed48ff450cfbd26003b737690410b72aa77011de6c9c53eb38d4ace6f7d` |
 | `database/supabase/migrations/001_workspace.sql` | `11cd1b71ec7406db7be6aebcc809ba8b213821bba5f036ae4f86f952b035f887` |
 | `database/supabase/migrations/003_uploads.sql` | `e7308b0987cc3b5ef79a3b9c2f86f6c270bb96dda68d4d2c9188d0649af69e1c` |
 | `database/supabase/migrations/004_usage_search_cleanup.sql` | `2c9102dc3a58a606af7f00a155ebc8b17bc1212a289e4b6651092fd92e45e3d4` |
@@ -54,8 +65,8 @@ Source fingerprints for the tested implementation and tests:
 
 | Check | Command | Observed result |
 |---|---|---|
-| Full backend suite | `backend/.venv/bin/python -m pytest backend/tests -q` | 161 passed, 1 expected opt-in PostgreSQL test skipped |
-| Disposable PostgreSQL integration | `SMARTCAMPUS_POSTGRES_TEST=1 backend/.venv/bin/python -m pytest backend/tests/test_v2_schema.py backend/tests/test_v2_schema_postgres.py -q` | 7 passed; ordered migrations 001–004 replayed twice, local PostgREST and recovery included |
+| Full backend suite (consumer `aba518c`) | `backend/.venv/bin/python -m pytest backend/tests -q` | 161 passed, 1 expected opt-in PostgreSQL test skipped |
+| Disposable PostgreSQL integration (consumer `aba518c`, base `96f682c`) | `SMARTCAMPUS_POSTGRES_TEST=1 backend/.venv/bin/python -m pytest backend/tests/test_v2_schema.py backend/tests/test_v2_schema_postgres.py -q` | 7 passed; ordered migrations 001–004 replayed twice, local PostgREST and recovery included |
 | Python compilation | `backend/.venv/bin/python -m compileall -q backend/app/data backend/tests/test_v2_data_ops.py backend/tests/test_v2_schema_postgres.py` | Passed |
 | JSON contract fixture | `backend/.venv/bin/python -m json.tool contracts/DATA_OPS_V2_FIXTURES.json` | Passed |
 | Diff whitespace validation | `git diff --check` | Passed |
@@ -86,6 +97,18 @@ Source fingerprints for the tested implementation and tests:
 | F03-LIFECYCLE-EDIT-DELETE-PG-01 | Ordinary deadline edits, thread renames, and deadline deletion race course deletion in both controlled orders without parent/child lock cycles |
 | F07-FINALIZE-ORDER-PG-01 | Actual `complete_document_upload` runs against document deletion in both controlled orders; writer-first completes before tombstoning, delete-first rejects with `active_source_document_required`, and neither leaves an active chunk |
 
+## Targeted review revalidation — 2026-12-18
+
+The FINAL-09 consumer candidate above was rechecked locally against the
+metrics, quota and cleanup areas identified in the
+[previous targeted review](https://github.com/yerassyl-clou/SmartCampus/pull/70#pullrequestreview-6350652033).
+The passing disposable suite exercises the matching metric-admission
+denominator, rate-limit separation, event-time eligibility, coverage/as-of
+handling, serialized Almaty quota receipts, AI send-once and overage behavior,
+exact-key cleanup, lease validation and source-retention cases listed above.
+This records local scenario results only; it does not mark review findings
+independently accepted or establish hosted provider/Storage/Auth behavior.
+
 The English presentation's 10/20/30-user and 100-user stress figures are
 planning estimates only. No load or resource measurement for those cohorts
 was run in this work.
@@ -100,9 +123,10 @@ was run in this work.
 | `004_usage_search_cleanup.sql` | `2c9102dc3a58a606af7f00a155ebc8b17bc1212a289e4b6651092fd92e45e3d4` |
 
 The FINAL-09 code/test pin is
-`10a6969e16379db100085b223beebb48efae3781`; full backend regression passed
-with 161 passed and 1 expected opt-in skip, and disposable integration passed
-all 7 checks, including `F07-FINALIZE-ORDER-PG-01` and
+[`aba518c4ba23cff87440807b099e1a648c84bf9d`](https://github.com/yerassyl-clou/SmartCampus/commit/aba518c4ba23cff87440807b099e1a648c84bf9d);
+full backend regression passed with 161 passed and 1 expected opt-in skip,
+and disposable integration passed all 7 checks, including
+`F07-FINALIZE-ORDER-PG-01` and
 `F07-CLEANUP-02-PG-01`, plus
 `F07-LEGACY-EXPIRED-CLEANUP-PG-01`. These are local test results, not GitHub CI
 or hosted acceptance. The tested
@@ -113,13 +137,13 @@ passed on `c4df5cce9629b1fdef1e621eba3254998eccdfbb`, and producer candidate CI
 [49794045688](https://github.com/yerassyl-clou/SmartCampus/actions/runs/49794045688)
 passed on `c9c58328fb772366cc66ba5dc35019c2050ae958`. FINAL-07's local tested
 code is `d3368fa573ce217c5fa2636f41197a8978d464ba`; its updated QA pin is
-`1b62bdcb74dd4810d2d562dfc6364a13d3ea93a4`. The FINAL-07 branch was also
-revalidated locally: 151 backend passed with 1 expected opt-in skip and all
-7 disposable PostgreSQL/PostgREST/recovery checks passed. These producer runs
-do not constitute exact-head CI for FINAL-09. Exact-head consumer CI and
-hosted Storage/Auth/provider acceptance remain pending.
+`1b62bdcb74dd4810d2d562dfc6364a13d3ea93a4` are historical FINAL-07 pins.
+The accepted FINAL-07 producer is
+[`3cd3edde35fc4966ffc506d25172b37e61625f0b`](https://github.com/yerassyl-clou/SmartCampus/commit/3cd3edde35fc4966ffc506d25172b37e61625f0b),
+with [CI 49817191566](https://github.com/yerassyl-clou/SmartCampus/actions/runs/49817191566)
+on candidate `96cfe4c0`, merged into current main `96f682c`. These producer
+runs do not constitute consumer CI. Project Actions for the pushed FINAL-09
+consumer candidate and hosted Storage/Auth/provider acceptance remain pending.
 
-The English slide summary and speaker notes were not present in the workspace.
-They must be linked from the [FINAL-09 ClickUp task](https://app.clickup.com/t/z8q7hby8dr);
-ClickUp attachment discovery was blocked by the previously reported daily API
-limit. This is an outstanding handoff item, not an accepted omission.
+The existing [English slide summary and speaker notes](../contributions/FINAL-09.json#L27-L28)
+are linked from the handoff; they were not recreated.
