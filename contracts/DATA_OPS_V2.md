@@ -1,6 +1,6 @@
 # DATA_OPS_V2
 
-Version: v2.5.0 · FINAL-09 retrieval, quotas, metrics and cleanup contract
+Version: v2.6.0 · FINAL-09 retrieval, quotas, metrics and cleanup contract
 
 ## Trust and access
 
@@ -14,8 +14,8 @@ application roles.
 
 Apply migrations `001_workspace.sql`, `002_grants.sql`, `003_uploads.sql`,
 `004_usage_search_cleanup.sql`, then `005_final09_review_fixes.sql`. Migrations
-001–003 remain the accepted producer versions; FINAL-09 changes are forward
-upgrades in 005.
+001–003 remain the accepted producer versions; FINAL-09 changes are delivered
+only in forward migrations 004–005.
 
 ## Owner-scoped retrieval
 
@@ -50,6 +50,8 @@ tokens per request. Demo subjects are additionally limited to one request/hour.
 Quota checks use transactionally locked rows so concurrent reservations or
 dispatches cannot oversubscribe a quota. A reservation that was valid at
 admission but exceeds a limit by dispatch is not sent.
+Daily admission accounting follows the persisted dispatch Almaty day for sent
+operations; an unsent reservation remains charged to its admission day.
 
 Signup admission is idempotent by operation and identity, capped at 60/day and
 5/minute. Rejected requests return a retry interval when one can be computed.
@@ -82,24 +84,31 @@ deadline. Admission, settlement, signup and deletion events are accepted only
 when their operation, actor/owner, mode, release and terminal state match the
 durable source row.
 
-`create_metric_report_snapshot` captures one server-owned
-`statement_timestamp()` cutoff, the verified workspace/release and the
-eligible-account denominator at that same cutoff. `summarize(p_snapshot_id)`
-returns those frozen values; its `as_of` field is the recorded cutoff. A
-non-empty release ID must match the verified registry; `mode='live'` alone is
-not evidence that a workspace/release was verified. Registered production
+`create_metric_report_snapshot` captures one server-validated cutoff
+(`statement_timestamp()` by default; an authorized operator may request a
+bounded past cutoff for reproducible reporting), verified workspace/release
+membership and the eligible-account denominator at that same cutoff.
+`summarize(p_snapshot_id)` returns those frozen values; its `as_of` field is
+the recorded cutoff. Live events require a verified release and owner
+membership in that release's workspace. `mode='live'` alone is not evidence
+that a workspace/release was verified. Registered production
 metrics require `mode='live'`; demo, preview,
 test and ops traffic are excluded from those aggregates. Demo and ops rows are
 separate. Day-based summaries use Asia/Almaty. Access requires an active, unexpired
 operator ACL entry and a confirmed active admin account. Coverage is keyed by
 the exact metric, release, mode and time window; an unavailable metric value
-is `null`, never an observed zero. An independently verified eligible-account
-denominator remains available when activity coverage is unavailable. Partial
+is `null`, never an observed zero. Activity, registration and eligible
+denominators use the same release-scoped account cohort and stored cutoff.
+Snapshot rows include `active_accounts` (Almaty-day DAU),
+`rolling_30_day_mau` and `eligible_active`; observation start clips each count
+window. An independently verified eligible-account denominator remains
+available when activity coverage is unavailable. Partial
 coverage is labeled and carries its as-of time, source version and limitation.
 Admitted, settled, signup and delete counts are
 recomputed from their durable ledger, admission or completed-cleanup evidence.
-Validated `delete_completed` events remain as non-identifying proof if their
-completed cleanup job is later pruned. Provider errors use the same
+Non-identifying cleanup completion receipts preserve completion timestamps if
+their cleanup job is later pruned. Provider errors must match a settled or
+uncertain ledger outcome, exclude success outcomes, and use the same
 release-scoped admission cohort as their denominator.
 
 The current release-scoped mapping is:
@@ -113,9 +122,9 @@ The current release-scoped mapping is:
 | `ai_admitted` | Durable, non-rejected AI ledger reservation matching operation, actor, owner and mode | Denominator for admitted AI attempts |
 | `ai_settled` | Durable ledger row in `settled` or `uncertain` state | Settled/uncertain operations, reported separately by mode |
 | `signup_admitted` | Durable admitted signup identity row | Operational admission count |
-| `operation_error` | Must match a settled/uncertain ledger outcome and persisted admission cohort on operation, owner, release and mode | AI provider error count over admitted AI attempts; dispatch denials from `begin_ai_send` are not provider errors |
+| `operation_error` | Must match a non-success settled/uncertain ledger outcome and persisted admission cohort on operation, owner, release and mode | AI provider error count over admitted AI attempts; dispatch denials from `begin_ai_send` are not provider errors |
 | `rate_limited` | Server-confirmed rejected request | Separate count; excluded from admitted-attempt denominator |
-| `delete_completed` | Completed cleanup job matching operation and job ID | Anonymized ops aggregate |
+| `delete_completed` | Non-identifying completion receipt matching the event's cleanup job ID | Anonymized ops aggregate dated by actual completion |
 | `signup_admitted`, `ai_settled` | Durable admission/settlement state | Operational event only; not a meaningful-activity metric |
 
 `release_id` is part of event deduplication. Replaying the same operation and
@@ -133,16 +142,16 @@ they are not positional JSON contracts.
 | RPC | Named arguments | Result / key errors |
 |---|---|---|
 | `reserve_ai` | `p_operation_id`, `p_actor_class`, `p_subject_key`, `p_reserved_tokens` | One row: `operation_id`, `state`, `reserved_tokens`, `charged_tokens`, `created`; quota error includes `ai_quota_reached` |
-| `begin_ai_send` | `p_operation_id` | Boolean send-once transition; `false` means no provider send; dispatch errors include `ai_quota_reached` and `ai_in_flight_limit_reached` |
+| `begin_ai_send` | `p_operation_id` | Boolean send-once transition; `false` means no provider send; dispatch errors include `ai_quota_reached`, `demo_hourly_quota_reached` and `ai_in_flight_limit_reached` |
 | `settle_ai` | `p_operation_id`, `p_consumed_tokens`, `p_outcome_code`, `p_uncertain` | One row: `operation_id`, `state`, `charged_tokens`, `overage_tokens`, `overage_status`; errors include `ai_reservation_not_found` and `ai_send_not_started` |
-| `reconcile_ai_overage` | `p_operation_id`, `p_reconciliation_code` | One row: `operation_id`, `overage_tokens`, `overage_status`, `overage_reconciliation_code`; reconciles a persisted overage |
+| `reconcile_ai_overage` | `p_operation_id`, `p_reconciliation_code` | One row: `operation_id`, `overage_tokens`, `overage_status`; reconciles a persisted overage |
 | `reserve_signup` | `p_operation_id`, `p_identity_key` | One row: `admitted`, `created`, `retry_after_seconds`; operation/identity mismatch raises `idempotency_conflict` |
 | `read_context` | `p_course_id`, `p_query`, `p_limit` | Rows: `chunk_id`, `document_id`, `course_id`, `document_title`, `locator`, `excerpt`, `rank`; authenticated owner/course scope |
 | `append_event` | `p_operation_id`, `p_event_type`, `p_owner_key`, `p_actor_class`, `p_release_id`, `p_mode`, `p_outcome_code`, `p_activity_id` | Event UUID; rejects unverified activity/admission and conflicting replay. `operation_error` requires a matching settled/uncertain ledger outcome; dispatch denials from `begin_ai_send` are not provider errors |
 | `record_metric_coverage` | `p_metric`, `p_release_id`, `p_mode`, `p_window_from`, `p_window_until`, `p_coverage_status`, `p_coverage_percent`, `p_source_version`, `p_limitation`, `p_as_of` | `void`; invalid or inconsistent coverage raises `invalid_metric_coverage` |
 | `register_workspace_release` | `p_workspace_id`, `p_release_id`, `p_verification_ref`, `p_source_version` | `void`; service-only verified scope registration |
 | `record_workspace_release_account` | `p_workspace_id`, `p_owner_key`, `p_evidence_ref` | `void`; service-only membership evidence for the frozen eligible denominator |
-| `create_metric_report_snapshot` | `p_workspace_id`, `p_release_id`, `p_from`, `p_until`, `p_observed_from`, `p_eligibility_coverage_status`, `p_eligibility_source_version`, `p_eligibility_limitation` | Snapshot UUID; rejects an unverified workspace/release or invalid eligibility basis |
+| `create_metric_report_snapshot` | `p_workspace_id`, `p_release_id`, `p_from`, `p_until`, `p_observed_from`, `p_eligibility_coverage_status`, `p_eligibility_source_version`, `p_eligibility_limitation`, `p_cutoff` | Snapshot UUID; `p_cutoff` defaults to server time and may be a validated past cutoff; rejects an unverified workspace/release or invalid eligibility basis |
 | `summarize` | `p_snapshot_id` | Frozen rows include snapshot/workspace/window/`as_of` cutoff/release/mode/value/denominator/coverage/source/limitation; requires operator authorization |
 | `request_cleanup` | `p_target_type`, `p_target_id`, `p_operation_id` | One row: `job_id`, `state`, `created`; idempotency mismatch raises `idempotency_conflict` |
 | `claim_cleanup` | `p_job_id`, `p_lease_token`, `p_lease_seconds` | One row with state and exact `objects` snapshot; active competing lease raises `cleanup_in_progress` |

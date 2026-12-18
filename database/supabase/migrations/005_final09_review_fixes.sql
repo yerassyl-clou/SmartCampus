@@ -71,12 +71,36 @@ create table if not exists public.metric_report_snapshot_values (
   primary key (snapshot_id, metric, mode)
 );
 
+create table if not exists public.metric_report_snapshot_accounts (
+  snapshot_id uuid not null
+    references public.metric_report_snapshots(snapshot_id) on delete cascade,
+  owner_key uuid not null,
+  primary key (snapshot_id, owner_key)
+);
+
+create table if not exists public.cleanup_completion_receipts (
+  cleanup_job_id uuid primary key,
+  completed_at timestamptz not null
+);
+
+alter table public.cleanup_jobs
+  alter column operation_id drop not null;
+
+insert into public.cleanup_completion_receipts(cleanup_job_id, completed_at)
+select job.id, job.completed_at
+from public.cleanup_jobs job
+where job.state = 'completed' and job.completed_at is not null
+on conflict (cleanup_job_id) do nothing;
+
 alter table public.workspace_release_registry enable row level security;
 alter table public.workspace_release_accounts enable row level security;
 alter table public.metric_report_snapshots enable row level security;
 alter table public.metric_report_snapshot_values enable row level security;
+alter table public.metric_report_snapshot_accounts enable row level security;
+alter table public.cleanup_completion_receipts enable row level security;
 revoke all on table public.workspace_release_registry, public.workspace_release_accounts,
-  public.metric_report_snapshots, public.metric_report_snapshot_values
+  public.metric_report_snapshots, public.metric_report_snapshot_values,
+  public.metric_report_snapshot_accounts, public.cleanup_completion_receipts
   from public, anon, authenticated, service_role;
 
 create or replace function public.register_workspace_release(
@@ -422,12 +446,28 @@ begin
      or (p_outcome_code is not null and p_outcome_code !~ '^[a-z0-9_]{1,80}$') then
     raise exception using errcode = '22023', message = 'invalid_product_event';
   end if;
+  if p_mode = 'live' and (
+    p_release_id is null or btrim(p_release_id) = '' or p_owner_key is null
+    or not exists (
+      select 1
+      from public.workspace_release_registry release_record
+      join public.workspace_release_accounts release_account
+        on release_account.workspace_id = release_record.workspace_id
+      where release_record.release_id = p_release_id
+        and release_record.verified_at <= statement_timestamp()
+        and release_account.owner_key = p_owner_key
+        and release_account.verified_at <= statement_timestamp()
+    )
+  ) then
+    raise exception using errcode = '22023', message = 'unverified_workspace_release';
+  end if;
   if p_event_type = 'operation_error' then
     perform 1
     from public.ai_usage_ledger ledger
     where ledger.operation_id = p_operation_id
       and ledger.state in ('settled', 'uncertain')
       and ledger.outcome_code = p_outcome_code
+      and ledger.outcome_code not in ('provider_success', 'success')
       and (
         (ledger.actor_class = 'registered' and ledger.subject_key = p_owner_key
          and p_mode = 'live')
@@ -511,6 +551,11 @@ end;
 $$;
 revoke all on function public.summarize_unfrozen(timestamptz, timestamptz, text)
   from public, anon, authenticated, service_role;
+drop function if exists public.summarize(timestamptz, timestamptz, text);
+
+drop function if exists public.create_metric_report_snapshot(
+  uuid, text, timestamptz, timestamptz, timestamptz, text, text, text
+);
 
 create or replace function public.create_metric_report_snapshot(
   p_workspace_id uuid,
@@ -520,7 +565,8 @@ create or replace function public.create_metric_report_snapshot(
   p_observed_from timestamptz,
   p_eligibility_coverage_status text,
   p_eligibility_source_version text default null,
-  p_eligibility_limitation text default null
+  p_eligibility_limitation text default null,
+  p_cutoff timestamptz default null
 )
 returns uuid
 language plpgsql
@@ -529,10 +575,31 @@ set search_path = pg_catalog, public, auth
 as $$
 declare
   v_actor uuid := auth.uid();
-  v_cutoff timestamptz := statement_timestamp();
+  v_cutoff timestamptz;
   v_snapshot_id uuid;
   v_eligible bigint;
+  v_workspace_accounts bigint;
+  v_window_until timestamptz;
+  v_activity_from timestamptz;
+  v_dau_from timestamptz;
+  v_mau_from timestamptz;
+  v_dau_value bigint;
+  v_mau_value bigint;
+  v_eligible_active bigint;
+  v_dau_coverage text;
+  v_mau_coverage text;
+  v_dau_coverage_percent numeric;
+  v_mau_coverage_percent numeric;
+  v_dau_coverage_as_of timestamptz;
+  v_mau_coverage_as_of timestamptz;
+  v_dau_source_version text;
+  v_mau_source_version text;
+  v_dau_limitation text;
+  v_mau_limitation text;
+  v_live_admitted bigint;
+  v_missing_delete_proof boolean;
 begin
+  v_cutoff := coalesce(p_cutoff, statement_timestamp());
   if v_actor is null or not exists (
     select 1
     from public.operator_acl acl
@@ -551,6 +618,7 @@ begin
      or p_from is null or p_until is null or p_from > p_until
      or p_until - p_from > interval '90 days'
      or p_observed_from is null or p_observed_from > v_cutoff
+     or v_cutoff > statement_timestamp() or p_from > v_cutoff
      or p_eligibility_coverage_status not in ('complete', 'partial', 'unavailable')
      or (p_eligibility_coverage_status <> 'unavailable'
          and nullif(btrim(p_eligibility_source_version), '') is null) then
@@ -565,22 +633,36 @@ begin
   ) then
     raise exception using errcode = '22023', message = 'unverified_workspace_release';
   end if;
-  if p_eligibility_coverage_status <> 'unavailable' then
-    select count(distinct profile.owner_key) into v_eligible
-    from public.auth_profiles profile
-    join auth.users user_record on user_record.id = profile.owner_key
-    join public.workspace_release_accounts release_account
-      on release_account.owner_key = profile.owner_key
-     and release_account.workspace_id = p_workspace_id
-    where profile.account_class = 'registered'
-      and profile.account_status = 'active'
-      and not profile.is_admin
-      and user_record.email_confirmed_at is not null
-      and user_record.email_confirmed_at <= v_cutoff
-      and user_record.created_at < p_until
-      and user_record.created_at <= v_cutoff
-      and release_account.verified_at <= v_cutoff;
-  end if;
+  select count(distinct profile.owner_key) into v_workspace_accounts
+  from public.auth_profiles profile
+  join auth.users user_record on user_record.id = profile.owner_key
+  join public.workspace_release_accounts release_account
+    on release_account.owner_key = profile.owner_key
+   and release_account.workspace_id = p_workspace_id
+  where profile.account_class = 'registered'
+    and profile.account_status = 'active'
+    and not profile.is_admin
+    and user_record.email_confirmed_at is not null
+    and user_record.email_confirmed_at <= v_cutoff
+    and user_record.created_at < p_until
+    and user_record.created_at <= v_cutoff
+    and release_account.verified_at <= v_cutoff;
+  v_eligible := case
+    when p_eligibility_coverage_status = 'unavailable' then null
+    else v_workspace_accounts
+  end;
+  v_window_until := least(p_until, v_cutoff);
+  v_activity_from := greatest(p_from, p_observed_from);
+  v_dau_from := greatest(
+    v_activity_from,
+    ((v_window_until at time zone 'Asia/Almaty')::date::timestamp
+      at time zone 'Asia/Almaty')
+  );
+  v_mau_from := greatest(
+    v_activity_from,
+    (((v_window_until at time zone 'Asia/Almaty')::date - 29)::timestamp
+      at time zone 'Asia/Almaty')
+  );
   insert into public.metric_report_snapshots(
     workspace_id, release_id, window_from, window_until, cutoff, observed_from,
     eligibility_coverage_status, eligible_denominator, eligibility_source_version,
@@ -590,6 +672,22 @@ begin
     p_eligibility_coverage_status, v_eligible, p_eligibility_source_version,
     p_eligibility_limitation, v_actor
   ) returning snapshot_id into v_snapshot_id;
+
+  insert into public.metric_report_snapshot_accounts(snapshot_id, owner_key)
+  select v_snapshot_id, profile.owner_key
+  from public.auth_profiles profile
+  join auth.users user_record on user_record.id = profile.owner_key
+  join public.workspace_release_accounts release_account
+    on release_account.owner_key = profile.owner_key
+   and release_account.workspace_id = p_workspace_id
+  where profile.account_class = 'registered'
+    and profile.account_status = 'active'
+    and not profile.is_admin
+    and user_record.email_confirmed_at is not null
+    and user_record.email_confirmed_at <= v_cutoff
+    and user_record.created_at < p_until
+    and user_record.created_at <= v_cutoff
+    and release_account.verified_at <= v_cutoff;
 
   insert into public.metric_report_snapshot_values(
     snapshot_id, metric, classification, release_id, mode, value, denominator,
@@ -628,23 +726,375 @@ begin
               else report.limitation end
   from public.summarize_unfrozen(p_from, p_until, p_release_id) report;
 
+  select coverage.coverage_status, coverage.coverage_percent, coverage.as_of,
+         coverage.source_version, coverage.limitation
+  into v_dau_coverage, v_dau_coverage_percent, v_dau_coverage_as_of,
+       v_dau_source_version, v_dau_limitation
+  from public.metric_coverage coverage
+  where coverage.metric = 'active_accounts'
+    and coverage.release_id = p_release_id
+    and coverage.mode = 'live'
+    and coverage.window_from = v_dau_from
+    and coverage.window_until = v_window_until
+    and coverage.as_of <= v_cutoff;
+  if v_dau_from >= v_window_until then
+    v_dau_coverage := 'unavailable';
+    v_dau_coverage_percent := null;
+    v_dau_coverage_as_of := v_cutoff;
+    v_dau_source_version := null;
+    v_dau_limitation := 'no elapsed observation coverage';
+  elsif v_dau_coverage is null then
+    v_dau_coverage := 'unavailable';
+  end if;
+  select coverage.coverage_status, coverage.coverage_percent, coverage.as_of,
+         coverage.source_version, coverage.limitation
+  into v_mau_coverage, v_mau_coverage_percent, v_mau_coverage_as_of,
+       v_mau_source_version, v_mau_limitation
+  from public.metric_coverage coverage
+  where coverage.metric = 'active_accounts'
+    and coverage.release_id = p_release_id
+    and coverage.mode = 'live'
+    and coverage.window_from = v_mau_from
+    and coverage.window_until = v_window_until
+    and coverage.as_of <= v_cutoff;
+  if v_mau_coverage is null then
+    v_mau_coverage := 'unavailable';
+  end if;
+
+  select count(distinct event.owner_key) into v_dau_value
+  from public.product_events event
+  join public.metric_report_snapshot_accounts cohort
+    on cohort.snapshot_id = v_snapshot_id and cohort.owner_key = event.owner_key
+  where v_dau_from < v_window_until
+    and event.actor_class = 'registered'
+    and event.mode = 'live'
+    and event.eligible_at_event
+    and event.event_type in ('document_ready', 'grounded_chat', 'deadline_saved')
+    and event.release_id = p_release_id
+    and event.occurred_at >= v_dau_from
+    and event.occurred_at < v_window_until
+    and event.occurred_at <= v_cutoff;
+  select count(distinct event.owner_key) into v_mau_value
+  from public.product_events event
+  join public.metric_report_snapshot_accounts cohort
+    on cohort.snapshot_id = v_snapshot_id and cohort.owner_key = event.owner_key
+  where v_mau_from < v_window_until
+    and event.actor_class = 'registered'
+    and event.mode = 'live'
+    and event.eligible_at_event
+    and event.event_type in ('document_ready', 'grounded_chat', 'deadline_saved')
+    and event.release_id = p_release_id
+    and event.occurred_at >= v_mau_from
+    and event.occurred_at < v_window_until
+    and event.occurred_at <= v_cutoff;
+  select count(distinct event.owner_key) into v_eligible_active
+  from public.product_events event
+  join public.metric_report_snapshot_accounts cohort
+    on cohort.snapshot_id = v_snapshot_id and cohort.owner_key = event.owner_key
+  where v_activity_from < v_window_until
+    and event.actor_class = 'registered'
+    and event.mode = 'live'
+    and event.eligible_at_event
+    and event.event_type in ('document_ready', 'grounded_chat', 'deadline_saved')
+    and event.release_id = p_release_id
+    and event.occurred_at >= v_activity_from
+    and event.occurred_at < v_window_until
+    and event.occurred_at <= v_cutoff;
+
+  update public.metric_report_snapshot_values snapshot_value
+  set value = case when v_dau_coverage = 'unavailable' then null else v_dau_value end,
+      denominator = v_eligible,
+      coverage_status = v_dau_coverage,
+      coverage_percent = v_dau_coverage_percent,
+      coverage_as_of = v_dau_coverage_as_of,
+      source_version = v_dau_source_version,
+      limitation = v_dau_limitation
+  where snapshot_value.snapshot_id = v_snapshot_id
+    and snapshot_value.metric = 'active_accounts'
+    and snapshot_value.mode = 'live';
+
+  insert into public.metric_report_snapshot_values(
+    snapshot_id, metric, classification, release_id, mode, value, denominator,
+    coverage_status, coverage_percent, coverage_as_of, source_version, limitation
+  ) values
+    (v_snapshot_id, 'rolling_30_day_mau', 'registered', p_release_id, 'live',
+     case when v_mau_coverage = 'unavailable' then null else v_mau_value end,
+     v_eligible, v_mau_coverage, v_mau_coverage_percent, v_mau_coverage_as_of,
+     v_mau_source_version, v_mau_limitation),
+    (v_snapshot_id, 'eligible_active', 'registered', p_release_id, 'live',
+     v_eligible_active, v_eligible, 'observed', null, v_cutoff,
+     p_eligibility_source_version, p_eligibility_limitation)
+  on conflict (snapshot_id, metric, mode) do update
+  set value = excluded.value, denominator = excluded.denominator,
+      coverage_status = excluded.coverage_status,
+      coverage_percent = excluded.coverage_percent,
+      coverage_as_of = excluded.coverage_as_of,
+      source_version = excluded.source_version,
+      limitation = excluded.limitation;
+
+  select exists (
+    select 1
+    from public.product_events missing_event
+    left join public.cleanup_completion_receipts receipt
+      on receipt.cleanup_job_id = missing_event.activity_id
+    where missing_event.event_type = 'delete_completed'
+      and missing_event.actor_class = 'automated'
+      and missing_event.mode = 'ops'
+      and missing_event.release_id = p_release_id
+      and missing_event.activity_id is not null
+      and missing_event.occurred_at >= v_activity_from
+      and missing_event.occurred_at < v_window_until
+      and missing_event.occurred_at <= v_cutoff
+      and receipt.cleanup_job_id is null
+  ) into v_missing_delete_proof;
+
+  update public.metric_report_snapshot_values snapshot_value
+  set value = (
+    select count(distinct user_record.id)
+    from public.metric_report_snapshot_accounts cohort
+    join auth.users user_record on user_record.id = cohort.owner_key
+    where cohort.snapshot_id = v_snapshot_id
+      and user_record.email_confirmed_at >= v_activity_from
+      and user_record.email_confirmed_at < v_window_until
+      and user_record.email_confirmed_at <= v_cutoff
+  ),
+      denominator = v_eligible,
+      coverage_status = p_eligibility_coverage_status,
+      coverage_percent = case
+        when p_eligibility_coverage_status = 'complete' then 100
+        when p_eligibility_coverage_status = 'unavailable' then null
+        else snapshot_value.coverage_percent end,
+      coverage_as_of = v_cutoff,
+      source_version = p_eligibility_source_version,
+      limitation = p_eligibility_limitation
+  where snapshot_value.snapshot_id = v_snapshot_id
+    and snapshot_value.metric = 'new_registered'
+    and snapshot_value.mode = 'live';
+
   update public.metric_report_snapshot_values snapshot_value
   set value = (
     select count(*)
     from public.product_events event
+    join public.metric_report_snapshot_accounts cohort
+      on cohort.snapshot_id = v_snapshot_id and cohort.owner_key = event.owner_key
+    where event.event_type = snapshot_value.metric
+      and event.actor_class = 'registered'
+      and event.mode = 'live'
+      and event.release_id = p_release_id
+      and event.occurred_at >= v_activity_from
+      and event.occurred_at < v_window_until
+      and event.occurred_at <= v_cutoff
+  ),
+      denominator = v_eligible
+  where snapshot_value.snapshot_id = v_snapshot_id
+    and snapshot_value.mode = 'live'
+    and snapshot_value.metric in (
+      'course_created', 'document_ready', 'grounded_chat', 'deadline_saved'
+    );
+
+  update public.metric_report_snapshot_values snapshot_value
+  set value = (
+    select count(*)
+    from (
+      select event.owner_key
+      from public.product_events event
+      join public.metric_report_snapshot_accounts cohort
+        on cohort.snapshot_id = v_snapshot_id and cohort.owner_key = event.owner_key
+      where event.actor_class = 'registered'
+        and event.mode = 'live'
+        and event.eligible_at_event
+        and event.event_type in ('document_ready', 'grounded_chat', 'deadline_saved')
+        and event.release_id = p_release_id
+        and event.occurred_at >= v_activity_from
+        and event.occurred_at < v_window_until
+        and event.occurred_at <= v_cutoff
+      group by event.owner_key
+      having bool_or(
+        (event.occurred_at at time zone 'Asia/Almaty')::date
+        = (p_from at time zone 'Asia/Almaty')::date
+      )
+      and count(distinct (event.occurred_at at time zone 'Asia/Almaty')::date) >= 2
+    ) returning_accounts
+  ),
+      denominator = (
+        select count(distinct event.owner_key)
+        from public.product_events event
+        join public.metric_report_snapshot_accounts cohort
+          on cohort.snapshot_id = v_snapshot_id and cohort.owner_key = event.owner_key
+        where event.actor_class = 'registered'
+          and event.mode = 'live'
+          and event.eligible_at_event
+          and event.event_type in ('document_ready', 'grounded_chat', 'deadline_saved')
+          and event.release_id = p_release_id
+          and event.occurred_at >= v_activity_from
+          and event.occurred_at < v_window_until
+          and event.occurred_at <= v_cutoff
+          and (event.occurred_at at time zone 'Asia/Almaty')::date
+              = (p_from at time zone 'Asia/Almaty')::date
+      )
+  where snapshot_value.snapshot_id = v_snapshot_id
+    and snapshot_value.metric = 'returned_accounts'
+    and snapshot_value.mode = 'live';
+
+  update public.metric_report_snapshot_values snapshot_value
+  set value = (
+    select count(distinct course.owner_key)
+    from public.product_events course
+    join public.metric_report_snapshot_accounts cohort
+      on cohort.snapshot_id = v_snapshot_id and cohort.owner_key = course.owner_key
+    where course.event_type = 'course_created'
+      and course.actor_class = 'registered'
+      and course.mode = 'live'
+      and course.activity_id is not null
+      and course.activity_course_id is not null
+      and course.consent_version is not null
+      and course.release_id = p_release_id
+      and course.occurred_at >= v_activity_from
+      and course.occurred_at < v_window_until
+      and course.occurred_at <= v_cutoff
+      and exists (
+        select 1
+        from public.product_events ready
+        where ready.owner_key = course.owner_key
+          and ready.event_type = 'document_ready'
+          and ready.actor_class = 'registered'
+          and ready.mode = 'live'
+          and ready.eligible_at_event
+          and ready.activity_course_id = course.activity_course_id
+          and ready.occurred_at >= course.occurred_at
+          and ready.occurred_at < v_window_until
+          and ready.occurred_at <= v_cutoff
+          and ready.release_id = p_release_id
+          and exists (
+            select 1
+            from public.product_events meaningful
+            where meaningful.owner_key = ready.owner_key
+              and meaningful.event_type in ('grounded_chat', 'deadline_saved')
+              and meaningful.actor_class = 'registered'
+              and meaningful.mode = 'live'
+              and meaningful.eligible_at_event
+              and meaningful.activity_course_id = ready.activity_course_id
+              and meaningful.occurred_at >= ready.occurred_at
+              and meaningful.occurred_at < v_window_until
+              and meaningful.occurred_at <= v_cutoff
+              and meaningful.release_id = p_release_id
+          )
+      )
+  ),
+      denominator = v_eligible
+  where snapshot_value.snapshot_id = v_snapshot_id
+    and snapshot_value.metric = 'activated_accounts'
+    and snapshot_value.mode = 'live';
+
+  select count(distinct ledger.operation_id) into v_live_admitted
+  from public.ai_usage_ledger ledger
+  join public.product_events event
+    on event.operation_id = ledger.operation_id
+   and event.event_type = 'ai_admitted'
+   and event.owner_key = ledger.subject_key
+   and event.release_id = p_release_id
+   and event.mode = 'live'
+   and event.actor_class = 'registered'
+  join public.metric_report_snapshot_accounts cohort
+    on cohort.snapshot_id = v_snapshot_id and cohort.owner_key = ledger.subject_key
+  where ledger.actor_class = 'registered'
+    and ledger.state <> 'rejected'
+    and ledger.created_at >= v_activity_from
+    and ledger.created_at < v_window_until
+    and ledger.created_at <= v_cutoff;
+  update public.metric_report_snapshot_values snapshot_value
+  set value = v_live_admitted
+  where snapshot_value.snapshot_id = v_snapshot_id
+    and snapshot_value.metric = 'ai_admitted'
+    and snapshot_value.mode = 'live';
+
+  update public.metric_report_snapshot_values snapshot_value
+  set value = (
+    select count(distinct ledger.operation_id)
+    from public.ai_usage_ledger ledger
+    join public.product_events event
+      on event.operation_id = ledger.operation_id
+     and event.event_type = 'ai_settled'
+     and event.owner_key = ledger.subject_key
+     and event.release_id = p_release_id
+     and event.mode = 'live'
+     and event.actor_class = 'registered'
+    join public.metric_report_snapshot_accounts cohort
+      on cohort.snapshot_id = v_snapshot_id and cohort.owner_key = ledger.subject_key
+    where ledger.actor_class = 'registered'
+      and ledger.state in ('settled', 'uncertain')
+      and ledger.settled_at >= v_activity_from
+      and ledger.settled_at < v_window_until
+      and ledger.settled_at <= v_cutoff
+  )
+  where snapshot_value.snapshot_id = v_snapshot_id
+    and snapshot_value.metric = 'ai_settled'
+    and snapshot_value.mode = 'live';
+
+  update public.metric_report_snapshot_values snapshot_value
+  set value = (
+    select count(distinct error_event.operation_id)
+    from public.product_events error_event
+    join public.ai_usage_ledger ledger
+      on ledger.operation_id = error_event.operation_id
+     and ledger.actor_class = 'registered'
+     and ledger.subject_key = error_event.owner_key
+     and ledger.state in ('settled', 'uncertain')
+     and ledger.outcome_code = error_event.outcome_code
+     and ledger.outcome_code not in ('provider_success', 'success')
+    join public.product_events admission
+      on admission.operation_id = ledger.operation_id
+     and admission.event_type = 'ai_admitted'
+     and admission.owner_key = error_event.owner_key
+     and admission.release_id = p_release_id
+     and admission.mode = 'live'
+     and admission.actor_class = 'registered'
+    join public.metric_report_snapshot_accounts cohort
+      on cohort.snapshot_id = v_snapshot_id and cohort.owner_key = error_event.owner_key
+    where error_event.event_type = 'operation_error'
+      and error_event.release_id = p_release_id
+      and error_event.mode = 'live'
+      and error_event.actor_class = 'registered'
+      and ledger.settled_at >= v_activity_from
+      and ledger.settled_at < v_window_until
+      and ledger.settled_at <= v_cutoff
+  ),
+      denominator = v_live_admitted
+  where snapshot_value.snapshot_id = v_snapshot_id
+    and snapshot_value.metric = 'operation_error'
+    and snapshot_value.mode = 'live';
+
+  update public.metric_report_snapshot_values snapshot_value
+  set value = (
+    select count(distinct event.activity_id)
+    from public.product_events event
+    join public.cleanup_completion_receipts receipt
+      on receipt.cleanup_job_id = event.activity_id
     where event.event_type = 'delete_completed'
       and event.actor_class = 'automated'
       and event.mode = 'ops'
       and event.activity_id is not null
-      and event.occurred_at >= p_from
-      and event.occurred_at < p_until
-      and event.occurred_at <= v_cutoff
+      and receipt.completed_at >= v_activity_from
+      and receipt.completed_at < v_window_until
+      and receipt.completed_at <= v_cutoff
       and event.release_id = p_release_id
-  )
+  ),
+      coverage_status = case when v_missing_delete_proof
+        then 'partial' else snapshot_value.coverage_status end,
+      coverage_percent = case when v_missing_delete_proof
+        then least(coalesce(snapshot_value.coverage_percent, 0), 99.99)
+        else snapshot_value.coverage_percent end,
+      limitation = case when v_missing_delete_proof then concat_ws(
+        '; ', nullif(snapshot_value.limitation, ''),
+        'Completion time is unavailable for one or more deletion events.'
+      ) else snapshot_value.limitation end
   where snapshot_value.snapshot_id = v_snapshot_id
     and snapshot_value.metric = 'delete_completed'
     and snapshot_value.mode = 'ops'
     and snapshot_value.coverage_status <> 'unavailable';
+
+  delete from public.metric_report_snapshot_accounts
+  where snapshot_id = v_snapshot_id;
 
   return v_snapshot_id;
 end;
@@ -738,6 +1188,7 @@ set search_path = pg_catalog, public, storage, auth
 as $$
 declare
   v_job public.cleanup_jobs%rowtype;
+  v_completed_at timestamptz;
 begin
   if current_setting('role', true) <> 'service_role' then
     raise exception using errcode = '42501', message = 'trusted_service_required';
@@ -807,13 +1258,27 @@ begin
   else
     delete from public.auth_profiles profile
     where profile.owner_key = v_job.owner_key and profile.account_status = 'deleting';
+    update public.cleanup_jobs prior_job
+    set owner_key = null,
+        target_id = null,
+        operation_id = null,
+        error_code = null,
+        updated_at = clock_timestamp()
+    where prior_job.owner_key = v_job.owner_key
+      and prior_job.state = 'completed';
   end if;
+  v_completed_at := clock_timestamp();
   update public.cleanup_jobs
   set state = 'completed', lease_token = null, lease_expires_at = null,
       owner_key = case when v_job.target_type = 'account' then null else owner_key end,
       target_id = case when v_job.target_type = 'account' then null else target_id end,
-      completed_at = clock_timestamp(), updated_at = clock_timestamp(), error_code = null
+      operation_id = case when v_job.target_type = 'account' then null else operation_id end,
+      completed_at = v_completed_at, updated_at = v_completed_at, error_code = null
   where id = p_job_id;
+  insert into public.cleanup_completion_receipts(cleanup_job_id, completed_at)
+  values (p_job_id, v_completed_at)
+  on conflict (cleanup_job_id) do update
+  set completed_at = excluded.completed_at;
   delete from public.cleanup_job_objects where job_id = p_job_id;
   return 'completed';
 end;
@@ -890,7 +1355,7 @@ revoke all on function public.register_workspace_release(uuid, text, text, text)
 revoke all on function public.record_workspace_release_account(uuid, uuid, text)
   from public, anon, authenticated, service_role;
 revoke all on function public.create_metric_report_snapshot(
-  uuid, text, timestamptz, timestamptz, timestamptz, text, text, text
+  uuid, text, timestamptz, timestamptz, timestamptz, text, text, text, timestamptz
 ) from public, anon, authenticated, service_role;
 revoke all on function public.summarize(uuid)
   from public, anon, authenticated, service_role;
@@ -904,7 +1369,7 @@ grant execute on function public.register_workspace_release(uuid, text, text, te
 grant execute on function public.record_workspace_release_account(uuid, uuid, text)
   to service_role;
 grant execute on function public.create_metric_report_snapshot(
-  uuid, text, timestamptz, timestamptz, timestamptz, text, text, text
+  uuid, text, timestamptz, timestamptz, timestamptz, text, text, text, timestamptz
 ) to authenticated;
 grant execute on function public.summarize(uuid) to authenticated;
 grant execute on function public.create_document_upload_intent(

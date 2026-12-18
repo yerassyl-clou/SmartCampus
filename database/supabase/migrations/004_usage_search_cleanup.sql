@@ -50,6 +50,7 @@ create table if not exists public.ai_usage_ledger (
   created_at timestamptz not null default now(),
   reservation_expires_at timestamptz not null default (now() + interval '2 minutes'),
   send_started_at timestamptz,
+  dispatch_almaty_day date,
   settled_at timestamptz,
   check ((state in ('sending', 'uncertain', 'settled')) = (send_started_at is not null)),
   check (
@@ -59,6 +60,9 @@ create table if not exists public.ai_usage_ledger (
         and (overage_status = 'reconciled') = (overage_reconciliation_code is not null))
   )
 );
+
+alter table public.ai_usage_ledger
+  add column if not exists dispatch_almaty_day date;
 
 create index if not exists ai_usage_ledger_daily_idx
   on public.ai_usage_ledger(almaty_day, actor_class, state);
@@ -809,15 +813,16 @@ begin
 
   select count(*) into v_global_count
   from public.ai_usage_ledger ledger
-  where ledger.almaty_day = v_day and ledger.state <> 'rejected';
+  where coalesce(ledger.dispatch_almaty_day, ledger.almaty_day) = v_day
+    and ledger.state <> 'rejected';
   select count(*) into v_actor_count
   from public.ai_usage_ledger ledger
-  where ledger.almaty_day = v_day
+  where coalesce(ledger.dispatch_almaty_day, ledger.almaty_day) = v_day
     and ledger.actor_class = p_actor_class
     and ledger.state <> 'rejected';
   select count(*) into v_subject_count
   from public.ai_usage_ledger ledger
-  where ledger.almaty_day = v_day
+  where coalesce(ledger.dispatch_almaty_day, ledger.almaty_day) = v_day
     and ledger.actor_class = p_actor_class
     and ledger.subject_key = p_subject_key
     and ledger.state <> 'rejected';
@@ -826,7 +831,8 @@ begin
                            then ledger.reserved_tokens else 0 end), 0)
     into v_daily_tokens
   from public.ai_usage_ledger ledger
-  where ledger.almaty_day = v_day and ledger.state <> 'rejected';
+  where coalesce(ledger.dispatch_almaty_day, ledger.almaty_day) = v_day
+    and ledger.state <> 'rejected';
   select count(*), coalesce(sum(
     case when ledger.state in ('reserved', 'sending')
          then ledger.reserved_tokens else ledger.charged_tokens end
@@ -841,8 +847,14 @@ begin
     from public.ai_usage_ledger ledger
     where ledger.actor_class = 'demo'
       and ledger.subject_key = p_subject_key
-      and ledger.created_at >= v_now - interval '1 hour'
-      and ledger.state <> 'rejected';
+      and ledger.state <> 'rejected'
+      and (
+        ledger.send_started_at >= v_now - interval '1 hour'
+        or (
+          ledger.state = 'reserved'
+          and ledger.created_at >= v_now - interval '1 hour'
+        )
+      );
     if v_subject_recent >= 1 then
       raise exception using errcode = 'P0001', message = 'demo_hourly_quota_reached';
     end if;
@@ -1746,8 +1758,10 @@ begin
       join public.ai_usage_ledger ledger
         on ledger.operation_id = admission.operation_id
        and ledger.actor_class = 'registered'
-       and ledger.state <> 'rejected'
+       and ledger.state in ('settled', 'uncertain')
        and ledger.subject_key = admission.owner_key
+       and ledger.outcome_code = event.outcome_code
+       and ledger.outcome_code not in ('provider_success', 'success')
       where admission.operation_id = event.operation_id
         and admission.event_type = 'ai_admitted'
         and admission.owner_key is not distinct from event.owner_key
@@ -1769,7 +1783,9 @@ begin
       join public.ai_usage_ledger ledger
         on ledger.operation_id = admission.operation_id
        and ledger.actor_class = 'demo'
-       and ledger.state <> 'rejected'
+       and ledger.state in ('settled', 'uncertain')
+       and ledger.outcome_code = event.outcome_code
+       and ledger.outcome_code not in ('provider_success', 'success')
       where admission.operation_id = event.operation_id
         and admission.event_type = 'ai_admitted'
         and admission.owner_key is not distinct from event.owner_key
@@ -1791,7 +1807,9 @@ begin
       join public.ai_usage_ledger ledger
         on ledger.operation_id = admission.operation_id
        and ledger.actor_class = 'ops'
-       and ledger.state <> 'rejected'
+       and ledger.state in ('settled', 'uncertain')
+       and ledger.outcome_code = event.outcome_code
+       and ledger.outcome_code not in ('provider_success', 'success')
       where admission.operation_id = event.operation_id
         and admission.event_type = 'ai_admitted'
         and admission.owner_key is not distinct from event.owner_key

@@ -16,19 +16,22 @@ The prior local consumer receipt is pinned to
 [`aba518c4ba23cff87440807b099e1a648c84bf9d`](https://github.com/yerassyl-clou/SmartCampus/commit/aba518c4ba23cff87440807b099e1a648c84bf9d),
 which merges current `main`
 [`96f682c82864184012dab4e3e62f0e0e2e51e89b`](https://github.com/yerassyl-clou/SmartCampus/commit/96f682c82864184012dab4e3e62f0e0e2e51e89b).
-It is the dated local consumer receipt, not the current patch. Separately,
-[Project Actions run 50249650780](https://github.com/yerassyl-clou/SmartCampus/actions/runs/50249650780)
-passed for PR #70 head `c482f2ac551ca7d5799c5228a96abe4f83bbe81f` and base
-`96f682c82864184012dab4e3e62f0e0e2e51e89b`, on merge candidate `3eb29386`.
-That run covered 161 backend tests, 7 disposable PostgreSQL/PostgREST/recovery
-checks, 19 offline metrics fixtures, frontend build and 85 browser tests. It
-predates the local fixes recorded below.
+It is the dated local consumer receipt, not the current patch. The latest
+published PR Actions run is
+[50274379456](https://github.com/yerassyl-clou/SmartCampus/actions/runs/50274379456)
+for PR #70 head `4142f673628f73c71a5373bfaa30dc435ca34ee6`, base
+`96f682c82864184012dab4e3e62f0e0e2e51e89b`, and merge candidate `a3fafe1`.
+It covered 162 backend tests, 7 disposable schema/integration checks, 19
+offline metrics fixtures, frontend build and 85 browser tests. It predates the
+current local patch. Earlier run 50249650780 is historical for head
+`c482f2ac` and candidate `3eb29386`.
 
-The current worktree contains targeted fixes atop PR head `c482f2ac`; it has
-not been committed or run in GitHub Actions. Local validation starts from the
-accepted 001–003 files and applies only 004–005, including direct SQL parity
-checks for the FINAL-18 references. It is local evidence only, not hosted
-acceptance.
+The current worktree contains targeted fixes atop PR source HEAD
+`4142f673628f73c71a5373bfaa30dc435ca34ee6`; it has not been committed or run
+in GitHub Actions. Local validation starts from the accepted 001–003 files
+and applies only 004–005, including direct SQL parity checks for the FINAL-18
+references and supported migration replay. This is local evidence only, not
+hosted acceptance.
 
 The tested base carries the accepted FINAL-07 producer
 [`3cd3edde35fc4966ffc506d25172b37e61625f0b`](https://github.com/yerassyl-clou/SmartCampus/commit/3cd3edde35fc4966ffc506d25172b37e61625f0b),
@@ -54,15 +57,15 @@ Source fingerprints for the tested implementation and tests:
 | File | SHA-256 |
 |---|---|
 | `backend/app/data/cleanup.py` | `5faf7f62434234dd609c25bab38c2aa3d6203af2189ad936d1ab52e7f6d32c08` |
-| `backend/app/data/usage.py` | `b4c056a1edcd3871a68b3e287624ef77038213b0a25f14a2816ffa1f340a0940` |
-| `backend/tests/test_v2_data_ops.py` | `9444e2351b3d1b237352271320dd9c8951a10eeb72afeae26a87420100cd85be` |
-| `backend/tests/test_v2_schema_postgres.py` | `575ba8c6b6c0f799fd30421d98713d5364183c82ef1e3f8082a0a1b73123c245` |
-| `contracts/DATA_OPS_V2.md` | `4914921f448f1c1086b5a9759e994caa53ec4f0aac3e99aa11b4a66e20d284d5` |
-| `contracts/DATA_OPS_V2_FIXTURES.json` | `9c15b3511b7c4c4868b9346bc44a9621a1fd3ec0b846ff4ea5192eff2ff972c9` |
+| `backend/app/data/usage.py` | `b13d6a05a235858636e6968056de2c13f7dd1594a091afd78070ff74e23ea45e` |
+| `backend/tests/test_v2_data_ops.py` | `f962d2c159f0e5067c2c8587357b7fbac378817a891d430b3a4e31d0d70adc7f` |
+| `backend/tests/test_v2_schema_postgres.py` | `3be3b156bd94665d93115a6cf383540851f842492d367ccfda94c6b2ec8deac0` |
+| `contracts/DATA_OPS_V2.md` | `3cfa1d8482d45639ad89b04033b195fe0eb4083d49dd6f9fa846ec2e0f494dd3` |
+| `contracts/DATA_OPS_V2_FIXTURES.json` | `be0a4e3fce7b4f9f48ede7e4ce7ac849a51d57932ec198814fa9da5390975ef3` |
 | `database/supabase/migrations/001_workspace.sql` | `11cd1b71ec7406db7be6aebcc809ba8b213821bba5f036ae4f86f952b035f887` |
 | `database/supabase/migrations/003_uploads.sql` | `e7308b0987cc3b5ef79a3b9c2f86f6c270bb96dda68d4d2c9188d0649af69e1c` |
-| `database/supabase/migrations/004_usage_search_cleanup.sql` | `91a0e301c0cda59e91dfba167bd6bea761810fd36ac765141cf978074cd05ff7` |
-| `database/supabase/migrations/005_final09_review_fixes.sql` | `8c030676923ade1b52c463325502d65024bda4a419d4d0528e2832d484605014` |
+| `database/supabase/migrations/004_usage_search_cleanup.sql` | `c535c2eb2bebf39df79ce82fb464268664d9dda1549c65b9dce3270a3a87351c` |
+| `database/supabase/migrations/005_final09_review_fixes.sql` | `cc25befc68affb08308477767391e725b58d136596007a798d98c8682a0c5aaf` |
 
 ## Required behavior
 
@@ -88,8 +91,8 @@ Source fingerprints for the tested implementation and tests:
 
 | Check | Command | Observed result |
 |---|---|---|
-| Full backend suite (worktree atop `c482f2ac`) | `backend/.venv/bin/python -m pytest backend/tests -q` | 162 passed, 1 expected opt-in PostgreSQL test skipped |
-| Disposable PostgreSQL upgrade integration (worktree atop `c482f2ac`) | `SMARTCAMPUS_POSTGRES_TEST=1 backend/.venv/bin/python -m pytest backend/tests/test_v2_schema_postgres.py -q` | 1 harness passed in 42.52s; accepted 001–003 hash pins, 004–005 upgrade/replay, PostgreSQL regressions, local PostgREST and recovery included |
+| Full backend suite (worktree atop `4142f673`) | `backend/.venv/bin/python -m pytest backend/tests -q` | 162 passed, 1 expected opt-in PostgreSQL test skipped |
+| Disposable PostgreSQL upgrade integration (worktree atop `4142f673`) | `SMARTCAMPUS_POSTGRES_TEST=1 backend/.venv/bin/python -m pytest backend/tests/test_v2_schema_postgres.py -q` | 1 harness passed in 44.37s; accepted 001–003 hash pins, 004–005 upgrade/replay, PostgreSQL regressions, local PostgREST and recovery included |
 | Focused data-ops unit tests | `backend/.venv/bin/python -m pytest backend/tests/test_v2_data_ops.py -q` | 11 passed |
 | Python compilation | `backend/.venv/bin/python -m py_compile backend/app/data/usage.py backend/tests/test_v2_data_ops.py backend/tests/test_v2_schema_postgres.py` | Passed |
 | JSON contract fixture | `backend/.venv/bin/python -m json.tool contracts/DATA_OPS_V2_FIXTURES.json` | Passed |
@@ -129,11 +132,13 @@ Source fingerprints for the tested implementation and tests:
 
 ## Targeted review revalidation — 2026-12-18
 
-PR #70 was re-reviewed at head `c482f2ac551ca7d5799c5228a96abe4f83bbe81f`
-against current base `96f682c`. Its exact-revision/base Actions run is
-[50249650780](https://github.com/yerassyl-clou/SmartCampus/actions/runs/50249650780)
-on candidate `3eb29386`; it passed but does not include this local patch. The
-current worktree atop that PR head passed the local checks listed above.
+The latest published PR #70 exact-head/base Actions run is
+[50274379456](https://github.com/yerassyl-clou/SmartCampus/actions/runs/50274379456)
+for head `4142f673628f73c71a5373bfaa30dc435ca34ee6`, base `96f682c`, and
+candidate `a3fafe1`. It passed, but does not include this local patch. Earlier
+run [50249650780](https://github.com/yerassyl-clou/SmartCampus/actions/runs/50249650780)
+on candidate `3eb29386` is historical for the older head `c482f2ac`. The
+current worktree atop `4142f673` passed the local checks listed above.
 
 | Finding | Implemented behavior | Tested-revision evidence |
 |---|---|---|
@@ -181,10 +186,11 @@ The accepted FINAL-07 producer is
 [`3cd3edde35fc4966ffc506d25172b37e61625f0b`](https://github.com/yerassyl-clou/SmartCampus/commit/3cd3edde35fc4966ffc506d25172b37e61625f0b),
 with [CI 49817191566](https://github.com/yerassyl-clou/SmartCampus/actions/runs/49817191566)
 on candidate `96cfe4c0`, merged into current main `96f682c`. Project Actions
-run [50249650780](https://github.com/yerassyl-clou/SmartCampus/actions/runs/50249650780)
-passed separately for PR #70's exact head/base on candidate `3eb29386`. Neither
-producer nor PR Actions run includes the current uncommitted patch; hosted
-Storage/Auth/provider acceptance remains untested.
+run [50274379456](https://github.com/yerassyl-clou/SmartCampus/actions/runs/50274379456)
+passed separately for PR #70's exact head/base on candidate `a3fafe1`. The
+older 50249650780 run is historical. Neither producer nor PR Actions run
+includes the current uncommitted patch; hosted Storage/Auth/provider
+acceptance remains untested.
 
 The existing [English slide summary and speaker notes](../contributions/FINAL-09.json#L27-L28)
 are linked from the handoff; they were not recreated.

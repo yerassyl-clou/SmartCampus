@@ -1,6 +1,6 @@
 {
   "contract": "DATA_OPS_V2",
-  "version": "v2.5.0",
+  "version": "v2.6.0",
   "migration": "database/supabase/migrations/005_final09_review_fixes.sql",
   "release_status": "local-contract-fixture; not hosted acceptance",
   "rpcs": {
@@ -24,7 +24,8 @@
         {"sqlstate": "42501", "message": "trusted_service_required"},
         {"sqlstate": "22023", "message": "invalid_ai_reservation"},
         {"sqlstate": "23505", "message": "idempotency_conflict"},
-        {"sqlstate": "P0001", "message": "ai_quota_reached"}
+        {"sqlstate": "P0001", "message": "ai_quota_reached"},
+        {"sqlstate": "P0001", "message": "demo_hourly_quota_reached"}
       ]
     },
     "begin_ai_send": {
@@ -36,6 +37,7 @@
       "errors": [
         {"sqlstate": "42501", "message": "trusted_service_required"},
         {"sqlstate": "P0001", "message": "ai_quota_reached"},
+        {"sqlstate": "P0001", "message": "demo_hourly_quota_reached"},
         {"sqlstate": "P0001", "message": "ai_in_flight_limit_reached"}
       ]
     },
@@ -70,8 +72,7 @@
         {
           "operation_id": "00000000-0000-0000-0000-000000000201",
           "overage_tokens": 400,
-          "overage_status": "reconciled",
-          "overage_reconciliation_code": "provider_bill_reconciled"
+          "overage_status": "reconciled"
         }
       ],
       "errors": [
@@ -111,7 +112,7 @@
           "document_title": "Exam guide",
           "locator": "page:3",
           "excerpt": "Synthetic retrieval excerpt.",
-          "rank": 0.75
+          "rank": 0.26832977
         }
       ],
       "scope": "Only ready, non-deleted source chunks owned by the authenticated subject and selected course."
@@ -127,7 +128,7 @@
         "p_outcome_code": "provider_timeout",
         "p_activity_id": null
       },
-      "precondition": "A settled or uncertain ai_usage_ledger row has the same operation and outcome; its admission event is in the same owner, release and mode cohort. A begin_ai_send dispatch denial is not a provider operation_error.",
+      "precondition": "A live event requires a verified workspace release and owner membership. A settled or uncertain ai_usage_ledger row has the same non-success operation outcome; its admission event is in the same owner, release and mode cohort. A begin_ai_send dispatch denial is not a provider operation_error.",
       "success": "event UUID",
       "errors": [
         {"sqlstate": "42501", "message": "trusted_service_required"},
@@ -135,6 +136,7 @@
         {"sqlstate": "22023", "message": "invalid_product_event"},
         {"sqlstate": "P0002", "message": "event_admission_not_found"},
         {"sqlstate": "P0002", "message": "event_outcome_not_found"},
+        {"sqlstate": "22023", "message": "unverified_workspace_release"},
         {"sqlstate": "23505", "message": "idempotency_conflict"}
       ]
     },
@@ -192,10 +194,11 @@
         "p_observed_from": "2030-01-01T00:00:00Z",
         "p_eligibility_coverage_status": "complete",
         "p_eligibility_source_version": "auth-snapshot-v1",
-        "p_eligibility_limitation": "Synthetic fixture"
+        "p_eligibility_limitation": "Synthetic fixture",
+        "p_cutoff": "2030-01-02T00:00:30Z"
       },
       "success": "snapshot UUID",
-      "cutoff": "Server-owned statement_timestamp() shared by eligibility and report values.",
+      "cutoff": "The server validates and stores one immutable as-of instant shared by workspace eligibility and every metric source. p_cutoff defaults to statement_timestamp(); an authorized operator may request a bounded past cutoff for reproducible reporting.",
       "errors": [
         {"sqlstate": "42501", "message": "operator_required"},
         {"sqlstate": "22023", "message": "invalid_metrics_snapshot"},
@@ -214,6 +217,7 @@
         "window_until": "2030-01-02T00:00:00Z",
         "timezone": "Asia/Almaty",
         "as_of": "2030-01-02T00:00:30Z",
+        "observed_from": "2030-01-01T00:00:00Z",
         "classification": "aggregate",
         "release_id": "release-abc",
         "mode": "live",

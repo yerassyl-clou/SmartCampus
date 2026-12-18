@@ -229,6 +229,7 @@ class UsageRepository:
         eligibility_coverage_status: str,
         eligibility_source_version: Optional[str] = None,
         eligibility_limitation: Optional[str] = None,
+        cutoff: Optional[datetime] = None,
     ) -> UUID:
         snapshot_id = call_rpc(
             self._user_client,
@@ -242,6 +243,7 @@ class UsageRepository:
                 "p_eligibility_coverage_status": eligibility_coverage_status,
                 "p_eligibility_source_version": eligibility_source_version,
                 "p_eligibility_limitation": eligibility_limitation,
+                "p_cutoff": cutoff.isoformat() if cutoff else None,
             },
         )
         return UUID(snapshot_id)

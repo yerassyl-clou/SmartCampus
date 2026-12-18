@@ -197,6 +197,7 @@ def test_signup_and_metrics_use_durable_rpc_contract():
     assert service_client.calls[0][0] == "reserve_signup"
     assert user_client.calls[0][0] == "create_metric_report_snapshot"
     assert user_client.calls[0][1]["p_from"] == "2026-12-01T00:00:00+00:00"
+    assert user_client.calls[0][1]["p_cutoff"] is None
     assert user_client.calls[1] == ("summarize", {"p_snapshot_id": str(snapshot_id)})
 
 
