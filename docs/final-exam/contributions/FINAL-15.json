@@ -29,5 +29,13 @@
   "speaker_notes": "Show the exact annual formula and state that 16 department-months is a threshold, not a calendar month. Distinguish local/synthetic proof from hosted acceptance and unknown actual spend.",
   "approved_visuals": [],
   "confirmed_by": null,
-  "confirmed_at": null
+  "confirmed_at": null,
+  "coordinator_requested_correction": {
+    "date": "2026-12-18",
+    "scope": "Assisted editorial correction to QA attribution, historical review/rework timing and risk handoff; regenerated and checked Files 01 and 03. See the current FINAL-15 handoff for reproducible build and exact artifacts.",
+    "producer_parent_commit": "bdbc380e55a3dbc3e39726ea68e5c1d49121b4f9",
+    "hours": null,
+    "independent_acceptance": null,
+    "human_signoff": null
+  }
 }

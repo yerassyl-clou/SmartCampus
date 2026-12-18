@@ -3,7 +3,7 @@
 **Owner:** Gleb · **Formal reviewer:** Yerassyl Babayev
 **Updated:** 18 December 2026, Asia/Almaty
 **Current branch:** `feature/FINAL-15-deliver-docs`
-**State:** Owner-prepared review packet; independent acceptance pending.
+**State:** Corrected producer-side review packet; independent acceptance pending.
 
 ## Scope and outputs
 
@@ -56,7 +56,17 @@ or used.
    `1100310000326425`. No reply is yet recorded; monthly forecast values and
    M10 remain unverified.
 
-## Verification performed
+## Current correction and reproducibility
+
+The coordinator requested a one-time assisted correction on 18 December. This is not an independent acceptance or a claim that Gleb personally performed this edit. Reviewed parent: `bdbc380e55a3dbc3e39726ea68e5c1d49121b4f9` ([PR #72](https://github.com/yerassyl-clou/SmartCampus/pull/72)). See the [current artifact and consumer manifest](../handoffs/FINAL-15.md) for the exact PDF SHA-256, changed source blobs and build command.
+
+- File 01 now identifies the local UX shell QA as FINAL-06, using FINAL-02 design input. No hosted result is inferred.
+- File 03 now distinguishes FINAL-19's historical 2 Dec **12:00–12:20 review** and **12:20–12:45 rework** in the approved Task Index. Dates are not completion claims.
+- Corrected the File 07 risk-transfer link and distinguished the historical R14-02 issue from the accepted local 10,000,000-byte ingestion cap. Hosted Storage/TUS resume and isolation remain unverified.
+- Both revised PDFs were rebuilt twice identically, rendered and visually checked on all nine pages (4 + 5). All 8 + 10 HTTPS annotations match their source links; all 13 distinct pinned repository targets were read. CSV base/downside totals, blank monthly rows, 12-story priorities and eight baseline risk IDs passed. No independent reviewer/consumer decision is claimed.
+- FINAL-19 baseline **use reported**, not formally accepted; see the dated ClickUp pointer and the exact forecast blob in the manifest. Source access/disposition and all recipient decisions must be evidenced separately.
+
+## Historical producer verification at the parent revision
 
 | Check | Expected | Observed |
 |---|---|---|
@@ -66,7 +76,7 @@ or used.
 | Calendar break-even | Needs monthly source schedule and cumulative series | Not calculated; M10 left unverified |
 | Story inventory | US01-US12 with 9/1/1/1 priorities | Crosswalk includes all IDs, owners and planned T-cases |
 | PDF generation | PDFs generated from current Markdown sources by documented script | Rebuilt 18 Dec at 19:48:40 +05:00; 01 has 4 pages and 03 has 5; exact SHA-256 values recorded in handoff |
-| Standalone PDF use | Approved source pointers are readable outside the repository; no relative repository links | Final pypdf extraction and HTTPS annotation check pending after latest Roadmap edit |
+| Standalone PDF use | Approved source pointers are readable outside the repository; no relative repository links | Completed later in this producer record (4/5 pages and 8/10 links); not an instructor-access check |
 | Sprint/risk handoff | Dated estimates, dependencies, evidence gates and canonical risks link to approved source | 21 planned task rows and all 8 canonical risks present; source dates/ratings retained; recipient confirmation pending |
 | Recipient route | Danaya receives File 02 through FINAL-12; Ratislav confirms risk transfer through FINAL-14 | Correct routes recorded; no recipient receipt/acceptance is yet recorded |
 | Forecast shape | Monthly rows only from a permissioned source; annual math reconciles | 12 monthly rows blank; annual $2,040 / -$680 / -$340 and one $800 startup per scenario verified |
@@ -76,7 +86,7 @@ or used.
 The PDF checks above are producer-side checks only. They are not independent
 review, acceptance of the business assumptions, or instructor-view access.
 
-## Commands run
+## Historical producer commands run
 
 - `python3 docs/final-exam/submission/sources/build_documents.py` — rebuilt
   both PDFs from the editable Markdown sources.
@@ -126,7 +136,7 @@ classifications distinguish generated documents from source confirmation.
   Supabase, live TUS, OAuth, release or production cleanup.
 - Danaya has not confirmed the US01–US12 handoff through FINAL-12, and
   Ratislav has not confirmed risk transfer through FINAL-14. FINAL-19 and
-  FINAL-21 receipts are also pending.
+  FINAL-21 formal receipts are also pending (FINAL-19 forecast use is reported in the current manifest).
 - The permissioned SRC-03 workbook or a scoped coordinator disposition is
   still required for M1–M12/cumulative cash flow and historical M10. No
   annual totals are allocated by assumption.
