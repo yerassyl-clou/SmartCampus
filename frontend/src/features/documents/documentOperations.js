@@ -1,0 +1,55 @@
+import { maxFileBytes } from './tusUpload.js'
+
+// Control requests from the v2 playbook, with request examples pinned to PR #55.
+// Storage transfer uses a separately authorized TUS resource.
+const mimeTypes = {
+  pdf: 'application/pdf',
+  docx: 'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
+}
+
+export function documentOperations({ call, uuid, pagination, invalidInput }) {
+  const documentPath = id => '/documents/' + uuid(id)
+  const coursePath = id => '/courses/' + uuid(id)
+  const candidatePath = id => '/candidates/' + uuid(id)
+
+  function versioned(action, id, version, { idempotencyKey, signal } = {}) {
+    if (!Number.isSafeInteger(version) || version < 1) throw invalidInput()
+    return call('POST', documentPath(id) + action, { body: { version }, idempotencyKey, signal })
+  }
+
+  return {
+    async listDocuments(courseId, options = {}) {
+      return call('GET', coursePath(courseId) + '/documents' + pagination(options), { signal: options.signal })
+    },
+    async reserveUpload(courseId, file, { idempotencyKey, signal } = {}) {
+      const name = file?.name
+      const suffix = typeof name === 'string' && /\.(pdf|docx)$/i.exec(name)?.[1].toLowerCase()
+      if (!suffix || !Number.isSafeInteger(file.size) || file.size < 1 || file.size > maxFileBytes ||
+          (file.type && file.type !== mimeTypes[suffix])) throw invalidInput()
+      return call('POST', coursePath(courseId) + '/uploads', {
+        idempotencyKey, signal, body: { name, mime: mimeTypes[suffix], bytes: file.size },
+      })
+    },
+    async finalizeDocument(id, version, options) {
+      return versioned('/finalize', id, version, options)
+    },
+    async retryDocument(id, version, options) {
+      return versioned('/retry', id, version, options)
+    },
+    async deleteDocument(id, { idempotencyKey, signal } = {}) {
+      return call('DELETE', documentPath(id), { idempotencyKey, signal })
+    },
+    async getDocumentSource(id, { signal } = {}) {
+      return call('GET', documentPath(id) + '/source', { signal })
+    },
+    async listCandidates(courseId, options = {}) {
+      return call('GET', coursePath(courseId) + '/candidates' + pagination(options), { signal: options.signal })
+    },
+    async confirmCandidate(id, { idempotencyKey, signal } = {}) {
+      return call('POST', candidatePath(id) + '/confirm', { body: {}, idempotencyKey, signal })
+    },
+    async rejectCandidate(id, { idempotencyKey, signal } = {}) {
+      return call('POST', candidatePath(id) + '/reject', { body: {}, idempotencyKey, signal })
+    },
+  }
+}

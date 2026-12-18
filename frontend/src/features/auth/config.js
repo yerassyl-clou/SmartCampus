@@ -4,7 +4,7 @@ export const authState = Object.freeze({
   denied: 'denied', unavailable: 'authUnavailable', verified: 'verified',
 })
 
-function safeOrigin(value) {
+export function safeOrigin(value) {
   try {
     const url = new URL(value)
     if (url.href !== url.origin + '/' || url.username || url.password) return null
@@ -21,4 +21,15 @@ export function readAuthConfig(env) {
   const key = env.VITE_SUPABASE_PUBLISHABLE_KEY
   if (!authOrigin || apiOrigin === null || !/^sb_publishable_[A-Za-z0-9_-]+$/.test(key || '')) return null
   return Object.freeze({authOrigin, apiOrigin, key})
+}
+
+export function allowLocalWorkspaceService(config, env, origin) {
+  if (!env.DEV || env.VITE_WORKSPACE_SERVICE !== 'true' ||
+      config?.key !== 'sb_publishable_browser_test_fixture') return false
+
+  return [origin, config.authOrigin, config.apiOrigin || origin].every(value => {
+    if (safeOrigin(value) !== value) return false
+    const url = new URL(value)
+    return url.protocol === 'http:' && ['127.0.0.1', 'localhost', '[::1]'].includes(url.hostname)
+  })
 }
