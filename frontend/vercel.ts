@@ -10,7 +10,7 @@ if (workspace && (!/^https:\/\/smartcampus-backend-[a-z0-9-]+-yerassyl-clous-pro
 }
 const connect = workspace ? "connect-src 'self' " + auth : "connect-src 'self'"
 
-export const config = {
+const previewConfig = {
   git: {deploymentEnabled: {main: false}},
   buildCommand: workspace
     ? 'test "$VERCEL_ENV" = preview && test -n "$VERCEL_BRANCH_URL" && VITE_WORKSPACE_ORIGIN="https://$VERCEL_BRANCH_URL" npm run build'
@@ -32,3 +32,5 @@ export const config = {
     ],
   }],
 }
+
+export const config = previewConfig
