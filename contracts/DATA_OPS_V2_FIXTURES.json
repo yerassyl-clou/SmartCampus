@@ -1,7 +1,7 @@
 {
   "contract": "DATA_OPS_V2",
-  "version": "v2.4.0",
-  "migration": "database/supabase/migrations/004_usage_search_cleanup.sql",
+  "version": "v2.5.0",
+  "migration": "database/supabase/migrations/005_final09_review_fixes.sql",
   "release_status": "local-contract-fixture; not hosted acceptance",
   "rpcs": {
     "reserve_ai": {
@@ -61,6 +61,25 @@
         {"sqlstate": "P0001", "message": "ai_send_not_started"}
       ]
     },
+    "reconcile_ai_overage": {
+      "arguments": {
+        "p_operation_id": "00000000-0000-0000-0000-000000000201",
+        "p_reconciliation_code": "provider_bill_reconciled"
+      },
+      "success": [
+        {
+          "operation_id": "00000000-0000-0000-0000-000000000201",
+          "overage_tokens": 400,
+          "overage_status": "reconciled",
+          "overage_reconciliation_code": "provider_bill_reconciled"
+        }
+      ],
+      "errors": [
+        {"sqlstate": "42501", "message": "trusted_service_required"},
+        {"sqlstate": "P0002", "message": "ai_reservation_not_found"},
+        {"sqlstate": "22023", "message": "invalid_overage_reconciliation"}
+      ]
+    },
     "reserve_signup": {
       "arguments": {
         "p_operation_id": "00000000-0000-0000-0000-000000000401",
@@ -86,13 +105,13 @@
       },
       "success": [
         {
-          "id": "00000000-0000-0000-0000-000000000502",
+          "chunk_id": "00000000-0000-0000-0000-000000000502",
           "document_id": "00000000-0000-0000-0000-000000000503",
           "course_id": "00000000-0000-0000-0000-000000000501",
-          "title": "Exam guide",
-          "locator": "page 3",
+          "document_title": "Exam guide",
+          "locator": "page:3",
           "excerpt": "Synthetic retrieval excerpt.",
-          "score": 0.75
+          "rank": 0.75
         }
       ],
       "scope": "Only ready, non-deleted source chunks owned by the authenticated subject and selected course."
@@ -108,13 +127,14 @@
         "p_outcome_code": "provider_timeout",
         "p_activity_id": null
       },
-      "precondition": "An ai_admitted event exists with the same operation, owner, release and mode.",
+      "precondition": "A settled or uncertain ai_usage_ledger row has the same operation and outcome; its admission event is in the same owner, release and mode cohort. A begin_ai_send dispatch denial is not a provider operation_error.",
       "success": "event UUID",
       "errors": [
         {"sqlstate": "42501", "message": "trusted_service_required"},
         {"sqlstate": "42501", "message": "verified_consent_required"},
         {"sqlstate": "22023", "message": "invalid_product_event"},
         {"sqlstate": "P0002", "message": "event_admission_not_found"},
+        {"sqlstate": "P0002", "message": "event_outcome_not_found"},
         {"sqlstate": "23505", "message": "idempotency_conflict"}
       ]
     },
@@ -137,18 +157,63 @@
         {"sqlstate": "22023", "message": "invalid_metric_coverage"}
       ]
     },
-    "summarize": {
+    "register_workspace_release": {
       "arguments": {
+        "p_workspace_id": "00000000-0000-0000-0000-000000000601",
+        "p_release_id": "release-abc",
+        "p_verification_ref": "approved test evidence",
+        "p_source_version": "fixture-v1"
+      },
+      "success": null,
+      "errors": [
+        {"sqlstate": "42501", "message": "trusted_service_required"},
+        {"sqlstate": "22023", "message": "invalid_workspace_release"},
+        {"sqlstate": "23505", "message": "workspace_release_conflict"}
+      ]
+    },
+    "record_workspace_release_account": {
+      "arguments": {
+        "p_workspace_id": "00000000-0000-0000-0000-000000000601",
+        "p_owner_key": "00000000-0000-0000-0000-000000000001",
+        "p_evidence_ref": "synthetic verified membership"
+      },
+      "success": null,
+      "errors": [
+        {"sqlstate": "42501", "message": "trusted_service_required"},
+        {"sqlstate": "22023", "message": "invalid_workspace_account"}
+      ]
+    },
+    "create_metric_report_snapshot": {
+      "arguments": {
+        "p_workspace_id": "00000000-0000-0000-0000-000000000601",
+        "p_release_id": "release-abc",
         "p_from": "2030-01-01T00:00:00Z",
         "p_until": "2030-01-02T00:00:00Z",
-        "p_release_id": "release-abc"
+        "p_observed_from": "2030-01-01T00:00:00Z",
+        "p_eligibility_coverage_status": "complete",
+        "p_eligibility_source_version": "auth-snapshot-v1",
+        "p_eligibility_limitation": "Synthetic fixture"
+      },
+      "success": "snapshot UUID",
+      "cutoff": "Server-owned statement_timestamp() shared by eligibility and report values.",
+      "errors": [
+        {"sqlstate": "42501", "message": "operator_required"},
+        {"sqlstate": "22023", "message": "invalid_metrics_snapshot"},
+        {"sqlstate": "22023", "message": "unverified_workspace_release"}
+      ]
+    },
+    "summarize": {
+      "arguments": {
+        "p_snapshot_id": "00000000-0000-0000-0000-000000000602"
       },
       "success_row": {
+        "snapshot_id": "00000000-0000-0000-0000-000000000602",
+        "workspace_id": "00000000-0000-0000-0000-000000000601",
         "metric": "operation_error",
         "window_from": "2030-01-01T00:00:00Z",
         "window_until": "2030-01-02T00:00:00Z",
         "timezone": "Asia/Almaty",
-        "as_of": "2030-01-02T00:01:00Z",
+        "as_of": "2030-01-02T00:00:30Z",
         "classification": "aggregate",
         "release_id": "release-abc",
         "mode": "live",
@@ -171,7 +236,7 @@
       },
       "errors": [
         {"sqlstate": "42501", "message": "operator_required"},
-        {"sqlstate": "22023", "message": "invalid_metrics_window"}
+        {"sqlstate": "P0002", "message": "metrics_snapshot_not_found"}
       ]
     },
     "request_cleanup": {
@@ -264,24 +329,70 @@
     "timezone": "Asia/Almaty",
     "release_id": "fixture-release-a",
     "normal_cutoff": "2026-12-08T10:00:00+05:00",
+    "normal_observed_from": "2026-11-01T00:00:00+05:00",
     "normal": {
-      "dau": {"value": 2, "denominator": 6, "coverage_status": "complete"},
-      "rolling_30_day_mau": {"value": 4, "denominator": 6, "coverage_status": "complete"}
+      "dau": {
+        "from": "2026-12-08T00:00:00+05:00",
+        "until": "2026-12-08T10:00:00+05:00",
+        "value": 2,
+        "denominator": 6,
+        "coverage_status": "complete"
+      },
+      "rolling_30_day_mau": {
+        "from": "2026-11-09T00:00:00+05:00",
+        "until": "2026-12-08T10:00:00+05:00",
+        "value": 4,
+        "denominator": 6,
+        "coverage_status": "complete"
+      },
+      "eligible_active": {
+        "value": 5,
+        "denominator": 6,
+        "coverage_status": "observed"
+      }
     },
     "midnight_cutoff": "2026-12-08T00:00:00+05:00",
+    "midnight_observed_from": "2026-12-07T23:00:00+05:00",
     "midnight": {
       "dau": {
+        "from": "2026-12-08T00:00:00+05:00",
+        "until": "2026-12-08T00:00:00+05:00",
         "value": null,
         "denominator": 6,
         "coverage_status": "unavailable",
         "limitation": "no elapsed observation coverage"
       },
       "rolling_30_day_mau": {
+        "from": "2026-12-07T23:00:00+05:00",
+        "until": "2026-12-08T00:00:00+05:00",
         "value": 0,
         "denominator": 6,
         "coverage_status": "partial",
         "limitation": "known observation window starts after the requested window"
+      },
+      "eligible_active": {
+        "value": 0,
+        "denominator": 6,
+        "coverage_status": "observed"
       }
+    },
+    "unavailable_eligibility": {
+      "total_registered": {
+        "value": null,
+        "denominator": null,
+        "coverage_status": "unavailable"
+      },
+      "active_accounts": {
+        "value": 2,
+        "denominator": null,
+        "coverage_status": "complete"
+      }
+    },
+    "boundary_event": {
+      "release_id": "fixture-release-a",
+      "event_type": "document_ready",
+      "occurred_at": "2026-12-07T19:00:00Z",
+      "almaty_time": "2026-12-08T00:00:00+05:00"
     },
     "references": [
       "../../docs/final-exam/pilot/metrics-fixture.csv",

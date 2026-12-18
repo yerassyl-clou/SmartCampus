@@ -185,18 +185,70 @@ class UsageRepository:
             },
         )
 
-    def summarize(
+    def register_workspace_release(
         self,
+        workspace_id: UUID,
+        release_id: str,
+        verification_ref: str,
+        source_version: str,
+    ) -> None:
+        call_rpc(
+            self._service_client,
+            "register_workspace_release",
+            {
+                "p_workspace_id": str(workspace_id),
+                "p_release_id": release_id,
+                "p_verification_ref": verification_ref,
+                "p_source_version": source_version,
+            },
+        )
+
+    def record_workspace_release_account(
+        self,
+        workspace_id: UUID,
+        owner_key: UUID,
+        evidence_ref: str,
+    ) -> None:
+        call_rpc(
+            self._service_client,
+            "record_workspace_release_account",
+            {
+                "p_workspace_id": str(workspace_id),
+                "p_owner_key": str(owner_key),
+                "p_evidence_ref": evidence_ref,
+            },
+        )
+
+    def create_metric_report_snapshot(
+        self,
+        workspace_id: UUID,
+        release_id: str,
         window_from: datetime,
         window_until: datetime,
-        release_id: Optional[str] = None,
-    ) -> List[Dict[str, Any]]:
+        observed_from: datetime,
+        eligibility_coverage_status: str,
+        eligibility_source_version: Optional[str] = None,
+        eligibility_limitation: Optional[str] = None,
+    ) -> UUID:
+        snapshot_id = call_rpc(
+            self._user_client,
+            "create_metric_report_snapshot",
+            {
+                "p_workspace_id": str(workspace_id),
+                "p_release_id": release_id,
+                "p_from": window_from.isoformat(),
+                "p_until": window_until.isoformat(),
+                "p_observed_from": observed_from.isoformat(),
+                "p_eligibility_coverage_status": eligibility_coverage_status,
+                "p_eligibility_source_version": eligibility_source_version,
+                "p_eligibility_limitation": eligibility_limitation,
+            },
+        )
+        return UUID(snapshot_id)
+
+    def summarize(self, snapshot_id: UUID) -> List[Dict[str, Any]]:
         return call_rpc(
             self._user_client,
             "summarize",
-            {
-                "p_from": window_from.isoformat(),
-                "p_until": window_until.isoformat(),
-                "p_release_id": release_id,
-            },
+            {"p_snapshot_id": str(snapshot_id)},
         )

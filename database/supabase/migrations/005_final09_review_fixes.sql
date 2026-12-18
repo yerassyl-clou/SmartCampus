@@ -1,0 +1,922 @@
+begin;
+
+alter table public.ai_usage_ledger
+  add column if not exists dispatch_almaty_day date;
+update public.ai_usage_ledger
+set dispatch_almaty_day = (send_started_at at time zone 'Asia/Almaty')::date
+where dispatch_almaty_day is null and send_started_at is not null;
+
+alter table public.cleanup_jobs
+  alter column target_id drop not null;
+
+create table if not exists public.workspace_release_registry (
+  release_id text primary key check (char_length(release_id) between 1 and 120),
+  workspace_id uuid not null,
+  verification_ref text not null check (char_length(verification_ref) between 1 and 500),
+  source_version text not null check (char_length(source_version) between 1 and 120),
+  verified_at timestamptz not null default statement_timestamp()
+);
+
+create table if not exists public.metric_report_snapshots (
+  snapshot_id uuid primary key default gen_random_uuid(),
+  workspace_id uuid not null,
+  release_id text not null references public.workspace_release_registry(release_id),
+  window_from timestamptz not null,
+  window_until timestamptz not null,
+  cutoff timestamptz not null,
+  observed_from timestamptz not null,
+  eligibility_coverage_status text not null
+    check (eligibility_coverage_status in ('complete', 'partial', 'unavailable')),
+  eligible_denominator bigint,
+  eligibility_source_version text,
+  eligibility_limitation text,
+  created_by uuid not null,
+  created_at timestamptz not null default statement_timestamp(),
+  check (window_from <= window_until),
+  check (observed_from <= cutoff),
+  check (
+    (eligibility_coverage_status = 'unavailable' and eligible_denominator is null)
+    or (eligibility_coverage_status <> 'unavailable'
+        and eligible_denominator is not null and eligible_denominator >= 0)
+  ),
+  check (
+    (eligibility_coverage_status = 'unavailable' and eligibility_source_version is null)
+    or (eligibility_coverage_status <> 'unavailable'
+        and nullif(btrim(eligibility_source_version), '') is not null)
+  )
+);
+
+create table if not exists public.workspace_release_accounts (
+  workspace_id uuid not null,
+  owner_key uuid not null references public.auth_profiles(owner_key) on delete cascade,
+  evidence_ref text not null check (char_length(evidence_ref) between 1 and 500),
+  verified_at timestamptz not null default statement_timestamp(),
+  primary key (workspace_id, owner_key)
+);
+
+create table if not exists public.metric_report_snapshot_values (
+  snapshot_id uuid not null
+    references public.metric_report_snapshots(snapshot_id) on delete cascade,
+  metric text not null,
+  classification text not null,
+  release_id text not null,
+  mode text not null,
+  value bigint,
+  denominator bigint,
+  coverage_status text not null,
+  coverage_percent numeric,
+  coverage_as_of timestamptz,
+  source_version text,
+  limitation text,
+  primary key (snapshot_id, metric, mode)
+);
+
+alter table public.workspace_release_registry enable row level security;
+alter table public.workspace_release_accounts enable row level security;
+alter table public.metric_report_snapshots enable row level security;
+alter table public.metric_report_snapshot_values enable row level security;
+revoke all on table public.workspace_release_registry, public.workspace_release_accounts,
+  public.metric_report_snapshots, public.metric_report_snapshot_values
+  from public, anon, authenticated, service_role;
+
+create or replace function public.register_workspace_release(
+  p_workspace_id uuid,
+  p_release_id text,
+  p_verification_ref text,
+  p_source_version text
+)
+returns void
+language plpgsql
+security definer
+set search_path = pg_catalog, public
+as $$
+declare
+  v_existing public.workspace_release_registry%rowtype;
+begin
+  if current_setting('role', true) <> 'service_role' then
+    raise exception using errcode = '42501', message = 'trusted_service_required';
+  end if;
+  if p_workspace_id is null or p_release_id is null
+     or btrim(p_release_id) = '' or char_length(p_release_id) > 120
+     or p_verification_ref is null or btrim(p_verification_ref) = ''
+     or char_length(p_verification_ref) > 500
+     or p_source_version is null or btrim(p_source_version) = ''
+     or char_length(p_source_version) > 120 then
+    raise exception using errcode = '22023', message = 'invalid_workspace_release';
+  end if;
+  insert into public.workspace_release_registry(
+    workspace_id, release_id, verification_ref, source_version
+  ) values (p_workspace_id, p_release_id, p_verification_ref, p_source_version)
+  on conflict (release_id) do nothing;
+  select * into v_existing
+  from public.workspace_release_registry release_record
+  where release_record.release_id = p_release_id;
+  if v_existing.workspace_id <> p_workspace_id
+     or v_existing.verification_ref <> p_verification_ref
+     or v_existing.source_version <> p_source_version then
+    raise exception using errcode = '23505', message = 'workspace_release_conflict';
+  end if;
+end;
+$$;
+
+create or replace function public.record_workspace_release_account(
+  p_workspace_id uuid,
+  p_owner_key uuid,
+  p_evidence_ref text
+)
+returns void
+language plpgsql
+security definer
+set search_path = pg_catalog, public
+as $$
+begin
+  if current_setting('role', true) <> 'service_role' then
+    raise exception using errcode = '42501', message = 'trusted_service_required';
+  end if;
+  if p_workspace_id is null or p_owner_key is null
+     or p_evidence_ref is null or btrim(p_evidence_ref) = ''
+     or char_length(p_evidence_ref) > 500 then
+    raise exception using errcode = '22023', message = 'invalid_workspace_account';
+  end if;
+  insert into public.workspace_release_accounts(workspace_id, owner_key, evidence_ref)
+  values (p_workspace_id, p_owner_key, p_evidence_ref)
+  on conflict (workspace_id, owner_key) do update
+  set evidence_ref = excluded.evidence_ref,
+      verified_at = statement_timestamp();
+end;
+$$;
+
+do $$
+begin
+  if to_regprocedure(
+       'public.create_document_upload_intent_without_receipt(uuid,uuid,uuid,text,text,bigint)'
+     ) is null then
+    alter function public.create_document_upload_intent(
+      uuid, uuid, uuid, text, text, bigint
+    ) rename to create_document_upload_intent_without_receipt;
+  end if;
+end;
+$$;
+revoke all on function public.create_document_upload_intent_without_receipt(
+  uuid, uuid, uuid, text, text, bigint
+) from public, anon, authenticated, service_role;
+
+create or replace function public.create_document_upload_intent(
+  p_course_id uuid,
+  p_document_id uuid,
+  p_operation_id uuid,
+  p_filename text,
+  p_media_type text,
+  p_reserved_bytes bigint
+)
+returns table (intent_id uuid, bucket_id text, object_key text, status text, expires_at timestamptz)
+language plpgsql
+security definer
+set search_path = pg_catalog, public, storage
+as $$
+declare
+  v_owner_key uuid := auth.uid();
+  v_media_type text := lower(split_part(coalesce(p_media_type, ''), ';', 1));
+  v_request_fingerprint text;
+  v_receipt public.upload_admission_receipts%rowtype;
+begin
+  if v_owner_key is null then
+    raise exception using errcode = '42501', message = 'authenticated_user_required';
+  end if;
+  if not public.current_user_has_active_consent() then
+    raise exception using errcode = '42501', message = 'verified_consent_required';
+  end if;
+  v_request_fingerprint := md5(jsonb_build_array(
+    p_course_id, p_document_id, p_filename, v_media_type, p_reserved_bytes
+  )::text);
+  select * into v_receipt
+  from public.upload_admission_receipts receipt
+  where receipt.owner_key = v_owner_key
+    and receipt.operation_id = p_operation_id
+  for update;
+  if found then
+    if v_receipt.request_fingerprint is not null
+       and v_receipt.request_fingerprint <> v_request_fingerprint then
+      raise exception using errcode = '23505', message = 'idempotency_conflict';
+    end if;
+    if v_receipt.terminal_status in ('reserved', 'uploading', 'processing', 'ready', 'failed')
+       and v_receipt.bucket_id is not null and v_receipt.object_key is not null then
+      if v_receipt.terminal_status in ('reserved', 'uploading', 'processing')
+         and v_receipt.expires_at <= clock_timestamp() then
+        raise exception using errcode = 'P0001', message = 'upload_intent_expired';
+      end if;
+      return query select v_receipt.intent_id, v_receipt.bucket_id,
+        v_receipt.object_key, v_receipt.terminal_status, v_receipt.expires_at;
+      return;
+    end if;
+    raise exception using errcode = 'P0001', message = 'upload_intent_expired';
+  end if;
+  return query
+  select * from public.create_document_upload_intent_without_receipt(
+    p_course_id, p_document_id, p_operation_id, p_filename, p_media_type,
+    p_reserved_bytes
+  );
+end;
+$$;
+
+create or replace function public.begin_ai_send(p_operation_id uuid)
+returns boolean
+language plpgsql
+security definer
+set search_path = pg_catalog, public
+as $$
+declare
+  v_now timestamptz;
+  v_day date;
+  v_row public.ai_usage_ledger%rowtype;
+  v_in_flight integer;
+  v_actor_daily_limit integer;
+  v_subject_daily_limit integer;
+  v_global_count integer;
+  v_actor_count integer;
+  v_subject_count integer;
+  v_daily_tokens bigint;
+  v_minute_count integer;
+  v_minute_tokens bigint;
+  v_demo_recent integer;
+begin
+  if current_setting('role', true) <> 'service_role' then
+    raise exception using errcode = '42501', message = 'trusted_service_required';
+  end if;
+  perform public.acquire_quota_lock('ai:admission:global');
+  perform public.acquire_quota_lock('ai:dispatch:global');
+  v_now := clock_timestamp();
+  v_day := (v_now at time zone 'Asia/Almaty')::date;
+  select * into v_row
+  from public.ai_usage_ledger ledger
+  where ledger.operation_id = p_operation_id
+  for update;
+  if not found or v_row.state <> 'reserved' then
+    return false;
+  end if;
+  if v_row.reservation_expires_at <= v_now then
+    update public.ai_usage_ledger
+    set state = 'rejected',
+        outcome_code = 'reservation_expired',
+        settled_at = v_now
+    where operation_id = p_operation_id;
+    return false;
+  end if;
+  perform public.acquire_quota_lock(
+    'ai:partition:' || v_day::text || ':' || v_row.actor_class
+  );
+  perform public.acquire_quota_lock(
+    'ai:subject:' || v_day::text || ':' || v_row.actor_class || ':' ||
+    v_row.subject_key::text
+  );
+  v_actor_daily_limit := case v_row.actor_class
+    when 'registered' then 90
+    when 'demo' then 15
+    else 5
+  end;
+  v_subject_daily_limit := case v_row.actor_class
+    when 'registered' then 6
+    when 'demo' then 2
+    else 5
+  end;
+  select count(*) into v_global_count
+  from public.ai_usage_ledger ledger
+  where coalesce(
+          ledger.dispatch_almaty_day,
+          (ledger.send_started_at at time zone 'Asia/Almaty')::date,
+          case when ledger.state = 'reserved' then ledger.almaty_day end
+        ) = v_day
+    and ledger.state <> 'rejected'
+    and ledger.operation_id <> p_operation_id;
+  select count(*) into v_actor_count
+  from public.ai_usage_ledger ledger
+  where coalesce(
+          ledger.dispatch_almaty_day,
+          (ledger.send_started_at at time zone 'Asia/Almaty')::date,
+          case when ledger.state = 'reserved' then ledger.almaty_day end
+        ) = v_day
+    and ledger.actor_class = v_row.actor_class
+    and ledger.state <> 'rejected'
+    and ledger.operation_id <> p_operation_id;
+  select count(*) into v_subject_count
+  from public.ai_usage_ledger ledger
+  where coalesce(
+          ledger.dispatch_almaty_day,
+          (ledger.send_started_at at time zone 'Asia/Almaty')::date,
+          case when ledger.state = 'reserved' then ledger.almaty_day end
+        ) = v_day
+    and ledger.actor_class = v_row.actor_class
+    and ledger.subject_key = v_row.subject_key
+    and ledger.state <> 'rejected'
+    and ledger.operation_id <> p_operation_id;
+  select coalesce(sum(ledger.charged_tokens), 0) +
+         coalesce(sum(case when ledger.state in ('reserved', 'sending')
+                           then ledger.reserved_tokens else 0 end), 0)
+    into v_daily_tokens
+  from public.ai_usage_ledger ledger
+  where coalesce(
+          ledger.dispatch_almaty_day,
+          (ledger.send_started_at at time zone 'Asia/Almaty')::date,
+          case when ledger.state = 'reserved' then ledger.almaty_day end
+        ) = v_day
+    and ledger.state <> 'rejected'
+    and ledger.operation_id <> p_operation_id;
+  select count(*), coalesce(sum(
+    case when ledger.state in ('reserved', 'sending')
+         then ledger.reserved_tokens else ledger.charged_tokens end
+  ), 0)
+    into v_minute_count, v_minute_tokens
+  from public.ai_usage_ledger ledger
+  where ledger.state <> 'rejected'
+    and ledger.operation_id <> p_operation_id
+    and (
+      (ledger.state = 'reserved' and ledger.created_at >= v_now - interval '1 minute')
+      or ledger.send_started_at >= v_now - interval '1 minute'
+    );
+  if v_row.actor_class = 'demo' then
+    select count(*) into v_demo_recent
+    from public.ai_usage_ledger ledger
+    where ledger.actor_class = 'demo'
+      and ledger.subject_key = v_row.subject_key
+      and ledger.state <> 'rejected'
+      and ledger.operation_id <> p_operation_id
+      and (
+        ledger.send_started_at >= v_now - interval '1 hour'
+        or (
+          ledger.state = 'reserved'
+          and ledger.created_at >= v_now - interval '1 hour'
+        )
+      );
+    if v_demo_recent >= 1 then
+      raise exception using errcode = 'P0001', message = 'demo_hourly_quota_reached';
+    end if;
+  end if;
+  if v_global_count >= 110 or v_actor_count >= v_actor_daily_limit
+     or v_subject_count >= v_subject_daily_limit
+     or v_daily_tokens + v_row.reserved_tokens > 165000
+     or v_minute_count >= 4
+     or v_minute_tokens + v_row.reserved_tokens > 6000 then
+    raise exception using errcode = 'P0001', message = 'ai_quota_reached';
+  end if;
+  select count(*) into v_in_flight
+  from public.ai_usage_ledger ledger
+  where ledger.state = 'sending';
+  if v_in_flight >= 2 then
+    raise exception using errcode = 'P0001', message = 'ai_in_flight_limit_reached';
+  end if;
+  update public.ai_usage_ledger
+  set state = 'sending',
+      send_started_at = v_now,
+      dispatch_almaty_day = v_day
+  where operation_id = p_operation_id and state = 'reserved';
+  return found;
+end;
+$$;
+
+do $$
+begin
+  if to_regprocedure(
+       'public.append_event_without_outcome_check(uuid,text,uuid,text,text,text,text,uuid)'
+     ) is null then
+    alter function public.append_event(
+      uuid, text, uuid, text, text, text, text, uuid
+    ) rename to append_event_without_outcome_check;
+  end if;
+end;
+$$;
+
+create or replace function public.append_event(
+  p_operation_id uuid,
+  p_event_type text,
+  p_owner_key uuid default null,
+  p_actor_class text default null,
+  p_release_id text default null,
+  p_mode text default 'live',
+  p_outcome_code text default null,
+  p_activity_id uuid default null
+)
+returns uuid
+language plpgsql
+security definer
+set search_path = pg_catalog, public
+as $$
+declare
+  v_actor_class text := p_actor_class;
+  v_event_id uuid;
+  v_activity_course_id uuid;
+  v_consent_version text;
+  v_consent_accepted_at timestamptz;
+  v_activity_verified boolean := false;
+  v_eligible_at_event boolean := false;
+begin
+  if current_setting('role', true) <> 'service_role' then
+    raise exception using errcode = '42501', message = 'trusted_service_required';
+  end if;
+  if p_operation_id is null or p_event_type is null or p_mode is null
+     or p_event_type not in (
+    'course_created', 'document_ready', 'grounded_chat', 'deadline_saved',
+    'ai_admitted', 'ai_settled', 'delete_completed', 'signup_admitted',
+    'operation_error', 'rate_limited'
+  ) or p_mode not in ('live', 'demo', 'preview', 'test', 'ops')
+     or (p_release_id is not null and char_length(p_release_id) > 120)
+     or (p_outcome_code is not null and p_outcome_code !~ '^[a-z0-9_]{1,80}$') then
+    raise exception using errcode = '22023', message = 'invalid_product_event';
+  end if;
+  if p_event_type = 'operation_error' then
+    perform 1
+    from public.ai_usage_ledger ledger
+    where ledger.operation_id = p_operation_id
+      and ledger.state in ('settled', 'uncertain')
+      and ledger.outcome_code = p_outcome_code
+      and (
+        (ledger.actor_class = 'registered' and ledger.subject_key = p_owner_key
+         and p_mode = 'live')
+        or (ledger.actor_class = 'demo' and p_owner_key is null and p_mode = 'demo')
+        or (ledger.actor_class = 'ops' and p_owner_key is null and p_mode = 'ops')
+      );
+    if not found then
+      raise exception using errcode = 'P0002', message = 'event_outcome_not_found';
+    end if;
+  end if;
+  return public.append_event_without_outcome_check(
+    p_operation_id, p_event_type, p_owner_key, p_actor_class,
+    p_release_id, p_mode, p_outcome_code, p_activity_id
+  );
+end;
+$$;
+
+revoke all on function public.append_event_without_outcome_check(
+  uuid, text, uuid, text, text, text, text, uuid
+) from public, anon, authenticated, service_role;
+
+do $$
+begin
+  if to_regprocedure(
+       'public.record_metric_coverage_without_release_registry(text,text,text,timestamptz,timestamptz,text,numeric,text,text,timestamptz)'
+     ) is null then
+    alter function public.record_metric_coverage(
+      text, text, text, timestamptz, timestamptz, text, numeric, text, text, timestamptz
+    ) rename to record_metric_coverage_without_release_registry;
+  end if;
+end;
+$$;
+
+create or replace function public.record_metric_coverage(
+  p_metric text,
+  p_release_id text,
+  p_mode text,
+  p_window_from timestamptz,
+  p_window_until timestamptz,
+  p_coverage_status text,
+  p_coverage_percent numeric,
+  p_source_version text,
+  p_limitation text default null,
+  p_as_of timestamptz default null
+)
+returns void
+language plpgsql
+security definer
+set search_path = pg_catalog, public
+as $$
+begin
+  if current_setting('role', true) <> 'service_role' then
+    raise exception using errcode = '42501', message = 'trusted_service_required';
+  end if;
+  if not exists (
+    select 1 from public.workspace_release_registry release_record
+    where release_record.release_id = p_release_id
+  ) then
+    raise exception using errcode = '22023', message = 'unverified_workspace_release';
+  end if;
+  perform public.record_metric_coverage_without_release_registry(
+    p_metric, p_release_id, p_mode, p_window_from, p_window_until,
+    p_coverage_status, p_coverage_percent, p_source_version, p_limitation, p_as_of
+  );
+end;
+$$;
+
+revoke all on function public.record_metric_coverage_without_release_registry(
+  text, text, text, timestamptz, timestamptz, text, numeric, text, text, timestamptz
+) from public, anon, authenticated, service_role;
+
+do $$
+begin
+  if to_regprocedure(
+       'public.summarize_unfrozen(timestamptz,timestamptz,text)'
+     ) is null then
+    alter function public.summarize(timestamptz, timestamptz, text)
+      rename to summarize_unfrozen;
+  end if;
+end;
+$$;
+revoke all on function public.summarize_unfrozen(timestamptz, timestamptz, text)
+  from public, anon, authenticated, service_role;
+
+create or replace function public.create_metric_report_snapshot(
+  p_workspace_id uuid,
+  p_release_id text,
+  p_from timestamptz,
+  p_until timestamptz,
+  p_observed_from timestamptz,
+  p_eligibility_coverage_status text,
+  p_eligibility_source_version text default null,
+  p_eligibility_limitation text default null
+)
+returns uuid
+language plpgsql
+security definer
+set search_path = pg_catalog, public, auth
+as $$
+declare
+  v_actor uuid := auth.uid();
+  v_cutoff timestamptz := statement_timestamp();
+  v_snapshot_id uuid;
+  v_eligible bigint;
+begin
+  if v_actor is null or not exists (
+    select 1
+    from public.operator_acl acl
+    join public.auth_profiles profile on profile.owner_key = acl.owner_key
+    join auth.users user_record on user_record.id = profile.owner_key
+    where acl.owner_key = v_actor
+      and acl.active and acl.revoked_at is null
+      and (acl.expires_at is null or acl.expires_at > v_cutoff)
+      and profile.account_status = 'active' and profile.is_admin
+      and user_record.email_confirmed_at is not null
+      and user_record.email_confirmed_at <= v_cutoff
+  ) then
+    raise exception using errcode = '42501', message = 'operator_required';
+  end if;
+  if p_workspace_id is null or p_release_id is null
+     or p_from is null or p_until is null or p_from > p_until
+     or p_until - p_from > interval '90 days'
+     or p_observed_from is null or p_observed_from > v_cutoff
+     or p_eligibility_coverage_status not in ('complete', 'partial', 'unavailable')
+     or (p_eligibility_coverage_status <> 'unavailable'
+         and nullif(btrim(p_eligibility_source_version), '') is null) then
+    raise exception using errcode = '22023', message = 'invalid_metrics_snapshot';
+  end if;
+  if not exists (
+    select 1
+    from public.workspace_release_registry release_record
+    where release_record.workspace_id = p_workspace_id
+      and release_record.release_id = p_release_id
+      and release_record.verified_at <= v_cutoff
+  ) then
+    raise exception using errcode = '22023', message = 'unverified_workspace_release';
+  end if;
+  if p_eligibility_coverage_status <> 'unavailable' then
+    select count(distinct profile.owner_key) into v_eligible
+    from public.auth_profiles profile
+    join auth.users user_record on user_record.id = profile.owner_key
+    join public.workspace_release_accounts release_account
+      on release_account.owner_key = profile.owner_key
+     and release_account.workspace_id = p_workspace_id
+    where profile.account_class = 'registered'
+      and profile.account_status = 'active'
+      and not profile.is_admin
+      and user_record.email_confirmed_at is not null
+      and user_record.email_confirmed_at <= v_cutoff
+      and user_record.created_at < p_until
+      and user_record.created_at <= v_cutoff
+      and release_account.verified_at <= v_cutoff;
+  end if;
+  insert into public.metric_report_snapshots(
+    workspace_id, release_id, window_from, window_until, cutoff, observed_from,
+    eligibility_coverage_status, eligible_denominator, eligibility_source_version,
+    eligibility_limitation, created_by
+  ) values (
+    p_workspace_id, p_release_id, p_from, p_until, v_cutoff, p_observed_from,
+    p_eligibility_coverage_status, v_eligible, p_eligibility_source_version,
+    p_eligibility_limitation, v_actor
+  ) returning snapshot_id into v_snapshot_id;
+
+  insert into public.metric_report_snapshot_values(
+    snapshot_id, metric, classification, release_id, mode, value, denominator,
+    coverage_status, coverage_percent, coverage_as_of, source_version, limitation
+  )
+  select v_snapshot_id, report.metric, report.classification, report.release_id,
+         report.mode,
+         case when report.metric = 'total_registered'
+                    and p_eligibility_coverage_status = 'unavailable'
+              then null
+              when report.metric = 'total_registered' then v_eligible
+              else report.value end,
+         case when report.metric in (
+                    'active_accounts', 'activated_accounts', 'course_created',
+                    'document_ready', 'grounded_chat', 'deadline_saved'
+              ) then v_eligible
+              else report.denominator end,
+         case when report.metric = 'total_registered'
+              then p_eligibility_coverage_status
+              else report.coverage_status end,
+         case when report.metric = 'total_registered'
+                    and p_eligibility_coverage_status = 'complete'
+              then 100
+              when report.metric = 'total_registered'
+                   and p_eligibility_coverage_status = 'unavailable'
+              then null
+              else report.coverage_percent end,
+         report.coverage_as_of,
+         case when report.metric = 'total_registered'
+                    and p_eligibility_coverage_status <> 'unavailable'
+              then p_eligibility_source_version
+              else report.source_version end,
+         case when report.metric = 'total_registered'
+                    and p_eligibility_limitation is not null
+              then p_eligibility_limitation
+              else report.limitation end
+  from public.summarize_unfrozen(p_from, p_until, p_release_id) report;
+
+  update public.metric_report_snapshot_values snapshot_value
+  set value = (
+    select count(*)
+    from public.product_events event
+    where event.event_type = 'delete_completed'
+      and event.actor_class = 'automated'
+      and event.mode = 'ops'
+      and event.activity_id is not null
+      and event.occurred_at >= p_from
+      and event.occurred_at < p_until
+      and event.occurred_at <= v_cutoff
+      and event.release_id = p_release_id
+  )
+  where snapshot_value.snapshot_id = v_snapshot_id
+    and snapshot_value.metric = 'delete_completed'
+    and snapshot_value.mode = 'ops'
+    and snapshot_value.coverage_status <> 'unavailable';
+
+  return v_snapshot_id;
+end;
+$$;
+
+create or replace function public.summarize(p_snapshot_id uuid)
+returns table (
+  snapshot_id uuid,
+  workspace_id uuid,
+  metric text,
+  window_from timestamptz,
+  window_until timestamptz,
+  timezone text,
+  as_of timestamptz,
+  observed_from timestamptz,
+  classification text,
+  release_id text,
+  mode text,
+  value bigint,
+  denominator bigint,
+  coverage_status text,
+  coverage_percent numeric,
+  coverage_as_of timestamptz,
+  source_version text,
+  limitation text
+)
+language plpgsql
+stable
+security definer
+set search_path = pg_catalog, public
+as $$
+declare
+  v_actor uuid := auth.uid();
+begin
+  if v_actor is null or not exists (
+    select 1
+    from public.operator_acl acl
+    join public.auth_profiles profile on profile.owner_key = acl.owner_key
+    join auth.users user_record on user_record.id = profile.owner_key
+    where acl.owner_key = v_actor
+      and acl.active and acl.revoked_at is null
+      and (acl.expires_at is null or acl.expires_at > statement_timestamp())
+      and profile.account_status = 'active' and profile.is_admin
+      and user_record.email_confirmed_at is not null
+      and user_record.email_confirmed_at <= statement_timestamp()
+  ) then
+    raise exception using errcode = '42501', message = 'operator_required';
+  end if;
+  return query
+  select snapshot.snapshot_id, snapshot.workspace_id, snapshot_value.metric,
+         snapshot.window_from, snapshot.window_until, 'Asia/Almaty',
+         snapshot.cutoff, snapshot.observed_from, snapshot_value.classification,
+         snapshot.release_id, snapshot_value.mode, snapshot_value.value, snapshot_value.denominator,
+         snapshot_value.coverage_status, snapshot_value.coverage_percent, snapshot_value.coverage_as_of,
+         snapshot_value.source_version, snapshot_value.limitation
+  from public.metric_report_snapshots snapshot
+  join public.metric_report_snapshot_values snapshot_value
+    on snapshot_value.snapshot_id = snapshot.snapshot_id
+  where snapshot.snapshot_id = p_snapshot_id;
+  if not found then
+    raise exception using errcode = 'P0002', message = 'metrics_snapshot_not_found';
+  end if;
+end;
+$$;
+
+create or replace function public.prune_completed_cleanup_receipts()
+returns integer
+language plpgsql
+security definer
+set search_path = pg_catalog, public
+as $$
+declare
+  v_deleted integer;
+begin
+  delete from public.cleanup_jobs job
+  where job.state = 'completed'
+    and job.completed_at < clock_timestamp() - interval '180 days';
+  get diagnostics v_deleted = row_count;
+  return v_deleted;
+end;
+$$;
+
+create or replace function public.complete_cleanup(
+  p_job_id uuid,
+  p_lease_token uuid
+)
+returns text
+language plpgsql
+security definer
+set search_path = pg_catalog, public, storage, auth
+as $$
+declare
+  v_job public.cleanup_jobs%rowtype;
+begin
+  if current_setting('role', true) <> 'service_role' then
+    raise exception using errcode = '42501', message = 'trusted_service_required';
+  end if;
+  select * into v_job from public.cleanup_jobs job
+  where job.id = p_job_id for update;
+  if not found then
+    raise exception using errcode = 'P0002', message = 'cleanup_job_not_found';
+  end if;
+  if v_job.state = 'completed' then
+    return 'completed';
+  end if;
+  if v_job.state <> 'claimed' or v_job.lease_token is distinct from p_lease_token
+     or v_job.lease_expires_at <= clock_timestamp() then
+    raise exception using errcode = '55P03', message = 'cleanup_lease_lost';
+  end if;
+  if exists (
+    select 1
+    from public.cleanup_job_objects recorded
+    left join storage.objects object
+      on object.bucket_id = recorded.bucket_id and object.name = recorded.object_key
+    where recorded.job_id = v_job.id
+      and (recorded.verified_absent_at is null or object.id is not null)
+  ) then
+    raise exception using errcode = 'P0001', message = 'storage_cleanup_unverified';
+  end if;
+  if v_job.target_type = 'account'
+     and exists (select 1 from auth.users user_record where user_record.id = v_job.owner_key) then
+    raise exception using errcode = 'P0001', message = 'auth_identity_cleanup_pending';
+  end if;
+  update public.upload_admission_receipts receipt
+  set terminal_status = 'removed',
+      intent_id = null,
+      course_id = null,
+      document_id = null,
+      bucket_id = null,
+      object_key = null,
+      request_fingerprint = null,
+      expires_at = null,
+      owner_key = case when v_job.target_type = 'account' then null else receipt.owner_key end
+  where (
+    receipt.owner_key = v_job.owner_key
+    and (
+      (v_job.target_type = 'document' and receipt.document_id = v_job.target_id)
+      or (v_job.target_type = 'course' and receipt.course_id = v_job.target_id)
+      or v_job.target_type = 'account'
+    )
+  ) or (
+    v_job.target_type = 'account'
+    and receipt.owner_key is null
+    and left(receipt.object_key, char_length(v_job.owner_key::text) + 1)
+        = v_job.owner_key::text || '/'
+  );
+  delete from public.upload_intents intent
+  where intent.owner_key = v_job.owner_key
+    and (
+      (v_job.target_type = 'document' and intent.document_id = v_job.target_id)
+      or (v_job.target_type = 'course' and intent.course_id = v_job.target_id)
+      or v_job.target_type = 'account'
+    );
+  if v_job.target_type = 'document' then
+    delete from public.documents document
+    where document.owner_key = v_job.owner_key and document.id = v_job.target_id;
+  elsif v_job.target_type = 'course' then
+    delete from public.courses course
+    where course.owner_key = v_job.owner_key and course.id = v_job.target_id;
+  else
+    delete from public.auth_profiles profile
+    where profile.owner_key = v_job.owner_key and profile.account_status = 'deleting';
+  end if;
+  update public.cleanup_jobs
+  set state = 'completed', lease_token = null, lease_expires_at = null,
+      owner_key = case when v_job.target_type = 'account' then null else owner_key end,
+      target_id = case when v_job.target_type = 'account' then null else target_id end,
+      completed_at = clock_timestamp(), updated_at = clock_timestamp(), error_code = null
+  where id = p_job_id;
+  delete from public.cleanup_job_objects where job_id = p_job_id;
+  return 'completed';
+end;
+$$;
+
+create or replace function public.sanitize_removed_document_content()
+returns trigger
+language plpgsql
+security definer
+set search_path = pg_catalog, public
+as $$
+begin
+  if old.deleted_at is null and new.deleted_at is not null then
+    update public.messages message
+    set content = '[Source removed]'
+    where message.owner_key = new.owner_key
+      and exists (
+        select 1 from public.message_citations citation
+        where citation.owner_key = new.owner_key
+          and citation.message_id = message.id
+          and citation.document_id = new.id
+      );
+    delete from public.message_citations citation
+    where citation.owner_key = new.owner_key and citation.document_id = new.id;
+  end if;
+  return new;
+end;
+$$;
+
+create or replace function public.sanitize_removed_course_content()
+returns trigger
+language plpgsql
+security definer
+set search_path = pg_catalog, public
+as $$
+begin
+  if old.deleted_at is null and new.deleted_at is not null then
+    update public.messages message
+    set content = '[Source removed]'
+    where message.owner_key = new.owner_key
+      and exists (
+        select 1
+        from public.message_citations citation
+        join public.documents document
+          on document.owner_key = citation.owner_key
+         and document.id = citation.document_id
+        where citation.owner_key = new.owner_key
+          and citation.message_id = message.id
+          and document.course_id = new.id
+      );
+    delete from public.message_citations citation
+    using public.documents document
+    where citation.owner_key = new.owner_key
+      and document.owner_key = citation.owner_key
+      and document.id = citation.document_id
+      and document.course_id = new.id;
+  end if;
+  return new;
+end;
+$$;
+
+drop trigger if exists documents_sanitize_removed_content on public.documents;
+create trigger documents_sanitize_removed_content
+  before update of deleted_at on public.documents
+  for each row execute function public.sanitize_removed_document_content();
+
+drop trigger if exists courses_sanitize_removed_content on public.courses;
+create trigger courses_sanitize_removed_content
+  before update of deleted_at on public.courses
+  for each row execute function public.sanitize_removed_course_content();
+
+revoke all on function public.register_workspace_release(uuid, text, text, text)
+  from public, anon, authenticated, service_role;
+revoke all on function public.record_workspace_release_account(uuid, uuid, text)
+  from public, anon, authenticated, service_role;
+revoke all on function public.create_metric_report_snapshot(
+  uuid, text, timestamptz, timestamptz, timestamptz, text, text, text
+) from public, anon, authenticated, service_role;
+revoke all on function public.summarize(uuid)
+  from public, anon, authenticated, service_role;
+revoke all on function public.sanitize_removed_document_content()
+  from public, anon, authenticated, service_role;
+revoke all on function public.sanitize_removed_course_content()
+  from public, anon, authenticated, service_role;
+
+grant execute on function public.register_workspace_release(uuid, text, text, text)
+  to service_role;
+grant execute on function public.record_workspace_release_account(uuid, uuid, text)
+  to service_role;
+grant execute on function public.create_metric_report_snapshot(
+  uuid, text, timestamptz, timestamptz, timestamptz, text, text, text
+) to authenticated;
+grant execute on function public.summarize(uuid) to authenticated;
+grant execute on function public.create_document_upload_intent(
+  uuid, uuid, uuid, text, text, bigint
+) to authenticated;
+grant execute on function public.begin_ai_send(uuid) to service_role;
+grant execute on function public.append_event(
+  uuid, text, uuid, text, text, text, text, uuid
+) to service_role;
+grant execute on function public.record_metric_coverage(
+  text, text, text, timestamptz, timestamptz, text, numeric, text, text, timestamptz
+) to service_role;
+grant execute on function public.complete_cleanup(uuid, uuid) to service_role;
+
+commit;

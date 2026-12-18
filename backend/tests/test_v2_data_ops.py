@@ -168,23 +168,69 @@ def test_usage_reconciles_provider_settlement_overage():
 
 
 def test_signup_and_metrics_use_durable_rpc_contract():
-    client = FakeRpc(
+    snapshot_id = uuid4()
+    service_client = FakeRpc(
+        [FakeResponse([{"admitted": True, "created": True, "retry_after_seconds": None}])]
+    )
+    user_client = FakeRpc(
         [
-            FakeResponse([{"admitted": True, "created": True, "retry_after_seconds": None}]),
+            FakeResponse(str(snapshot_id)),
             FakeResponse([{"metric": "active_accounts", "value": 2}]),
         ]
     )
-    repository = UsageRepository(client)
+    repository = UsageRepository(service_client, user_client)
     admission = repository.reserve_signup(uuid4(), uuid4())
-    metrics = repository.summarize(
+    metrics_snapshot = repository.create_metric_report_snapshot(
+        uuid4(),
+        "release-id",
         datetime(2026, 12, 1, tzinfo=timezone.utc),
         datetime(2026, 12, 2, tzinfo=timezone.utc),
-        "release-id",
+        datetime(2026, 12, 1, tzinfo=timezone.utc),
+        "complete",
+        "auth-snapshot-v1",
     )
+    metrics = repository.summarize(metrics_snapshot)
 
     assert admission.admitted and admission.created
+    assert metrics_snapshot == snapshot_id
     assert metrics[0]["value"] == 2
-    assert client.calls[1][1]["p_from"] == "2026-12-01T00:00:00+00:00"
+    assert service_client.calls[0][0] == "reserve_signup"
+    assert user_client.calls[0][0] == "create_metric_report_snapshot"
+    assert user_client.calls[0][1]["p_from"] == "2026-12-01T00:00:00+00:00"
+    assert user_client.calls[1] == ("summarize", {"p_snapshot_id": str(snapshot_id)})
+
+
+def test_workspace_metrics_scope_uses_service_verified_registry():
+    client = FakeRpc([FakeResponse(None), FakeResponse(None)])
+    repository = UsageRepository(client)
+    workspace_id, owner_key = uuid4(), uuid4()
+
+    repository.register_workspace_release(
+        workspace_id, "release-id", "verification record", "source-v1"
+    )
+    repository.record_workspace_release_account(
+        workspace_id, owner_key, "membership evidence"
+    )
+
+    assert client.calls == [
+        (
+            "register_workspace_release",
+            {
+                "p_workspace_id": str(workspace_id),
+                "p_release_id": "release-id",
+                "p_verification_ref": "verification record",
+                "p_source_version": "source-v1",
+            },
+        ),
+        (
+            "record_workspace_release_account",
+            {
+                "p_workspace_id": str(workspace_id),
+                "p_owner_key": str(owner_key),
+                "p_evidence_ref": "membership evidence",
+            },
+        ),
+    ]
 
 
 def test_cleanup_deletes_exact_storage_keys_before_completing_rows():

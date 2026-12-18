@@ -1,6 +1,7 @@
 import base64
 import csv
 import hashlib
+from http.client import HTTPException
 import hmac
 import json
 import os
@@ -19,6 +20,12 @@ import pytest
 
 ROOT = Path(__file__).resolve().parents[2]
 POSTGRES_TEST = os.getenv("SMARTCAMPUS_POSTGRES_TEST") == "1"
+ACCEPTED_MIGRATION_REVISION = "96f682c82864184012dab4e3e62f0e0e2e51e89b"
+ACCEPTED_MIGRATION_HASHES = {
+    "001_workspace.sql": "11cd1b71ec7406db7be6aebcc809ba8b213821bba5f036ae4f86f952b035f887",
+    "002_grants.sql": "5d4164198bcb575143b18a59ee240e423ee77bdbabbbdbe83b40b393d4bf0d19",
+    "003_uploads.sql": "e7308b0987cc3b5ef79a3b9c2f86f6c270bb96dda68d4d2c9188d0649af69e1c",
+}
 
 
 @pytest.mark.skipif(
@@ -78,6 +85,50 @@ def test_v2_schema_on_disposable_postgres():
         ]
         assert lines, sql
         return lines[-1]
+
+    def register_release(workspace_id, release_id):
+        psql(
+            f"""
+            SET ROLE service_role;
+            SELECT public.register_workspace_release(
+              '{workspace_id}', '{release_id}', 'synthetic verification record',
+              'postgres-fixture-v1'
+            );
+            """
+        )
+
+    def register_workspace_account(workspace_id, owner_key):
+        psql(
+            f"""
+            SET ROLE service_role;
+            SELECT public.record_workspace_release_account(
+              '{workspace_id}', '{owner_key}', 'synthetic workspace membership'
+            );
+            """
+        )
+
+    def create_metrics_snapshot(
+        operator_id,
+        workspace_id,
+        release_id,
+        window_from,
+        window_until,
+        observed_from,
+        eligibility_status="complete",
+        eligibility_source="synthetic-auth-snapshot-v1",
+    ):
+        return scalar(
+            f"""
+            SET ROLE authenticated;
+            SET request.jwt.claim.sub = '{operator_id}';
+            SELECT public.create_metric_report_snapshot(
+              '{workspace_id}', '{release_id}', '{window_from}', '{window_until}',
+              '{observed_from}', '{eligibility_status}',
+              {f"'{eligibility_source}'" if eligibility_source else 'null'},
+              'Synthetic eligibility snapshot.'
+            );
+            """
+        )
 
     def run_concurrently(*named_sql):
         barrier = threading.Barrier(len(named_sql))
@@ -254,13 +305,98 @@ def test_v2_schema_on_disposable_postgres():
             GRANT SELECT, INSERT, UPDATE, DELETE ON storage.objects TO anon, authenticated, service_role;
             """
         )
-        for migration in (
-            "database/supabase/migrations/001_workspace.sql",
-            "database/supabase/migrations/002_grants.sql",
-            "database/supabase/migrations/003_uploads.sql",
+        accepted_migrations = (
+            "001_workspace.sql",
+            "002_grants.sql",
+            "003_uploads.sql",
+        )
+        for migration_name in accepted_migrations:
+            migration_path = f"database/supabase/migrations/{migration_name}"
+            accepted_migration = command(
+                [
+                    "git",
+                    "show",
+                    f"{ACCEPTED_MIGRATION_REVISION}:{migration_path}",
+                ]
+            ).stdout
+            assert hashlib.sha256(accepted_migration.encode()).hexdigest() == (
+                ACCEPTED_MIGRATION_HASHES[migration_name]
+            )
+            psql(accepted_migration)
+
+        legacy_owner = "00000000-0000-0000-0000-000000000099"
+        legacy_course = "00000000-0000-0000-0000-000000000098"
+        legacy_document = "00000000-0000-0000-0000-000000000097"
+        legacy_intent = "00000000-0000-0000-0000-000000000096"
+        legacy_operation = "00000000-0000-0000-0000-000000000095"
+        legacy_object_key = (
+            f"{legacy_owner}/{legacy_course}/{legacy_document}/{legacy_intent}.pdf"
+        )
+        psql(
+            f"""
+            INSERT INTO auth.users(id, raw_user_meta_data, email_confirmed_at)
+            VALUES ('{legacy_owner}', '{{"name":"Legacy upload"}}', now());
+            INSERT INTO public.courses(id, owner_key, title)
+            VALUES ('{legacy_course}', '{legacy_owner}', 'Legacy course');
+            INSERT INTO public.documents(id, owner_key, course_id, title, ingestion_status)
+            VALUES ('{legacy_document}', '{legacy_owner}', '{legacy_course}',
+                    'Legacy upload', 'failed');
+            INSERT INTO public.upload_intents(
+              id, operation_id, owner_key, course_id, document_id, object_key,
+              original_filename, media_type, reserved_bytes, status, created_at
+            ) VALUES (
+              '{legacy_intent}', '{legacy_operation}', '{legacy_owner}',
+              '{legacy_course}', '{legacy_document}', '{legacy_object_key}',
+              'legacy.pdf', 'application/pdf', 1000, 'failed',
+              clock_timestamp() - interval '1 day'
+            );
+            """
+        )
+        pending_migrations = (
             "database/supabase/migrations/004_usage_search_cleanup.sql",
-        ):
+            "database/supabase/migrations/005_final09_review_fixes.sql",
+        )
+        for migration in pending_migrations:
             psql((ROOT / migration).read_text())
+        assert scalar(
+            f"""
+            SELECT terminal_status || ':' || (object_key = '{legacy_object_key}')
+                   || ':' || (request_fingerprint IS NOT NULL)
+            FROM public.upload_admission_receipts
+            WHERE owner_key = '{legacy_owner}' AND operation_id = '{legacy_operation}';
+            """
+        ) == "failed:true:true"
+        legacy_consent_version = scalar(
+            "SELECT current_version FROM public.consent_policy WHERE policy_key = 1;"
+        )
+        psql(
+            f"""
+            SET ROLE authenticated;
+            SET request.jwt.claim.sub = '{legacy_owner}';
+            SELECT public.accept_current_user_consent('{legacy_consent_version}');
+            SELECT intent_id || ':' || status
+            FROM public.create_document_upload_intent(
+              '{legacy_course}', '{legacy_document}', '{legacy_operation}',
+              'legacy.pdf', 'application/pdf', 1000
+            );
+            """
+        )
+        assert scalar(
+            f"""
+            SELECT (SELECT count(*) FROM public.upload_intents
+                    WHERE owner_key = '{legacy_owner}')
+                   || ':' ||
+                   (SELECT count(*) FROM public.upload_admission_receipts
+                    WHERE owner_key = '{legacy_owner}');
+            """
+        ) == "1:1"
+        psql(
+            f"""
+            UPDATE public.upload_intents
+            SET status = 'expired', object_absent_at = clock_timestamp()
+            WHERE id = '{legacy_intent}';
+            """
+        )
         psql(
             """
             INSERT INTO storage.buckets(id, name, public)
@@ -271,12 +407,7 @@ def test_v2_schema_on_disposable_postgres():
               WITH CHECK (bucket_id = 'other-bucket');
             """
         )
-        for migration in (
-            "database/supabase/migrations/001_workspace.sql",
-            "database/supabase/migrations/002_grants.sql",
-            "database/supabase/migrations/003_uploads.sql",
-            "database/supabase/migrations/004_usage_search_cleanup.sql",
-        ):
+        for migration in pending_migrations:
             psql((ROOT / migration).read_text())
 
         owner_a = "00000000-0000-0000-0000-000000000001"
@@ -290,12 +421,18 @@ def test_v2_schema_on_disposable_postgres():
         )
         assert scalar(
             """
-            SELECT count(*) || ':' ||
-              bool_and(not is_admin and not verified_consent
-                       and account_class = 'registered')
+            SELECT count(*) || ':' || (
+              SELECT bool_and(not is_admin and not verified_consent
+                              and account_class = 'registered')
+              FROM public.auth_profiles
+              WHERE owner_key IN (
+                '00000000-0000-0000-0000-000000000001',
+                '00000000-0000-0000-0000-000000000002'
+              )
+            )
             FROM public.auth_profiles;
             """
-        ) == "2:true"
+        ) == "3:true"
 
         assert scalar(
             f"""
@@ -1401,6 +1538,55 @@ def test_v2_schema_on_disposable_postgres():
             );
             """
         ) == "0"
+        original_document_title = scalar(
+            f"SELECT title FROM public.documents WHERE id = '{document_for_upload}';"
+        )
+        psql(
+            f"""
+            UPDATE public.documents SET title = 'Exam guide'
+            WHERE id = '{document_for_upload}';
+            INSERT INTO public.document_chunks(
+              owner_key, document_id, chunk_index, locator, excerpt
+            ) VALUES (
+              '{owner_a}', '{document_for_upload}', 1,
+              'page:3', 'Synthetic retrieval excerpt.'
+            );
+            """
+        )
+        read_context_fixture = json.loads(
+            (ROOT / "contracts/DATA_OPS_V2_FIXTURES.json").read_text()
+        )["rpcs"]["read_context"]["success"][0]
+        sql_read_context = json.loads(
+            scalar(
+                f"""
+                SET ROLE authenticated;
+                SET request.jwt.claim.sub = '{owner_a}';
+                SELECT row_to_json(context)::text
+                FROM public.read_context(
+                  '{course_a}', 'Synthetic retrieval excerpt', 4
+                ) context
+                LIMIT 1;
+                """
+            )
+        )
+        expected_read_context = {
+            **read_context_fixture,
+            "chunk_id": sql_read_context["chunk_id"],
+            "document_id": document_for_upload,
+            "course_id": course_a,
+            "rank": sql_read_context["rank"],
+        }
+        assert sql_read_context == expected_read_context
+        assert isinstance(sql_read_context["rank"], (int, float))
+        assert sql_read_context["rank"] > 0
+        psql(
+            f"""
+            DELETE FROM public.document_chunks
+            WHERE document_id = '{document_for_upload}' AND chunk_index = 1;
+            UPDATE public.documents SET title = '{original_document_title}'
+            WHERE id = '{document_for_upload}';
+            """
+        )
 
         locale_document = spare_document
         inactive_document = scalar(
@@ -1654,14 +1840,11 @@ def test_v2_schema_on_disposable_postgres():
               reserved_tokens, charged_tokens, state, created_at,
               reservation_expires_at, send_started_at, settled_at
             ) VALUES
-              ('{uuid4()}', 'demo', '{dispatch_subject}',
+          ('{uuid4()}', 'demo', '{dispatch_subject}',
                (clock_timestamp() at time zone 'Asia/Almaty')::date,
-               100, 100, 'settled', clock_timestamp(), clock_timestamp(),
-               clock_timestamp(), clock_timestamp()),
-              ('{uuid4()}', 'demo', '{dispatch_subject}',
-               (clock_timestamp() at time zone 'Asia/Almaty')::date,
-               100, 100, 'settled', clock_timestamp(), clock_timestamp(),
-               clock_timestamp(), clock_timestamp());
+               100, 100, 'settled', clock_timestamp() - interval '2 hours',
+               clock_timestamp() - interval '90 minutes',
+               clock_timestamp() - interval '30 minutes', clock_timestamp());
             """
         )
         dispatch_result = psql(
@@ -1671,7 +1854,58 @@ def test_v2_schema_on_disposable_postgres():
             """,
             expect_success=False,
         )
-        assert "ai_quota_reached" in dispatch_result.stderr
+        assert "demo_hourly_quota_reached" in dispatch_result.stderr
+
+        boundary_subject = str(uuid4())
+        boundary_operation = str(uuid4())
+        previous_dispatches = [str(uuid4()) for _ in range(6)]
+        previous_dispatch_values = ",\n".join(
+            f"('{operation}', 'registered', '{boundary_subject}', "
+            "(clock_timestamp() at time zone 'Asia/Almaty')::date - 1, "
+            "100, 100, 'settled', clock_timestamp() - interval '2 hours', "
+            "clock_timestamp() - interval '1 hour', "
+            "clock_timestamp() - interval '90 minutes', "
+            "clock_timestamp() - interval '85 minutes', "
+            "(clock_timestamp() at time zone 'Asia/Almaty')::date)"
+            for operation in previous_dispatches
+        )
+        psql(
+            f"""
+            SET ROLE service_role;
+            SELECT * FROM public.reserve_ai(
+              '{boundary_operation}', 'registered', '{boundary_subject}', 100
+            );
+            RESET ROLE;
+            INSERT INTO public.ai_usage_ledger(
+              operation_id, actor_class, subject_key, almaty_day,
+              reserved_tokens, charged_tokens, state, created_at,
+              reservation_expires_at, send_started_at, settled_at,
+              dispatch_almaty_day
+            ) VALUES {previous_dispatch_values};
+            UPDATE public.ai_usage_ledger
+            SET almaty_day = almaty_day - 1, created_at = created_at - interval '2 days'
+            WHERE operation_id = '{boundary_operation}';
+            """
+        )
+        boundary_dispatch = psql(
+            f"""
+            SET ROLE service_role;
+            SELECT public.begin_ai_send('{boundary_operation}');
+            """,
+            expect_success=False,
+        )
+        assert "ai_quota_reached" in boundary_dispatch.stderr
+        assert scalar(
+            f"""
+            SELECT (SELECT count(*) FROM public.ai_usage_ledger
+                    WHERE subject_key = '{boundary_subject}'
+                      AND dispatch_almaty_day = (clock_timestamp() at time zone 'Asia/Almaty')::date)
+                   || ':' ||
+                   (SELECT almaty_day < (clock_timestamp() at time zone 'Asia/Almaty')::date
+                    FROM public.ai_usage_ledger
+                    WHERE operation_id = '{boundary_operation}');
+            """
+        ) == "6:true"
         assert scalar(
             f"SELECT state FROM public.ai_usage_ledger WHERE operation_id = '{dispatch_operation}';"
         ) == "reserved"
@@ -1679,6 +1913,11 @@ def test_v2_schema_on_disposable_postgres():
             f"""
             UPDATE public.ai_usage_ledger
             SET created_at = clock_timestamp() - interval '2 minutes',
+                dispatch_almaty_day = CASE
+                  WHEN state in ('sending', 'uncertain', 'settled')
+                    THEN (clock_timestamp() at time zone 'Asia/Almaty')::date - 1
+                  ELSE null
+                END,
                 send_started_at = CASE
                   WHEN state in ('sending', 'uncertain', 'settled')
                     THEN clock_timestamp() - interval '2 minutes'
@@ -1725,6 +1964,11 @@ def test_v2_schema_on_disposable_postgres():
             f"""
             UPDATE public.ai_usage_ledger
             SET created_at = clock_timestamp() - interval '2 minutes',
+                dispatch_almaty_day = CASE
+                  WHEN state in ('sending', 'uncertain', 'settled')
+                    THEN (clock_timestamp() at time zone 'Asia/Almaty')::date - 1
+                  ELSE null
+                END,
                 send_started_at = CASE
                   WHEN state in ('sending', 'uncertain', 'settled')
                     THEN clock_timestamp() - interval '2 minutes'
@@ -1988,6 +2232,9 @@ def test_v2_schema_on_disposable_postgres():
             """
         )
 
+        release_test_workspace = "00000000-0000-0000-0000-000000000091"
+        register_release(release_test_workspace, "release-test")
+        register_workspace_account(release_test_workspace, owner_a)
         event_ids = {}
         for event_type, operation, activity in (
             ("course_created", "00000000-0000-0000-0000-000000000301", course_a),
@@ -2049,10 +2296,6 @@ def test_v2_schema_on_disposable_postgres():
               'release-test', 'live'
             );
             SELECT public.append_event(
-              '{concurrent_operation}', 'operation_error', '{owner_a}', null,
-              'release-test', 'live', 'provider_timeout'
-            );
-            SELECT public.append_event(
               '{concurrent_operation}', 'ai_settled', '{owner_a}', null,
               'release-test', 'live'
             );
@@ -2069,6 +2312,60 @@ def test_v2_schema_on_disposable_postgres():
               'grounded_chat', null, 'staff', 'release-test', 'ops', null
             );
             RESET ROLE;
+            """
+        )
+        psql(
+            f"""
+            SET ROLE service_role;
+            SELECT public.append_event(
+              '{concurrent_operation}', 'operation_error', '{owner_a}', null,
+              'release-test', 'live', 'provider_timeout'
+            );
+            """,
+            expect_success=False,
+        )
+        # Earlier quota cases deliberately fill the shared ledger; age those counters before metrics fixtures.
+        psql(
+            """
+            UPDATE public.ai_usage_ledger
+            SET almaty_day = (clock_timestamp() at time zone 'Asia/Almaty')::date - 1,
+                dispatch_almaty_day = CASE
+                  WHEN dispatch_almaty_day IS NOT NULL
+                    THEN (clock_timestamp() at time zone 'Asia/Almaty')::date - 1
+                  ELSE null
+                END,
+                created_at = clock_timestamp() - interval '2 minutes',
+                send_started_at = CASE
+                  WHEN send_started_at IS NOT NULL
+                    THEN clock_timestamp() - interval '2 minutes'
+                  ELSE null
+                END
+            WHERE state <> 'rejected';
+            """
+        )
+        error_operation = str(uuid4())
+        psql(
+            f"""
+            SET ROLE service_role;
+            SELECT * FROM public.reserve_ai(
+              '{error_operation}', 'registered', '{owner_b}', 100
+            );
+            SELECT public.begin_ai_send('{error_operation}');
+            SELECT * FROM public.settle_ai(
+              '{error_operation}', 130, 'provider_timeout', true
+            );
+            SELECT public.append_event(
+              '{error_operation}', 'ai_admitted', '{owner_b}', null,
+              'release-test', 'live'
+            );
+            SELECT public.append_event(
+              '{error_operation}', 'ai_settled', '{owner_b}', null,
+              'release-test', 'live'
+            );
+            SELECT public.append_event(
+              '{error_operation}', 'operation_error', '{owner_b}', null,
+              'release-test', 'live', 'provider_timeout'
+            );
             """
         )
         psql(
@@ -2144,59 +2441,62 @@ def test_v2_schema_on_disposable_postgres():
             );
             """
         )
+        release_test_snapshot = create_metrics_snapshot(
+            owner_b,
+            release_test_workspace,
+            "release-test",
+            metrics_from_text,
+            metrics_until_text,
+            metrics_from_text,
+        )
         for metric, expected in (("active_accounts", "1"), ("returned_accounts", "1")):
             assert scalar(
                 f"""
                 SET ROLE authenticated;
                 SET request.jwt.claim.sub = '{owner_b}';
-                SELECT value FROM public.summarize(
-                  '{metrics_from_text}', '{metrics_until_text}', 'release-test'
-                ) WHERE metric = '{metric}' AND mode = 'live';
+                SELECT value FROM public.summarize('{release_test_snapshot}')
+                WHERE metric = '{metric}' AND mode = 'live';
                 """
             ) == expected
         assert scalar(
             f"""
             SET ROLE authenticated;
             SET request.jwt.claim.sub = '{owner_b}';
-            SELECT value FROM public.summarize(
-              '{metrics_from_text}', '{metrics_until_text}', 'release-test'
-            ) WHERE metric = 'demo_events' AND mode = 'demo';
+            SELECT value FROM public.summarize('{release_test_snapshot}')
+            WHERE metric = 'demo_events' AND mode = 'demo';
             """
         ) == "1"
         assert scalar(
             f"""
             SET ROLE authenticated;
             SET request.jwt.claim.sub = '{owner_b}';
-            SELECT value || ':' || denominator FROM public.summarize(
-              '{metrics_from_text}', '{metrics_until_text}', 'release-test'
-            ) WHERE metric = 'operation_error' AND mode = 'live';
+            SELECT value || ':' || denominator
+            FROM public.summarize('{release_test_snapshot}')
+            WHERE metric = 'operation_error' AND mode = 'live';
             """
-        ) == "1:1"
+        ) == "1:2"
         assert scalar(
             f"""
             SET ROLE authenticated;
             SET request.jwt.claim.sub = '{owner_b}';
-            SELECT value FROM public.summarize(
-              '{metrics_from_text}', '{metrics_until_text}', 'release-test'
-            ) WHERE metric = 'ai_settled' AND mode = 'live';
+            SELECT value FROM public.summarize('{release_test_snapshot}')
+            WHERE metric = 'ai_settled' AND mode = 'live';
             """
-        ) == "1"
+        ) == "2"
         assert scalar(
             f"""
             SET ROLE authenticated;
             SET request.jwt.claim.sub = '{owner_b}';
-            SELECT value FROM public.summarize(
-              '{metrics_from_text}', '{metrics_until_text}', 'release-test'
-            ) WHERE metric = 'signup_admitted' AND mode = 'ops';
+            SELECT value FROM public.summarize('{release_test_snapshot}')
+            WHERE metric = 'signup_admitted' AND mode = 'ops';
             """
         ) == "1"
         assert scalar(
             f"""
             SET ROLE authenticated;
             SET request.jwt.claim.sub = '{owner_b}';
-            SELECT value FROM public.summarize(
-              '{metrics_from_text}', '{metrics_until_text}', 'release-test'
-            ) WHERE metric = 'rate_limited' AND mode = 'demo';
+            SELECT value FROM public.summarize('{release_test_snapshot}')
+            WHERE metric = 'rate_limited' AND mode = 'demo';
             """
         ) == "1"
         assert scalar(
@@ -2204,11 +2504,10 @@ def test_v2_schema_on_disposable_postgres():
             SET ROLE authenticated;
             SET request.jwt.claim.sub = '{owner_b}';
             SELECT coverage_status || ':' || coalesce(value::text, 'null')
-            FROM public.summarize(
-              '{metrics_from_text}', '{metrics_until_text}', 'release-test'
-            ) WHERE metric = 'total_registered' AND mode = 'live';
+            FROM public.summarize('{release_test_snapshot}')
+            WHERE metric = 'total_registered' AND mode = 'live';
             """
-        ) == "unavailable:null"
+        ) == "complete:1"
         with (ROOT / "docs/final-exam/pilot/metrics-fixture.csv").open(newline="") as fixture_file:
             normal_reference = {
                 row["metric"]: row for row in csv.DictReader(fixture_file)
@@ -2240,7 +2539,7 @@ def test_v2_schema_on_disposable_postgres():
                '2026-11-01T00:00:00+05:00', '2026-11-08T19:00:00Z'),
               ('{uuid4()}', 'document_ready', '{fixture_owners[1]}', 'registered',
                'fixture-release-a', 'live', true, 'fixture-consent',
-               '2026-11-01T00:00:00+05:00', '2026-12-07T18:59:59Z'),
+               '2026-11-01T00:00:00+05:00', '2026-12-07T17:59:59Z'),
               ('{uuid4()}', 'document_ready', '{fixture_owners[2]}', 'registered',
                'fixture-release-a', 'live', true, 'fixture-consent',
                '2026-11-01T00:00:00+05:00', '2026-12-07T19:00:00Z'),
@@ -2249,7 +2548,18 @@ def test_v2_schema_on_disposable_postgres():
                '2026-11-01T00:00:00+05:00', '2026-12-07T19:30:00Z'),
               ('{uuid4()}', 'document_ready', '{fixture_owners[3]}', 'registered',
                'fixture-release-a', 'live', true, 'fixture-consent',
-               '2026-11-01T00:00:00+05:00', '2026-12-08T04:59:59Z');
+               '2026-11-01T00:00:00+05:00', '2026-12-08T04:59:59Z'),
+              ('{uuid4()}', 'grounded_chat', '{fixture_owners[2]}', 'registered',
+               'fixture-release-a', 'live', true, 'fixture-consent',
+               '2026-11-01T00:00:00+05:00', '2026-12-07T20:00:00Z');
+            """
+        )
+        fixture_workspace = "00000000-0000-0000-0000-000000000092"
+        register_release(fixture_workspace, "fixture-release-a")
+        for fixture_owner in fixture_owners:
+            register_workspace_account(fixture_workspace, fixture_owner)
+        psql(
+            f"""
             SET ROLE service_role;
             SELECT public.record_metric_coverage(
               'active_accounts', 'fixture-release-a', 'live',
@@ -2262,22 +2572,52 @@ def test_v2_schema_on_disposable_postgres():
               'complete', 100, 'final-18-check-v1'
             );
             SELECT public.record_metric_coverage(
-              'active_accounts', 'fixture-release-midnight', 'live',
+              'active_accounts', 'fixture-release-a', 'live',
               '{midnight_reference['mau_30d']['from']}', '{midnight_reference['mau_30d']['until']}',
               'partial', 50, 'final-18-check-v1',
               'Known observation window starts after the requested window.'
             );
             """
         )
+        normal_dau_snapshot = create_metrics_snapshot(
+            owner_b,
+            fixture_workspace,
+            "fixture-release-a",
+            normal_reference["dau"]["from"],
+            normal_reference["dau"]["until"],
+            normal_reference["dau"]["observed_from"],
+        )
+        normal_mau_snapshot = create_metrics_snapshot(
+            owner_b,
+            fixture_workspace,
+            "fixture-release-a",
+            normal_reference["mau_30d"]["from"],
+            normal_reference["mau_30d"]["until"],
+            normal_reference["mau_30d"]["observed_from"],
+        )
+        midnight_dau_snapshot = create_metrics_snapshot(
+            owner_b,
+            fixture_workspace,
+            "fixture-release-a",
+            midnight_reference["dau"]["from"],
+            midnight_reference["dau"]["until"],
+            midnight_reference["dau"]["observed_from"],
+        )
+        midnight_mau_snapshot = create_metrics_snapshot(
+            owner_b,
+            fixture_workspace,
+            "fixture-release-a",
+            midnight_reference["mau_30d"]["from"],
+            midnight_reference["mau_30d"]["until"],
+            midnight_reference["mau_30d"]["observed_from"],
+        )
         assert scalar(
             f"""
             SET ROLE authenticated;
             SET request.jwt.claim.sub = '{owner_b}';
             SELECT value || ':' || denominator || ':' || coverage_status
-            FROM public.summarize(
-              '{normal_reference['dau']['from']}', '{normal_reference['dau']['until']}',
-              'fixture-release-a'
-            ) WHERE metric = 'active_accounts' AND mode = 'live';
+            FROM public.summarize('{normal_dau_snapshot}')
+            WHERE metric = 'active_accounts' AND mode = 'live';
             """
         ) == expected_reference(normal_reference["dau"]).replace(":observed", ":complete")
         assert scalar(
@@ -2285,10 +2625,8 @@ def test_v2_schema_on_disposable_postgres():
             SET ROLE authenticated;
             SET request.jwt.claim.sub = '{owner_b}';
             SELECT value || ':' || denominator || ':' || coverage_status
-            FROM public.summarize(
-              '{normal_reference['mau_30d']['from']}', '{normal_reference['mau_30d']['until']}',
-              'fixture-release-a'
-            ) WHERE metric = 'active_accounts' AND mode = 'live';
+            FROM public.summarize('{normal_mau_snapshot}')
+            WHERE metric = 'active_accounts' AND mode = 'live';
             """
         ) == expected_reference(normal_reference["mau_30d"]).replace(":observed", ":complete")
         assert scalar(
@@ -2296,10 +2634,8 @@ def test_v2_schema_on_disposable_postgres():
             SET ROLE authenticated;
             SET request.jwt.claim.sub = '{owner_b}';
             SELECT coalesce(value::text, 'null') || ':' || denominator || ':' || coverage_status
-            FROM public.summarize(
-              '{midnight_reference['dau']['from']}', '{midnight_reference['dau']['until']}',
-              'fixture-release-midnight'
-            ) WHERE metric = 'active_accounts' AND mode = 'live';
+            FROM public.summarize('{midnight_dau_snapshot}')
+            WHERE metric = 'active_accounts' AND mode = 'live';
             """
         ) == expected_reference(midnight_reference["dau"])
         assert scalar(
@@ -2307,19 +2643,86 @@ def test_v2_schema_on_disposable_postgres():
             SET ROLE authenticated;
             SET request.jwt.claim.sub = '{owner_b}';
             SELECT value || ':' || denominator || ':' || coverage_status
-            FROM public.summarize(
-              '{midnight_reference['mau_30d']['from']}', '{midnight_reference['mau_30d']['until']}',
-              'fixture-release-midnight'
-            ) WHERE metric = 'active_accounts' AND mode = 'live';
+            FROM public.summarize('{midnight_mau_snapshot}')
+            WHERE metric = 'active_accounts' AND mode = 'live';
             """
         ) == expected_reference(midnight_reference["mau_30d"])
+        unavailable_eligibility_snapshot = create_metrics_snapshot(
+            owner_b,
+            fixture_workspace,
+            "fixture-release-a",
+            normal_reference["dau"]["from"],
+            normal_reference["dau"]["until"],
+            normal_reference["dau"]["observed_from"],
+            eligibility_status="unavailable",
+            eligibility_source=None,
+        )
+        assert scalar(
+            f"""
+            SET ROLE authenticated;
+            SET request.jwt.claim.sub = '{owner_b}';
+            SELECT coverage_status || ':' || coalesce(value::text, 'null') || ':'
+                   || coalesce(denominator::text, 'null')
+            FROM public.summarize('{unavailable_eligibility_snapshot}')
+            WHERE metric = 'total_registered' AND mode = 'live';
+            """
+        ) == "unavailable:null:null"
+        assert scalar(
+            f"""
+            SET ROLE authenticated;
+            SET request.jwt.claim.sub = '{owner_b}';
+            SELECT coalesce(value::text, 'null') || ':'
+                   || coalesce(denominator::text, 'null')
+            FROM public.summarize('{unavailable_eligibility_snapshot}')
+            WHERE metric = 'active_accounts' AND mode = 'live';
+            """
+        ) == "2:null"
+        assert scalar(
+            f"""
+            SELECT count(*) FROM public.product_events
+            WHERE release_id = 'fixture-release-a'
+              AND event_type = 'document_ready'
+              AND occurred_at = '2026-12-07T19:00:00Z';
+            """
+        ) == "1"
+        assert scalar(
+            f"""
+            SET ROLE authenticated;
+            SET request.jwt.claim.sub = '{owner_b}';
+            SELECT release_id || ':' ||
+                   (observed_from = '{midnight_reference["dau"]["observed_from"]}')::text || ':'
+                   || (as_of <= statement_timestamp())::text
+            FROM public.summarize('{midnight_dau_snapshot}')
+            WHERE metric = 'active_accounts' AND mode = 'live';
+            """
+        ) == "fixture-release-a:true:true"
+        psql(
+            f"""
+            UPDATE public.auth_profiles
+            SET account_status = 'deleting'
+            WHERE owner_key = '{fixture_owners[2]}';
+            """
+        )
+        assert scalar(
+            f"""
+            SET ROLE authenticated;
+            SET request.jwt.claim.sub = '{owner_b}';
+            SELECT value || ':' || denominator
+            FROM public.summarize('{normal_dau_snapshot}')
+            WHERE metric = 'active_accounts' AND mode = 'live';
+            """
+        ) == "2:6"
         fixture_owner_list = ", ".join(f"'{owner}'" for owner in fixture_owners)
         psql(
             f"""
             DELETE FROM public.product_events
-            WHERE release_id IN ('fixture-release-a', 'fixture-release-midnight');
+            WHERE release_id = 'fixture-release-a';
             DELETE FROM public.metric_coverage
-            WHERE release_id IN ('fixture-release-a', 'fixture-release-midnight');
+            WHERE release_id = 'fixture-release-a';
+            DELETE FROM public.metric_report_snapshots
+            WHERE release_id = 'fixture-release-a';
+            DELETE FROM public.workspace_release_registry
+            WHERE release_id = 'fixture-release-a';
             DELETE FROM auth.users WHERE id IN ({fixture_owner_list});
             """
         )
@@ -2332,9 +2735,7 @@ def test_v2_schema_on_disposable_postgres():
             f"""
             SET ROLE authenticated;
             SET request.jwt.claim.sub = '{owner_b}';
-            SELECT * FROM public.summarize(
-              '{metrics_from_text}', '{metrics_until_text}', 'release-test'
-            );
+            SELECT * FROM public.summarize('{release_test_snapshot}');
             """,
             expect_success=False,
         )
@@ -2495,13 +2896,20 @@ def test_v2_schema_on_disposable_postgres():
             """
         )
         psql(f"UPDATE public.operator_acl SET active = true WHERE owner_key = '{owner_b}';")
+        delete_snapshot = create_metrics_snapshot(
+            owner_b,
+            release_test_workspace,
+            "release-test",
+            metrics_from_text,
+            metrics_until_text,
+            metrics_from_text,
+        )
         assert scalar(
             f"""
             SET ROLE authenticated;
             SET request.jwt.claim.sub = '{owner_b}';
-            SELECT value FROM public.summarize(
-              '{metrics_from_text}', '{metrics_until_text}', 'release-test'
-            ) WHERE metric = 'delete_completed' AND mode = 'ops';
+            SELECT value FROM public.summarize('{delete_snapshot}')
+            WHERE metric = 'delete_completed' AND mode = 'ops';
             """
         ) == "1"
         assert scalar(
@@ -2542,7 +2950,19 @@ def test_v2_schema_on_disposable_postgres():
             WHERE operation_id = '00000000-0000-0000-0000-000000000401';
             """
         ) == "removed:true"
-        psql(
+        terminal_replay_before = scalar(
+            """
+            SELECT (SELECT count(*) FROM public.upload_intents
+                    WHERE operation_id = '00000000-0000-0000-0000-000000000401')
+                   || ':' ||
+                   (SELECT count(*) FROM public.upload_admission_receipts
+                    WHERE operation_id = '00000000-0000-0000-0000-000000000401')
+                   || ':' ||
+                   (SELECT terminal_status FROM public.upload_admission_receipts
+                    WHERE operation_id = '00000000-0000-0000-0000-000000000401');
+            """
+        )
+        terminal_replay_result = psql(
             f"""
             SET ROLE authenticated;
             SET request.jwt.claim.sub = '{owner_b}';
@@ -2554,18 +2974,67 @@ def test_v2_schema_on_disposable_postgres():
             """,
             expect_success=False,
         )
+        assert "upload_intent_expired" in terminal_replay_result.stderr
+        assert scalar(
+            """
+            SELECT (SELECT count(*) FROM public.upload_intents
+                    WHERE operation_id = '00000000-0000-0000-0000-000000000401')
+                   || ':' ||
+                   (SELECT count(*) FROM public.upload_admission_receipts
+                    WHERE operation_id = '00000000-0000-0000-0000-000000000401')
+                   || ':' ||
+                   (SELECT terminal_status FROM public.upload_admission_receipts
+                    WHERE operation_id = '00000000-0000-0000-0000-000000000401');
+            """
+        ) == terminal_replay_before == "0:1:removed"
+        retention_report_until = datetime.now(timezone.utc)
+        retention_report_from = retention_report_until - timedelta(days=90)
+        retention_report_from_text = retention_report_from.isoformat()
+        retention_report_until_text = retention_report_until.isoformat()
         psql(
             f"""
             UPDATE public.cleanup_jobs
-            SET completed_at = clock_timestamp() - interval '31 days'
+            SET completed_at = clock_timestamp() - interval '181 days'
             WHERE id = '{cleanup_job}';
+            UPDATE public.product_events
+            SET occurred_at = clock_timestamp() - interval '60 days'
+            WHERE event_type = 'delete_completed' AND activity_id = '{cleanup_job}';
             SET ROLE service_role;
+            SELECT public.record_metric_coverage(
+              'delete_completed', 'release-test', 'ops',
+              '{retention_report_from_text}', '{retention_report_until_text}',
+              'complete', 100, 'fixture-v1'
+            );
             SELECT public.prune_completed_cleanup_receipts();
             """
         )
         assert scalar(
             f"SELECT count(*) FROM public.cleanup_jobs WHERE id = '{cleanup_job}';"
         ) == "0"
+        assert scalar(
+            f"""
+            SET ROLE authenticated;
+            SET request.jwt.claim.sub = '{owner_b}';
+            SELECT value FROM public.summarize('{delete_snapshot}')
+            WHERE metric = 'delete_completed' AND mode = 'ops';
+            """
+        ) == "1"
+        post_prune_delete_snapshot = create_metrics_snapshot(
+            owner_b,
+            release_test_workspace,
+            "release-test",
+            retention_report_from_text,
+            retention_report_until_text,
+            retention_report_from_text,
+        )
+        assert scalar(
+            f"""
+            SET ROLE authenticated;
+            SET request.jwt.claim.sub = '{owner_b}';
+            SELECT value FROM public.summarize('{post_prune_delete_snapshot}')
+            WHERE metric = 'delete_completed' AND mode = 'ops';
+            """
+        ) == "1"
         deadline_id = scalar(
             f"""
             SET ROLE authenticated;
@@ -3419,7 +3888,7 @@ def test_v2_schema_on_disposable_postgres():
             try:
                 with urlopen(api_root, timeout=2):
                     break
-            except URLError:
+            except (URLError, HTTPException):
                 time.sleep(1)
         else:
             pytest.fail("isolated PostgREST did not become ready")
@@ -3553,9 +4022,9 @@ def test_v2_schema_on_disposable_postgres():
             """
         )
         assert scalar(
-            f"SELECT state || ':' || (owner_key IS NULL) "
+            f"SELECT state || ':' || (owner_key IS NULL) || ':' || (target_id IS NULL) "
             f"FROM public.cleanup_jobs WHERE id = '{account_job}';"
-        ) == "completed:true"
+        ) == "completed:true:true"
         assert scalar(
             f"SELECT count(*) FROM public.auth_profiles WHERE owner_key = '{owner_b}';"
         ) == "0"
@@ -3634,7 +4103,7 @@ def test_v2_schema_on_disposable_postgres():
                 "(SELECT current_version FROM public.consent_policy WHERE policy_key = 1) "
                 "FROM public.auth_profiles;",
             ]
-        ).stdout.strip() == "1:privacy-v3"
+        ).stdout.strip() == "2:privacy-v3"
 
     finally:
         if postgrest_started:

@@ -2,60 +2,64 @@
 
 ## Scope and safety
 
-The integration test replays migrations 001–004 in a disposable PostgreSQL 16
-Docker container with synthetic Auth and Storage schemas. Python unit tests use
-fake RPC, Storage and Auth adapters. No hosted Supabase project, real account,
+The upgrade test loads accepted migrations 001–003 from base `96f682c` after
+checking their SHA-256 pins, then applies pending migrations 004–005 in a
+disposable PostgreSQL 16 Docker container with synthetic Auth and Storage
+schemas. It replays 004–005 to check idempotence. Python unit tests use fake
+RPC, Storage and Auth adapters. No hosted Supabase project, real account,
 provider credential, personal document or production Storage object is used.
 
 The prior local consumer receipt is pinned to
 [`aba518c4ba23cff87440807b099e1a648c84bf9d`](https://github.com/yerassyl-clou/SmartCampus/commit/aba518c4ba23cff87440807b099e1a648c84bf9d),
 which merges current `main`
 [`96f682c82864184012dab4e3e62f0e0e2e51e89b`](https://github.com/yerassyl-clou/SmartCampus/commit/96f682c82864184012dab4e3e62f0e0e2e51e89b).
-It differs from PR #70 head `5c157e31ae6d101a356136ad5249b3b358e82bc2`
-only in the two receipt documents. For that exact PR head/base, [Project
-Actions run 50240836069](https://github.com/yerassyl-clou/SmartCampus/actions/runs/50240836069)
-passed on merge candidate `6bfc8709` (backend, disposable
-PostgreSQL/PostgREST and recovery, offline metrics checker, frontend build and
-Chromium). This Actions result predates the local fixes recorded below.
+It is the dated local consumer receipt, not the current patch. Separately,
+[Project Actions run 50249650780](https://github.com/yerassyl-clou/SmartCampus/actions/runs/50249650780)
+passed for PR #70 head `c482f2ac551ca7d5799c5228a96abe4f83bbe81f` and base
+`96f682c82864184012dab4e3e62f0e0e2e51e89b`, on merge candidate `3eb29386`.
+That run covered 161 backend tests, 7 disposable PostgreSQL/PostgREST/recovery
+checks, 19 offline metrics fixtures, frontend build and 85 browser tests. It
+predates the local fixes recorded below.
 
-The current worktree contains targeted fixes atop PR head `5c157e31`; it has
-not been committed or run in GitHub Actions. Local validation below replays
-all four migrations on disposable PostgreSQL and includes direct SQL parity
-checks for the FINAL-18 fixtures. It is local evidence only, not hosted
+The current worktree contains targeted fixes atop PR head `c482f2ac`; it has
+not been committed or run in GitHub Actions. Local validation starts from the
+accepted 001–003 files and applies only 004–005, including direct SQL parity
+checks for the FINAL-18 references. It is local evidence only, not hosted
 acceptance.
 
-The consumer revision carries the accepted FINAL-07 producer
+The tested base carries the accepted FINAL-07 producer
 [`3cd3edde35fc4966ffc506d25172b37e61625f0b`](https://github.com/yerassyl-clou/SmartCampus/commit/3cd3edde35fc4966ffc506d25172b37e61625f0b),
 whose [producer CI 49817191566](https://github.com/yerassyl-clou/SmartCampus/actions/runs/49817191566)
 passed on merge candidate `96cfe4c0`. The older FINAL-07 pin
 `d3368fa573ce217c5fa2636f41197a8978d464ba` is historical only. Migration
-003 on the accepted FINAL-07 producer pin had the accepted digest; the current
-consumer migration adds the durable terminal upload receipt fields and
-authoritative replay behavior. The legacy-expired-intent
+003 remains byte-for-byte at the accepted producer digest. Consumer migrations
+004–005 add durable terminal upload receipts and authoritative replay behavior.
+The legacy-expired-intent
 regression settles verified absence without changing a successor upload or
 document; its admission receipts are isolated from the daily-quota fixture.
 The disposable regression invokes the actual `complete_document_upload` RPC
 concurrently with document deletion in both controlled transaction orders.
 
-The prior 2026-12-18 receipt on `aba518c` passed the full backend suite with
-161 passed / 1 expected opt-in skip and 7 disposable PostgreSQL/PostgREST/
-recovery checks. A first prior attempt had a transient PostgREST startup
-disconnect; its retry passed. The current targeted patch separately passed
-the PostgreSQL integration harness and 10 focused data-ops unit tests. The
-full current-patch suite result is recorded after that run below. Neither
-local receipt establishes hosted acceptance.
+The prior 2026-12-18 local receipt on `aba518c` passed the full backend suite
+with 161 passed / 1 expected opt-in skip and 7 disposable integration checks.
+The current local worktree passed the full backend suite (162 passed / 1
+expected opt-in skip), the disposable upgrade harness, and 11 focused data-ops
+unit tests. Neither local receipt establishes hosted acceptance.
 
 Source fingerprints for the tested implementation and tests:
 
 | File | SHA-256 |
 |---|---|
 | `backend/app/data/cleanup.py` | `5faf7f62434234dd609c25bab38c2aa3d6203af2189ad936d1ab52e7f6d32c08` |
-| `backend/app/data/usage.py` | `2de12c31ecddfd74ac7291f12b7bd469d6d0438083ef5191a9ba0bb8f56be597` |
-| `backend/tests/test_v2_data_ops.py` | `d5030b02361b8a8d7e18d04d0fe3b75c1a5c22d28ca5e3c256274e9ca6e7f842` |
-| `backend/tests/test_v2_schema_postgres.py` | `d63172d10e5e2695f2ff014df67af42cac379cb15309c7a73ef9301c0fff78e8` |
-| `database/supabase/migrations/001_workspace.sql` | `de05aff9e5454e3e5c9f57804c33425a8cde084ea1cdc52037879c8183619be1` |
-| `database/supabase/migrations/003_uploads.sql` | `0aad1278709af48313473e65fdd5a6d071d933fe53079875287d62cf71c82956` |
+| `backend/app/data/usage.py` | `b4c056a1edcd3871a68b3e287624ef77038213b0a25f14a2816ffa1f340a0940` |
+| `backend/tests/test_v2_data_ops.py` | `9444e2351b3d1b237352271320dd9c8951a10eeb72afeae26a87420100cd85be` |
+| `backend/tests/test_v2_schema_postgres.py` | `92b6ea11c148f54b1a844b8a3a401e69dd95edb444f7631298c135b24bf72e32` |
+| `contracts/DATA_OPS_V2.md` | `4914921f448f1c1086b5a9759e994caa53ec4f0aac3e99aa11b4a66e20d284d5` |
+| `contracts/DATA_OPS_V2_FIXTURES.json` | `9c15b3511b7c4c4868b9346bc44a9621a1fd3ec0b846ff4ea5192eff2ff972c9` |
+| `database/supabase/migrations/001_workspace.sql` | `11cd1b71ec7406db7be6aebcc809ba8b213821bba5f036ae4f86f952b035f887` |
+| `database/supabase/migrations/003_uploads.sql` | `e7308b0987cc3b5ef79a3b9c2f86f6c270bb96dda68d4d2c9188d0649af69e1c` |
 | `database/supabase/migrations/004_usage_search_cleanup.sql` | `91a0e301c0cda59e91dfba167bd6bea761810fd36ac765141cf978074cd05ff7` |
+| `database/supabase/migrations/005_final09_review_fixes.sql` | `8c030676923ade1b52c463325502d65024bda4a419d4d0528e2832d484605014` |
 
 ## Required behavior
 
@@ -69,8 +73,9 @@ Source fingerprints for the tested implementation and tests:
 | Upload leases | Failure requires the matching live lease; completed retries return persisted READY with no lease and do not rewrite chunks |
 | Metrics eligibility | Verified account, current consent at event time and server-verified meaningful activity; same-course grounded citations; operator ACL is active and unexpired |
 | Metrics denominators | Admission/settlement/signup/delete counts require matching durable source rows; provider errors use the same release-scoped admission cohort as the denominator; rate limits remain separate |
-| Metrics completeness | Explicit release scope and one statement cutoff; unavailable numerators remain null while the independently verified eligible denominator is retained; partial coverage is not zero |
-| Cleanup | Affected cited content is sanitized while unrelated messages remain; exact keys survive retries and are erased only after verified Storage absence; completed receipts expire after 30 days |
+| Metrics completeness | Verified workspace/release and eligibility membership share one server cutoff; frozen snapshots preserve exact FINAL-18 normal/midnight semantics; unavailable numerators remain null and denominators are independent |
+| Cleanup | Affected cited content is sanitized while unrelated messages remain; exact keys survive retries and are erased only after verified Storage absence; account identifiers are cleared at completion |
+| Cleanup retention and metrics proof | Cleanup jobs become prune-eligible after 180 days; the migration configures no scheduled job or guaranteed maximum. Validated non-identifying `delete_completed` events preserve counts after job pruning |
 | Upload cleanup compatibility | A pre-existing `expired` intent without an absence receipt records verified absence and settles only its own charge without changing the successor upload or document; retry is a no-op |
 | Upload cleanup retry | Released intents are terminal no-ops on retry; an old failed intent cannot overwrite a newer upload state or change its capacity accounting |
 | Retention | Document cleanup removes linked citations/chunks without deleting unrelated course chats; account cleanup anonymizes owner/activity identifiers |
@@ -80,10 +85,10 @@ Source fingerprints for the tested implementation and tests:
 
 | Check | Command | Observed result |
 |---|---|---|
-| Full backend suite (current worktree atop `5c157e31`) | `backend/.venv/bin/python -m pytest backend/tests -q` | 161 passed, 1 expected opt-in PostgreSQL test skipped |
-| Disposable PostgreSQL integration (current worktree atop `5c157e31`) | `SMARTCAMPUS_POSTGRES_TEST=1 backend/.venv/bin/python -m pytest backend/tests/test_v2_schema_postgres.py -q` | 1 integration harness passed in 40.40s; ordered migrations, PostgreSQL regressions, local PostgREST and recovery included |
-| Focused data-ops unit tests | `backend/.venv/bin/python -m pytest backend/tests/test_v2_data_ops.py -q` | 10 passed |
-| Python compilation | `backend/.venv/bin/python -m py_compile backend/tests/test_v2_schema_postgres.py` | Passed |
+| Full backend suite (worktree atop `c482f2ac`) | `backend/.venv/bin/python -m pytest backend/tests -q` | 162 passed, 1 expected opt-in PostgreSQL test skipped |
+| Disposable PostgreSQL upgrade integration (worktree atop `c482f2ac`) | `SMARTCAMPUS_POSTGRES_TEST=1 backend/.venv/bin/python -m pytest backend/tests/test_v2_schema_postgres.py -q` | 1 harness passed in 42.71s; accepted 001–003 hash pins, 004–005 upgrade/replay, PostgreSQL regressions, local PostgREST and recovery included |
+| Focused data-ops unit tests | `backend/.venv/bin/python -m pytest backend/tests/test_v2_data_ops.py -q` | 11 passed |
+| Python compilation | `backend/.venv/bin/python -m py_compile backend/app/data/usage.py backend/tests/test_v2_data_ops.py backend/tests/test_v2_schema_postgres.py` | Passed |
 | JSON contract fixture | `backend/.venv/bin/python -m json.tool contracts/DATA_OPS_V2_FIXTURES.json` | Passed |
 | Diff whitespace validation | `git diff --check` | Passed |
 
@@ -91,7 +96,8 @@ Source fingerprints for the tested implementation and tests:
 
 | Evidence ID | Observed result |
 |---|---|
-| F09-CAPACITY-MERGE-PG-01 | Migration 004 daily-upload and processing limits coexist with FINAL-07 capacity accounting; 003–004 replay succeeds |
+| F09-UPGRADE-PG-01 | Upgrade starts from accepted 001–003 at pinned hashes and applies only 004–005; pending pair replays successfully |
+| F09-CAPACITY-MERGE-PG-01 | Migration 004 daily-upload and processing limits coexist with FINAL-07 capacity accounting; 004–005 replay succeeds |
 | F09-CAPACITY-OWNER-PG-01 | Concurrent near-limit reservations cannot exceed the 40 MB owner cap |
 | F09-CAPACITY-GLOBAL-PG-01 | Concurrent requests from distinct owners cannot exceed the 700 MB shared cap |
 | F09-QUOTA-RECEIPT-PG-01 | Verified cleanup does not erase the independent daily upload admission receipt |
@@ -101,36 +107,37 @@ Source fingerprints for the tested implementation and tests:
 | F09-INGESTION-LEASE-PG-01 | Wrong/expired failure leases are rejected; a reclaimed live lease succeeds |
 | F09-INGESTION-RETRY-PG-01 | Completion and retry return persisted READY/null lease and preserve the original chunk |
 | F09-STORAGE-SCOPE-PG-01 | Other-bucket permissive policy remains effective for insert/select/update/delete |
-| F09-RETRIEVAL-LOCALE-PG-01 | English fallback returns at most four chunks; Russian and Kazakh queries match; cross-course, inactive and deleted sources are excluded |
+| F09-RETRIEVAL-LOCALE-PG-01 | English fallback returns at most four chunks; Russian and Kazakh queries match; cross-course, inactive and deleted sources are excluded; the `read_context` SQL row matches the frozen fixture columns and locator |
 | F09-CLEANUP-KEYS-PG-01 | Exact Storage-key snapshot persists across retries; account receipts lose owner/source identifiers at request time but retain exact keys until verified absence, then keys and bucket identifiers are scrubbed; Auth deletion/completion waits for verified object absence |
 | F09-CLEANUP-LEASE-PG-01 | Failure with a wrong or expired lease is rejected; current lease remains retryable |
 | F07-CLEANUP-02-PG-01 | A released failed intent cannot change a newer upload or capacity accounting; a terminal cleanup retry is an unchanged `false` no-op |
 | F07-LEGACY-EXPIRED-CLEANUP-PG-01 | A pre-existing expired intent without an absence receipt records verified absence and settles its own capacity charge without changing the successor upload or document; retry leaves both intents, document state and active accounting unchanged |
-| F09-CLEANUP-RETENTION-PG-01 | Document cleanup replaces affected cited content, deletes its citation, preserves unrelated messages, scrubs receipt keys, and prunes the anonymized job after 30 days; account cleanup also scrubs owner-prefixed upload receipt keys and source identifiers after Storage verification |
+| F09-CLEANUP-RETENTION-PG-01 | Document cleanup replaces affected cited content, deletes its citation, preserves unrelated messages, and scrubs receipt keys; account cleanup clears the completed target UUID and owner-prefixed upload keys after Storage verification |
 | F09-METRICS-EVENT-PG-01 | Event-time consent and server-confirmed activity gate live metrics; release replay is idempotent |
 | F09-METRICS-DENOM-PG-01 | Admitted AI error is reported over its matching admission; a request without admission is rejected |
 | F09-METRICS-RATELIMIT-PG-01 | Rate-limited request is counted separately and excluded from admitted-attempt denominator |
 | F09-METRICS-COVERAGE-PG-01 | Active operator receives exact-window coverage/as-of fields; unknown coverage is null rather than zero |
 | F09-METRICS-SOURCE-PG-01 | Admission, settlement, signup and deletion summaries require matching durable ledger/admission/job evidence; mismatched actor ownership is rejected |
-| F09-METRICS-FINAL18-PG-01 | Disposable SQL parity: normal cutoff DAU 2/6 and rolling MAU 4/6; midnight DAU null/6 unavailable and rolling MAU 0/6 partial, using explicit release scope |
+| F09-METRICS-FINAL18-PG-01 | Disposable SQL parity on `fixture-release-a`: normal DAU 2/6 and rolling MAU 4/6; midnight DAU null/6 unavailable and rolling MAU 0/6 partial, with observed interval and cutoff asserted |
+| F09-METRICS-PRUNE-PG-01 | A validated non-identifying delete event keeps the observed count at 1 in a new snapshot after its completed cleanup job is pruned |
 | F03-LIFECYCLE-ORDER-PG-01 | FINAL-03 deadline/thread/message and extracted-deadline/chunk inserts are tested in deterministic writer-first and delete-first order; no active dependent remains |
 | F03-LIFECYCLE-EDIT-DELETE-PG-01 | Ordinary deadline edits, thread renames, and deadline deletion race course deletion in both controlled orders without parent/child lock cycles |
 | F07-FINALIZE-ORDER-PG-01 | Actual `complete_document_upload` runs against document deletion in both controlled orders; writer-first completes before tombstoning, delete-first rejects with `active_source_document_required`, and neither leaves an active chunk |
 
 ## Targeted review revalidation — 2026-12-18
 
-PR #70 was re-reviewed at head `5c157e31ae6d101a356136ad5249b3b358e82bc2`
+PR #70 was re-reviewed at head `c482f2ac551ca7d5799c5228a96abe4f83bbe81f`
 against current base `96f682c`. Its exact-revision/base Actions run is
-[50240836069](https://github.com/yerassyl-clou/SmartCampus/actions/runs/50240836069)
-on candidate `6bfc8709`; it passed but does not include this local patch. The
-current worktree atop that PR head passed all local checks listed above.
+[50249650780](https://github.com/yerassyl-clou/SmartCampus/actions/runs/50249650780)
+on candidate `3eb29386`; it passed but does not include this local patch. The
+current worktree atop that PR head passed the local checks listed above.
 
 | Finding | Implemented behavior | Tested-revision evidence |
 |---|---|---|
-| F09-METRICS-01 | Durable evidence joins and fixed statement cutoff; explicit release; errors use the matching admitted-attempt cohort; unavailable numerator and independently known denominator remain distinct | `F09-METRICS-SOURCE-PG-01`, `F09-METRICS-FINAL18-PG-01`; disposable SQL output is asserted against both FINAL-18 CSV references |
-| F09-QUOTA-01 | `begin_ai_send` rechecks Almaty-day subject and rolling-minute limits under admission/dispatch locks; send-once, expiry, uncertain charges and overage remain | `F09-QUOTA-DISPATCH-PG-01`, existing send-once/overage integration cases |
+| F09-METRICS-01 | Verified workspace/release and eligibility denominator share a server cutoff; errors use the matching settled admission cohort; unavailable numerator and independently known denominator remain distinct | `F09-METRICS-SOURCE-PG-01`, `F09-METRICS-FINAL18-PG-01`, `F09-METRICS-PRUNE-PG-01`; same-release SQL comparisons include normal/midnight intervals, the boundary event, and post-prune deletion proof |
+| F09-QUOTA-01 | `begin_ai_send` books against dispatch-day accounting and rechecks daily/rolling limits under serialized locks; send-once, expiry, uncertain charges and overage remain | `F09-QUOTA-DISPATCH-PG-01`, existing send-once/overage integration cases |
 | F09-QUOTA-01 terminal replay | Upload receipt is the authority after intent removal; replay fails closed and cannot reserve a second intent | `F09-QUOTA-TERMINAL-REPLAY-PG-01` |
-| F09-CLEANUP-01 | Citation-linked message content is replaced before citation removal; unrelated messages remain; exact keys are erased only after verified Storage absence; account receipts are sanitized after verification; completed receipts are retained for 30 days then pruned | `F09-CLEANUP-RETENTION-PG-01`, `F09-CLEANUP-KEYS-PG-01`; Auth removal remains after Storage verification |
+| F09-CLEANUP-01 | Citation-linked content is replaced before citation removal; unrelated messages remain; exact keys are erased only after verified Storage absence; account target UUID and owner-prefixed keys are cleared at completion; validated delete-event proof survives 180-day pruning | `F09-CLEANUP-RETENTION-PG-01`, `F09-CLEANUP-KEYS-PG-01`, `F09-METRICS-PRUNE-PG-01`; no 30-day maximum or scheduled prune is claimed; Auth removal remains after Storage verification |
 | F09-HANDOFF-01 | Dated local receipt and distinct PR Actions result recorded; contract/fixtures cover dispatch, settlement/overage, signup and retrieval; FINAL-03 retains accepted standalone evidence and release/recruitment HOLD | This handoff and [FINAL-09 handoff](../handoffs/FINAL-09.md); fixtures parse and are used by the local SQL assertions |
 
 These are local results for the current uncommitted worktree, not a new
@@ -145,10 +152,11 @@ was run in this work.
 
 | Ordered migration | SHA-256 |
 |---|---|
-| `001_workspace.sql` | `de05aff9e5454e3e5c9f57804c33425a8cde084ea1cdc52037879c8183619be1` |
+| `001_workspace.sql` | `11cd1b71ec7406db7be6aebcc809ba8b213821bba5f036ae4f86f952b035f887` |
 | `002_grants.sql` | `5d4164198bcb575143b18a59ee240e423ee77bdbabbbdbe83b40b393d4bf0d19` |
-| `003_uploads.sql` | `0aad1278709af48313473e65fdd5a6d071d933fe53079875287d62cf71c82956` |
-| `004_usage_search_cleanup.sql` | `00add691ee0cc6cb0db807c215a0b52796801f5e6e388faca68aedb557325b18` |
+| `003_uploads.sql` | `e7308b0987cc3b5ef79a3b9c2f86f6c270bb96dda68d4d2c9188d0649af69e1c` |
+| `004_usage_search_cleanup.sql` | `91a0e301c0cda59e91dfba167bd6bea761810fd36ac765141cf978074cd05ff7` |
+| `005_final09_review_fixes.sql` | `8c030676923ade1b52c463325502d65024bda4a419d4d0528e2832d484605014` |
 
 The prior FINAL-09 code/test pin is
 [`aba518c4ba23cff87440807b099e1a648c84bf9d`](https://github.com/yerassyl-clou/SmartCampus/commit/aba518c4ba23cff87440807b099e1a648c84bf9d);
@@ -170,7 +178,8 @@ The accepted FINAL-07 producer is
 [`3cd3edde35fc4966ffc506d25172b37e61625f0b`](https://github.com/yerassyl-clou/SmartCampus/commit/3cd3edde35fc4966ffc506d25172b37e61625f0b),
 with [CI 49817191566](https://github.com/yerassyl-clou/SmartCampus/actions/runs/49817191566)
 on candidate `96cfe4c0`, merged into current main `96f682c`. Project Actions
-run 50240836069 separately passed for PR #70's exact prior head/base. Neither
+run [50249650780](https://github.com/yerassyl-clou/SmartCampus/actions/runs/50249650780)
+passed separately for PR #70's exact head/base on candidate `3eb29386`. Neither
 producer nor PR Actions run includes the current uncommitted patch; hosted
 Storage/Auth/provider acceptance remains untested.
 

@@ -84,84 +84,6 @@ alter table public.upload_intents
   add constraint upload_intents_object_absent_at_check
     check (object_absent_at is null or status = 'expired');
 
-create table if not exists public.upload_admission_receipts (
-  receipt_id uuid primary key default gen_random_uuid(),
-  operation_id uuid not null,
-  owner_key uuid,
-  almaty_day date not null,
-  admitted_at timestamptz not null,
-  intent_id uuid unique,
-  course_id uuid,
-  document_id uuid,
-  bucket_id text,
-  object_key text,
-  request_fingerprint text,
-  terminal_status text not null
-    check (terminal_status in ('reserved', 'uploading', 'processing', 'ready',
-                               'failed', 'expired', 'removed')),
-  expires_at timestamptz,
-  unique (owner_key, operation_id)
-);
-
-alter table public.upload_admission_receipts enable row level security;
-revoke all on table public.upload_admission_receipts
-  from public, anon, authenticated, service_role;
-
-create or replace function public.record_upload_admission_receipt()
-returns trigger
-language plpgsql
-security definer
-set search_path = pg_catalog, public
-as $$
-begin
-  insert into public.upload_admission_receipts(
-    operation_id, owner_key, almaty_day, admitted_at, intent_id,
-    course_id, document_id, bucket_id, object_key, request_fingerprint,
-    terminal_status, expires_at
-  ) values (
-    new.operation_id, new.owner_key,
-    (new.created_at at time zone 'Asia/Almaty')::date, new.created_at,
-    new.id, new.course_id, new.document_id,
-    new.bucket_id, new.object_key,
-    md5(jsonb_build_array(
-      new.course_id, new.document_id, new.original_filename,
-      new.media_type, new.reserved_bytes
-    )::text),
-    new.status, new.expires_at
-  )
-  on conflict (owner_key, operation_id) do nothing;
-  return new;
-end;
-$$;
-
-create or replace function public.sync_upload_admission_receipt()
-returns trigger
-language plpgsql
-security definer
-set search_path = pg_catalog, public
-as $$
-begin
-  update public.upload_admission_receipts receipt
-  set terminal_status = new.status,
-      expires_at = new.expires_at
-  where receipt.owner_key = new.owner_key
-    and receipt.operation_id = new.operation_id
-    and receipt.intent_id = new.id;
-  return new;
-end;
-$$;
-
-drop trigger if exists upload_intents_record_admission on public.upload_intents;
-create trigger upload_intents_record_admission
-  after insert on public.upload_intents
-  for each row execute function public.record_upload_admission_receipt();
-
-drop trigger if exists upload_intents_sync_admission_receipt on public.upload_intents;
-create trigger upload_intents_sync_admission_receipt
-  after update of status on public.upload_intents
-  for each row when (old.status is distinct from new.status)
-  execute function public.sync_upload_admission_receipt();
-
 create table if not exists public.quota_lock_rows (
   scope text primary key check (char_length(scope) between 1 and 200)
 );
@@ -313,8 +235,6 @@ declare
   v_media_type text := lower(split_part(coalesce(p_media_type, ''), ';', 1));
   v_extension text;
   v_existing public.upload_intents%rowtype;
-  v_receipt public.upload_admission_receipts%rowtype;
-  v_request_fingerprint text;
   v_intent_id uuid;
   v_object_key text;
   v_expires_at timestamptz;
@@ -346,9 +266,6 @@ begin
     when 'application/pdf' then '.pdf'
     else '.docx'
   end;
-  v_request_fingerprint := md5(jsonb_build_array(
-    p_course_id, p_document_id, p_filename, v_media_type, p_reserved_bytes
-  )::text);
 
   select * into v_existing
   from public.upload_intents intent
@@ -363,42 +280,11 @@ begin
       raise exception using errcode = '23505', message = 'idempotency_conflict';
     end if;
     if v_existing.status = 'expired' or v_existing.expires_at <= now() then
-      select * into v_receipt
-      from public.upload_admission_receipts receipt
-      where receipt.owner_key = v_owner_key
-        and receipt.operation_id = p_operation_id
-        and receipt.intent_id = v_existing.id
-      for update;
-      if found and v_receipt.terminal_status in ('ready', 'failed')
-         and v_receipt.bucket_id is not null and v_receipt.object_key is not null then
-        return query select v_receipt.intent_id, v_receipt.bucket_id,
-          v_receipt.object_key, v_receipt.terminal_status, v_receipt.expires_at;
-        return;
-      end if;
       raise exception using errcode = 'P0001', message = 'upload_intent_expired';
     end if;
     return query select v_existing.id, v_existing.bucket_id, v_existing.object_key,
       v_existing.status, v_existing.expires_at;
     return;
-  end if;
-
-  select * into v_receipt
-  from public.upload_admission_receipts receipt
-  where receipt.owner_key = v_owner_key
-    and receipt.operation_id = p_operation_id
-  for update;
-  if found then
-    if v_receipt.request_fingerprint is not null
-       and v_receipt.request_fingerprint <> v_request_fingerprint then
-      raise exception using errcode = '23505', message = 'idempotency_conflict';
-    end if;
-    if v_receipt.terminal_status in ('ready', 'failed')
-       and v_receipt.bucket_id is not null and v_receipt.object_key is not null then
-      return query select v_receipt.intent_id, v_receipt.bucket_id,
-        v_receipt.object_key, v_receipt.terminal_status, v_receipt.expires_at;
-      return;
-    end if;
-    raise exception using errcode = 'P0001', message = 'upload_intent_expired';
   end if;
 
   perform 1

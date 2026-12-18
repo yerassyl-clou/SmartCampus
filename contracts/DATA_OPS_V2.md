@@ -1,6 +1,6 @@
 # DATA_OPS_V2
 
-Version: v2.4.0 · FINAL-09 retrieval, quotas, metrics and cleanup contract
+Version: v2.5.0 · FINAL-09 retrieval, quotas, metrics and cleanup contract
 
 ## Trust and access
 
@@ -12,8 +12,10 @@ signup admission, event writes and cleanup workers use explicitly granted
 processing-attempt rows and cleanup queue are not directly accessible to
 application roles.
 
-Apply migrations `001_workspace.sql`, `002_grants.sql`, `003_uploads.sql`, then
-`004_usage_search_cleanup.sql`.
+Apply migrations `001_workspace.sql`, `002_grants.sql`, `003_uploads.sql`,
+`004_usage_search_cleanup.sql`, then `005_final09_review_fixes.sql`. Migrations
+001–003 remain the accepted producer versions; FINAL-09 changes are forward
+upgrades in 005.
 
 ## Owner-scoped retrieval
 
@@ -80,10 +82,13 @@ deadline. Admission, settlement, signup and deletion events are accepted only
 when their operation, actor/owner, mode, release and terminal state match the
 durable source row.
 
-`summarize(p_from, p_until, p_release_id)` uses a half-open time window and one
-statement snapshot cutoff. A non-empty release ID is mandatory for workspace
-reporting; `mode='live'` alone is not evidence that a workspace/release was
-verified. Registered production metrics require `mode='live'`; demo, preview,
+`create_metric_report_snapshot` captures one server-owned
+`statement_timestamp()` cutoff, the verified workspace/release and the
+eligible-account denominator at that same cutoff. `summarize(p_snapshot_id)`
+returns those frozen values; its `as_of` field is the recorded cutoff. A
+non-empty release ID must match the verified registry; `mode='live'` alone is
+not evidence that a workspace/release was verified. Registered production
+metrics require `mode='live'`; demo, preview,
 test and ops traffic are excluded from those aggregates. Demo and ops rows are
 separate. Day-based summaries use Asia/Almaty. Access requires an active, unexpired
 operator ACL entry and a confirmed active admin account. Coverage is keyed by
@@ -92,9 +97,10 @@ is `null`, never an observed zero. An independently verified eligible-account
 denominator remains available when activity coverage is unavailable. Partial
 coverage is labeled and carries its as-of time, source version and limitation.
 Admitted, settled, signup and delete counts are
-recomputed from their durable ledger, admission or completed-cleanup evidence;
-provider errors use the same release-scoped admission cohort as their
-denominator.
+recomputed from their durable ledger, admission or completed-cleanup evidence.
+Validated `delete_completed` events remain as non-identifying proof if their
+completed cleanup job is later pruned. Provider errors use the same
+release-scoped admission cohort as their denominator.
 
 The current release-scoped mapping is:
 
@@ -107,7 +113,7 @@ The current release-scoped mapping is:
 | `ai_admitted` | Durable, non-rejected AI ledger reservation matching operation, actor, owner and mode | Denominator for admitted AI attempts |
 | `ai_settled` | Durable ledger row in `settled` or `uncertain` state | Settled/uncertain operations, reported separately by mode |
 | `signup_admitted` | Durable admitted signup identity row | Operational admission count |
-| `operation_error` | Must match a persisted `ai_admitted` event on operation, owner, release and mode | AI provider error count over admitted AI attempts |
+| `operation_error` | Must match a settled/uncertain ledger outcome and persisted admission cohort on operation, owner, release and mode | AI provider error count over admitted AI attempts; dispatch denials from `begin_ai_send` are not provider errors |
 | `rate_limited` | Server-confirmed rejected request | Separate count; excluded from admitted-attempt denominator |
 | `delete_completed` | Completed cleanup job matching operation and job ID | Anonymized ops aggregate |
 | `signup_admitted`, `ai_settled` | Durable admission/settlement state | Operational event only; not a meaningful-activity metric |
@@ -121,17 +127,23 @@ denominators, coverage and as-of fields without substituting zero for null.
 ## Frozen RPC interface
 
 The named SQL arguments below are the PostgREST argument keys. Function return
-shapes and stable SQLSTATE/message errors are defined by migration 004; they
-are not positional JSON contracts.
+shapes and stable SQLSTATE/message errors are defined by migrations 004–005;
+they are not positional JSON contracts.
 
 | RPC | Named arguments | Result / key errors |
 |---|---|---|
 | `reserve_ai` | `p_operation_id`, `p_actor_class`, `p_subject_key`, `p_reserved_tokens` | One row: `operation_id`, `state`, `reserved_tokens`, `charged_tokens`, `created`; quota error includes `ai_quota_reached` |
 | `begin_ai_send` | `p_operation_id` | Boolean send-once transition; `false` means no provider send; dispatch errors include `ai_quota_reached` and `ai_in_flight_limit_reached` |
 | `settle_ai` | `p_operation_id`, `p_consumed_tokens`, `p_outcome_code`, `p_uncertain` | One row: `operation_id`, `state`, `charged_tokens`, `overage_tokens`, `overage_status`; errors include `ai_reservation_not_found` and `ai_send_not_started` |
-| `append_event` | `p_operation_id`, `p_event_type`, `p_owner_key`, `p_actor_class`, `p_release_id`, `p_mode`, `p_outcome_code`, `p_activity_id` | Event UUID; rejects unverified activity/admission and conflicting replay |
+| `reconcile_ai_overage` | `p_operation_id`, `p_reconciliation_code` | One row: `operation_id`, `overage_tokens`, `overage_status`, `overage_reconciliation_code`; reconciles a persisted overage |
+| `reserve_signup` | `p_operation_id`, `p_identity_key` | One row: `admitted`, `created`, `retry_after_seconds`; operation/identity mismatch raises `idempotency_conflict` |
+| `read_context` | `p_course_id`, `p_query`, `p_limit` | Rows: `chunk_id`, `document_id`, `course_id`, `document_title`, `locator`, `excerpt`, `rank`; authenticated owner/course scope |
+| `append_event` | `p_operation_id`, `p_event_type`, `p_owner_key`, `p_actor_class`, `p_release_id`, `p_mode`, `p_outcome_code`, `p_activity_id` | Event UUID; rejects unverified activity/admission and conflicting replay. `operation_error` requires a matching settled/uncertain ledger outcome; dispatch denials from `begin_ai_send` are not provider errors |
 | `record_metric_coverage` | `p_metric`, `p_release_id`, `p_mode`, `p_window_from`, `p_window_until`, `p_coverage_status`, `p_coverage_percent`, `p_source_version`, `p_limitation`, `p_as_of` | `void`; invalid or inconsistent coverage raises `invalid_metric_coverage` |
-| `summarize` | `p_from`, `p_until`, `p_release_id` (required non-empty release) | Rows include metric/window/timezone/as-of/classification/release/mode/value/denominator/coverage/source/limitation; requires operator authorization |
+| `register_workspace_release` | `p_workspace_id`, `p_release_id`, `p_verification_ref`, `p_source_version` | `void`; service-only verified scope registration |
+| `record_workspace_release_account` | `p_workspace_id`, `p_owner_key`, `p_evidence_ref` | `void`; service-only membership evidence for the frozen eligible denominator |
+| `create_metric_report_snapshot` | `p_workspace_id`, `p_release_id`, `p_from`, `p_until`, `p_observed_from`, `p_eligibility_coverage_status`, `p_eligibility_source_version`, `p_eligibility_limitation` | Snapshot UUID; rejects an unverified workspace/release or invalid eligibility basis |
+| `summarize` | `p_snapshot_id` | Frozen rows include snapshot/workspace/window/`as_of` cutoff/release/mode/value/denominator/coverage/source/limitation; requires operator authorization |
 | `request_cleanup` | `p_target_type`, `p_target_id`, `p_operation_id` | One row: `job_id`, `state`, `created`; idempotency mismatch raises `idempotency_conflict` |
 | `claim_cleanup` | `p_job_id`, `p_lease_token`, `p_lease_seconds` | One row with state and exact `objects` snapshot; active competing lease raises `cleanup_in_progress` |
 | `verify_cleanup_storage` | `p_job_id`, `p_lease_token` | Boolean; `true` only after all snapshotted exact keys are absent |
@@ -159,11 +171,14 @@ owner-prefixed key until Storage absence is verified. It then scrubs the key
 and bucket from the completed receipt. Messages citing a removed document are
 retained with their content replaced by `[Source removed]`; their citation
 rows are deleted. Unrelated messages remain unchanged. Completed cleanup
-receipts are retained for at most 30 days before pruning; the worker should invoke
-`prune_completed_cleanup_receipts` daily, and cleanup request/claim paths also
-prune expired receipts. A failed worker transition requires the matching live
-lease. Dependency failures are recorded and remain retryable. A delete request
-is not a deletion receipt.
+receipts become eligible for pruning after 180 days.
+`prune_completed_cleanup_receipts` is also invoked by cleanup request/claim
+paths; this migration does not configure a scheduled job or guarantee a maximum
+retention period. The validated `delete_completed` product event is retained as
+non-identifying completion evidence, so pruning a cleanup job cannot turn an
+observed deletion count into zero. A failed worker transition requires the
+matching live lease. Dependency failures are recorded and remain retryable. A
+delete request is not a deletion receipt.
 
 Upload admission receipts are authoritative when an upload intent is terminal
 or has been removed. Replaying a terminal operation returns its persisted
