@@ -2472,8 +2472,32 @@ def test_v2_schema_on_disposable_postgres():
             SET occurred_at = '{metrics_until.isoformat()}'::timestamptz - interval '1 second'
             WHERE release_id = 'release-test'
               AND event_type IN ('rate_limited', 'signup_admitted');
+            UPDATE public.signup_admissions
+            SET admitted_at = '{metrics_until.isoformat()}'::timestamptz - interval '2 seconds',
+                almaty_day = (
+                  ('{metrics_until.isoformat()}'::timestamptz - interval '2 seconds')
+                  at time zone 'Asia/Almaty'
+                )::date
+            WHERE operation_id = '{admission_operation}';
             """
         )
+        assert scalar(
+            f"""
+            SELECT count(*)
+            FROM public.signup_admissions admission
+            JOIN public.product_events event
+              ON event.operation_id = admission.operation_id
+            WHERE admission.operation_id = '{admission_operation}'
+              AND admission.state = 'admitted'
+              AND admission.admitted_at >= '{metrics_from.isoformat()}'::timestamptz
+              AND admission.admitted_at < '{metrics_until.isoformat()}'::timestamptz
+              AND event.event_type = 'signup_admitted'
+              AND event.release_id = 'release-test'
+              AND event.occurred_at >= '{metrics_from.isoformat()}'::timestamptz
+              AND event.occurred_at < '{metrics_until.isoformat()}'::timestamptz
+              AND event.occurred_at <= '{metrics_until.isoformat()}'::timestamptz;
+            """
+        ) == "1"
         psql(
             f"""
             SET ROLE service_role;
@@ -3173,20 +3197,29 @@ def test_v2_schema_on_disposable_postgres():
                     WHERE snapshot_id = '{midnight_dau_snapshot}');
             """
         ) == "0:0"
-        unavailable_eligibility_cutoff = (
+        unavailable_eligibility_cutoff_text = final18_reference["normal_cutoff"]
+        unavailable_eligibility_window_from = (
+            datetime.fromisoformat(final18_reference["normal_observed_from"])
+            - timedelta(seconds=1)
+        ).isoformat()
+        unavailable_source_cutoff = (
             datetime.fromisoformat(final18_reference["normal_cutoff"])
             - timedelta(minutes=5)
         )
-        unavailable_eligibility_cutoff_text = unavailable_eligibility_cutoff.isoformat()
+        unavailable_source_cutoff_text = unavailable_source_cutoff.isoformat()
         unavailable_dau_from = final18_reference["normal"]["dau"]["from"]
         psql(
             f"""
+            DELETE FROM public.workspace_metric_eligibility_snapshots
+            WHERE workspace_id = '{fixture_workspace}'
+              AND release_id = 'fixture-release-a'
+              AND cutoff = '{unavailable_eligibility_cutoff_text}';
             SET ROLE service_role;
             SELECT public.record_metric_coverage(
               'active_accounts', 'fixture-release-a', 'live',
-              '{unavailable_dau_from}', '{unavailable_eligibility_cutoff_text}',
+              '{unavailable_dau_from}', '{unavailable_source_cutoff_text}',
               'complete', 100, 'final-18-check-v1', null,
-              '{unavailable_eligibility_cutoff_text}'
+              '{unavailable_source_cutoff_text}'
             );
             """
         )
@@ -3194,7 +3227,7 @@ def test_v2_schema_on_disposable_postgres():
             owner_b,
             fixture_workspace,
             "fixture-release-a",
-            final18_reference["normal_observed_from"],
+            unavailable_eligibility_window_from,
             final18_reference["normal_cutoff"],
             final18_reference["normal_observed_from"],
             cutoff=unavailable_eligibility_cutoff_text,
@@ -3203,23 +3236,59 @@ def test_v2_schema_on_disposable_postgres():
             f"""
             SET ROLE authenticated;
             SET request.jwt.claim.sub = '{owner_b}';
-            SELECT coverage_status || ':' || coalesce(value::text, 'null') || ':'
-                   || coalesce(denominator::text, 'null')
+            SELECT release_id || ':' || coalesce(value::text, 'null') || ':'
+                   || coalesce(denominator::text, 'null') || ':' || coverage_status
+                   || ':' || (as_of = '{unavailable_eligibility_cutoff_text}')::text
+                   || ':' || (coverage_as_of IS NULL)::text
+                   || ':' || (greatest(window_from, observed_from)
+                              = '{final18_reference["normal_observed_from"]}')::text
+                   || ':' || (least(window_until, as_of)
+                              = '{unavailable_eligibility_cutoff_text}')::text
+                   || ':' || (limitation IS NOT NULL)::text
             FROM public.summarize('{unavailable_eligibility_snapshot}')
             WHERE metric = 'total_registered' AND mode = 'live';
             """
-        ) == "unavailable:null:null"
+        ) == "fixture-release-a:null:null:unavailable:true:true:true:true:true"
+        assert scalar(
+            f"""
+            SET ROLE authenticated;
+            SET request.jwt.claim.sub = '{owner_b}';
+            SELECT release_id || ':' || coalesce(value::text, 'null') || ':'
+                   || coalesce(denominator::text, 'null')
+                   || ':' || coverage_status
+                   || ':' || (greatest(window_from, observed_from)
+                              = '{final18_reference["normal_observed_from"]}')::text
+                   || ':' || (least(window_until, as_of)
+                              = '{unavailable_eligibility_cutoff_text}')::text
+            FROM public.summarize('{unavailable_eligibility_snapshot}')
+            WHERE metric = 'active_accounts' AND mode = 'live';
+            """
+        ) == "fixture-release-a:2:null:complete:true:true"
         assert scalar(
             f"""
             SET ROLE authenticated;
             SET request.jwt.claim.sub = '{owner_b}';
             SELECT coalesce(value::text, 'null') || ':'
-                   || coalesce(denominator::text, 'null')
-                   || ':' || coverage_status
+                   || coalesce(denominator::text, 'null') || ':' || coverage_status
             FROM public.summarize('{unavailable_eligibility_snapshot}')
-            WHERE metric = 'active_accounts' AND mode = 'live';
+            WHERE metric = 'eligible_active' AND mode = 'live';
             """
-        ) == "1:null:complete"
+        ) == "5:null:observed"
+        record_eligibility_snapshot(
+            fixture_workspace,
+            "fixture-release-a",
+            unavailable_eligibility_cutoff_text,
+            6,
+        )
+        unavailable_source_snapshot = create_metrics_snapshot(
+            owner_b,
+            fixture_workspace,
+            "fixture-release-a",
+            final18_reference["normal_observed_from"],
+            final18_reference["normal_cutoff"],
+            final18_reference["normal_observed_from"],
+            cutoff=unavailable_source_cutoff_text,
+        )
         for unavailable_metric in ("eligible_active", "new_registered"):
             assert scalar(
                 f"""
@@ -3228,7 +3297,7 @@ def test_v2_schema_on_disposable_postgres():
                 SELECT coalesce(value::text, 'null') || ':'
                        || coalesce(denominator::text, 'null') || ':' ||
                        coverage_status || ':' || (limitation IS NOT NULL)::text
-                FROM public.summarize('{unavailable_eligibility_snapshot}')
+                FROM public.summarize('{unavailable_source_snapshot}')
                 WHERE metric = '{unavailable_metric}' AND mode = 'live';
                 """
             ) == "null:null:unavailable:true"
@@ -3237,8 +3306,8 @@ def test_v2_schema_on_disposable_postgres():
             SET ROLE authenticated;
             SET request.jwt.claim.sub = '{owner_b}';
             SELECT (greatest(window_from, observed_from) = '{final18_reference["normal_observed_from"]}')::text
-                   || ':' || (least(window_until, as_of) = '{unavailable_eligibility_cutoff_text}')::text
-            FROM public.summarize('{unavailable_eligibility_snapshot}')
+                   || ':' || (least(window_until, as_of) = '{unavailable_source_cutoff_text}')::text
+            FROM public.summarize('{unavailable_source_snapshot}')
             WHERE metric = 'eligible_active' AND mode = 'live';
             """
         ) == "true:true"
@@ -3255,6 +3324,13 @@ def test_v2_schema_on_disposable_postgres():
             uncovered_observed_from,
             cutoff=final18_reference["normal_cutoff"],
         )
+        assert scalar(
+            f"""
+            SELECT count(*) FROM public.metric_report_snapshot_values
+            WHERE snapshot_id = '{uncovered_snapshot}'
+              AND metric = 'active_accounts' AND mode = 'live';
+            """
+        ) == "1"
         assert scalar(
             f"""
             SET ROLE authenticated;
@@ -3326,9 +3402,9 @@ def test_v2_schema_on_disposable_postgres():
             SET ROLE authenticated;
             SET request.jwt.claim.sub = '{owner_b}';
             SELECT (greatest(window_from, observed_from) = '{final18_reference["normal_observed_from"]}')::text
-                   || ':' || (least(window_until, as_of) = '{unavailable_eligibility_cutoff_text}')::text
+                   || ':' || (least(window_until, as_of) = '{unavailable_source_cutoff_text}')::text
                    || ':' || (limitation IS NOT NULL)::text
-            FROM public.summarize('{unavailable_eligibility_snapshot}')
+            FROM public.summarize('{unavailable_source_snapshot}')
             WHERE metric = 'new_registered' AND mode = 'live';
             """
         ) == "true:true:true"
