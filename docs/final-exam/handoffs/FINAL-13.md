@@ -4,15 +4,17 @@
 
 [Current manifest, producer SHAs and T01–T16](../product/STAGING_MANIFEST.md) · [Draft #62](https://github.com/yerassyl-clou/SmartCampus/pull/62) · [File 04](../submission/04-sprint-backlog-and-task-board.pdf) · [Editable source](../submission/04-sprint-backlog-and-task-board.json)
 
-**Pass** — local 5b96728 to 80816c6 switch, health 200, disabled session 404 and byte-identical file recovery. **Fail** — temporary path comparison during setup, corrected before probing. **Not run** — hosted T01–T16 and live board verification. FINAL-05 and FINAL-12 remain mandatory. Keep FINAL-14 pending and FINAL-17 on hold. No self-approval.
+**Pass** — local 5b96728 to 80816c6 switch, health 200, disabled session 404 and byte-identical file recovery. **Fail** — temporary path comparison during setup, corrected before probing. **Not run** — hosted T01–T16. FINAL-05 and FINAL-12 remain mandatory. Keep FINAL-14 pending and FINAL-17 on hold. No self-approval.
 
-File 04 retains the 14 December readback, 8 December estimates and 11 December offline image. The ClickUp task and board were inaccessible in this session. Yerassyl must verify the live capture and examiner access. All four owners must refresh estimates. Rebuild from the repository root with `python3 docs/final-exam/management/render_task_board.py docs/final-exam/submission/04-sprint-backlog-and-task-board.json`.
+The [independent review](https://github.com/yerassyl-clou/SmartCampus/pull/62#issuecomment-7848140126) accepted the local rehearsal, source lock and dated draft for preparation only. [CI 50348018269](https://github.com/yerassyl-clou/SmartCampus/actions/runs/50348018269) passed for head `ae62dd8` on merge checkout `6da844f`. The documentation update does not extend that result to a new head.
+
+**File 04** — The reviewer read 21 FINAL task statuses online around 22:25 Almaty on 18 December 2026. Seven were Done (01, 02, 03, 06, 07, 09, 18), 14 In Progress, zero Review and zero To Do. All 21 task links match the [native ID mapping](../evidence/FINAL-01/board.json). Owners, priorities and deadlines remain dated 14 December. Estimates are from 8 December. Current remaining hours are unknown. Page 3 preserves the historical 11 December offline capture. A matching screenshot and instructor access remain pending with Yerassyl. Rebuild from the repository root with `python3 docs/final-exam/management/render_task_board.py docs/final-exam/submission/04-sprint-backlog-and-task-board.json`.
 
 **Slide text** — The local rollback preserved the synthetic file and returned expected health and session responses on both revisions. Hosted qualification remains open.
 
 **Speaker notes** — Show the 10,000,000-byte checksum comparison. Explain that the file stayed on disk. Google login, direct delivery and consent evidence came from separate checks. No integrated SmartCampus download was observed.
 
-**AI disclosure** — Codex compared GitHub revisions, prepared and ran the local drill, drafted the handoff and rendered File 04 from archived records. Human time and independent review are unconfirmed.
+**AI disclosure** — Codex compared GitHub revisions, prepared and ran the local drill, drafted the handoff and rendered File 04 from archived records. Codex incorporated the independent status readback without rerunning the application. Human time remains unconfirmed.
 
 ## Earlier checkpoints
 

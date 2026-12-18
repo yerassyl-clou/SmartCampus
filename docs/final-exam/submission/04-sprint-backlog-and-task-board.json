@@ -1,12 +1,12 @@
 {
-  "date": "2026-12-14",
+  "date": "2026-12-18",
   "timezone": "Asia/Almaty",
   "counts": {
     "total": 21,
-    "to do": 4,
+    "to do": 0,
     "in progress": 14,
     "review": 0,
-    "done": 3
+    "done": 7
   },
   "board_url": "https://app.clickup.com/1100310000007240/v/b/z8q7hb2y28-418",
   "tasks": [
@@ -40,7 +40,7 @@
       "owners": [
         "Gleb"
       ],
-      "status": "in progress",
+      "status": "done",
       "due": "2026-12-09T10:15+05:00",
       "priority": "P0",
       "plan_hours_on_dec08": "5 (4-7)",
@@ -88,7 +88,7 @@
       "owners": [
         "Gleb"
       ],
-      "status": "in progress",
+      "status": "done",
       "due": "2026-12-10T12:00+05:00",
       "priority": "P0",
       "plan_hours_on_dec08": "8 (6-10)",
@@ -112,7 +112,7 @@
       "owners": [
         "Gleb"
       ],
-      "status": "in progress",
+      "status": "done",
       "due": "2026-12-11T11:30+05:00",
       "priority": "P0",
       "plan_hours_on_dec08": "9 (7-12)",
@@ -148,7 +148,7 @@
       "owners": [
         "Danaya"
       ],
-      "status": "to do",
+      "status": "in progress",
       "due": "2026-12-12T10:15+05:00",
       "priority": "P0",
       "plan_hours_on_dec08": "8 (6-10)",
@@ -196,7 +196,7 @@
       "owners": [
         "Danaya"
       ],
-      "status": "to do",
+      "status": "in progress",
       "due": "2026-12-18T19:00+05:00",
       "priority": "P1",
       "plan_hours_on_dec08": "7 (5-9)",
@@ -208,7 +208,7 @@
       "owners": [
         "Yerassyl"
       ],
-      "status": "to do",
+      "status": "in progress",
       "due": "2026-12-14T12:15+05:00",
       "priority": "P0",
       "plan_hours_on_dec08": "4 (3-5)",
@@ -220,7 +220,7 @@
       "owners": [
         "Yerassyl"
       ],
-      "status": "to do",
+      "status": "done",
       "due": "2026-12-18T15:30+05:00",
       "priority": "P1",
       "plan_hours_on_dec08": "5 (4-7)",
@@ -279,21 +279,32 @@
       3015,
       1510
     ],
-    "caption": "Historical evidence only. Chrome showed Offline mode on 11 December 2026 (Asia/Almaty). This image covers the full project. Page 1 uses the 14 December online connector readback for the final sprint only. The crop excludes private controls."
+    "caption": "Historical offline image from 11 December 2026, Asia/Almaty. This cropped view covers the full project. Page 1 reports a separate online status readback for the final sprint at about 22:25 on 18 December. A matching screenshot and instructor access remain pending."
   },
   "decisions": [
     "14 December, 13:46 Almaty. The team checked all 21 final sprint tasks, including closed items. PRs #66 and #67 have merged. The historical SIS checks sit outside the final sprint totals.",
     "The 12:15 release deadline passed without accepted staging, independent qualification or operator approval. Both public modes remain on HOLD. The protected preview uses synthetic data. Live adoption and retention are unavailable.",
     "The table preserves native statuses even where a draft exists. For example, FINAL-12 and FINAL-16 have draft PDFs while ClickUp still lists both as To Do. A draft does not establish acceptance.",
     "18 December 2026 | GitHub update only. The team accepted offline ingestion (#69), protected Google sign-in (#74) and retrieval changes (#70). The SmartCampus upload and download flow with renewed consent remains unverified (#75). Release stays on hold.",
-    "18 December | No live board connection. Current statuses, estimates, a new screenshot and instructor access remain unverified. The owner notes below describe the earlier plan."
+    "18 December, about 22:25 Almaty | The independent reviewer recorded 21 FINAL tasks online. FINAL-01, 02, 03, 06, 07, 09 and 18 were Done. The other 14 were In Progress. Review and To Do were empty. This status readback supersedes the 14 December counts.",
+    "Only statuses were refreshed. Owners, deadlines and priorities are from 14 December. The 8 December estimates and work notes below describe the historical plan. Current remaining hours are unknown.",
+    "The independent review of PR #62 accepted local rollback and File 04 for preparation only. A current board screenshot and instructor access remain pending."
   ],
   "work": [
-    "Gleb | 33 planned hours (26-44) | FINAL-03, 07, 09, 15 and 19. Resolve ownership, upload limits and event accounting before hosted migration. Reconcile the business case, risks, forecast and actuals.",
+    "8 December planning record | Gleb | 33 planned hours (26-44) | FINAL-03, 07, 09, 15 and 19. Resolve ownership, upload limits and event accounting before hosted migration. Reconcile the business case, risks, forecast and actuals.",
     "Ratislav | 30 planned hours (22-38) | FINAL-04, 08, 11, 14 and 20. Deliver durable sessions and cited chat, qualify the integrated candidate and verify instructor access to the backup.",
     "Danaya | 23 planned hours (17-29) | FINAL-10, 12 and 16. Connect the interface to qualified services and reconcile the backlog and retrospective drafts with the accepted evidence.",
     "Yerassyl | 22 planned hours (17-29) | FINAL-05, 13, 17 and 18. Verify private storage, two-account isolation and recovery before release. Keep the offline prototype available for the exam.",
     "Shared | 6 planned hours (5-8) | FINAL-21. All four owners must confirm contributions and photo permission, rehearse the seven-minute talk and five-minute demonstration with questions, and upload all ten files individually before the exam on 20 December.",
     "The ranges on page 1 include review and rework. No new owner estimates were supplied. The shared task counts once. Confirm remaining hours with each owner before the next refresh."
-  ]
+  ],
+  "status_readback": {
+    "approximate_local_time": "22:25",
+    "source": "https://github.com/yerassyl-clou/SmartCampus/pull/62#issuecomment-7848140126",
+    "scope": "Independent online status readback only",
+    "task_metadata_as_of": "2026-12-14",
+    "planning_estimates_as_of": "2026-12-08",
+    "current_screenshot": "pending",
+    "instructor_access": "pending"
+  }
 }
