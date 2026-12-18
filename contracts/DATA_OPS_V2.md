@@ -1,6 +1,6 @@
 # DATA_OPS_V2
 
-Version: v2.3.0 · FINAL-09 retrieval, quotas, metrics and cleanup contract
+Version: v2.4.0 · FINAL-09 retrieval, quotas, metrics and cleanup contract
 
 ## Trust and access
 
@@ -29,7 +29,9 @@ provides retrieval only; it does not dispatch an AI provider request.
 
 An application creates a durable reservation with a unique `operation_id`
 before dispatch. `begin_ai_send` permits only the first provider dispatch for
-that operation. Settlement records consumed tokens and outcome; a timeout
+that operation. The dispatch transition rechecks the applicable Almaty-day,
+rolling-minute, token and in-flight limits under the same serialized quota
+locks used at admission. Settlement records consumed tokens and outcome; a timeout
 whose provider outcome is unknown retains the reserved-token charge in the
 `uncertain` state. Replays return the stored operation state and cannot create
 a second provider send. The application must never call the provider unless
@@ -43,8 +45,9 @@ the reservation was newly created and the send-once transition succeeds.
 Additional shared limits are 110 requests/day, 4 requests/minute, 6,000
 reserved tokens/minute, 165,000 charged/reserved tokens/day and 1,500 reserved
 tokens per request. Demo subjects are additionally limited to one request/hour.
-Quota checks use transactionally locked rows so concurrent reservations
-cannot oversubscribe a quota.
+Quota checks use transactionally locked rows so concurrent reservations or
+dispatches cannot oversubscribe a quota. A reservation that was valid at
+admission but exceeds a limit by dispatch is not sent.
 
 Signup admission is idempotent by operation and identity, capped at 60/day and
 5/minute. Rejected requests return a retry interval when one can be computed.
@@ -67,22 +70,31 @@ worst-case storage reservation accounting.
 
 ## Events and metrics
 
-`append_event` accepts only enumerated event and actor types. Events carry a stable operation identifier, optional release, mode and bounded
+`append_event` accepts only enumerated event and actor types. Events carry a
+stable operation identifier, required workspace release, mode and bounded
 outcome code; registered owner identity is stored only when applicable.
 Registered events require an active verified account with the current consent
 version. Meaningful-activity eligibility is snapshotted only after the
 database verifies the owned document, grounded same-course citation or saved
-deadline. Owner-linked identifiers and activity locators are anonymized or
-cleared as part of account cleanup.
+deadline. Admission, settlement, signup and deletion events are accepted only
+when their operation, actor/owner, mode, release and terminal state match the
+durable source row.
 
-`summarize(p_from, p_until, p_release_id)` uses a half-open time window.
-Registered production metrics require `mode='live'`; demo, preview, test and
-ops traffic are excluded from those aggregates. Demo and ops rows are separate.
-Day-based summaries use Asia/Almaty. Access requires an active, unexpired
+`summarize(p_from, p_until, p_release_id)` uses a half-open time window and one
+statement snapshot cutoff. A non-empty release ID is mandatory for workspace
+reporting; `mode='live'` alone is not evidence that a workspace/release was
+verified. Registered production metrics require `mode='live'`; demo, preview,
+test and ops traffic are excluded from those aggregates. Demo and ops rows are
+separate. Day-based summaries use Asia/Almaty. Access requires an active, unexpired
 operator ACL entry and a confirmed active admin account. Coverage is keyed by
-the exact metric, release, mode and time window; unavailable values and
-denominators are `null`, never an observed zero. Partial coverage is labeled
-and carries its as-of time, source version and limitation.
+the exact metric, release, mode and time window; an unavailable metric value
+is `null`, never an observed zero. An independently verified eligible-account
+denominator remains available when activity coverage is unavailable. Partial
+coverage is labeled and carries its as-of time, source version and limitation.
+Admitted, settled, signup and delete counts are
+recomputed from their durable ledger, admission or completed-cleanup evidence;
+provider errors use the same release-scoped admission cohort as their
+denominator.
 
 The current release-scoped mapping is:
 
@@ -92,10 +104,12 @@ The current release-scoped mapping is:
 | `document_ready` | Ready owned document, source object metadata present | Eligible meaningful activity, after event-time consent validation |
 | `grounded_chat` | Saved assistant message with a valid same-owner, same-course citation to a ready document | Eligible meaningful activity |
 | `deadline_saved` | Active owned deadline linked to an active course | Eligible meaningful activity |
-| `ai_admitted` | Durable, non-rejected AI ledger reservation | Denominator for admitted AI attempts |
+| `ai_admitted` | Durable, non-rejected AI ledger reservation matching operation, actor, owner and mode | Denominator for admitted AI attempts |
+| `ai_settled` | Durable ledger row in `settled` or `uncertain` state | Settled/uncertain operations, reported separately by mode |
+| `signup_admitted` | Durable admitted signup identity row | Operational admission count |
 | `operation_error` | Must match a persisted `ai_admitted` event on operation, owner, release and mode | AI provider error count over admitted AI attempts |
 | `rate_limited` | Server-confirmed rejected request | Separate count; excluded from admitted-attempt denominator |
-| `delete_completed` | Completed cleanup job | Anonymized ops aggregate |
+| `delete_completed` | Completed cleanup job matching operation and job ID | Anonymized ops aggregate |
 | `signup_admitted`, `ai_settled` | Durable admission/settlement state | Operational event only; not a meaningful-activity metric |
 
 `release_id` is part of event deduplication. Replaying the same operation and
@@ -112,12 +126,12 @@ are not positional JSON contracts.
 
 | RPC | Named arguments | Result / key errors |
 |---|---|---|
-| `reserve_ai` | `p_operation_id`, `p_actor_class`, `p_subject_key`, `p_reserved_tokens` | One row: `operation_id`, `state`, `reserved_tokens`, `charged_tokens`, `created`; quota errors include `ai_quota_reached` and `ai_in_flight_limit_reached` |
-| `begin_ai_send` | `p_operation_id` | Boolean send-once transition; `false` means no provider send |
+| `reserve_ai` | `p_operation_id`, `p_actor_class`, `p_subject_key`, `p_reserved_tokens` | One row: `operation_id`, `state`, `reserved_tokens`, `charged_tokens`, `created`; quota error includes `ai_quota_reached` |
+| `begin_ai_send` | `p_operation_id` | Boolean send-once transition; `false` means no provider send; dispatch errors include `ai_quota_reached` and `ai_in_flight_limit_reached` |
 | `settle_ai` | `p_operation_id`, `p_consumed_tokens`, `p_outcome_code`, `p_uncertain` | One row: `operation_id`, `state`, `charged_tokens`, `overage_tokens`, `overage_status`; errors include `ai_reservation_not_found` and `ai_send_not_started` |
 | `append_event` | `p_operation_id`, `p_event_type`, `p_owner_key`, `p_actor_class`, `p_release_id`, `p_mode`, `p_outcome_code`, `p_activity_id` | Event UUID; rejects unverified activity/admission and conflicting replay |
 | `record_metric_coverage` | `p_metric`, `p_release_id`, `p_mode`, `p_window_from`, `p_window_until`, `p_coverage_status`, `p_coverage_percent`, `p_source_version`, `p_limitation`, `p_as_of` | `void`; invalid or inconsistent coverage raises `invalid_metric_coverage` |
-| `summarize` | `p_from`, `p_until`, `p_release_id` | Rows include metric/window/timezone/as-of/classification/release/mode/value/denominator/coverage/source/limitation; requires operator authorization |
+| `summarize` | `p_from`, `p_until`, `p_release_id` (required non-empty release) | Rows include metric/window/timezone/as-of/classification/release/mode/value/denominator/coverage/source/limitation; requires operator authorization |
 | `request_cleanup` | `p_target_type`, `p_target_id`, `p_operation_id` | One row: `job_id`, `state`, `created`; idempotency mismatch raises `idempotency_conflict` |
 | `claim_cleanup` | `p_job_id`, `p_lease_token`, `p_lease_seconds` | One row with state and exact `objects` snapshot; active competing lease raises `cleanup_in_progress` |
 | `verify_cleanup_storage` | `p_job_id`, `p_lease_token` | Boolean; `true` only after all snapshotted exact keys are absent |
@@ -138,10 +152,25 @@ deletes only the exact private Storage object keys returned by the database,
 and for account deletion invokes the Auth Admin adapter. It then calls
 `complete_cleanup`; the database verifies that Storage objects are absent
 before finalizing deletion. The exact-key snapshot remains durable across
-retries even after parent mappings are removed. A failed worker transition
-requires the matching live lease. Document cleanup deletes linked citations
-and chunks, not unrelated course chats. Dependency failures are recorded and
-remain retryable. A delete request is not a deletion receipt.
+retries even after parent mappings are removed, then is erased immediately
+after successful completion. Account cleanup removes receipt ownership and
+source identifiers as soon as cleanup is requested, but retains each exact
+owner-prefixed key until Storage absence is verified. It then scrubs the key
+and bucket from the completed receipt. Messages citing a removed document are
+retained with their content replaced by `[Source removed]`; their citation
+rows are deleted. Unrelated messages remain unchanged. Completed cleanup
+receipts are retained for at most 30 days before pruning; the worker should invoke
+`prune_completed_cleanup_receipts` daily, and cleanup request/claim paths also
+prune expired receipts. A failed worker transition requires the matching live
+lease. Dependency failures are recorded and remain retryable. A delete request
+is not a deletion receipt.
+
+Upload admission receipts are authoritative when an upload intent is terminal
+or has been removed. Replaying a terminal operation returns its persisted
+terminal response when still available, or fails closed as expired; it never
+creates another intent. The receipt retains exact Storage keys only while the
+object lifecycle requires retries. Successful cleanup scrubs those keys and
+the source identifiers from the receipt.
 
 The Python `CleanupRepository` uses `PrivateStorageCleanup` and
 `AuthIdentityCleanup` protocols. Production adapters must make object deletion

@@ -355,6 +355,27 @@ begin
   where owner_key = v_owner_key
     and source_document_id = p_document_id
     and deleted_at is null;
+  if to_regclass('public.message_citations') is not null then
+    execute $cleanup$
+      update public.messages message
+      set content = '[Source removed]'
+      where message.owner_key = $1
+        and message.deleted_at is null
+        and exists (
+          select 1
+          from public.message_citations citation
+          join public.document_chunks chunk
+            on chunk.owner_key = citation.owner_key and chunk.id = citation.chunk_id
+          where citation.owner_key = $1
+            and citation.message_id = message.id
+            and chunk.document_id = $2
+        )
+    $cleanup$ using v_owner_key, p_document_id;
+    execute $cleanup$
+      delete from public.message_citations citation
+      where citation.owner_key = $1 and citation.document_id = $2
+    $cleanup$ using v_owner_key, p_document_id;
+  end if;
   update public.document_chunks
   set deleted_at = v_deleted_at
   where owner_key = v_owner_key and document_id = p_document_id and deleted_at is null;
@@ -389,6 +410,33 @@ begin
   for update;
   if not found then
     raise exception using errcode = 'P0002', message = 'course_not_found';
+  end if;
+
+  if to_regclass('public.message_citations') is not null then
+    execute $cleanup$
+      update public.messages message
+      set content = '[Source removed]'
+      where message.owner_key = $1
+        and message.deleted_at is null
+        and exists (
+          select 1
+          from public.message_citations citation
+          join public.documents document
+            on document.owner_key = citation.owner_key
+           and document.id = citation.document_id
+          where citation.owner_key = $1
+            and citation.message_id = message.id
+            and document.course_id = $2
+        )
+    $cleanup$ using v_owner_key, p_course_id;
+    execute $cleanup$
+      delete from public.message_citations citation
+      using public.documents document
+      where citation.owner_key = $1
+        and document.owner_key = citation.owner_key
+        and document.id = citation.document_id
+        and document.course_id = $2
+    $cleanup$ using v_owner_key, p_course_id;
   end if;
 
   update public.messages message

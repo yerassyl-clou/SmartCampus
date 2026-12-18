@@ -82,14 +82,59 @@ create table if not exists public.upload_admission_receipts (
   owner_key uuid,
   almaty_day date not null,
   admitted_at timestamptz not null,
+  intent_id uuid unique,
+  course_id uuid,
+  document_id uuid,
+  bucket_id text,
+  object_key text,
+  request_fingerprint text,
+  terminal_status text not null default 'reserved'
+    check (terminal_status in ('reserved', 'uploading', 'processing', 'ready',
+                               'failed', 'expired', 'removed')),
+  expires_at timestamptz,
   unique (owner_key, operation_id)
 );
 
-insert into public.upload_admission_receipts(operation_id, owner_key, almaty_day, admitted_at)
+alter table public.upload_admission_receipts
+  add column if not exists intent_id uuid,
+  add column if not exists course_id uuid,
+  add column if not exists document_id uuid,
+  add column if not exists bucket_id text,
+  add column if not exists object_key text,
+  add column if not exists request_fingerprint text,
+  add column if not exists terminal_status text not null default 'reserved',
+  add column if not exists expires_at timestamptz;
+alter table public.upload_admission_receipts
+  alter column request_fingerprint drop not null;
+create unique index if not exists upload_admission_receipts_intent_idx
+  on public.upload_admission_receipts(intent_id) where intent_id is not null;
+
+insert into public.upload_admission_receipts(
+  operation_id, owner_key, almaty_day, admitted_at, intent_id,
+  course_id, document_id, bucket_id, object_key, request_fingerprint,
+  terminal_status, expires_at
+)
 select intent.operation_id, intent.owner_key,
-       (intent.created_at at time zone 'Asia/Almaty')::date, intent.created_at
+       (intent.created_at at time zone 'Asia/Almaty')::date, intent.created_at,
+       intent.id, intent.course_id, intent.document_id,
+       intent.bucket_id, intent.object_key,
+       md5(jsonb_build_array(
+         intent.course_id, intent.document_id, intent.original_filename,
+         intent.media_type, intent.reserved_bytes
+       )::text),
+       intent.status, intent.expires_at
 from public.upload_intents intent
-on conflict (owner_key, operation_id) do nothing;
+on conflict (owner_key, operation_id) do update
+set intent_id = coalesce(public.upload_admission_receipts.intent_id, excluded.intent_id),
+    course_id = coalesce(public.upload_admission_receipts.course_id, excluded.course_id),
+    document_id = coalesce(public.upload_admission_receipts.document_id, excluded.document_id),
+    bucket_id = coalesce(public.upload_admission_receipts.bucket_id, excluded.bucket_id),
+    object_key = coalesce(public.upload_admission_receipts.object_key, excluded.object_key),
+    request_fingerprint = coalesce(
+      public.upload_admission_receipts.request_fingerprint, excluded.request_fingerprint
+    ),
+    terminal_status = excluded.terminal_status,
+    expires_at = excluded.expires_at;
 
 create index if not exists upload_admission_receipts_daily_idx
   on public.upload_admission_receipts(owner_key, admitted_at);
@@ -105,12 +150,19 @@ set search_path = pg_catalog, public
 as $$
 begin
   insert into public.upload_admission_receipts(
-    operation_id, owner_key, almaty_day, admitted_at
+    operation_id, owner_key, almaty_day, admitted_at, intent_id,
+    course_id, document_id, bucket_id, object_key, request_fingerprint,
+    terminal_status, expires_at
   ) values (
-    new.operation_id,
-    new.owner_key,
-    (new.created_at at time zone 'Asia/Almaty')::date,
-    new.created_at
+    new.operation_id, new.owner_key,
+    (new.created_at at time zone 'Asia/Almaty')::date, new.created_at,
+    new.id, new.course_id, new.document_id,
+    new.bucket_id, new.object_key,
+    md5(jsonb_build_array(
+      new.course_id, new.document_id, new.original_filename,
+      new.media_type, new.reserved_bytes
+    )::text),
+    new.status, new.expires_at
   )
   on conflict (owner_key, operation_id) do nothing;
   return new;
@@ -121,6 +173,29 @@ drop trigger if exists upload_intents_record_admission on public.upload_intents;
 create trigger upload_intents_record_admission
   after insert on public.upload_intents
   for each row execute function public.record_upload_admission_receipt();
+
+create or replace function public.sync_upload_admission_receipt()
+returns trigger
+language plpgsql
+security definer
+set search_path = pg_catalog, public
+as $$
+begin
+  update public.upload_admission_receipts receipt
+  set terminal_status = new.status,
+      expires_at = new.expires_at
+  where receipt.owner_key = new.owner_key
+    and receipt.operation_id = new.operation_id
+    and receipt.intent_id = new.id;
+  return new;
+end;
+$$;
+
+drop trigger if exists upload_intents_sync_admission_receipt on public.upload_intents;
+create trigger upload_intents_sync_admission_receipt
+  after update of status on public.upload_intents
+  for each row when (old.status is distinct from new.status)
+  execute function public.sync_upload_admission_receipt();
 
 create table if not exists public.product_events (
   event_id uuid primary key default gen_random_uuid(),
@@ -799,14 +874,25 @@ set search_path = pg_catalog, public
 as $$
 declare
   v_now timestamptz;
+  v_day date;
   v_row public.ai_usage_ledger%rowtype;
   v_in_flight integer;
+  v_actor_daily_limit integer;
+  v_subject_daily_limit integer;
+  v_global_count integer;
+  v_actor_count integer;
+  v_subject_count integer;
+  v_daily_tokens bigint;
+  v_minute_count integer;
+  v_minute_tokens bigint;
 begin
   if current_setting('role', true) <> 'service_role' then
     raise exception using errcode = '42501', message = 'trusted_service_required';
   end if;
+  perform public.acquire_quota_lock('ai:admission:global');
   perform public.acquire_quota_lock('ai:dispatch:global');
   v_now := clock_timestamp();
+  v_day := (v_now at time zone 'Asia/Almaty')::date;
   select * into v_row
   from public.ai_usage_ledger ledger
   where ledger.operation_id = p_operation_id
@@ -821,6 +907,66 @@ begin
         settled_at = v_now
     where operation_id = p_operation_id;
     return false;
+  end if;
+  perform public.acquire_quota_lock(
+    'ai:partition:' || v_day::text || ':' || v_row.actor_class
+  );
+  perform public.acquire_quota_lock(
+    'ai:subject:' || v_day::text || ':' || v_row.actor_class || ':' ||
+    v_row.subject_key::text
+  );
+  v_actor_daily_limit := case v_row.actor_class
+    when 'registered' then 90
+    when 'demo' then 15
+    else 5
+  end;
+  v_subject_daily_limit := case v_row.actor_class
+    when 'registered' then 6
+    when 'demo' then 2
+    else 5
+  end;
+  select count(*) into v_global_count
+  from public.ai_usage_ledger ledger
+  where ledger.almaty_day = v_day
+    and ledger.state <> 'rejected'
+    and ledger.operation_id <> p_operation_id;
+  select count(*) into v_actor_count
+  from public.ai_usage_ledger ledger
+  where ledger.almaty_day = v_day and ledger.actor_class = v_row.actor_class
+    and ledger.state <> 'rejected'
+    and ledger.operation_id <> p_operation_id;
+  select count(*) into v_subject_count
+  from public.ai_usage_ledger ledger
+  where ledger.almaty_day = v_day
+    and ledger.actor_class = v_row.actor_class
+    and ledger.subject_key = v_row.subject_key
+    and ledger.state <> 'rejected'
+    and ledger.operation_id <> p_operation_id;
+  select coalesce(sum(ledger.charged_tokens), 0) +
+         coalesce(sum(case when ledger.state in ('reserved', 'sending')
+                           then ledger.reserved_tokens else 0 end), 0)
+    into v_daily_tokens
+  from public.ai_usage_ledger ledger
+  where ledger.almaty_day = v_day and ledger.state <> 'rejected'
+    and ledger.operation_id <> p_operation_id;
+  select count(*), coalesce(sum(
+    case when ledger.state in ('reserved', 'sending')
+         then ledger.reserved_tokens else ledger.charged_tokens end
+  ), 0)
+    into v_minute_count, v_minute_tokens
+  from public.ai_usage_ledger ledger
+  where ledger.state <> 'rejected'
+    and ledger.operation_id <> p_operation_id
+    and (
+      (ledger.state = 'reserved' and ledger.created_at >= v_now - interval '1 minute')
+      or ledger.send_started_at >= v_now - interval '1 minute'
+    );
+  if v_global_count >= 110 or v_actor_count >= v_actor_daily_limit
+     or v_subject_count >= v_subject_daily_limit
+     or v_daily_tokens + v_row.reserved_tokens > 165000
+     or v_minute_count >= 4
+     or v_minute_tokens + v_row.reserved_tokens > 6000 then
+    raise exception using errcode = 'P0001', message = 'ai_quota_reached';
   end if;
   select count(*) into v_in_flight
   from public.ai_usage_ledger ledger
@@ -1117,17 +1263,34 @@ begin
     select true into v_activity_verified
     from public.cleanup_jobs job
     where job.id = p_activity_id and job.state = 'completed'
+      and job.operation_id = p_operation_id
       and (p_owner_key is null or job.owner_key = p_owner_key
            or (job.target_type = 'account' and job.owner_key is null));
   elsif p_event_type = 'ai_admitted' then
     select true into v_activity_verified
     from public.ai_usage_ledger ledger
-    where ledger.operation_id = p_operation_id and ledger.state <> 'rejected';
+    where ledger.operation_id = p_operation_id and ledger.state <> 'rejected'
+      and (
+        (ledger.actor_class = 'registered' and p_owner_key = ledger.subject_key
+         and v_actor_class = 'registered' and p_mode = 'live')
+        or (ledger.actor_class = 'demo' and p_owner_key is null
+            and v_actor_class = 'demo' and p_mode = 'demo')
+        or (ledger.actor_class = 'ops' and p_owner_key is null
+            and v_actor_class in ('ops', 'staff', 'automated') and p_mode = 'ops')
+      );
   elsif p_event_type = 'ai_settled' then
     select true into v_activity_verified
     from public.ai_usage_ledger ledger
     where ledger.operation_id = p_operation_id
-      and ledger.state in ('settled', 'uncertain');
+      and ledger.state in ('settled', 'uncertain')
+      and (
+        (ledger.actor_class = 'registered' and p_owner_key = ledger.subject_key
+         and v_actor_class = 'registered' and p_mode = 'live')
+        or (ledger.actor_class = 'demo' and p_owner_key is null
+            and v_actor_class = 'demo' and p_mode = 'demo')
+        or (ledger.actor_class = 'ops' and p_owner_key is null
+            and v_actor_class in ('ops', 'staff', 'automated') and p_mode = 'ops')
+      );
   elsif p_event_type = 'signup_admitted' then
     select true into v_activity_verified
     from public.signup_admissions admission
@@ -1150,7 +1313,10 @@ begin
      and v_activity_verified is not true then
     raise exception using errcode = 'P0002', message = 'event_activity_not_found';
   end if;
-  if p_event_type in ('operation_error', 'rate_limited')
+  if p_event_type in (
+       'ai_admitted', 'ai_settled', 'signup_admitted', 'delete_completed',
+       'operation_error', 'rate_limited'
+     )
      and v_activity_verified is not true then
     raise exception using errcode = 'P0002', message = 'event_admission_not_found';
   end if;
@@ -1224,9 +1390,10 @@ begin
     'total_registered', 'new_registered', 'active_accounts', 'returned_accounts',
     'activated_accounts', 'demo_events', 'course_created', 'document_ready',
     'grounded_chat', 'deadline_saved', 'delete_completed', 'ai_admitted',
-    'operation_error', 'rate_limited'
+    'ai_settled', 'signup_admitted', 'operation_error', 'rate_limited'
   ) or p_mode not in ('live', 'demo', 'ops')
-    or (p_release_id is not null and char_length(p_release_id) > 120)
+    or p_release_id is null or btrim(p_release_id) = ''
+    or char_length(p_release_id) > 120
     or p_window_from is null or p_window_until is null
     or p_window_from >= p_window_until
     or p_coverage_status not in ('complete', 'partial', 'unavailable')
@@ -1307,6 +1474,10 @@ declare
   v_admitted_live bigint;
   v_admitted_demo bigint;
   v_admitted_ops bigint;
+  v_settled_live bigint;
+  v_settled_demo bigint;
+  v_settled_ops bigint;
+  v_signup bigint;
   v_rate_limited_live bigint;
   v_rate_limited_demo bigint;
   v_rate_limited_ops bigint;
@@ -1327,9 +1498,10 @@ begin
   ) then
     raise exception using errcode = '42501', message = 'operator_required';
   end if;
-  if p_from is null or p_until is null or p_from >= p_until
+  if p_from is null or p_until is null or p_from > p_until
      or p_until - p_from > interval '90 days'
-     or (p_release_id is not null and char_length(p_release_id) > 120) then
+     or p_release_id is null or btrim(p_release_id) = ''
+     or char_length(p_release_id) > 120 then
     raise exception using errcode = '22023', message = 'invalid_metrics_window';
   end if;
 
@@ -1367,7 +1539,7 @@ begin
     and not profile.is_admin and user_record.email_confirmed_at is not null
     and user_record.email_confirmed_at <= v_snapshot
     and event.occurred_at >= p_from and event.occurred_at < p_until
-    and (v_release is null or event.release_id = v_release);
+    and event.release_id = v_release;
   select count(distinct event.owner_key) into v_first_day_active
   from public.product_events event
   join public.auth_profiles profile on profile.owner_key = event.owner_key
@@ -1381,7 +1553,7 @@ begin
     and event.occurred_at >= p_from and event.occurred_at < p_until
     and (event.occurred_at at time zone 'Asia/Almaty')::date
         = (p_from at time zone 'Asia/Almaty')::date
-    and (v_release is null or event.release_id = v_release);
+    and event.release_id = v_release;
   select count(*) into v_returned
   from (
     select event.owner_key
@@ -1396,7 +1568,7 @@ begin
       and not profile.is_admin and user_record.email_confirmed_at is not null
       and user_record.email_confirmed_at <= v_snapshot
       and event.occurred_at >= p_from and event.occurred_at < p_until
-      and (v_release is null or event.release_id = v_release)
+      and event.release_id = v_release
     group by event.owner_key
     having bool_or(
              (event.occurred_at at time zone 'Asia/Almaty')::date
@@ -1418,7 +1590,7 @@ begin
         and course.mode = 'live'
         and course.activity_id is not null and course.consent_version is not null
         and course.occurred_at >= p_from and course.occurred_at < p_until
-        and (v_release is null or course.release_id = v_release)
+        and course.release_id = v_release
         and exists (
           select 1 from public.product_events ready
           where ready.owner_key = profile.owner_key and ready.event_type = 'document_ready'
@@ -1427,7 +1599,7 @@ begin
             and ready.activity_course_id = course.activity_course_id
             and ready.occurred_at >= course.occurred_at
             and ready.occurred_at < p_until
-            and (v_release is null or ready.release_id = v_release)
+            and ready.release_id = v_release
             and exists (
               select 1 from public.product_events meaningful
               where meaningful.owner_key = profile.owner_key
@@ -1438,110 +1610,214 @@ begin
                 and meaningful.activity_course_id = ready.activity_course_id
                 and meaningful.occurred_at >= ready.occurred_at
                 and meaningful.occurred_at < p_until
-                and (v_release is null or meaningful.release_id = v_release)
+                and meaningful.release_id = v_release
             )
         )
     );
   select count(*) into v_demo from public.product_events event
   where event.actor_class = 'demo' and event.mode = 'demo'
     and event.occurred_at >= p_from and event.occurred_at < p_until
-    and (v_release is null or event.release_id = v_release);
+    and event.release_id = v_release;
   select count(*) into v_course from public.product_events event
   where event.actor_class = 'registered' and event.mode = 'live'
     and event.event_type = 'course_created'
     and event.activity_id is not null and event.consent_version is not null
     and event.occurred_at >= p_from and event.occurred_at < p_until
-    and (v_release is null or event.release_id = v_release);
+    and event.release_id = v_release;
   select count(*) into v_document from public.product_events event
   where event.actor_class = 'registered' and event.mode = 'live'
     and event.event_type = 'document_ready'
     and event.eligible_at_event
     and event.occurred_at >= p_from and event.occurred_at < p_until
-    and (v_release is null or event.release_id = v_release);
+    and event.release_id = v_release;
   select count(*) into v_grounded from public.product_events event
   where event.actor_class = 'registered' and event.mode = 'live'
     and event.event_type = 'grounded_chat'
     and event.eligible_at_event
     and event.occurred_at >= p_from and event.occurred_at < p_until
-    and (v_release is null or event.release_id = v_release);
+    and event.release_id = v_release;
   select count(*) into v_deadline from public.product_events event
   where event.actor_class = 'registered' and event.mode = 'live'
     and event.event_type = 'deadline_saved'
     and event.eligible_at_event
     and event.occurred_at >= p_from and event.occurred_at < p_until
-    and (v_release is null or event.release_id = v_release);
-  select count(*) into v_deletes from public.product_events event
+    and event.release_id = v_release;
+  select count(*) into v_deletes
+  from public.product_events event
+  join public.cleanup_jobs job
+    on job.id = event.activity_id
+   and job.operation_id = event.operation_id
+   and job.state = 'completed'
+   and job.completed_at <= v_snapshot
   where event.actor_class = 'automated' and event.mode = 'ops'
     and event.event_type = 'delete_completed'
-    and event.activity_id is not null
+    and job.completed_at >= p_from and job.completed_at < p_until
     and event.occurred_at >= p_from and event.occurred_at < p_until
-    and (v_release is null or event.release_id = v_release);
-  select count(*) into v_admitted_live from public.product_events event
+    and event.occurred_at <= v_snapshot
+    and event.release_id = v_release;
+  select count(*) into v_admitted_live
+  from public.product_events event
+  join public.ai_usage_ledger ledger
+    on ledger.operation_id = event.operation_id
+   and ledger.actor_class = 'registered'
+   and ledger.state <> 'rejected'
+   and event.owner_key = ledger.subject_key
+   and ledger.created_at <= v_snapshot
   where event.event_type = 'ai_admitted'
     and event.mode = 'live' and event.actor_class = 'registered'
-    and event.occurred_at >= p_from and event.occurred_at < p_until
-    and (v_release is null or event.release_id = v_release);
-  select count(*) into v_admitted_demo from public.product_events event
+    and ledger.created_at >= p_from and ledger.created_at < p_until
+    and event.occurred_at <= v_snapshot
+    and event.release_id = v_release;
+  select count(*) into v_admitted_demo
+  from public.product_events event
+  join public.ai_usage_ledger ledger
+    on ledger.operation_id = event.operation_id
+   and ledger.actor_class = 'demo'
+   and ledger.state <> 'rejected'
+   and ledger.created_at <= v_snapshot
   where event.event_type = 'ai_admitted'
     and event.mode = 'demo' and event.actor_class = 'demo'
-    and event.occurred_at >= p_from and event.occurred_at < p_until
-    and (v_release is null or event.release_id = v_release);
-  select count(*) into v_admitted_ops from public.product_events event
+    and ledger.created_at >= p_from and ledger.created_at < p_until
+    and event.occurred_at <= v_snapshot
+    and event.release_id = v_release;
+  select count(*) into v_admitted_ops
+  from public.product_events event
+  join public.ai_usage_ledger ledger
+    on ledger.operation_id = event.operation_id
+   and ledger.actor_class = 'ops'
+   and ledger.state <> 'rejected'
+   and ledger.created_at <= v_snapshot
   where event.event_type = 'ai_admitted'
     and event.mode = 'ops' and event.actor_class in ('ops', 'staff', 'automated')
-    and event.occurred_at >= p_from and event.occurred_at < p_until
-    and (v_release is null or event.release_id = v_release);
-  select count(*) into v_errors_live from public.product_events event
+    and ledger.created_at >= p_from and ledger.created_at < p_until
+    and event.occurred_at <= v_snapshot
+    and event.release_id = v_release;
+  select count(*) into v_settled_live
+  from public.product_events event
+  join public.ai_usage_ledger ledger
+    on ledger.operation_id = event.operation_id
+   and ledger.actor_class = 'registered'
+   and ledger.state in ('settled', 'uncertain')
+   and event.owner_key = ledger.subject_key
+   and ledger.settled_at <= v_snapshot
+  where event.event_type = 'ai_settled' and event.mode = 'live'
+    and event.actor_class = 'registered'
+    and ledger.settled_at >= p_from and ledger.settled_at < p_until
+    and event.occurred_at <= v_snapshot and event.release_id = v_release;
+  select count(*) into v_settled_demo
+  from public.product_events event
+  join public.ai_usage_ledger ledger
+    on ledger.operation_id = event.operation_id
+   and ledger.actor_class = 'demo'
+   and ledger.state in ('settled', 'uncertain')
+   and ledger.settled_at <= v_snapshot
+  where event.event_type = 'ai_settled' and event.mode = 'demo'
+    and event.actor_class = 'demo'
+    and ledger.settled_at >= p_from and ledger.settled_at < p_until
+    and event.occurred_at <= v_snapshot and event.release_id = v_release;
+  select count(*) into v_settled_ops
+  from public.product_events event
+  join public.ai_usage_ledger ledger
+    on ledger.operation_id = event.operation_id
+   and ledger.actor_class = 'ops'
+   and ledger.state in ('settled', 'uncertain')
+   and ledger.settled_at <= v_snapshot
+  where event.event_type = 'ai_settled' and event.mode = 'ops'
+    and event.actor_class in ('ops', 'staff', 'automated')
+    and ledger.settled_at >= p_from and ledger.settled_at < p_until
+    and event.occurred_at <= v_snapshot and event.release_id = v_release;
+  select count(*) into v_signup
+  from public.product_events event
+  join public.signup_admissions admission
+    on admission.operation_id = event.operation_id
+   and admission.state = 'admitted'
+   and admission.admitted_at <= v_snapshot
+  where event.event_type = 'signup_admitted'
+    and event.mode = 'ops' and event.actor_class in ('ops', 'staff', 'automated')
+    and admission.admitted_at >= p_from and admission.admitted_at < p_until
+    and event.occurred_at <= v_snapshot and event.release_id = v_release;
+  select count(distinct event.operation_id) into v_errors_live
+  from public.product_events event
   where event.event_type = 'operation_error'
     and event.mode = 'live' and event.actor_class = 'registered'
     and exists (
-      select 1 from public.product_events admission
+      select 1
+      from public.product_events admission
+      join public.ai_usage_ledger ledger
+        on ledger.operation_id = admission.operation_id
+       and ledger.actor_class = 'registered'
+       and ledger.state <> 'rejected'
+       and ledger.subject_key = admission.owner_key
       where admission.operation_id = event.operation_id
         and admission.event_type = 'ai_admitted'
+        and admission.owner_key is not distinct from event.owner_key
         and admission.release_id is not distinct from event.release_id
         and admission.mode = event.mode
+        and ledger.created_at >= p_from and ledger.created_at < p_until
+        and ledger.created_at <= v_snapshot
+        and admission.occurred_at <= v_snapshot
     )
-    and event.occurred_at >= p_from and event.occurred_at < p_until
-    and (v_release is null or event.release_id = v_release);
-  select count(*) into v_errors_demo from public.product_events event
+    and event.occurred_at <= v_snapshot
+    and event.release_id = v_release;
+  select count(distinct event.operation_id) into v_errors_demo
+  from public.product_events event
   where event.event_type = 'operation_error'
     and event.mode = 'demo' and event.actor_class = 'demo'
     and exists (
-      select 1 from public.product_events admission
+      select 1
+      from public.product_events admission
+      join public.ai_usage_ledger ledger
+        on ledger.operation_id = admission.operation_id
+       and ledger.actor_class = 'demo'
+       and ledger.state <> 'rejected'
       where admission.operation_id = event.operation_id
         and admission.event_type = 'ai_admitted'
+        and admission.owner_key is not distinct from event.owner_key
         and admission.release_id is not distinct from event.release_id
         and admission.mode = event.mode
+        and ledger.created_at >= p_from and ledger.created_at < p_until
+        and ledger.created_at <= v_snapshot
+        and admission.occurred_at <= v_snapshot
     )
-    and event.occurred_at >= p_from and event.occurred_at < p_until
-    and (v_release is null or event.release_id = v_release);
-  select count(*) into v_errors_ops from public.product_events event
+    and event.occurred_at <= v_snapshot
+    and event.release_id = v_release;
+  select count(distinct event.operation_id) into v_errors_ops
+  from public.product_events event
   where event.event_type = 'operation_error'
     and event.mode = 'ops' and event.actor_class in ('ops', 'staff', 'automated')
     and exists (
-      select 1 from public.product_events admission
+      select 1
+      from public.product_events admission
+      join public.ai_usage_ledger ledger
+        on ledger.operation_id = admission.operation_id
+       and ledger.actor_class = 'ops'
+       and ledger.state <> 'rejected'
       where admission.operation_id = event.operation_id
         and admission.event_type = 'ai_admitted'
+        and admission.owner_key is not distinct from event.owner_key
         and admission.release_id is not distinct from event.release_id
         and admission.mode = event.mode
+        and ledger.created_at >= p_from and ledger.created_at < p_until
+        and ledger.created_at <= v_snapshot
+        and admission.occurred_at <= v_snapshot
     )
-    and event.occurred_at >= p_from and event.occurred_at < p_until
-    and (v_release is null or event.release_id = v_release);
+    and event.occurred_at <= v_snapshot
+    and event.release_id = v_release;
   select count(*) into v_rate_limited_live from public.product_events event
   where event.event_type = 'rate_limited'
     and event.mode = 'live' and event.actor_class = 'registered'
     and event.occurred_at >= p_from and event.occurred_at < p_until
-    and (v_release is null or event.release_id = v_release);
+    and event.release_id = v_release;
   select count(*) into v_rate_limited_demo from public.product_events event
   where event.event_type = 'rate_limited'
     and event.mode = 'demo' and event.actor_class = 'demo'
     and event.occurred_at >= p_from and event.occurred_at < p_until
-    and (v_release is null or event.release_id = v_release);
+    and event.release_id = v_release;
   select count(*) into v_rate_limited_ops from public.product_events event
   where event.event_type = 'rate_limited'
     and event.mode = 'ops' and event.actor_class in ('ops', 'staff', 'automated')
     and event.occurred_at >= p_from and event.occurred_at < p_until
-    and (v_release is null or event.release_id = v_release);
+    and event.release_id = v_release;
 
   return query
   with metrics(metric, classification, mode, value, denominator, limitation) as (
@@ -1559,6 +1835,10 @@ begin
       ('ai_admitted', 'aggregate', 'live', v_admitted_live, null::bigint, 'Persisted AI reservations admitted for live registered accounts.'),
       ('ai_admitted', 'aggregate', 'demo', v_admitted_demo, null::bigint, 'Persisted AI reservations admitted for synthetic demo actors.'),
       ('ai_admitted', 'aggregate', 'ops', v_admitted_ops, null::bigint, 'Persisted AI reservations admitted for operator and automated actors.'),
+      ('ai_settled', 'aggregate', 'live', v_settled_live, null::bigint, 'AI settlements backed by settled or uncertain registered ledger rows.'),
+      ('ai_settled', 'aggregate', 'demo', v_settled_demo, null::bigint, 'Synthetic AI settlements backed by settled or uncertain ledger rows.'),
+      ('ai_settled', 'aggregate', 'ops', v_settled_ops, null::bigint, 'Ops AI settlements backed by settled or uncertain ledger rows.'),
+      ('signup_admitted', 'aggregate', 'ops', v_signup, null::bigint, 'Signup admissions backed by durable admitted identity records.'),
       ('delete_completed', 'aggregate', 'ops', v_deletes, null::bigint, 'Anonymized completed deletion receipts.'),
       ('operation_error', 'aggregate', 'live', v_errors_live, v_admitted_live, 'AI provider operation errors over admitted AI reservations; rate limits are excluded.'),
       ('operation_error', 'aggregate', 'demo', v_errors_demo, v_admitted_demo, 'Synthetic AI provider operation errors over admitted reservations; rate limits are excluded.'),
@@ -1571,8 +1851,7 @@ begin
          metrics.classification, v_release, metrics.mode,
          case when coalesce(coverage.coverage_status, 'unavailable') = 'unavailable'
               then null else metrics.value end,
-         case when coalesce(coverage.coverage_status, 'unavailable') = 'unavailable'
-              then null else metrics.denominator end,
+         metrics.denominator,
          coalesce(coverage.coverage_status, 'unavailable'),
          coverage.coverage_percent, coverage.as_of, coverage.source_version,
          coalesce(coverage.limitation,
@@ -1584,6 +1863,23 @@ begin
    and coverage.mode = metrics.mode
    and coverage.window_from = p_from
    and coverage.window_until = p_until;
+end;
+$$;
+
+create or replace function public.prune_completed_cleanup_receipts()
+returns integer
+language plpgsql
+security definer
+set search_path = pg_catalog, public
+as $$
+declare
+  v_deleted integer;
+begin
+  delete from public.cleanup_jobs job
+  where job.state = 'completed'
+    and job.completed_at < clock_timestamp() - interval '30 days';
+  get diagnostics v_deleted = row_count;
+  return v_deleted;
 end;
 $$;
 
@@ -1602,6 +1898,7 @@ declare
   v_existing public.cleanup_jobs%rowtype;
   v_job_id uuid;
 begin
+  perform public.prune_completed_cleanup_receipts();
   if v_owner_key is null then
     raise exception using errcode = '42501', message = 'verified_consent_required';
   end if;
@@ -1652,7 +1949,13 @@ begin
     set owner_key = null
     where attempt.owner_key = v_owner_key;
     update public.upload_admission_receipts receipt
-    set owner_key = null
+    set owner_key = null,
+        intent_id = null,
+        course_id = null,
+        document_id = null,
+        request_fingerprint = null,
+        terminal_status = 'removed',
+        expires_at = null
     where receipt.owner_key = v_owner_key;
   elsif p_target_type = 'course' then
     update public.product_events
@@ -1745,6 +2048,7 @@ begin
   if current_setting('role', true) <> 'service_role' then
     raise exception using errcode = '42501', message = 'trusted_service_required';
   end if;
+  perform public.prune_completed_cleanup_receipts();
   if p_lease_token is null or p_lease_seconds not between 1 and 600 then
     raise exception using errcode = '22023', message = 'invalid_cleanup_lease';
   end if;
@@ -1870,6 +2174,30 @@ begin
     raise exception using errcode = 'P0001', message = 'auth_identity_cleanup_pending';
   end if;
 
+  update public.upload_admission_receipts receipt
+  set terminal_status = 'removed',
+      intent_id = null,
+      course_id = null,
+      document_id = null,
+      bucket_id = null,
+      object_key = null,
+      request_fingerprint = null,
+      expires_at = null,
+      owner_key = case when v_job.target_type = 'account' then null else receipt.owner_key end
+  where (
+    receipt.owner_key = v_job.owner_key
+    and (
+      (v_job.target_type = 'document' and receipt.document_id = v_job.target_id)
+      or (v_job.target_type = 'course' and receipt.course_id = v_job.target_id)
+      or v_job.target_type = 'account'
+    )
+  ) or (
+    v_job.target_type = 'account'
+    and receipt.owner_key is null
+    and left(receipt.object_key, char_length(v_job.owner_key::text) + 1)
+        = v_job.owner_key::text || '/'
+  );
+
   delete from public.upload_intents intent
   where intent.owner_key = v_job.owner_key
     and (
@@ -1893,11 +2221,8 @@ begin
       owner_key = case when v_job.target_type = 'account' then null else owner_key end,
       completed_at = clock_timestamp(), updated_at = clock_timestamp(), error_code = null
   where id = p_job_id;
-  if v_job.target_type = 'account' then
-    update public.upload_admission_receipts receipt
-    set owner_key = null
-    where receipt.owner_key = v_job.owner_key;
-  end if;
+  delete from public.cleanup_job_objects
+  where job_id = p_job_id;
   return 'completed';
 end;
 $$;
@@ -1933,6 +2258,7 @@ $$;
 
 revoke all on function public.acquire_quota_lock(text) from public, anon, authenticated, service_role;
 revoke all on function public.record_upload_admission_receipt() from public, anon, authenticated, service_role;
+revoke all on function public.sync_upload_admission_receipt() from public, anon, authenticated, service_role;
 revoke all on function public.validate_message_citation() from public, anon, authenticated, service_role;
 revoke all on function public.refresh_document_chunk_search_vector() from public, anon, authenticated, service_role;
 revoke all on function public.read_context(uuid, text, integer) from public, anon, authenticated, service_role;
@@ -1944,6 +2270,7 @@ revoke all on function public.reserve_signup(uuid, uuid) from public, anon, auth
 revoke all on function public.append_event(uuid, text, uuid, text, text, text, text, uuid) from public, anon, authenticated, service_role;
 revoke all on function public.record_metric_coverage(text, text, text, timestamptz, timestamptz, text, numeric, text, text, timestamptz) from public, anon, authenticated, service_role;
 revoke all on function public.summarize(timestamptz, timestamptz, text) from public, anon, authenticated, service_role;
+revoke all on function public.prune_completed_cleanup_receipts() from public, anon, authenticated, service_role;
 revoke all on function public.request_cleanup(text, uuid, uuid) from public, anon, authenticated, service_role;
 revoke all on function public.claim_cleanup(uuid, uuid, integer) from public, anon, authenticated, service_role;
 revoke all on function public.verify_cleanup_storage(uuid, uuid) from public, anon, authenticated, service_role;
@@ -1960,6 +2287,7 @@ grant execute on function public.append_event(uuid, text, uuid, text, text, text
 grant execute on function public.record_metric_coverage(text, text, text, timestamptz, timestamptz, text, numeric, text, text, timestamptz) to service_role;
 grant execute on function public.summarize(timestamptz, timestamptz, text) to authenticated;
 grant execute on function public.request_cleanup(text, uuid, uuid) to authenticated;
+grant execute on function public.prune_completed_cleanup_receipts() to service_role;
 grant execute on function public.claim_cleanup(uuid, uuid, integer) to service_role;
 grant execute on function public.verify_cleanup_storage(uuid, uuid) to service_role;
 grant execute on function public.complete_cleanup(uuid, uuid) to service_role;

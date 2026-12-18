@@ -1,6 +1,6 @@
 {
   "contract": "DATA_OPS_V2",
-  "version": "v2.3.0",
+  "version": "v2.4.0",
   "migration": "database/supabase/migrations/004_usage_search_cleanup.sql",
   "release_status": "local-contract-fixture; not hosted acceptance",
   "rpcs": {
@@ -24,9 +24,78 @@
         {"sqlstate": "42501", "message": "trusted_service_required"},
         {"sqlstate": "22023", "message": "invalid_ai_reservation"},
         {"sqlstate": "23505", "message": "idempotency_conflict"},
+        {"sqlstate": "P0001", "message": "ai_quota_reached"}
+      ]
+    },
+    "begin_ai_send": {
+      "arguments": {
+        "p_operation_id": "00000000-0000-0000-0000-000000000201"
+      },
+      "success": true,
+      "false_case": "Operation is missing, expired, or has already crossed the send-once transition.",
+      "errors": [
+        {"sqlstate": "42501", "message": "trusted_service_required"},
         {"sqlstate": "P0001", "message": "ai_quota_reached"},
         {"sqlstate": "P0001", "message": "ai_in_flight_limit_reached"}
       ]
+    },
+    "settle_ai": {
+      "arguments": {
+        "p_operation_id": "00000000-0000-0000-0000-000000000201",
+        "p_consumed_tokens": 900,
+        "p_outcome_code": "provider_success",
+        "p_uncertain": false
+      },
+      "success": [
+        {
+          "operation_id": "00000000-0000-0000-0000-000000000201",
+          "state": "settled",
+          "charged_tokens": 900,
+          "overage_tokens": 400,
+          "overage_status": "pending"
+        }
+      ],
+      "errors": [
+        {"sqlstate": "42501", "message": "trusted_service_required"},
+        {"sqlstate": "P0002", "message": "ai_reservation_not_found"},
+        {"sqlstate": "P0001", "message": "ai_send_not_started"}
+      ]
+    },
+    "reserve_signup": {
+      "arguments": {
+        "p_operation_id": "00000000-0000-0000-0000-000000000401",
+        "p_identity_key": "00000000-0000-0000-0000-000000000402"
+      },
+      "success": [
+        {"admitted": true, "created": true, "retry_after_seconds": null}
+      ],
+      "terminal_replay": [
+        {"admitted": true, "created": false, "retry_after_seconds": null}
+      ],
+      "errors": [
+        {"sqlstate": "42501", "message": "trusted_service_required"},
+        {"sqlstate": "22023", "message": "invalid_signup_admission"},
+        {"sqlstate": "23505", "message": "idempotency_conflict"}
+      ]
+    },
+    "read_context": {
+      "arguments": {
+        "p_course_id": "00000000-0000-0000-0000-000000000501",
+        "p_query": "exam preparation",
+        "p_limit": 4
+      },
+      "success": [
+        {
+          "id": "00000000-0000-0000-0000-000000000502",
+          "document_id": "00000000-0000-0000-0000-000000000503",
+          "course_id": "00000000-0000-0000-0000-000000000501",
+          "title": "Exam guide",
+          "locator": "page 3",
+          "excerpt": "Synthetic retrieval excerpt.",
+          "score": 0.75
+        }
+      ],
+      "scope": "Only ready, non-deleted source chunks owned by the authenticated subject and selected course."
     },
     "append_event": {
       "arguments": {
@@ -191,8 +260,40 @@
       ]
     }
   },
+  "final_18_sql_reference": {
+    "timezone": "Asia/Almaty",
+    "release_id": "fixture-release-a",
+    "normal_cutoff": "2026-12-08T10:00:00+05:00",
+    "normal": {
+      "dau": {"value": 2, "denominator": 6, "coverage_status": "complete"},
+      "rolling_30_day_mau": {"value": 4, "denominator": 6, "coverage_status": "complete"}
+    },
+    "midnight_cutoff": "2026-12-08T00:00:00+05:00",
+    "midnight": {
+      "dau": {
+        "value": null,
+        "denominator": 6,
+        "coverage_status": "unavailable",
+        "limitation": "no elapsed observation coverage"
+      },
+      "rolling_30_day_mau": {
+        "value": 0,
+        "denominator": 6,
+        "coverage_status": "partial",
+        "limitation": "known observation window starts after the requested window"
+      }
+    },
+    "references": [
+      "../../docs/final-exam/pilot/metrics-fixture.csv",
+      "../../docs/final-exam/pilot/metrics-midnight-fixture.csv"
+    ]
+  },
   "event_mapping": {
-    "operation_error": "AI provider error; must follow matching ai_admitted event and is divided by admitted AI attempts.",
+    "operation_error": "AI provider error; must follow a matching ai_admitted event in the same admission cohort, owner, release and mode. ai_in_flight_limit_reached is raised by begin_ai_send before provider dispatch.",
+    "ai_admitted": "Counts only with a matching non-rejected ai_usage_ledger row for the same operation, actor and owner/mode.",
+    "ai_settled": "Counts only with a matching settled or uncertain ai_usage_ledger row.",
+    "signup_admitted": "Counts only with a matching admitted signup_admissions row.",
+    "delete_completed": "Counts only with a matching completed cleanup_jobs row and job ID.",
     "rate_limited": "Rejected request; separately counted and excluded from admitted-attempt denominator.",
     "meaningful_live_activity": [
       "document_ready with verified source bytes",
