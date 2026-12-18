@@ -1,0 +1,2 @@
+local_date,stable_id,owner,started_at,ended_at,planned_minutes,hands_on_minutes_or_null,effort_type,from_status,to_status,blocker,source
+2026-12-18,FINAL-15,Gleb,,,300-480,,AI-assisted document preparation,Not independently observed,Prepared for review,"No ClickUp status transition was performed or verified; actual owner hands-on time, SRC-03 monthly source and independent acceptance pending","FINAL-15 Guide; repository evidence; generated document packet"

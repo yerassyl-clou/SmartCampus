@@ -1,0 +1,169 @@
+# SmartCampus Student Workspace: Business Case
+
+**Document 01 · Owner: Gleb · Evidence cut: 18 December 2026, Asia/Almaty**
+**Status: Owner-prepared review draft; independent acceptance pending**
+
+## Executive case
+
+SmartCampus is an academic prototype for students who keep course material,
+course questions and deadlines in separate places. Its proposed value is a
+single course workspace that answers from a student's own material, shows the
+source passage and keeps actionable deadlines beside that course. This is a
+product-value hypothesis, not a measured improvement in grades, study time or
+retention.
+
+The current project is a bounded academic exercise. The target user is a
+student; a future buyer or institutional sponsor is a separate, unvalidated
+hypothesis. No real client agreement, paid customer, production launch,
+participant result or commercial revenue is evidenced here.
+
+## User need and representative scenario
+
+Before a submission, a student remembers that an assignment date was mentioned
+but not whether the syllabus also required an interview plan. They search a
+course PDF, copy a date into a calendar and later lose the paragraph that
+explains the requirement. Repeating this across courses creates a risk of
+using an outdated date or missing a condition.
+
+In the proposed flow, the student opens one course, asks a question about an
+authorized course document, checks the cited page or section, and adds or
+confirms a deadline with its source. If the date is only a relative phrase
+(for example, "Week 8"), the system must not invent a calendar date. If there
+is no supporting passage, it must say that evidence is insufficient.
+
+The scenario explains the need; it is not a user interview or a claim that the
+feature has been accepted in a hosted release.
+
+## Proposed solution and alternatives
+
+| Option | What the student does | Potential advantage | Trade-off / limitation |
+|---|---|---|---|
+| SmartCampus workspace | Keep course files together, ask a bounded question, inspect the cited source and manage sourced deadlines | Fewer context switches; a source can be checked in the same course context | Requires authorized uploads, secure ownership, reliable extraction, quotas and a working provider; incorrect retrieval remains a risk |
+| Search a PDF manually | Use the document viewer's search and read surrounding pages | No new service, direct access to the original | Search terms may miss synonyms; dates and requirements still need manual tracking across files |
+| Calendar plus manual notes | Read the course material and copy dates and conditions into existing tools | Familiar and independent of SmartCampus availability | Manual transcription can lose provenance or become stale; the calendar does not answer document questions |
+| General-purpose chatbot | Ask a question without a course-scoped source workflow | Convenient for broad questions | May answer without the student's source; not a substitute for exact, verifiable course evidence |
+
+SmartCampus is differentiated by the intended combination of course-scoped
+retrieval, visible source locators and sourced deadline management, not by
+claiming a new foundation model or guaranteed accuracy.
+
+## Evidence, claims and limits
+
+| Evidence / source | What it supports | What it does not support |
+|---|---|---|
+| Approved V2 product contract, mirrored in `docs/final-exam/AGENT_PLAYBOOK.md` (SRC-02) | The target user journey, 12 story definitions, intended acceptance cases and release boundaries | User demand, adoption, time saved, student outcomes or product-market fit |
+| FINAL-02 local Chromium design checks and synthetic screenshots | A design prototype exercised route, locale, theme and viewport states with authored synthetic content | A production UI, live authentication, real student behavior or hosted availability |
+| FINAL-03 / FINAL-07 local and disposable-database evidence | Specific schema ownership, upload reservation, parsing and quota invariants passed in the documented test modes | Hosted Supabase acceptance, real Storage/TUS transfer, provider access or release authorization |
+| FINAL-18 status dated 14 December 2026 | Live analytics and pilot results were unavailable; the workspace release was on HOLD | Zero users, a successful pilot or any numeric adoption result |
+| Historical finance register SRC-03 and pinned `FORECAST.csv` | A historical annual projection and its arithmetic inputs | Receipts, signed demand, a verified monthly schedule or realized profit |
+
+The project should test the value hypothesis with an authorized, privacy-safe
+pilot. Useful measures are: answer correctness against a reviewed source,
+whether the student opens the cited passage, time to locate a course
+requirement, deadline confirmation errors, and repeat use. Record a baseline,
+task, sample size, observation window and mode. Separate real eligible
+participants from guests, team QA and synthetic fixtures. No such outcome is
+claimed in this document.
+
+## Historical financial projection (USD; forecast, not actual)
+
+The historical source states 28 department-months at $200 each, $160 fixed
+cost for each of 12 months, $30 variable cost per department-month, and one
+$800 startup cost:
+
+| Annual historical scenario | Calculation | Projected USD |
+|---|---:|---:|
+| Revenue | 28 x $200 | $5,600 |
+| Fixed cost | 12 x $160 | ($1,920) |
+| Variable cost | 28 x $30 | ($840) |
+| Startup cost | One-time | ($800) |
+| Net projection | $5,600 - $1,920 - $840 - $800 | **$2,040** |
+
+These are historical assumptions, not current project income, a customer
+contract, an approved price or a cash balance. The original source workbook
+and its monthly allocation were not available in the reviewed repository
+materials. The prior CSV duplicated this annual row as both M1 and M2 and
+charged startup twice. This submission removes that misleading duplication:
+the annual arithmetic is preserved once, while M1-M12 remain unallocated
+until the permissioned source schedule is available.
+
+The source's historical claim of break-even in M10 remains **unverified**.
+The annual contribution threshold is 16 department-months:
+($1,920 + $800) / ($200 - $30) = 16. This is an annual volume threshold, not
+a calendar month. Without the monthly customer/volume schedule, no calendar
+break-even month can be independently derived.
+
+| Downside case | Annual calculation | Projected net |
+|---|---:|---:|
+| Half-demand case, rounded down by period in the historical assumption; stated annual total 12 | 12 x $200 - $1,920 - 12 x $30 - $800 | **($680)** |
+| Exactly 14 department-months in the year | 14 x $200 - $1,920 - 14 x $30 - $800 | **($340)** |
+
+The two downside rows are distinct scenarios. The first is carried as a
+historical stated result; its period-by-period rounding cannot be replayed
+without the missing monthly source schedule.
+
+## Current exam prototype: strict $0 budget is not zero actual spend
+
+The academic V2 plan sets a **$0 billed-operations budget** for the bounded
+exam window. It does not establish that the account was billed $0. No billing
+receipt, live account quota snapshot or verified spend ledger was present in
+the inspected sources. Actual billed spend is therefore **unknown**, not
+zero. Unpaid human effort is also unknown and must not be valued at zero.
+
+The approved V2 contract gives planning scenarios, not measurements:
+
+| Planned cohort | Estimated demand from contract | Conservative admission / stop behavior | Current observed usage and remaining headroom |
+|---|---|---|---|
+| 10 | 40 documents / 80 MB originals; 60 AI requests including demo/ops; 60.8 MB estimated database demand | Up to 40 ingestion attempts/day; shared AI reservation and provider headers govern | Unknown; no authorized live snapshot |
+| 20 | 80 documents / 160 MB; 100 AI requests; 71.6 MB estimated database demand | Spread ingestion across at least two daily caps; reserve only admitted AI calls | Unknown; no authorized live snapshot |
+| 30 | 120 documents / 240 MB; 140 AI requests desired, application ceiling 110; 82.4 MB estimated database demand | At most 110 admitted AI requests/day; at most 40 ingests/day; defer work at quota | Unknown; no authorized live snapshot |
+| 100 stress | 400 documents / 800 MB desired; 420 AI requests; 158 MB estimated database demand before caps | Global stored-byte cap 700 MB, AI admission ceiling 110/day and 40 ingests/day; stop or defer at guard | Unknown; no authorized live snapshot |
+
+These values are scenario estimates from the approved V2 planning contract,
+not observed students or remaining provider capacity. Published provider
+limits are not proof of this project's account entitlements. Before a live
+workspace opens, the operator must verify current account limits and billing,
+measure use, retain a reserve, stop new work before a hard quota, and keep a
+clearly labeled synthetic replay fallback available. A $0 budget cap must not
+be presented as a verified zero-dollar invoice.
+
+## Decision and next proof
+
+Continue only as a gated academic prototype. Keep public workspace release,
+recruitment, hosted Auth/Storage, paid service and commercial commitments on
+HOLD until the coordinator authorizes the environment and reviewers verify
+the applicable privacy, security, provider, quota and release checks. If
+authorization is unavailable, use only the permitted local/synthetic mode
+and state that limitation.
+
+Before treating the historical economics as a business case, obtain the
+permissioned SRC-03 workbook or owner-verified extract, preserve the
+source/date/units, reconstruct the M1-M12 allocation and recalculate both
+downside cases and cumulative break-even. Before claiming user value, obtain
+an approved pilot and real observations with a privacy-safe denominator.
+
+## Slide-ready summary
+
+**Slide title:** One course context for source-backed answers and deadlines.
+
+**On-slide claim:** SmartCampus is designed to keep a student's course files,
+verifiable answers and sourced deadlines together. Value and demand remain
+hypotheses; live use and commercial revenue are not evidenced.
+
+**Speaker notes:** Compare the workflow with manual PDF search and calendar
+entry. The prototype's differentiator is the intended source trail, not
+guaranteed answer quality. The $2,040 figure is a historical annual forecast,
+not team income. M10 is an unverified historical claim because the monthly
+schedule is unavailable. The exam prototype's $0 is a budget cap; actual
+billing is unknown.
+
+**AI disclosure:** Prepared with AI assistance for research synthesis,
+drafting, arithmetic checks and document formatting. The human owner must
+verify source access and content; independent reviewer acceptance is pending.
+
+## Source notes
+
+- SRC-02: [approved V2 product and resource contract](../AGENT_PLAYBOOK.md).
+- SRC-03: [source register](../SOURCE_REGISTER.md), which points to the historical SIS89/SIS1011 forecast. The permissioned original workbook and monthly schedule were not available in this repository snapshot.
+- Local/synthetic verification scope and limitations: [UI shell QA](../quality/UX_SHELL_QA.md), [schema QA](../quality/SCHEMA_QA.md) and [ingestion QA](../quality/INGESTION_QA.md).
+- [FINAL-18 handoff](../handoffs/FINAL-18.md): live analytics unavailable and workspace release on HOLD as of 14 December 2026.
