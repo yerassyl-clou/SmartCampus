@@ -1,14 +1,14 @@
 # FINAL-05 decisions for FINAL-13
 
-18 December 2026 · Asia/Almaty (UTC+05) · Operator Y · v2.5.1 · Independent review pending
+18 December 2026 · Asia/Almaty (UTC+05) · Operator Y · v2.5.2 · Independent review pending
 
 **GO for the protected owner account and local synthetic tests. HOLD for hosted workspace writes, public registration, recruitment and Production.** The merged SHA is the application baseline. This packet does not authorize a deployment. [Runbook](DEPLOYMENT_RUNBOOK.md) · [Evidence](../evidence/FINAL-05/README.md) · [Consumer checklist](../handoffs/FINAL-05.md)
 
-**Release blocker from the isolated cloud test.** After the notice changed, both profiles lost database access but received previously downloaded private bytes again on the same authenticated URL (200, cache HIT). Requests as the other user were denied. Require an independent hosted retest of access after consent changes before enabling uploads. [EV-FINAL-05-04](../evidence/FINAL-05/README.md#hosted-synthetic-results)
+**Isolated cloud retest passed.** Direct Storage reads previously returned cached bytes after consent changed ([EV-FINAL-05-04](../evidence/FINAL-05/README.md#hosted-synthetic-results)). The [new delivery path](../evidence/FINAL-05/CONSENT-RETEST.md) returned 403 with zero bytes to both existing sessions until each profile accepted the new version. Direct reads and link signing were denied. Review the server-only credential boundary, legacy cache drain and client integration before any rollout. No active Preview change.
 
 ## Snapshot of the active environment
 
-Observed 18 December 2026, 20:43–20:50 +05. The authorized Frankfurt Free lab then used the second active slot and shared quotas. Signups were disabled before seeding. The lab was paused and confirmed INACTIVE at 21:01:59 +05. Final metered usage is unknown.
+Observed 18 December 2026, 20:43–20:50 +05. The authorized Frankfurt Free lab then used the second active slot and shared quotas. Signups were disabled before seeding. The first pause was confirmed at 21:01:59 +05. The same lab was then restored for the authorized retest and paused again. Final metered usage is unknown.
 
 | Check | Result | Decision |
 | --- | --- | --- |

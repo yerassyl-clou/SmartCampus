@@ -5,7 +5,8 @@
   "work_items": [
     "Authorized the scoped synthetic rehearsal and maintained release holds",
     "Recorded approved protected OAuth evidence, matching SHA, plan observations and quota limits",
-    "Prepared a replayable local recovery test and a hosted consent regression report for FINAL-13"
+    "Prepared a replayable local recovery test and a hosted consent regression report for FINAL-13",
+    "Scoped a per-request delivery fix, verified stale consent denials in the restored Free lab and paused it again"
   ],
   "proof": [
     "tasks/FINAL-05.md",
@@ -13,7 +14,9 @@
     "product/CLOUD_GATES.md",
     "product/DEPLOYMENT_RUNBOOK.md",
     "evidence/FINAL-05/README.md",
-    "https://github.com/yerassyl-clou/SmartCampus/commit/abea75621ae288e4b95da2e7693d707898d1bfaf"
+    "https://github.com/yerassyl-clou/SmartCampus/commit/abea75621ae288e4b95da2e7693d707898d1bfaf",
+    "evidence/FINAL-05/CONSENT-RETEST.md",
+    "https://github.com/yerassyl-clou/SmartCampus/commit/2738f5a5060a9527a715a1f204007aa7536a95a5"
   ],
   "estimated_minutes": {
     "active_owner": 125,
@@ -32,11 +35,11 @@
   "ai_tools": [
     {
       "name": "Codex",
-      "purpose": "Read-only deployment comparison, disposable test automation, synthetic service verification and drafting"
+      "purpose": "Read-only deployment comparison, disposable test automation, synthetic service verification and drafting, Storage policy, Edge Function implementation and cloud retest"
     }
   ],
-  "slide_summary": "14–15 · Protected login verified. Hosted uploads held after stale consent reads.",
-  "speaker_notes": "Show how ownership and consent differ. Explain why cached reads require a managed retest even when the local restore passes.",
+  "slide_summary": "14–15 · Protected identity and independent consent. Revocation verified in the synthetic cloud lab.",
+  "speaker_notes": "Compare the cached baseline with 403 and zero bytes after the policy change. B accepted first while A remained blocked.",
   "approved_visuals": [],
   "confirmed_by": null,
   "confirmed_at": null

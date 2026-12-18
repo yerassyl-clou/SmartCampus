@@ -1,6 +1,8 @@
 # FINAL-05 verification log
 
-18 December 2026 · Asia/Almaty · Internal, sanitized · FINAL-13 input · v2.5.1
+18 December 2026 · Asia/Almaty · Internal, sanitized · FINAL-13 input · v2.5.2
+
+**Latest result.** [EV-FINAL-05-05](CONSENT-RETEST.md) passed on the isolated cloud lab. The failure below is the pre-fix baseline. The historical local probe runs 001–005 and does not exercise the new delivery function.
 
 ## Hosted synthetic results
 
@@ -17,7 +19,7 @@
 
 The lab was paused after saving these results. At 2026-12-18T21:01:59+05:00 the provider list showed INACTIVE for the lab and ACTIVE_HEALTHY for the existing Preview. No plan change or deletion. Recheck remaining quota before future work.
 
-Block hosted private file release. Do not treat a different URL or a client cache directive as a fix. No cross-user disclosure was observed. See [runbook](../../product/DEPLOYMENT_RUNBOOK.md) for retest and containment.
+At this checkpoint the delivery failure blocked hosted private files. Do not treat a different URL or a client cache directive as a fix. No cross-user disclosure was observed. See [runbook](../../product/DEPLOYMENT_RUNBOOK.md) for retest and containment.
 
 ## Inputs
 

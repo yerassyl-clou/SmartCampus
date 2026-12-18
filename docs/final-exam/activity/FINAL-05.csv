@@ -7,3 +7,5 @@ local_date,stable_id,owner,started_at,end,planned_minutes,hands_on_minutes_or_nu
 2026-12-18,FINAL-05,Yerassyl,2026-12-18T20:50:01+05:00,2026-12-18T20:50:24+05:00,0,null,agent-only,in progress,in progress,Local replay only,../evidence/FINAL-05/README.md#local-results
 2026-12-18,FINAL-05,Yerassyl,,2026-12-18T21:01:59+05:00,0,null,agent-assisted,in progress,in progress,Hosted cached reads after consent change - lab paused,../evidence/FINAL-05/README.md#hosted-synthetic-results
 2026-12-18,FINAL-05,Yerassyl,,2026-12-18T21:02:05+05:00,0,null,agent-assisted,in progress,in progress,Independent acceptance outstanding,../handoffs/FINAL-05.md
+2026-12-18,FINAL-05,Yerassyl,2026-12-18T21:23:09+05:00,2026-12-18T21:24:24+05:00,0,null,agent-only,in progress,in progress,Cloud consent retest passed - independent review pending,../evidence/FINAL-05/CONSENT-RETEST.md
+2026-12-18,FINAL-05,Yerassyl,,2026-12-18T21:26:27+05:00,0,null,agent-assisted,in progress,in progress,Lab INACTIVE - active rollout held,../handoffs/FINAL-05.md
