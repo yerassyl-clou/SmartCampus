@@ -1,0 +1,22 @@
+{
+  "id": "FINAL-17",
+  "role": "Technical integration and release coordinator",
+  "work_items": [
+    "Prepared mode-specific release and fallback steps and verified a reproducible, fictional-data source package."
+  ],
+  "proof": [
+    "product/RELEASE_MANIFEST.md"
+  ],
+  "estimated_owner_minutes": 70,
+  "actual_human_minutes": null,
+  "method": "AI-assisted preparation and operator verification",
+  "date": "2026-12-08",
+  "ai_tools": [
+    "Codex"
+  ],
+  "slide_summary": "Prepared mode-specific release and fallback steps and verified a reproducible, fictional-data source package.",
+  "speaker_notes": "ZIP from accepted main reproduced byte for byte. Clean extraction produced 3 courses, 6 deadlines and 6 documents. Local health and deadlines returned 200 and the frontend built.",
+  "approved_visuals": [],
+  "confirmed_by": null,
+  "confirmed_at": null
+}
