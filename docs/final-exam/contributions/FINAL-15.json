@@ -1,0 +1,48 @@
+{
+  "task_id": "FINAL-15",
+  "role": "business case, financial assumptions, roadmap and story traceability",
+  "work_items": [
+    "Prepared English Business Case and Product Roadmap editable sources and PDF outputs",
+    "Normalized historical annual finance rows and kept monthly allocation and M10 unverified",
+    "Restored the approved V2 US01-US12 mapping and planned test references",
+    "Prepared dated sprint backlog using the approved Task Index dates, estimates and dependencies",
+    "Prepared canonical RSK-V2-01 through RSK-V2-08 register and FINAL-14 issue cross-reference",
+    "Prepared resource baseline and recipient handoff packet; SRC-03 monthly extract requested and pending"
+  ],
+  "proof": [
+    "docs/final-exam/business/BUSINESS_CASE.md",
+    "docs/final-exam/planning/ROADMAP.md",
+    "docs/final-exam/submission/01-business-case.pdf",
+    "docs/final-exam/submission/03-product-roadmap.pdf",
+    "docs/final-exam/finance/FORECAST.csv",
+    "docs/final-exam/requirements/USER_STORIES.md",
+    "docs/final-exam/planning/SPRINT_BACKLOG.md",
+    "docs/final-exam/risk/RISK_REGISTER.md",
+    "docs/final-exam/handoffs/FINAL-15.md"
+  ],
+  "estimated_owner_minutes": "300-480 (historical task estimate, not measured for this session)",
+  "actual_owner_minutes": null,
+  "method": "AI-assisted document preparation from pinned repository evidence and task contracts; no private workbook values inferred; human owner, recipient and reviewer confirmations are separate and pending",
+  "date": "2026-12-18",
+  "ai_tools_and_purpose": "Copilot SDK in VS Code for source review, drafting, arithmetic cross-checks, Markdown-to-PDF generation and validation",
+  "english_slide_summary": "SmartCampus proposes source-backed study workflows, but value and demand remain hypotheses. SRC-03’s $2,040 annual net and M10 break-even are verified historical projections, not actuals. Hosted release and live pilot remain on HOLD/unverified.",
+  "speaker_notes": "Show the $2,040 annual formula and the -$30 to +$490 cumulative M9/M10 crossing in the historical model. The separate 16 department-month threshold is a volume, not a date. Actual spend and human effort remain unknown.",
+  "approved_visuals": [],
+  "confirmed_by": null,
+  "confirmed_at": null,
+  "coordinator_requested_correction": {
+    "date": "2026-12-18",
+    "scope": "Assisted editorial correction to QA attribution, historical review/rework timing and risk handoff; regenerated and checked Files 01 and 03. See the current FINAL-15 handoff for reproducible build and exact artifacts.",
+    "producer_parent_commit": "bdbc380e55a3dbc3e39726ea68e5c1d49121b4f9",
+    "hours": null,
+    "independent_acceptance": null,
+    "human_signoff": null
+  },
+  "historical_original_packet_note": "The work-item notes above describe the original draft before controlled SRC-03 access; see the current finance verification below.",
+  "src03_controlled_verification": {
+    "date": "2026-12-18",
+    "producer_parent_commit": "c421fe4c189f7cfa2e381142b070be83730b936e",
+    "workbook_sha256": "da01f0efad3813ed4c7e9cb5ef22c0dd4833e813e53e40e92696aff552a7e0da",
+    "scope": "Coordinator-authorized source check and normalized projection only. Reconciled M0-M12 and source formulas; no raw workbook, actual billing, independent approval, or recipient sign-off."
+  }
+}
