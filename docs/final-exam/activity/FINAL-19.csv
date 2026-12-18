@@ -1,0 +1,2 @@
+local_date,stable_id,owner,started_at,end,planned_minutes,hands_on_minutes_or_null,effort_type,from_status,to_status,blocker,source
+2026-12-18,FINAL-19,Gleb Yurtayev,,,null,null,AI-assisted owner documentation,In Progress,Ready for independent review (artifact only),"Exact session start/end and human minutes were not instrumented; FINAL-15 acceptance, owner confirmations and reviewer decision remain pending.",docs/final-exam/submission/08-financial-and-resource-management-report.pdf
