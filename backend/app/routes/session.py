@@ -1,0 +1,170 @@
+"""Verify and revoke the current Supabase Auth session for the private workspace."""
+
+from __future__ import annotations
+
+import base64
+import json
+import os
+import re
+import time
+from typing import Annotated
+from uuid import UUID
+
+import httpx
+from fastapi import APIRouter, Header, HTTPException, Response
+from fastapi.responses import JSONResponse
+
+
+router = APIRouter(prefix="/api/v2/session")
+PRIVATE_HEADERS = {"Cache-Control": "private, no-store", "Vary": "Authorization"}
+BEARER = re.compile(r"Bearer ([\w-]+\.[\w-]+\.[\w-]+)", re.ASCII | re.IGNORECASE)
+
+
+def unavailable() -> HTTPException:
+    return HTTPException(503, "Workspace verification is temporarily unavailable.", PRIVATE_HEADERS)
+
+
+def unauthenticated() -> HTTPException:
+    return HTTPException(
+        401, "A valid session is required.", {**PRIVATE_HEADERS, "WWW-Authenticate": "Bearer"}
+    )
+
+
+def workspace_denied() -> HTTPException:
+    return HTTPException(403, "This account cannot access the workspace.", PRIVATE_HEADERS)
+
+
+def auth_settings() -> tuple[str, str]:
+    hosted = bool(os.getenv("VERCEL"))
+    preview_workspace = (
+        os.getenv("VERCEL_ENV") == "preview" and os.getenv("SMARTCAMPUS_RELEASE_MODE") == "workspace"
+    )
+    if os.getenv("SMARTCAMPUS_WORKSPACE_AUTH") != "1" or (hosted and not preview_workspace):
+        raise HTTPException(404, "Workspace authentication is disabled.", PRIVATE_HEADERS)
+    origin = os.getenv("SMARTCAMPUS_SUPABASE_URL", "").rstrip("/")
+    publishable_key = os.getenv("SMARTCAMPUS_SUPABASE_PUBLISHABLE_KEY", "")
+    if not re.fullmatch(r"https://[a-z0-9]+\.supabase\.co", origin) or not re.fullmatch(
+        r"sb_publishable_[A-Za-z0-9_-]+", publishable_key
+    ):
+        raise unavailable()
+    return origin, publishable_key
+
+
+def session_credentials(authorization: str | None, issuer: str) -> tuple[str, str]:
+    if not authorization or len(authorization) > 16000:
+        raise unauthenticated()
+    match = BEARER.fullmatch(authorization)
+    if not match:
+        raise unauthenticated()
+    token = match[1]
+
+    # These claims can reject a token early. GoTrue verifies its signature and
+    # PostgREST checks access independently before a session is accepted.
+    payload = token.split(".")[1]
+    try:
+        claims = json.loads(base64.urlsafe_b64decode(payload + "=" * (-len(payload) % 4)))
+        subject = str(UUID(claims["sub"]))
+        session_id = UUID(claims["session_id"])
+        expiration = claims["exp"]
+    except (KeyError, TypeError, ValueError, AttributeError, RecursionError):
+        raise unauthenticated() from None
+    if (
+        claims.get("iss") != issuer
+        or claims.get("aud") not in ("authenticated", ["authenticated"])
+        or claims.get("role") != "authenticated"
+        or claims.get("is_anonymous") is not False
+        or type(expiration) is not int
+        or expiration <= time.time()
+        or session_id.int == 0
+        or str(session_id) != claims["session_id"]
+    ):
+        raise unauthenticated()
+    return token, subject
+
+
+def supabase_client(origin: str, publishable_key: str, token: str) -> httpx.AsyncClient:
+    return httpx.AsyncClient(
+        base_url=origin,
+        headers={"apikey": publishable_key, "Authorization": f"Bearer {token}"},
+        timeout=3.0,
+        follow_redirects=False,
+        trust_env=False,
+    )
+
+
+def response_json(response: httpx.Response):
+    try:
+        return response.json()
+    except (ValueError, RecursionError):
+        raise unavailable() from None
+
+
+def supabase_error_code(response: httpx.Response) -> str | None:
+    if response.status_code in (401, 403, 404):
+        try:
+            body = response.json()
+        except (ValueError, RecursionError):
+            return None
+        if isinstance(body, dict):
+            return body.get("error_code")
+    return None
+
+
+@router.get("")
+async def get_session(authorization: Annotated[str | None, Header()] = None) -> JSONResponse:
+    origin, publishable_key = auth_settings()
+    token, subject = session_credentials(authorization, origin + "/auth/v1")
+    try:
+        async with supabase_client(origin, publishable_key, token) as client:
+            response = await client.get("/auth/v1/user")
+            if response.status_code in (401, 403) or supabase_error_code(response) == "user_not_found":
+                raise unauthenticated()
+            if response.status_code != 200:
+                raise unavailable()
+            user = response_json(response)
+            if not isinstance(user, dict) or user.get("id") != subject:
+                raise unauthenticated()
+
+            access_response = await client.post("/rest/v1/rpc/workspace_session_access", json={})
+    except httpx.RequestError:
+        raise unavailable() from None
+
+    if access_response.status_code == 401:
+        raise unauthenticated()
+    if access_response.status_code != 200:
+        raise unavailable()
+    access = response_json(access_response)
+    if access == "invalid":
+        raise unauthenticated()
+    if access == "denied":
+        raise workspace_denied()
+    if access != "active":
+        raise unavailable()
+
+    email = user.get("email")
+    if not isinstance(email, str) or not email:
+        raise unavailable()
+    metadata = user.get("user_metadata")
+    name = metadata.get("full_name") if isinstance(metadata, dict) else None
+    return JSONResponse(
+        {"data": {"verified": True, "allowed_mode": "workspace", "role": "owner",
+                  "email": email, "display_name": name.strip()[:120] if isinstance(name, str) else ""}},
+        headers=PRIVATE_HEADERS,
+    )
+
+
+@router.delete("", status_code=204)
+async def delete_session(authorization: Annotated[str | None, Header()] = None) -> Response:
+    origin, publishable_key = auth_settings()
+    token, _ = session_credentials(authorization, origin + "/auth/v1")
+    try:
+        async with supabase_client(origin, publishable_key, token) as client:
+            response = await client.post("/auth/v1/logout", params={"scope": "local"})
+    except httpx.RequestError:
+        raise unavailable() from None
+
+    if response.status_code == 204 or supabase_error_code(response) in ("session_not_found", "user_not_found"):
+        return Response(status_code=204, headers=PRIVATE_HEADERS)
+    if response.status_code in (401, 403):
+        raise unauthenticated()
+    raise unavailable()
