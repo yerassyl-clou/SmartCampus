@@ -27,8 +27,10 @@ On 2026-12-18, the full backend suite passed with 161 passed and 1 expected
 opt-in skip. The disposable PostgreSQL/PostgREST/recovery integration passed
 all 7 checks. A first local attempt encountered a transient PostgREST startup
 disconnect; the isolated retry passed. These are local/disposable results,
-not hosted acceptance. Project GitHub Actions for the pushed consumer revision
-and independent review remain pending.
+not hosted acceptance. The tested candidate is not yet published; the remote
+PR branch remains at `4c9a46e0fe3c57b5b4ea8b61aec3ca57f652cbb6` because push
+authorization was unavailable. Exact-head project GitHub Actions and
+independent review remain pending.
 
 Source fingerprints for the tested implementation and tests:
 
@@ -142,8 +144,9 @@ The accepted FINAL-07 producer is
 [`3cd3edde35fc4966ffc506d25172b37e61625f0b`](https://github.com/yerassyl-clou/SmartCampus/commit/3cd3edde35fc4966ffc506d25172b37e61625f0b),
 with [CI 49817191566](https://github.com/yerassyl-clou/SmartCampus/actions/runs/49817191566)
 on candidate `96cfe4c0`, merged into current main `96f682c`. These producer
-runs do not constitute consumer CI. Project Actions for the pushed FINAL-09
-consumer candidate and hosted Storage/Auth/provider acceptance remain pending.
+runs do not constitute consumer CI. Exact-head project Actions for the
+unpublished FINAL-09 consumer candidate and hosted Storage/Auth/provider
+acceptance remain pending.
 
 The existing [English slide summary and speaker notes](../contributions/FINAL-09.json#L27-L28)
 are linked from the handoff; they were not recreated.
