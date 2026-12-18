@@ -27,7 +27,9 @@ export function matchRoute(pathname) {
 }
 
 export function allowedReturn(value) {
-  if (typeof value !== 'string' || !value.startsWith('/app/')) return v2Routes.courses.path
+  if (typeof value !== 'string' || !/^\/app\/[A-Za-z0-9/_-]+$/.test(value) || value.trim() !== value) {
+    return v2Routes.courses.path
+  }
   const route = matchRoute(value)
   return privateRoutes.some(item => item.path === route.path) ? value : v2Routes.courses.path
 }

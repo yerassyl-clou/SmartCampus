@@ -105,7 +105,7 @@ def render(snapshot_path, output):
                   + link("SIS12 evidence decisions", "https://github.com/yerassyl-clou/SmartCampus/pull/67") + " | "
                   + link("SIS89 evidence decision", "https://github.com/yerassyl-clou/SmartCampus/pull/66"), body),
         *(Paragraph(escape(line), body) for line in snapshot.get("decisions", [])),
-        Paragraph("The next board refresh is due 18 December. The ten-file portfolio review is planned for 19 December.", body),
+        Paragraph("Codex helped prepare this draft from dated project records. Owner confirmation is pending.", body),
     ])
     if snapshot.get("work"):
         story.append(Paragraph("Remaining work by owner", heading))

@@ -1,4 +1,68 @@
-# FINAL-13 · Shared staging manifest
+# FINAL-13 · Staging decision · 18 December 2026
+
+**In Progress. No integrated deployment.** Both public modes, registration and recruitment remain on hold. The only executable scope here is a local synthetic rollback drill. No inference, cloud operations or paid credits. Earlier exports, commands and Preview links below are historical evidence only. Do not run them under the current authorization.
+
+## Source lock
+
+| Component | Exact Git object |
+| --- | --- |
+| main after #70, sole local candidate | `5b96728cd616ed5c3236074f66be96c0d653d3f7` |
+| frontend / backend trees | `2db0e31595ba860412d146d6117748f857a2db28` / `3c20a39974f67acf015fff032731ac77f8dfd341` |
+| database/supabase/migrations | `c573b722e96634ca788de94641b3b3ed1b731958` (001–005, 007 usage/search/cleanup, 008 review fixes). No 006 in this tree. No hosted parity claim. |
+| contracts | `ddbfb0013ea8178049b5ca3bcba4f73e82665539` covers SCHEMA_V2, INGEST_V2, DATA_OPS_V2 and fixtures. FINAL-04 API contract remains pending. |
+| .github/workflows/pull-request.yml | `5401f2975e3fe6dfed52df2cfa20feefbe887b6d`. GitHub returned zero checks on the main SHA. Require Backend pytest and Frontend build on the actual candidate. [PR checks](https://github.com/yerassyl-clou/SmartCampus/pull/62/checks) qualify their own head only. |
+| Local rollback target, #74 merge | `80816c6b8e8c8d04954eed3ee798c4ad9d15fabc`, same frontend, backend `c3362a13051041476d41daf40a8c5528c92c7524`, migration tree `36d9851ed39398cb84ca813c399bbfa87bf9445f`. Known working for local health and disabled auth only. |
+
+## Producer decisions
+
+[FINAL-05 OAuth](../evidence/FINAL-05-OAUTH.md) covers owner-only Google login in protected Preview. #75 at `30b3db71cce1b67526973472efb03270bcdfe64c` remains draft. Direct cloud delivery and consent renewal were separate observations. FINAL-07 #69 is offline only. FINAL-09 #70 is merged. No open producer head below was added or counted as accepted.
+
+| Owner | Required next evidence | Open PR head observed |
+| --- | --- | --- |
+| Yerassyl | FINAL-05 mandatory. Close private file and consent gates with UI evidence and populated recovery. | #52 `927345aa1479281294cb6df693f29feb2d0e69d1` and #75 above |
+| Ratislav | FINAL-04 freeze notice and locator contract, FINAL-08 persist consent and workspace operations, FINAL-11 verify exact owned citations. Supply accepted pins. | #55 `6167dcce4d7621c3547b4095b95c8c4144c283a8`, #56 `abb18bf20f2072d2e1005ae20660b3b2f87dfd50`, #57 `a24ea7cb8d0c234468a0858047fb29c52f15a385` |
+| Danaya | FINAL-10 deliver accepted upload/download UI and FINAL-12 mandatory consent, history and source flow. | #54 `f05b3e80f9e42d8b115078981cc88854a1765e48`, #60 `3b5a6eefcedb00cba4fa82a9388fec40d9a87900` |
+| Gleb | Verify hosted schema, private ingestion, reservations, cleanup and metrics on the same cut. | #69 and #70 merged, hosted checks outstanding |
+
+## Local result and recovery
+
+From the repository root with Python 3.12 and backend dependencies already installed, use `python3 infra/deploy/staging/rehearse.py` for a new drill. Both pinned commits must exist locally. The script exports both source pairs into a temporary directory, switches a local link, starts fresh ASGI clients with an empty credential environment and restores a separate synthetic copy. No server, UI build or database is started.
+
+- **Pass** — both revisions returned HTTP 200 SmartCampus health and HTTP 404 workspace authentication disabled for the signed-out session as expected. The restored 10,000,000-byte local file and unchanged original shared SHA-256 `e13da437cb8e0a9a698da6790201b5ddae73a8b705f38e3c3213d04587cf7e1b`.
+- **Fail** — initial setup compared a temporary directory alias with its resolved path and stopped before any probe. Canonicalizing the root fixed it. No product assertion failed in the drill. Earlier consent and locator failures remain unresolved evidence on older builds.
+- **Not run** — all hosted cases below, browser integration, paid provider, schema migration and hosted recovery. No known-good populated workspace rollback target has been qualified.
+
+**One permission needed after producer acceptance.** Authorize one zero-cost rehearsal in a new isolated staging environment with pre-authorized synthetic accounts, private storage and a separate recovery destination. Leave existing Preview, Production, secrets, permissions, registration and recruitment unchanged. Stop if the budget or isolation cannot be guaranteed.
+
+Before that run, freeze one commit, CI run IDs, app pair, schema hashes, notice version, UTC window and fixture IDs. Record a compatible known-good pair and snapshot the synthetic database and private objects with counts and hashes. On regression stop test writes and withdraw the candidate link. Restore into a fresh target, verify schema compatibility, owners, row counts, object hashes and quota totals, then use the prior pair against the recovered copy only. Check health, login, isolation and download. Keep the original intact. If any comparison fails, keep access closed. Never downgrade the active schema or overwrite the source.
+
+## FINAL-14 · All hosted results NOT RUN
+
+Ratislav owns independent qualification. Apply the [full rubric](../RUBRIC_MATRIX.md#release-test-specification) to one immutable pair at 375 and 1440 px. Record expected and observed results, timestamp, role and sanitized evidence per ID. Hold any case requiring broader authorization.
+
+| ID | Required observation |
+| --- | --- |
+| T01 | Guest sample, labeled replay, deadline and CTA with no personal content. |
+| T02 | Standard Google OAuth, logout and return, fresh notice choice before workspace use. Public signup stays held. |
+| T03 | Approved owners A and B see only their own records and files. Guest stays in demo. |
+| T04 | Course CRUD, cap and persistence across sessions. |
+| T05 | Through SmartCampus UI upload valid PDF and DOCX via TUS at 10,000,000 bytes each. Renew consent in UI and download through UI. Compare lengths, SHA-256 and locators. |
+| T06 | Approved parser fixtures show typed errors and release reservations. |
+| T07 | Resume interrupted TUS, reconcile duplicates, reservations and per-owner/global caps. |
+| T08 | Disposable document deletion locks sources, expires access and reconciles cleanup. |
+| T09 | Owned answers open exact sections in EN/RU/KK. Insufficient evidence has no citation. |
+| T10 | Threads reopen after logout and reload with correct scope and pagination. |
+| T11 | Reconcile idempotency, quota and provider counters. Keep paid inference disabled and mark uncovered calls untested. |
+| T12 | Confirm sourced dates, retain undated candidates, check manual edits and Almaty boundaries. |
+| T13 | Notice refusal and renewal persist. Account deletion requires separate authority and remains held. |
+| T14 | Keyboard, zoom, responsive navigation and localized limits in both modes. |
+| T15 | Authorized analyst reconciles SQL, API, dashboard and CSV for one frozen window, including exclusions and deduplication. |
+| T16 | Check HTTPS, cold start, expiry, CSP, disabled provider and zero cost. Record rollback and independent restore comparisons above. |
+
+**FINAL-17 fallback.** Yerassyl keeps release on HOLD. Present the dated offline guest replay only if available and verified by Ratislav (FINAL-20). Otherwise show the dated File 04 capture and local results as process evidence. Claim no live workspace, recruitment, adoption or retention.
+
+## Historical record through 14 December
+
 
 ## 14 December 2026 · Producer correction retest
 

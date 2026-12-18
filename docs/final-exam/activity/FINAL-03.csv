@@ -1,0 +1,2 @@
+local_date,stable_id,owner,started_at,ended_at,planned_minutes,hands_on_minutes_or_null,effort_type,from_status,to_status,blocker,source
+2026-12-15,FINAL-03,Gleb,2026-12-15T13:50:06+05:00,,240,,AI-assisted implementation,In Progress,In Progress,Hosted Supabase verification requires FINAL-05 authorization,Current local execution; synthetic evidence only

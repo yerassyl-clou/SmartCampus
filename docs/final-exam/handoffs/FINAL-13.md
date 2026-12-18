@@ -1,5 +1,21 @@
 # FINAL-13 handoff
 
+## 18 December 2026 · In Progress · Yerassyl Babayev
+
+[Current manifest, producer SHAs and T01–T16](../product/STAGING_MANIFEST.md) · [Draft #62](https://github.com/yerassyl-clou/SmartCampus/pull/62) · [File 04](../submission/04-sprint-backlog-and-task-board.pdf) · [Editable source](../submission/04-sprint-backlog-and-task-board.json)
+
+**Pass** — local 5b96728 to 80816c6 switch, health 200, disabled session 404 and byte-identical file recovery. **Fail** — temporary path comparison during setup, corrected before probing. **Not run** — hosted T01–T16 and live board verification. FINAL-05 and FINAL-12 remain mandatory. Keep FINAL-14 pending and FINAL-17 on hold. No self-approval.
+
+File 04 retains the 14 December readback, 8 December estimates and 11 December offline image. The ClickUp task and board were inaccessible in this session. Yerassyl must verify the live capture and examiner access. All four owners must refresh estimates. Rebuild from the repository root with `python3 docs/final-exam/management/render_task_board.py docs/final-exam/submission/04-sprint-backlog-and-task-board.json`.
+
+**Slide text** — The local rollback preserved the synthetic file and returned expected health and session responses on both revisions. Hosted qualification remains open.
+
+**Speaker notes** — Show the 10,000,000-byte checksum comparison. Explain that the file stayed on disk. Google login, direct delivery and consent evidence came from separate checks. No integrated SmartCampus download was observed.
+
+**AI disclosure** — Codex compared GitHub revisions, prepared and ran the local drill, drafted the handoff and rendered File 04 from archived records. Human time and independent review are unconfirmed.
+
+## Earlier checkpoints
+
 H-FINAL-13 · 8 December 2026 · preliminary · Yerassyl to FINAL-14 / Ratislav.
 
 Inspect synthetic health and the fixture suite now. Qualify service behavior only after the present gates clear. [Versioned operator packet](../product/STAGING_MANIFEST.md).
