@@ -23,7 +23,7 @@ projection, planning estimates, observed local evidence and unknown actuals.
 No application code, live service, private workbook or user data was changed
 or used.
 
-## Source review and decisions
+## Historical source review and decisions (original draft)
 
 1. Read the supplied FINAL-15 guide, local V2 contract, source register,
    rubric, evidence schemas, FINAL-03/07 QA/handoffs and FINAL-18 live
@@ -53,10 +53,9 @@ or used.
    issues as related evidence only, not as replacement risk IDs.
 9. Requested the permissioned SRC-03 12-Month Forecast extract or a scoped
    coordinator disposition from Yerassyl in FINAL-15 ClickUp comment
-   `1100310000326425`. No reply is yet recorded; monthly forecast values and
-   M10 remain unverified.
+   `1100310000326425`. No source was recorded in that draft; the check below supersedes its monthly-source limitation.
 
-## Current correction and reproducibility
+## Editorial correction at the prior revision
 
 The coordinator requested a one-time assisted correction on 18 December. This is not an independent acceptance or a claim that Gleb personally performed this edit. Reviewed parent: `bdbc380e55a3dbc3e39726ea68e5c1d49121b4f9` ([PR #72](https://github.com/yerassyl-clou/SmartCampus/pull/72)). See the [current artifact and consumer manifest](../handoffs/FINAL-15.md) for the exact PDF SHA-256, changed source blobs and build command.
 
@@ -64,7 +63,27 @@ The coordinator requested a one-time assisted correction on 18 December. This is
 - File 03 now distinguishes FINAL-19's historical 2 Dec **12:00–12:20 review** and **12:20–12:45 rework** in the approved Task Index. Dates are not completion claims.
 - Corrected the File 07 risk-transfer link and distinguished the historical R14-02 issue from the accepted local 10,000,000-byte ingestion cap. Hosted Storage/TUS resume and isolation remain unverified.
 - Both revised PDFs were rebuilt twice identically, rendered and visually checked on all nine pages (4 + 5). All 8 + 10 HTTPS annotations match their source links; all 13 distinct pinned repository targets were read. CSV base/downside totals, blank monthly rows, 12-story priorities and eight baseline risk IDs passed. No independent reviewer/consumer decision is claimed.
-- FINAL-19 baseline **use reported**, not formally accepted; see the dated ClickUp pointer and the exact forecast blob in the manifest. Source access/disposition and all recipient decisions must be evidenced separately.
+- FINAL-19 baseline use was **reported for the prior forecast**, not formally accepted. The new forecast requires its own exact consumer receipt.
+
+## Current verified SRC-03 revision
+
+Exact parent: `c421fe4c189f7cfa2e381142b070be83730b936e`. With coordinator-authorized access, the original
+SRC-03 workbook was verified on 18 December 2026. The cell map and SHA-256
+in [the resource plan](../finance/RESOURCE_PLAN.md#controlled-source-and-reconciliation)
+identify the checked source; the raw workbook remains out of the repository.
+
+- The historical M0-M12 series reproduces all 12 workbook cumulative values.
+  The $800 startup charge occurs once before M1. M9 cumulative -$30 and
+  M10 +$490 establish M10 as the first projected break-even month.
+- Annual: 28 units, $5,600 revenue, $1,920 fixed plus $840 variable costs,
+  $800 startup, and +$2,040 net. The annual row rolls up the same cash flow.
+- Per-month half/floor yields 12 units and -$680; a distinct annual 14-unit
+  sensitivity yields -$340. These are projections only, not current actuals.
+- Rebuilt the two English PDFs and checked all ten pages and 18 HTTPS
+  annotations. See the [handoff](../handoffs/FINAL-15.md) for exact
+  hashes, build command, evidence cut and replacement consumer artifacts.
+- Source verification does not approve the PR or close recipient/exam gates.
+  Actual spend, usage, labor and live metrics are not established.
 
 ## Historical producer verification at the parent revision
 
@@ -126,8 +145,8 @@ classifications distinguish generated documents from source confirmation.
 
 ## Limitations and open gates
 
-- SRC-03 original Excel workbook/monthly schedule is unavailable; no M1-M12
-  allocation or calendar break-even can be verified.
+- SRC-03 verification establishes the historical model, not invoice,
+  collected demand or exam-window actuals. Original access remains restricted.
 - No current billing receipt, account quota snapshot or verified spend/time
   ledger was available; actual charges and labor are unknown.
 - FINAL-18 reports no authorized workspace release ID, observation window,
@@ -137,9 +156,6 @@ classifications distinguish generated documents from source confirmation.
 - Danaya has not confirmed the US01–US12 handoff through FINAL-12, and
   Ratislav has not confirmed risk transfer through FINAL-14. FINAL-19 and
   FINAL-21 formal receipts are also pending (FINAL-19 forecast use is reported in the current manifest).
-- The permissioned SRC-03 workbook or a scoped coordinator disposition is
-  still required for M1–M12/cumulative cash flow and historical M10. No
-  annual totals are allocated by assumption.
 - Current branch is `feature/FINAL-15-deliver-docs`, reviewed through PR #72.
   Record the exact updated head after publication; do not claim independent
   acceptance or Done.
@@ -158,7 +174,7 @@ accepted.
 
 **Business case:** SmartCampus is designed to combine course-scoped,
 source-backed answers and sourced deadlines. The value is a hypothesis; the
-historical $2,040 is a projection, and calendar M10 is unverified.
+historical $2,040 is a projection; M10 is the projected break-even month.
 
 **Roadmap:** Deliver in dependency-gated stages. Local synthetic evidence
 exists for parts of the design, schema and ingestion; the hosted workspace
@@ -168,12 +184,12 @@ and live pilot remain unverified/HOLD.
 forecast table beside an explicit “projection, not actual” label. Do not use
 synthetic screenshots as live-user evidence.
 
-**Speaker notes:** State that the annual arithmetic reconciles but its
-monthly allocation does not. Explain that 16 department-months is an
-annual cost-coverage threshold, not the claimed M10 date. The exam budget is
+**Speaker notes:** State that the full historical forecast reconciles;
+cumulative moves from -$30 in M9 to +$490 in M10. The separate annual
+16 department-month threshold is a volume, not the M10 date. The exam budget is
 a $0 cap, not verified zero spend. Distinguish planned T-cases from tests
 actually run.
 
 **AI disclosure:** AI assistance was used for source synthesis, drafting,
-arithmetic validation and document generation. Human source-owner
-verification and independent reviewer acceptance remain pending.
+arithmetic validation and document generation. Controlled source verification is recorded above; independent reviewer
+acceptance remains pending.

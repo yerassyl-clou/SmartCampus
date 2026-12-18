@@ -12,10 +12,35 @@
 | Actual provider charges | Unknown | No billing receipt or authorized usage snapshot in the reviewed materials |
 | Human/operator effort | Unknown | Planning estimate is not an actual timesheet; unpaid work is not zero effort |
 
-The source workbook and monthly distribution for the historical forecast are
-not available in this repository snapshot. See `FORECAST.csv`; its annual
-scenario is calculated once, M1-M12 are deliberately unallocated, and the
-historical M10 claim is unverified.
+The controlled SRC-03 workbook was checked on 18 December 2026. The
+[normalized forecast](FORECAST.csv) records M0 (pre-M1 startup), M1-M12,
+one annual rollup and two distinct downside scenarios. The historical model
+first breaks even in M10 (M9 cumulative -$30; M10 +$490); the separate annual
+volume threshold is 16 department-months. Neither is a result observed in
+the exam window.
+
+### Controlled source and reconciliation
+
+- Original locator: `ITPM_Migration_Package.zip`, member
+  `02_Original_Project_Files/SmartCampus_Profit_Forecast.xlsx`.
+  The archive member and authorized standalone copy were byte-identical.
+  SHA-256: `da01f0efad3813ed4c7e9cb5ef22c0dd4833e813e53e40e92696aff552a7e0da`.
+- Sheet `12-Month Forecast`: units `C3:N3`; revenue `C7:N7` at $200/unit;
+  fixed costs `C9:N12` ($40 + $20 + $40 + $60 each month); variable costs
+  `C13:N13` at $30/unit. Startup `B17` is -$800 before M1; `C17:N17`
+  records no second startup. The CSV stores costs as positive magnitudes
+  and subtracts them in net cash flow.
+- Checked cumulative `C18:N18`, especially `K18:L18` (-$30 → +$490).
+  Annual: `O7` revenue $5,600, `O14` operating costs $2,760, `O16` net
+  before startup $2,840, `O17` startup -$800, `O18` after startup $2,040.
+  The annual row is a rollup of the period rows. Do not sum it again with
+  M0-M12.
+- Halving and flooring **each month** yields 12 department-months and
+  -$680 projected annual net. The distinct 14-unit annual sensitivity
+  yields -$340 and has no assumed monthly schedule.
+- The original workbook is permissioned, kept out of the repository and
+  not attached to submissions. Only the historical normalized values,
+  formulas, source locator and fingerprint are recorded here.
 
 ## Scenario planning (estimates, not observations)
 

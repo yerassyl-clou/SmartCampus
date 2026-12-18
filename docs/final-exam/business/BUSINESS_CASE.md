@@ -55,7 +55,7 @@ claiming a new foundation model or guaranteed accuracy.
 | FINAL-06 local Chromium checks on the FINAL-02 design and synthetic content | The shell exercised route, locale, theme and viewport states with authored synthetic content | A production UI, live authentication, real student behavior or hosted availability |
 | FINAL-03 / FINAL-07 local and disposable-database evidence | Specific schema ownership, upload reservation, parsing and quota invariants passed in the documented test modes | Hosted Supabase acceptance, real Storage/TUS transfer, provider access or release authorization |
 | FINAL-18 status dated 14 December 2026 | Live analytics and pilot results were unavailable; the workspace release was on HOLD | Zero users, a successful pilot or any numeric adoption result |
-| Historical finance register SRC-03 and pinned `FORECAST.csv` | A historical annual projection and its arithmetic inputs | Receipts, signed demand, a verified monthly schedule or realized profit |
+| Historical finance register SRC-03 and pinned `FORECAST.csv` | The verified historical model’s monthly distribution and annual projection | Actual cash flow, receipts, signed demand or realized profit |
 
 The project should test the value hypothesis with an authorized, privacy-safe
 pilot. Useful measures are: answer correctness against a reviewed source,
@@ -79,28 +79,32 @@ $800 startup cost:
 | Startup cost | One-time | ($800) |
 | Net projection | $5,600 - $1,920 - $840 - $800 | **$2,040** |
 
-These are historical assumptions, not current project income, a customer
-contract, an approved price or a cash balance. The original source workbook
-and its monthly allocation were not available in the reviewed repository
-materials. The prior CSV duplicated this annual row as both M1 and M2 and
-charged startup twice. This submission removes that misleading duplication:
-the annual arithmetic is preserved once, while M1-M12 remain unallocated
-until the permissioned source schedule is available.
+The original SRC-03 worksheet was checked on 18 December 2026. In the
+projection, startup is $800 **before M1**; there is no second startup
+charge. The annual summary is a rollup, not another cash-flow entry.
 
-The source's historical claim of break-even in M10 remains **unverified**.
-The annual contribution threshold is 16 department-months:
-($1,920 + $800) / ($200 - $30) = 16. This is an annual volume threshold, not
-a calendar month. Without the monthly customer/volume schedule, no calendar
-break-even month can be independently derived.
+| Period | Department-months | Cumulative net (USD) | Period | Department-months | Cumulative net (USD) |
+|---|---:|---:|---|---:|---:|
+| Pre-M1 | 0 | ($800) | M7 | 2 | ($900) |
+| M1 | 0 | ($960) | M8 | 3 | ($550) |
+| M2 | 0 | ($1,120) | M9 | 4 | ($30) |
+| M3 | 0 | ($1,280) | M10 | 4 | $490 |
+| M4 | 1 | ($1,270) | M11 | 5 | $1,180 |
+| M5 | 1 | ($1,260) | M12 | 6 | $2,040 |
+| M6 | 2 | ($1,080) | | | |
+
+**Projected break-even: M10.** Cumulative net moves from -$30 in M9 to
++$490 in M10, the first nonnegative month in the historical model. The
+separate annual volume threshold is ($1,920 + $800) / ($200 - $30) = 16
+department-months; it is not a date. Neither result is realized profit.
 
 | Downside case | Annual calculation | Projected net |
 |---|---:|---:|
-| Half-demand case, rounded down by period in the historical assumption; stated annual total 12 | 12 x $200 - $1,920 - 12 x $30 - $800 | **($680)** |
+| Half-demand, rounded down separately each month; 12 units total | 12 x $200 - $1,920 - 12 x $30 - $800 | **($680)** |
 | Exactly 14 department-months in the year | 14 x $200 - $1,920 - 14 x $30 - $800 | **($340)** |
 
-The two downside rows are distinct scenarios. The first is carried as a
-historical stated result; its period-by-period rounding cannot be replayed
-without the missing monthly source schedule.
+The two downside rows are distinct projections. Halving each projected
+month and rounding down yields 12 units, not simply 28 / 2 = 14.
 
 ## Current exam prototype: strict $0 budget is not zero actual spend
 
@@ -136,11 +140,10 @@ the applicable privacy, security, provider, quota and release checks. If
 authorization is unavailable, use only the permitted local/synthetic mode
 and state that limitation.
 
-Before treating the historical economics as a business case, obtain the
-permissioned SRC-03 workbook or owner-verified extract, preserve the
-source/date/units, reconstruct the M1-M12 allocation and recalculate both
-downside cases and cumulative break-even. Before claiming user value, obtain
-an approved pilot and real observations with a privacy-safe denominator.
+To validate the business case commercially, test demand and pricing rather
+than treating the historical forecast as a sales result. Before claiming
+user value, obtain an approved pilot and real observations with a
+privacy-safe denominator.
 
 ## Slide-ready summary
 
@@ -153,18 +156,18 @@ hypotheses; live use and commercial revenue are not evidenced.
 **Speaker notes:** Compare the workflow with manual PDF search and calendar
 entry. The prototype's differentiator is the intended source trail, not
 guaranteed answer quality. The $2,040 figure is a historical annual forecast,
-not team income. M10 is an unverified historical claim because the monthly
-schedule is unavailable. The exam prototype's $0 is a budget cap; actual
-billing is unknown.
+not team income. Historical projected break-even is M10, where cumulative
+net first reaches +$490 after -$30 in M9. The exam prototype's $0 is a cap;
+actual billing is unknown.
 
 **AI disclosure:** Prepared with AI assistance for research synthesis,
-drafting, arithmetic checks and document formatting. The human owner must
-verify source access and content; independent reviewer acceptance is pending.
+drafting, arithmetic checks and document formatting. Controlled source verification is recorded separately; independent reviewer
+acceptance is pending.
 
 ## Source notes
 
 - **SRC-02 — approved V2 product and resource contract:** [pinned repository source](https://github.com/yerassyl-clou/SmartCampus/blob/96f682c82864184012dab4e3e62f0e0e2e51e89b/docs/final-exam/AGENT_PLAYBOOK.md).
-- **SRC-03 — historical forecast:** [source register and evidence route](https://github.com/yerassyl-clou/SmartCampus/blob/96f682c82864184012dab4e3e62f0e0e2e51e89b/docs/final-exam/SOURCE_REGISTER.md). The permissioned original is `ITPM_Migration_Package.zip` → `02_Original_Project_Files/SmartCampus_Profit_Forecast.xlsx` → `12-Month Forecast`. The route is not the monthly data; the workbook/extract has not been supplied to this worktree.
+- **SRC-03 — historical forecast:** [source register and evidence route](https://github.com/yerassyl-clou/SmartCampus/blob/96f682c82864184012dab4e3e62f0e0e2e51e89b/docs/final-exam/SOURCE_REGISTER.md). Controlled original verified on 18 December 2026: `12-Month Forecast`, rows 3, 7, 9-13 and 17-18. B17 is pre-M1 startup; K18 and L18 are the M9/M10 crossing. The permissioned original is not distributed. The repository finance packet records the workbook hash and normalized projections.
 - **Local verification boundaries:** [FINAL-06 UI shell QA](https://github.com/yerassyl-clou/SmartCampus/blob/96f682c82864184012dab4e3e62f0e0e2e51e89b/docs/final-exam/quality/UX_SHELL_QA.md), [FINAL-03 schema QA](https://github.com/yerassyl-clou/SmartCampus/blob/96f682c82864184012dab4e3e62f0e0e2e51e89b/docs/final-exam/quality/SCHEMA_QA.md) and [FINAL-07 ingestion QA](https://github.com/yerassyl-clou/SmartCampus/blob/96f682c82864184012dab4e3e62f0e0e2e51e89b/docs/final-exam/quality/INGESTION_QA.md).
 - **Live status:** [FINAL-18 handoff](https://github.com/yerassyl-clou/SmartCampus/blob/96f682c82864184012dab4e3e62f0e0e2e51e89b/docs/final-exam/handoffs/FINAL-18.md), dated 14 December 2026; live analytics unavailable and workspace release on HOLD.
 - **Current FINAL task-board observations:** [11 December snapshot](https://github.com/yerassyl-clou/SmartCampus/blob/ff1a6f9244e931282bd78d082758bc3876d87cb6/docs/final-exam/evidence/FINAL-13/board-2026-12-11.json) and [14 December snapshot](https://github.com/yerassyl-clou/SmartCampus/blob/ff1a6f9244e931282bd78d082758bc3876d87cb6/docs/final-exam/evidence/FINAL-13/board-2026-12-14.json).

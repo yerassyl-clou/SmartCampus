@@ -25,8 +25,8 @@
   "method": "AI-assisted document preparation from pinned repository evidence and task contracts; no private workbook values inferred; human owner, recipient and reviewer confirmations are separate and pending",
   "date": "2026-12-18",
   "ai_tools_and_purpose": "Copilot SDK in VS Code for source review, drafting, arithmetic cross-checks, Markdown-to-PDF generation and validation",
-  "english_slide_summary": "SmartCampus proposes source-backed study workflows, but user value and demand remain hypotheses. The historical annual forecast reconciles to $2,040 projected net; its M10 break-even date is unverified. The roadmap is evidence-gated, with hosted release and live pilot still on HOLD/unverified.",
-  "speaker_notes": "Show the exact annual formula and state that 16 department-months is a threshold, not a calendar month. Distinguish local/synthetic proof from hosted acceptance and unknown actual spend.",
+  "english_slide_summary": "SmartCampus proposes source-backed study workflows, but value and demand remain hypotheses. SRC-03’s $2,040 annual net and M10 break-even are verified historical projections, not actuals. Hosted release and live pilot remain on HOLD/unverified.",
+  "speaker_notes": "Show the $2,040 annual formula and the -$30 to +$490 cumulative M9/M10 crossing in the historical model. The separate 16 department-month threshold is a volume, not a date. Actual spend and human effort remain unknown.",
   "approved_visuals": [],
   "confirmed_by": null,
   "confirmed_at": null,
@@ -37,5 +37,12 @@
     "hours": null,
     "independent_acceptance": null,
     "human_signoff": null
+  },
+  "historical_original_packet_note": "The work-item notes above describe the original draft before controlled SRC-03 access; see the current finance verification below.",
+  "src03_controlled_verification": {
+    "date": "2026-12-18",
+    "producer_parent_commit": "c421fe4c189f7cfa2e381142b070be83730b936e",
+    "workbook_sha256": "da01f0efad3813ed4c7e9cb5ef22c0dd4833e813e53e40e92696aff552a7e0da",
+    "scope": "Coordinator-authorized source check and normalized projection only. Reconciled M0-M12 and source formulas; no raw workbook, actual billing, independent approval, or recipient sign-off."
   }
 }
