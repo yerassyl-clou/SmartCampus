@@ -137,9 +137,9 @@ accepted producer correction CI
 [49543122254](https://github.com/yerassyl-clou/SmartCampus/actions/runs/49543122254)
 passed on `c4df5cce9629b1fdef1e621eba3254998eccdfbb`, and producer candidate CI
 [49794045688](https://github.com/yerassyl-clou/SmartCampus/actions/runs/49794045688)
-passed on `c9c58328fb772366cc66ba5dc35019c2050ae958`. FINAL-07's local tested
-code is `d3368fa573ce217c5fa2636f41197a8978d464ba`; its updated QA pin is
-`1b62bdcb74dd4810d2d562dfc6364a13d3ea93a4` are historical FINAL-07 pins.
+passed on `c9c58328fb772366cc66ba5dc35019c2050ae958`. The prior FINAL-07
+receipt pins (`d3368fa573ce217c5fa2636f41197a8978d464ba` code and
+`1b62bdcb74dd4810d2d562dfc6364a13d3ea93a4` QA) are historical.
 The accepted FINAL-07 producer is
 [`3cd3edde35fc4966ffc506d25172b37e61625f0b`](https://github.com/yerassyl-clou/SmartCampus/commit/3cd3edde35fc4966ffc506d25172b37e61625f0b),
 with [CI 49817191566](https://github.com/yerassyl-clou/SmartCampus/actions/runs/49817191566)
