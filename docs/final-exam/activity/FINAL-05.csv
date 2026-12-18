@@ -1,0 +1,9 @@
+local_date,stable_id,owner,started_at,end,planned_minutes,hands_on_minutes_or_null,effort_type,from_status,to_status,blocker,source
+2026-11-26,FINAL-05,Yerassyl,,2026-11-26T19:20:08+05:00,125,null,agent-assisted,to do,to do,Cloud authorization and ClickUp synchronization pending,https://app.clickup.com/t/z8q7hby8dm
+2026-11-28,FINAL-05,Yerassyl,,,125,null,agent-assisted,in progress,in progress,Hosted preview and OAuth verification pending,https://app.clickup.com/t/z8q7hby8dm
+2026-11-28,FINAL-05,Yerassyl,,2026-11-28T00:18:25+05:00,125,null,agent-assisted,in progress,in progress,PKCE and accepted migration prerequisites pending,https://app.clickup.com/t/z8q7hby8dm
+2026-12-08,FINAL-05,Yerassyl,,,125,null,agent-assisted,in progress,in progress,F05-STAGE-01 service-backed prerequisites open,https://github.com/yerassyl-clou/SmartCampus/blob/927345aa1479281294cb6df693f29feb2d0e69d1/docs/final-exam/evidence/FINAL-05/preview-2026-12-08.md
+2026-12-18,FINAL-05,Yerassyl,,,125,null,agent-assisted,in progress,in progress,OAuth verified but full acceptance pending,https://github.com/yerassyl-clou/SmartCampus/pull/74
+2026-12-18,FINAL-05,Yerassyl,2026-12-18T20:50:01+05:00,2026-12-18T20:50:24+05:00,0,null,agent-only,in progress,in progress,Local replay only,../evidence/FINAL-05/README.md#local-results
+2026-12-18,FINAL-05,Yerassyl,,2026-12-18T21:01:59+05:00,0,null,agent-assisted,in progress,in progress,Hosted cached reads after consent change - lab paused,../evidence/FINAL-05/README.md#hosted-synthetic-results
+2026-12-18,FINAL-05,Yerassyl,,2026-12-18T21:02:05+05:00,0,null,agent-assisted,in progress,in progress,Independent acceptance outstanding,../handoffs/FINAL-05.md

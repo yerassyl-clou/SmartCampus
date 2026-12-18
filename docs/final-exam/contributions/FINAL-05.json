@@ -1,0 +1,43 @@
+{
+  "id": "FINAL-05",
+  "owner": "Babayev Yerassyl",
+  "role": "Project Manager / Technical Integration and Release Coordinator",
+  "work_items": [
+    "Authorized the scoped synthetic rehearsal and maintained release holds",
+    "Recorded approved protected OAuth evidence, matching SHA, plan observations and quota limits",
+    "Prepared a replayable local recovery test and a hosted consent regression report for FINAL-13"
+  ],
+  "proof": [
+    "tasks/FINAL-05.md",
+    "handoffs/FINAL-05.md",
+    "product/CLOUD_GATES.md",
+    "product/DEPLOYMENT_RUNBOOK.md",
+    "evidence/FINAL-05/README.md",
+    "https://github.com/yerassyl-clou/SmartCampus/commit/abea75621ae288e4b95da2e7693d707898d1bfaf"
+  ],
+  "estimated_minutes": {
+    "active_owner": 125,
+    "human_touch_subset": 100,
+    "agent_only": 40
+  },
+  "actual_minutes": {
+    "human": null,
+    "agent_only": null,
+    "peer_review": null
+  },
+  "budget_usd": 0,
+  "actual_cost_usd": null,
+  "method": "ClickUp baseline estimate repeated across historical rows. Count once. Zero in continuation rows adds no planned time. Elapsed test windows do not measure human effort. Owner confirmation pending.",
+  "date": "2026-12-18",
+  "ai_tools": [
+    {
+      "name": "Codex",
+      "purpose": "Read-only deployment comparison, disposable test automation, synthetic service verification and drafting"
+    }
+  ],
+  "slide_summary": "14–15 · Protected login verified. Hosted uploads held after stale consent reads.",
+  "speaker_notes": "Show how ownership and consent differ. Explain why cached reads require a managed retest even when the local restore passes.",
+  "approved_visuals": [],
+  "confirmed_by": null,
+  "confirmed_at": null
+}
