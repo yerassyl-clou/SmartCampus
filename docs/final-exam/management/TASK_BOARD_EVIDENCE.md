@@ -24,3 +24,10 @@ All 18 tasks tagged `sis13` are marked Done. The open PR and evidence gaps below
 ## Coordinator disposition
 
 On 26 November 2026 the coordinator accepted the dated 21-task, 20-edge connector snapshot for internal documentation acceptance. The fresh check verified 19 tasks and 18 incoming edges without planned-field discrepancies. The connector daily limit prevented fresh detailed reads of FINAL-07 and FINAL-13. Capture an authenticated Final Exam board image and verify eligible viewer access during portfolio preparation.
+
+## File 04 capture plan for 18 December 2026
+
+1. Sign in as Yerassyl, open the [native board](https://app.clickup.com/1100310000007240/v/b/z8q7hb2y28-418) and filter to `final-exam` including closed tasks. Confirm a live refresh, workspace, filter and visible columns. If offline or signed in as someone else, record the gap and leave File 04 unchanged.
+2. Capture the native view without unrelated personal details. Save the restricted original as `clickup-board-2026-12-18.png` beside a new `board-2026-12-18.json` in a private review directory. Record Almaty timestamp, viewport, filter, visible subset and image SHA-256. Preserve the 11 December offline image and 14 December readback under their original dates.
+3. Use the [14 December schema](../evidence/FINAL-13/board-2026-12-14.json) for a fresh connector read. Match FINAL-01 through FINAL-21 exactly once by native task ID, reconcile totals and columns, refresh owners, dates, estimates and decisions, and flag unconfirmed hours. Set screenshot.file and screenshot.caption only for the verified image. Check the renderer for date-specific text before exporting a separate proof.
+4. From this directory run `python3 render_task_board.py "$PRIVATE/board-2026-12-18.json" --output "$PRIVATE/04-review.pdf"`. Inspect every page and test the board and proof links with an instructor-equivalent viewer. Log viewer role, timestamp and outcome separately. An operator capture alone cannot establish examiner access.

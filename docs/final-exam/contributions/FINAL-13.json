@@ -1,0 +1,26 @@
+{
+  "id": "FINAL-13",
+  "role": "Technical integration and release coordinator",
+  "work_items": [
+    "Composed and tested the pinned UI and API, recorded deployment and rollback inputs, and prepared the preliminary English sprint-board PDF.",
+    "Pinned the merged source, rehearsed local rollback, recorded hosted gaps and updated the dated board draft."
+  ],
+  "proof": [
+    "product/STAGING_MANIFEST.md",
+    "handoffs/FINAL-13.md",
+    "submission/04-sprint-backlog-and-task-board.pdf",
+    "submission/04-sprint-backlog-and-task-board.json"
+  ],
+  "estimated_owner_minutes": 105,
+  "actual_human_minutes": null,
+  "method": "Codex-assisted revision comparison, local synthetic drill, documentation and PDF rendering. Human confirmation pending.",
+  "date": "2026-12-18",
+  "ai_tools": [
+    "Codex"
+  ],
+  "slide_summary": "The local rollback preserved the synthetic file and returned expected health and session responses on both revisions. Hosted qualification remains open.",
+  "speaker_notes": "Show the 10,000,000-byte checksum comparison. Explain that the file stayed on disk. Google login, direct delivery and consent evidence came from separate checks. No integrated SmartCampus download was observed.",
+  "approved_visuals": [],
+  "confirmed_by": null,
+  "confirmed_at": null
+}
