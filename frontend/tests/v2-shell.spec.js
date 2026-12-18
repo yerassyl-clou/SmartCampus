@@ -23,7 +23,7 @@ test('contracts have locale parity, strict return paths and isolated fixture dat
   }
   expect(translator('unknown')('signin')).toBe(dictionaries.en.signin)
   expect(allowedReturn('/app/courses/research/chats/thread-1')).toBe('/app/courses/research/chats/thread-1')
-  for (const value of ['//evil.example', '/app/courses?code=no', '/app/%2fetc', '/app/courses#x','/app/unlisted']) {
+  for (const value of ['//evil.example', '/app/courses?code=no', '/app/%2fetc', '/app/courses#x','/app/unlisted','/app/settings\n']) {
     expect(allowedReturn(value)).toBe('/app/courses')
   }
   expect(matchRoute('/app/admin').access).toBe('verified-admin')
@@ -150,15 +150,19 @@ for (const width of [1440,375]) {
 }
 
 test('workspace-configured browser gates unsafe redirects and handles rejected PKCE codes', async ({page}) => {
+  let exchanges = 0
   await page.route('**/auth/v1/authorize?**',async route=>{
     const query = new URL(route.request().url()).searchParams
     expect(query.get('provider')).toBe('google')
     expect(query.get('redirect_to')).toBe(workspace+'/auth/callback')
     expect(query.get('code_challenge_method')).toBe('s256')
     expect(query.get('code_challenge')).toBeTruthy()
+    expect(query.get('scopes')).toBe('openid email profile')
+    expect(query.get('prompt')).toBe('select_account')
     await route.fulfill({status:302,headers:{location:workspace+'/auth/callback?code=expired-fixture'}})
   })
   await page.route('**/auth/v1/token?**',async route=>{
+    exchanges++
     expect(route.request().postDataJSON()).toMatchObject({auth_code:'expired-fixture'})
     await route.fulfill({status:400,json:{error_code:'flow_state_expired',msg:'Fixture rejected'}})
   })
@@ -166,10 +170,41 @@ test('workspace-configured browser gates unsafe redirects and handles rejected P
   await page.getByRole('button',{name:dictionaries.en.google}).click()
   await expect(page.getByRole('status')).toHaveText(dictionaries.en.expired)
   expect(page.url()).toBe(workspace+'/auth/callback')
+  await page.goto(workspace+'/auth/callback?code=expired-fixture')
+  await expect(page.getByRole('status')).toHaveText(dictionaries.en.expired)
+  expect(exchanges).toBe(1)
   await page.getByRole('link',{name:dictionaries.en.retry}).click()
   await expect(page.getByRole('button',{name:dictionaries.en.google})).toBeEnabled()
   await page.goto(workspace+'/app/admin')
   await expect(page.getByRole('status')).toHaveText(dictionaries.en.authRequired)
+})
+
+test('malformed and unsolicited callbacks scrub their URLs and never exchange a code', async ({page}) => {
+  const exchanges = []
+  let redirect = '/auth/callback?code=first&code=second#access_token=fixture-only'
+  await page.route('**/auth/v1/authorize?**',route=>route.fulfill({
+    status:302, headers:{location:workspace+redirect},
+  }))
+  await page.route('**/auth/v1/token?**',route=>{
+    exchanges.push(route.request().postDataJSON())
+    return route.abort()
+  })
+  await page.goto(workspace+'/auth/callback?code=unsolicited-fixture')
+  await expect(page.getByRole('status')).toHaveText(dictionaries.en.expired)
+  await expect(page).toHaveURL(workspace+'/auth/callback')
+
+  for (const {path, state} of [
+    {path:redirect, state:dictionaries.en.authFailure},
+    {path:'/auth/callback?code=fixture&sb_flow_id='+('0'.repeat(32)), state:dictionaries.en.authFailure},
+    {path:'/auth/callback#error=access_denied&error_description=private-fixture', state:dictionaries.en.cancelled},
+  ]) {
+    redirect = path
+    await page.goto(workspace+'/signin')
+    await page.getByRole('button',{name:dictionaries.en.google}).click()
+    await expect(page.getByRole('status')).toHaveText(state)
+    await expect(page).toHaveURL(workspace+'/auth/callback')
+  }
+  expect(exchanges).toEqual([])
 })
 
 test('server eligibility gates the restored fixture session and logout', async ({page}) => {
@@ -183,47 +218,92 @@ test('server eligibility gates the restored fixture session and logout', async (
       user:{id:'test-only',aud:'authenticated'},
     }))
   },{value:token,origin:workspace})
-  let eligibility = {verified:true,allowed_mode:'workspace',role:'student'}
+  const allowed = {
+    verified:true, allowed_mode:'workspace', role:'owner',
+    email:'owner@example.test', display_name:'Fixture Owner',
+  }
+  let eligibility = allowed
+  let revocations = 0
+  let revoked = false
   await page.route('**/api/v2/session',async route=>{
     expect(route.request().headers().authorization).toBe('Bearer '+token)
+    if (route.request().method() === 'DELETE') {
+      revocations++
+      if (revocations === 1) return route.fulfill({status:503,json:{error:'storage_unavailable'}})
+      revoked = true
+      return route.fulfill({status:204})
+    }
+    if (revoked) return route.fulfill({status:401,json:{error:'session_not_found'}})
     await route.fulfill({json:{data:eligibility,request_id:'local-fixture'}})
   })
   await page.route('**/auth/v1/logout?**',route=>route.fulfill({status:204}))
   await page.goto(workspace+'/app/courses')
   await expect(page.getByRole('heading',{name:dictionaries.en.courses})).toBeVisible()
+  await expect(page.getByText(allowed.email)).toBeVisible()
   await page.reload()
   await expect(page.getByRole('heading',{name:dictionaries.en.courses})).toBeVisible()
+  await expect(page.getByText(allowed.email)).toBeVisible()
   await page.goto(workspace+'/app/admin')
   await expect(page.getByRole('status')).toHaveText(dictionaries.en.denied)
   eligibility = {verified:false,allowed_mode:'workspace',role:'admin'}
   await page.goto(workspace+'/app/courses')
   await expect(page.getByRole('status')).toHaveText(dictionaries.en.denied)
-  eligibility = {verified:true,allowed_mode:'workspace',role:'student'}
+  await expect(page.getByText(allowed.email)).toHaveCount(0)
+  eligibility = allowed
   await page.reload()
   await page.getByRole('button',{name:dictionaries.en.logout}).click()
+  await expect(page.getByRole('status')).toHaveText(dictionaries.en.logoutError)
+  await expect(page.getByText(allowed.email)).toHaveCount(0)
+  await page.getByRole('button',{name:dictionaries.en.retry}).click()
   await expect(page).toHaveURL(workspace+'/signin')
+  expect(revocations).toBe(2)
   await page.goto(workspace+'/app/courses')
   await expect(page.getByRole('status')).toHaveText(dictionaries.en.authRequired)
+  await page.evaluate(value=>localStorage.setItem('sb-127-auth-token',JSON.stringify({
+    access_token:value, refresh_token:'revoked-fixture', token_type:'bearer',
+    expires_at:Math.floor(Date.now()/1000)+3600, user:{id:'test-only',aud:'authenticated'},
+  })),token)
+  await page.reload()
+  await expect(page.getByRole('status')).toHaveText(dictionaries.en.denied)
+  await expect(page.getByText(allowed.email)).toHaveCount(0)
 })
 
 test('successful PKCE fixture restores only the allowlisted route and leaves demo isolated', async ({page}) => {
   const token = 'fixture-only-accepted-token'
+  const refreshedToken = 'fixture-only-refreshed-token'
+  let currentToken = token
   let apiCalls = 0
+  let exchanges = 0
+  let refreshes = 0
+  await page.context().addCookies([{name:'preview-fixture',value:'access',url:workspace,httpOnly:true}])
   await page.route('**/auth/v1/authorize?**',route=>route.fulfill({
     status:302,headers:{location:workspace+'/auth/callback?code=success-fixture'},
   }))
   await page.route('**/auth/v1/token?**',async route=>{
     const body = route.request().postDataJSON()
+    if (new URL(route.request().url()).searchParams.get('grant_type') === 'refresh_token') {
+      expect(body.refresh_token).toBe('fixture-only-refresh')
+      refreshes++
+      currentToken = refreshedToken
+      return route.fulfill({json:{
+        access_token:refreshedToken,refresh_token:'fixture-only-rotated',token_type:'bearer',
+        expires_in:3600,user:{id:'fixture-only',aud:'authenticated'},
+      }})
+    }
+    exchanges++
     expect(body.auth_code).toBe('success-fixture')
     expect(body.code_verifier).toBeTruthy()
     await route.fulfill({json:{
       access_token:token,refresh_token:'fixture-only-refresh',token_type:'bearer',
+      provider_token:'unused-google-token-fixture',provider_refresh_token:'unused-google-refresh-fixture',
       expires_in:3600,user:{id:'fixture-only',aud:'authenticated'},
     }})
   })
   await page.route('**/api/v2/session',async route=>{
     apiCalls += 1
-    expect(route.request().headers().authorization).toBe('Bearer '+token)
+    expect(route.request().headers().authorization).toBe('Bearer '+currentToken)
+    expect(await route.request().headerValue('cookie')).toContain('preview-fixture=access')
+    expect(await route.request().headerValue('referer')).toBeNull()
     await route.fulfill({json:{
       data:{verified:true,allowed_mode:'workspace',role:'student'},request_id:'local-fixture',
     }})
@@ -233,11 +313,50 @@ test('successful PKCE fixture restores only the allowlisted route and leaves dem
   await expect(page).toHaveURL(workspace+'/app/deadlines')
   await expect(page.getByRole('heading',{name:dictionaries.en.deadlines})).toBeVisible()
   expect(apiCalls).toBeGreaterThanOrEqual(2)
+  expect(exchanges).toBe(1)
+  const persisted = await page.evaluate(()=>{
+    const key = 'sb-127-auth-token'
+    const session = JSON.parse(localStorage.getItem(key))
+    localStorage.setItem(key,JSON.stringify({...session,expires_at:1}))
+    return session
+  })
+  expect(persisted).not.toHaveProperty('provider_token')
+  expect(persisted).not.toHaveProperty('provider_refresh_token')
+  await page.reload()
+  await expect(page.getByRole('heading',{name:dictionaries.en.deadlines})).toBeVisible()
+  expect(refreshes).toBe(1)
+
+  await page.goto(workspace+'/auth/callback?code=success-fixture')
+  await expect(page.getByRole('status')).toHaveText(dictionaries.en.expired)
+  expect(exchanges).toBe(1)
   const beforeDemo = apiCalls
   await page.goto(workspace+'/demo/course/design-research')
   await page.getByRole('button',{name:dictionaries.en.samplePrompt}).click()
   await expect(page.locator('.sc-answer')).toContainText(dictionaries.en.answer)
   expect(apiCalls).toBe(beforeDemo)
+})
+
+test('an OAuth session for an unapproved account never opens the private workspace', async ({page}) => {
+  let checks = 0
+  await page.route('**/auth/v1/authorize?**',route=>route.fulfill({
+    status:302, headers:{location:workspace+'/auth/callback?code=unapproved-fixture'},
+  }))
+  await page.route('**/auth/v1/token?**',route=>route.fulfill({json:{
+    access_token:'unapproved-fixture-token', refresh_token:'unapproved-fixture-refresh',
+    token_type:'bearer', expires_in:3600, user:{id:'unapproved',aud:'authenticated'},
+  }}))
+  await page.route('**/api/v2/session',route=>{
+    checks++
+    return route.fulfill({status:403,json:{error:'workspace_access_denied'}})
+  })
+  await page.route('**/auth/v1/logout?**',route=>route.fulfill({status:204}))
+  await page.goto(workspace+'/signin')
+  await page.getByRole('button',{name:dictionaries.en.google}).click()
+  await expect(page.getByRole('status')).toHaveText(dictionaries.en.denied)
+  await expect(page).toHaveURL(workspace+'/auth/callback')
+  await page.goto(workspace+'/app/courses')
+  await expect(page.getByRole('status')).toHaveText(dictionaries.en.authRequired)
+  expect(checks).toBe(1)
 })
 
 for (const route of ['/', '/legacy']) {

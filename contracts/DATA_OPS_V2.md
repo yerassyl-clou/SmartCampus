@@ -12,12 +12,22 @@ signup admission, event writes and cleanup workers use explicitly granted
 processing-attempt rows and cleanup queue are not directly accessible to
 application roles.
 
-Apply migrations `001_workspace.sql`, `002_grants.sql`, `003_uploads.sql`,
-`004_usage_search_cleanup.sql`, then `005_final09_review_fixes.sql`. Migrations
-001–003 remain the accepted producer versions. The supported upgrade applies
-corrected 004–005 to accepted 001–003; the corrected pair can then be replayed.
-It is not an in-place upgrade procedure for any earlier draft of 005 in a
-hosted database. Existing frozen snapshots and their results are not rewritten.
+Fresh disposable installations use the accepted main migrations 001–005 in
+order (uploads 003, workspace session 004, workspace RLS 005), followed by
+`007_usage_search_cleanup.sql` and `008_final09_review_fixes.sql`.
+FINAL-09 does not own version 006. For the recorded #74 staging shape
+(001/002/004/005), 003 is a prerequisite before 007/008; do not assume that a
+higher recorded version includes uploads. The staging-shaped rehearsal uses
+synthetic data only and does not authorize a hosted migration or history repair.
+A database containing the older draft FINAL-09 versions at 004/005 needs a
+separately reviewed reconciliation, not a rename or a blind replay. Existing
+frozen snapshots and their results are not rewritten.
+
+On a protected workspace the authenticated cleanup RPC (including a retry)
+and both operator reporting RPCs require the active #74 workspace session in
+addition to their existing owner or operator checks. A denied or revoked
+session returns SQLSTATE 42501 (`active_workspace_session_required`). The
+service-role worker permissions are unchanged.
 
 ## Owner-scoped retrieval
 
@@ -60,7 +70,7 @@ Signup admission is idempotent by operation and identity, capped at 60/day and
 
 ## Upload capacity and processing limits
 
-Migration 004 extends FINAL-07 upload reservations. Each new intent reserves
+Migration 007 extends FINAL-07 upload reservations. Each new intent reserves
 the worst-case 10,000,000 bytes against both the 40,000,000-byte per-owner and
 700,000,000-byte shared stored-plus-reserved ceilings, independent of the
 client's requested maximum. Global and owner locks serialize concurrent
@@ -190,7 +200,7 @@ denominators, effective bounds, coverage and as-of fields without substituting z
 ## Frozen RPC interface
 
 The named SQL arguments below are the PostgREST argument keys. Function return
-shapes and stable SQLSTATE/message errors are defined by migrations 004–005;
+shapes and stable SQLSTATE/message errors are defined by migrations 007–008;
 they are not positional JSON contracts.
 
 | RPC | Named arguments | Result / key errors |

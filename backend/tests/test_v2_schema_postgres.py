@@ -24,7 +24,167 @@ ACCEPTED_MIGRATION_HASHES = {
     "001_workspace.sql": "11cd1b71ec7406db7be6aebcc809ba8b213821bba5f036ae4f86f952b035f887",
     "002_grants.sql": "5d4164198bcb575143b18a59ee240e423ee77bdbabbbdbe83b40b393d4bf0d19",
     "003_uploads.sql": "e7308b0987cc3b5ef79a3b9c2f86f6c270bb96dda68d4d2c9188d0649af69e1c",
+    "004_workspace_session.sql": "a339e12667c6cb93d944859ed446bfb17abcb49dd1de3131f6d7c2eb14efcb7e",
+    "005_workspace_session_rls.sql": "b078431c53b549577cb2f2aba862dc414582a0ee153122b688f818a7eb72d96e",
 }
+
+
+MIGRATIONS = ROOT / "database/supabase/migrations"
+FINAL09_MIGRATIONS = ("007_usage_search_cleanup.sql", "008_final09_review_fixes.sql")
+
+
+def migration_sql(name):
+    sql = (MIGRATIONS / name).read_bytes()
+    if name in ACCEPTED_MIGRATION_HASHES:
+        assert hashlib.sha256(sql).hexdigest() == ACCEPTED_MIGRATION_HASHES[name]
+    return sql.decode("utf-8")
+
+
+def test_migration_versions_are_unique_and_preserve_main():
+    files = sorted(MIGRATIONS.glob("*.sql"))
+    versions = [int(path.name.split("_", 1)[0]) for path in files]
+    assert versions == sorted(set(versions)), "duplicate or unordered migration version"
+    for name in (*ACCEPTED_MIGRATION_HASHES, *FINAL09_MIGRATIONS):
+        migration_sql(name)
+
+
+def check_workspace_session_rls(psql, scalar, owner, outsider, *, uploads_installed):
+    issuer = "https://staging.supabase.co/auth/v1"
+    owner_session, outsider_session, second_session = (str(uuid4()) for _ in range(3))
+    psql(
+        f"""
+        ALTER TABLE auth.users ADD COLUMN email text,
+          ADD COLUMN banned_until timestamptz,
+          ADD COLUMN deleted_at timestamptz;
+        CREATE TABLE auth.sessions (
+          id uuid PRIMARY KEY,
+          user_id uuid NOT NULL REFERENCES auth.users(id),
+          not_after timestamptz
+        );
+        CREATE TABLE auth.identities (
+          user_id uuid NOT NULL REFERENCES auth.users(id),
+          provider text NOT NULL,
+          identity_data jsonb NOT NULL
+        );
+        CREATE FUNCTION auth.jwt() RETURNS jsonb LANGUAGE sql STABLE AS $$
+          SELECT nullif(current_setting('request.jwt.claims', true), '')::jsonb;
+        $$;
+        GRANT USAGE ON SCHEMA auth TO authenticated;
+        UPDATE auth.users SET email = 'owner@example.test', email_confirmed_at = now() WHERE id = '{owner}';
+        UPDATE auth.users SET email = 'other@example.test', email_confirmed_at = now() WHERE id = '{outsider}';
+        INSERT INTO auth.sessions (id, user_id) VALUES
+          ('{owner_session}', '{owner}'), ('{outsider_session}', '{outsider}'), ('{second_session}', '{owner}');
+        INSERT INTO auth.identities VALUES
+          ('{owner}', 'google', '{{"email":"owner@example.test","email_verified":true,"sub":"google-owner"}}'),
+          ('{outsider}', 'google', '{{"email":"other@example.test","email_verified":true,"sub":"google-other"}}');
+        """
+    )
+
+    def as_session(sub, session_id, **overrides):
+        claims = {
+            "sub": sub, "session_id": session_id, "role": "authenticated", "aud": "authenticated",
+            "iss": issuer, "exp": int(time.time()) + 300, "is_anonymous": False,
+            "amr": [{"method": "oauth"}], **overrides,
+        }
+        return f"SET ROLE authenticated; SET request.jwt.claims = '{json.dumps(claims)}';"
+
+    owner_request = as_session(owner, owner_session)
+    outsider_request = as_session(outsider, outsider_session)
+    verify = "SELECT public.workspace_session_access();"
+    psql(migration_sql("004_workspace_session.sql"))
+    assert scalar(owner_request + verify) == "denied"
+    psql(
+        f"""
+        INSERT INTO smartcampus_private.workspace_owner (owner_key, google_email, issuer)
+        VALUES ('{owner}', 'owner@example.test', '{issuer}');
+        """
+    )
+    assert scalar(owner_request + verify) == "active"
+    psql(migration_sql("005_workspace_session_rls.sql"))
+    psql("SET ROLE anon; " + verify, expect_success=False)
+    psql("SET ROLE authenticated; SELECT * FROM smartcampus_private.workspace_owner;", expect_success=False)
+
+    # A second verified Google account and an OAuth AMR from a different user
+    # cannot authorize either a private API session or access to workspace rows.
+    assert scalar(outsider_request + verify) == "denied"
+    assert scalar(as_session(outsider, owner_session) + verify) == "invalid"
+    assert scalar(as_session(owner, owner_session, amr=[{"method": "password"}]) + verify) == "denied"
+    assert scalar(as_session(owner, owner_session, iss="https://different.supabase.co/auth/v1") + verify) == "denied"
+    assert scalar(as_session(owner, owner_session, aud="anon") + verify) == "invalid"
+    assert scalar(as_session(owner, owner_session, exp=1) + verify) == "invalid"
+    psql(f"UPDATE auth.identities SET identity_data = identity_data || '{{\"email_verified\":false}}' WHERE user_id = '{owner}';")
+    assert scalar(owner_request + verify) == "denied"
+    psql(f"UPDATE auth.identities SET identity_data = identity_data || '{{\"email_verified\":true}}' WHERE user_id = '{owner}';")
+
+    consent_version = scalar("SELECT current_version FROM public.consent_policy;")
+    psql(owner_request + f"SELECT public.accept_current_user_consent('{consent_version}');")
+    psql(outsider_request + f"SELECT public.accept_current_user_consent('{consent_version}');", expect_success=False)
+    assert scalar(owner_request + verify) == "active"
+    assert scalar(owner_request + f"SELECT count(*) FROM public.courses WHERE owner_key = '{owner}';") == "1"
+    assert scalar(owner_request + f"SELECT count(*) FROM public.courses WHERE owner_key = '{outsider}';") == "0"
+    assert scalar(outsider_request + "SELECT count(*) FROM public.courses;") == "0"
+    assert scalar(outsider_request + "SELECT count(*) FROM public.auth_profiles;") == "0"
+    # Staging recorded OAuth 004/005 without uploads 003. Exercise that path
+    # and a separate fresh, ordered installation against the same session checks.
+    if not uploads_installed:
+        psql(migration_sql("003_uploads.sql"))
+    for migration in FINAL09_MIGRATIONS:
+        psql(migration_sql(migration))
+    assert scalar(owner_request + verify) == "active"
+    assert scalar("SELECT to_regprocedure('public.summarize(uuid)') IS NOT NULL;") == "t"
+    course_id = scalar(owner_request + "SELECT id FROM public.courses;")
+    document_id = scalar(owner_request + f"SELECT public.create_owned_document('{course_id}', 'Private document');")
+    object_key = scalar(owner_request + f"""
+        SELECT object_key FROM public.create_document_upload_intent(
+          '{course_id}', '{document_id}', '{uuid4()}', 'fixture.pdf', 'application/pdf', 1024
+        );
+        """)
+    psql(owner_request + f"""
+        INSERT INTO storage.objects (bucket_id, name) VALUES ('smartcampus-documents', '{object_key}');
+        """)
+    assert scalar(owner_request + "SELECT count(*) FROM storage.objects WHERE bucket_id = 'smartcampus-documents';") == "1"
+    assert scalar(outsider_request + "SELECT count(*) FROM storage.objects WHERE bucket_id = 'smartcampus-documents';") == "0"
+
+    # The protected FINAL-09 paths require both an active #74 session and
+    # their original owner/operator permissions. Exercise normal session rotation.
+    workspace_id = str(uuid4())
+    psql(f"""
+        UPDATE public.auth_profiles SET is_admin = true WHERE owner_key = '{owner}';
+        INSERT INTO public.operator_acl (owner_key) VALUES ('{owner}');
+        SET ROLE service_role;
+        SELECT public.register_workspace_release(
+          '{workspace_id}', 'workspace-check', 'synthetic verification', 'local-session-test'
+        );
+    """)
+    snapshot_query = f"""
+        SELECT public.create_metric_report_snapshot(
+          '{workspace_id}', 'workspace-check',
+          now() - interval '1 day', now() - interval '1 second',
+          now() - interval '1 day', 'unavailable'
+        );
+    """
+    snapshot_id = scalar(owner_request + snapshot_query)
+    summary_query = f"SELECT count(*) FROM public.summarize('{snapshot_id}');"
+    assert int(scalar(owner_request + summary_query)) > 0
+    spare_document = scalar(owner_request + f"SELECT public.create_owned_document('{course_id}', 'Cleanup fixture');")
+    operation_id = str(uuid4())
+    cleanup_query = f"SELECT created FROM public.request_cleanup('document','{spare_document}','{operation_id}');"
+    assert scalar(owner_request + cleanup_query) == "t"
+    assert scalar(owner_request + cleanup_query) == "f"
+
+    psql(f"DELETE FROM auth.sessions WHERE id = '{owner_session}';")
+    assert scalar(owner_request + verify) == "invalid"
+    assert scalar(owner_request + "SELECT count(*) FROM public.courses;") == "0"
+    assert scalar(owner_request + "SELECT count(*) FROM public.auth_profiles;") == "0"
+    assert scalar(owner_request + "SELECT count(*) FROM storage.objects WHERE bucket_id = 'smartcampus-documents';") == "0"
+    psql(owner_request + "SELECT public.create_owned_course('Revoked write');", expect_success=False)
+    for query in (snapshot_query, summary_query, cleanup_query):
+        result = psql(owner_request + query, expect_success=False)
+        assert "active_workspace_session_required" in result.stderr
+    replacement = as_session(owner, second_session)
+    assert scalar(replacement + verify) == "active"
+    assert int(scalar(replacement + summary_query)) > 0
+    assert scalar(replacement + cleanup_query) == "f"
 
 
 @pytest.mark.skipif(
@@ -52,7 +212,7 @@ def test_v2_schema_on_disposable_postgres():
             assert result.returncode == 0, result.stdout + result.stderr
         return result
 
-    def psql(sql, *, expect_success=True):
+    def psql(sql, *, expect_success=True, database="postgres"):
         result = command(
             [
                 "docker",
@@ -63,7 +223,7 @@ def test_v2_schema_on_disposable_postgres():
                 "-U",
                 "postgres",
                 "-d",
-                "postgres",
+                database,
                 "-X",
                 "-v",
                 "ON_ERROR_STOP=1",
@@ -76,10 +236,10 @@ def test_v2_schema_on_disposable_postgres():
             assert expect_success == (result.returncode == 0), result.stdout + result.stderr
         return result
 
-    def scalar(sql):
+    def scalar(sql, *, database="postgres"):
         lines = [
             line
-            for line in psql(sql).stdout.splitlines()
+            for line in psql(sql, database=database).stdout.splitlines()
             if line and not line.startswith(("SET", "INSERT ", "UPDATE "))
         ]
         assert lines, sql
@@ -293,6 +453,9 @@ def test_v2_schema_on_disposable_postgres():
             CREATE ROLE service_role NOLOGIN BYPASSRLS;
             CREATE ROLE authenticator LOGIN NOINHERIT PASSWORD 'local-postgrest-only';
             GRANT anon, authenticated TO authenticator;
+            """
+        )
+        auth_and_storage_schema = """
             CREATE SCHEMA auth;
             CREATE TABLE auth.users (
               id uuid PRIMARY KEY,
@@ -328,19 +491,20 @@ def test_v2_schema_on_disposable_postgres():
             GRANT USAGE ON SCHEMA storage TO anon, authenticated, service_role;
             GRANT SELECT, INSERT, UPDATE, DELETE ON storage.objects TO anon, authenticated, service_role;
             """
-        )
-        accepted_migrations = (
-            "001_workspace.sql",
-            "002_grants.sql",
-            "003_uploads.sql",
-        )
-        for migration_name in accepted_migrations:
-            migration_path = f"database/supabase/migrations/{migration_name}"
-            accepted_migration = (ROOT / migration_path).read_text()
-            assert hashlib.sha256(accepted_migration.encode()).hexdigest() == (
-                ACCEPTED_MIGRATION_HASHES[migration_name]
-            )
-            psql(accepted_migration)
+        psql(auth_and_storage_schema)
+        # Auth test double in the multi-account DB only. The two workspace
+        # databases below always install and exercise real 004/005 instead.
+        psql("""
+            CREATE SCHEMA smartcampus_private;
+            CREATE FUNCTION smartcampus_private.workspace_access_status()
+            RETURNS text LANGUAGE sql STABLE AS $$
+              SELECT CASE WHEN auth.uid() IS NULL THEN 'invalid' ELSE 'active' END;
+            $$;
+        """)
+        # Isolate the historical multi-account contract suite from the protected
+        # workspace's single-owner policy; both composed paths are checked below.
+        for migration in ("001_workspace.sql", "002_grants.sql", "003_uploads.sql"):
+            psql(migration_sql(migration))
 
         legacy_owner = "00000000-0000-0000-0000-000000000099"
         legacy_course = "00000000-0000-0000-0000-000000000098"
@@ -370,12 +534,8 @@ def test_v2_schema_on_disposable_postgres():
             );
             """
         )
-        pending_migrations = (
-            "database/supabase/migrations/004_usage_search_cleanup.sql",
-            "database/supabase/migrations/005_final09_review_fixes.sql",
-        )
-        for migration in pending_migrations:
-            psql((ROOT / migration).read_text())
+        for migration in FINAL09_MIGRATIONS:
+            psql(migration_sql(migration))
         assert scalar(
             """
             SELECT (to_regprocedure(
@@ -443,8 +603,8 @@ def test_v2_schema_on_disposable_postgres():
               WITH CHECK (bucket_id = 'other-bucket');
             """
         )
-        for migration in pending_migrations:
-            psql((ROOT / migration).read_text())
+        for migration in FINAL09_MIGRATIONS:
+            psql(migration_sql(migration))
         assert scalar(
             """
             SELECT (to_regprocedure(
@@ -5480,6 +5640,34 @@ def test_v2_schema_on_disposable_postgres():
                 "FROM public.auth_profiles;",
             ]
         ).stdout.strip() == "2:privacy-v3"
+
+        for workspace_database, uploads_installed in (
+            ("workspace_session_ordered", True),
+            ("workspace_session_staging", False),
+        ):
+            command(["docker", "exec", container, "createdb", "-U", "postgres", workspace_database])
+
+            def workspace_sql(sql, **kwargs):
+                return psql(sql, database=workspace_database, **kwargs)
+
+            def workspace_scalar(sql):
+                return scalar(sql, database=workspace_database)
+
+            workspace_sql(auth_and_storage_schema)
+            for migration in ("001_workspace.sql", "002_grants.sql"):
+                workspace_sql(migration_sql(migration))
+            if uploads_installed:
+                workspace_sql(migration_sql("003_uploads.sql"))
+            workspace_sql(
+                f"""
+                INSERT INTO auth.users (id) VALUES ('{owner_a}'), ('{owner_b}');
+                INSERT INTO public.courses (owner_key, title) VALUES
+                  ('{owner_a}', 'Workspace owner course'), ('{owner_b}', 'Other owner course');
+                """
+            )
+            check_workspace_session_rls(
+                workspace_sql, workspace_scalar, owner_a, owner_b, uploads_installed=uploads_installed
+            )
 
     finally:
         if postgrest_started:

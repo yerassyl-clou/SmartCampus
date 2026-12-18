@@ -2,15 +2,23 @@
 
 ## Scope and safety
 
-The upgrade test reads migrations 001–003 from the checkout and verifies their
-SHA-256 pins against the accepted FINAL-07 producer `3cd3edde` before applying
-them. It then applies pending migrations 004–005 in a disposable PostgreSQL 16
-Docker container with synthetic Auth and Storage schemas. This avoids relying
-on `git show` for a path absent from the `96f682c` base tree and works with
-shallow CI checkouts. The test replays 004–005 to check idempotence. Python
-unit tests use fake RPC, Storage and Auth adapters. No hosted Supabase project,
-real account, provider credential, personal document or production Storage
-object is used.
+The unit suite checks that numeric migration versions are unique and verifies
+the byte-level pins for accepted main migrations 001–005. The opt-in suite
+uses three synthetic databases: a historical multi-account data-operations
+fixture (001/002/003 → 007/008 and replay; a test double for workspace-session
+status), and two protected workspace fixtures with the real #74 gate. The
+protected fixtures apply either 001/002/003/004/005 → 007/008 or the recorded
+staging order 001/002/004/005 → missing prerequisite 003 → 007/008. Both
+exercise the owner session, consent, storage, operator reports and cleanup
+replay with active, revoked, and replacement sessions. These tests do not
+access a hosted project. Exact-candidate CI is required for acceptance.
+
+The older FINAL-09 file names (004/005) and hashes in dated receipts below
+describe those earlier commits only. In this successor, 004/005 always refer
+to the immutable main workspace-session migrations; the data-operations pair
+is 007/008. The immediate predecessor
+[`5b2001d` / Actions 50299901374](https://github.com/yerassyl-clou/SmartCampus/actions/runs/50299901374)
+passed before this integration and cannot verify the new base or guards.
 
 ### Reproducible CI baseline (18 December 2026)
 
@@ -97,7 +105,7 @@ Historical source fingerprints from the baseline receipt (not successor-file pin
 | JSON contract fixture | `backend/.venv/bin/python -m json.tool contracts/DATA_OPS_V2_FIXTURES.json` | Passed |
 | Diff whitespace validation | `git diff --check` | Passed |
 
-## Evidence IDs
+## Evidence IDs from the historical baseline
 
 | Evidence ID | Observed result |
 |---|---|

@@ -1,7 +1,7 @@
 {
   "contract": "DATA_OPS_V2",
   "version": "v2.7.0",
-  "migration": "database/supabase/migrations/005_final09_review_fixes.sql",
+  "migration": "database/supabase/migrations/008_final09_review_fixes.sql",
   "release_status": "local-contract-fixture; not hosted acceptance",
   "rpcs": {
     "reserve_ai": {

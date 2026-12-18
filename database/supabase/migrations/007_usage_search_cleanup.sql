@@ -1501,6 +1501,9 @@ declare
   v_snapshot timestamptz := statement_timestamp();
   v_release text := p_release_id;
 begin
+  if smartcampus_private.workspace_access_status() is distinct from 'active' then
+    raise exception using errcode = '42501', message = 'active_workspace_session_required';
+  end if;
   if v_actor is null or not exists (
     select 1
     from public.operator_acl acl
@@ -1921,6 +1924,9 @@ declare
   v_existing public.cleanup_jobs%rowtype;
   v_job_id uuid;
 begin
+  if smartcampus_private.workspace_access_status() is distinct from 'active' then
+    raise exception using errcode = '42501', message = 'active_workspace_session_required';
+  end if;
   perform public.prune_completed_cleanup_receipts();
   if v_owner_key is null then
     raise exception using errcode = '42501', message = 'verified_consent_required';

@@ -2,14 +2,14 @@
   "task_id": "FINAL-09",
   "role": "owner-scoped retrieval, usage accounting and safe deletion",
   "work_items": [
-    "Added migration 004 with retrieval, AI/signup quotas, event metrics and cleanup RPCs",
+    "Added the data-operations migration (now numbered 007) with retrieval, AI/signup quotas, event metrics and cleanup RPCs",
     "Added persisted upload-capacity and processing quotas with concurrency locks",
     "Added typed Python RPC, search, usage and cleanup adapters",
     "Added adapter and disposable PostgreSQL integration tests",
     "Added data-operations contract, QA record, task record and consumer handoff"
   ],
   "proof": [
-    "database/supabase/migrations/004_usage_search_cleanup.sql",
+    "database/supabase/migrations/007_usage_search_cleanup.sql",
     "backend/app/data/rpc.py",
     "backend/app/data/search.py",
     "backend/app/data/usage.py",
