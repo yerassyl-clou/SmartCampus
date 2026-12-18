@@ -101,7 +101,7 @@
     "read_context": {
       "arguments": {
         "p_course_id": "00000000-0000-0000-0000-000000000501",
-        "p_query": "exam preparation",
+        "p_query": "Synthetic retrieval excerpt",
         "p_limit": 4
       },
       "success": [

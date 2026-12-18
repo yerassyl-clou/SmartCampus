@@ -101,15 +101,22 @@ is `null`, never an observed zero. Activity, registration and eligible
 denominators use the same release-scoped account cohort and stored cutoff.
 Snapshot rows include `active_accounts` (Almaty-day DAU),
 `rolling_30_day_mau` and `eligible_active`; observation start clips each count
-window. An independently verified eligible-account denominator remains
-available when activity coverage is unavailable. Partial
-coverage is labeled and carries its as-of time, source version and limitation.
+window. Each live metric is gated by its own coverage over that metric's
+effective interval; an unavailable source or empty interval produces a null
+count with a limitation, while a separately verified denominator remains
+available when known. A historical cutoff requires dated eligibility evidence;
+without it eligibility is unavailable rather than inferred from present-day
+profile state. Registration counts also require their own source coverage.
+Partial coverage is labeled and carries its as-of time, source version and
+limitation.
 Admitted, settled, signup and delete counts are
 recomputed from their durable ledger, admission or completed-cleanup evidence.
 Non-identifying cleanup completion receipts preserve completion timestamps if
 their cleanup job is later pruned. Provider errors must match a settled or
 uncertain ledger outcome, exclude success outcomes, and use the same
-release-scoped admission cohort as their denominator.
+release-scoped admission-time cohort as their denominator. Settlement may
+occur outside the reporting interval; it is included only when recorded by
+the snapshot cutoff.
 
 The current release-scoped mapping is:
 

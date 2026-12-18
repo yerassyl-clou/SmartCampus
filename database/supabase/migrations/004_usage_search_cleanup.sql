@@ -839,8 +839,12 @@ begin
   ), 0)
     into v_minute_count, v_minute_tokens
   from public.ai_usage_ledger ledger
-  where ledger.created_at >= v_now - interval '1 minute'
-    and ledger.state <> 'rejected';
+  where ledger.state <> 'rejected'
+    and (
+      (ledger.state = 'reserved'
+       and ledger.created_at >= v_now - interval '1 minute')
+      or ledger.send_started_at >= v_now - interval '1 minute'
+    );
 
   if p_actor_class = 'demo' then
     select count(*) into v_subject_recent
@@ -1399,7 +1403,8 @@ begin
   end if;
   if p_metric is null or p_mode is null or p_coverage_status is null
     or p_metric not in (
-    'total_registered', 'new_registered', 'active_accounts', 'returned_accounts',
+    'total_registered', 'new_registered', 'active_accounts', 'eligible_active',
+    'returned_accounts',
     'activated_accounts', 'demo_events', 'course_created', 'document_ready',
     'grounded_chat', 'deadline_saved', 'delete_completed', 'ai_admitted',
     'ai_settled', 'signup_admitted', 'operation_error', 'rate_limited'
