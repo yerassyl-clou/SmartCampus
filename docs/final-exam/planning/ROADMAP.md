@@ -1,7 +1,7 @@
 # SmartCampus Student Workspace: Product Roadmap
 
 **Document 03 · Owner: Gleb · Evidence cut: 18 December 2026, Asia/Almaty**
-**Status: Owner-prepared review draft; independent acceptance pending**
+**Status: Owner submission · independent review and acceptance pending**
 
 ## Vision and planning rules
 
@@ -27,8 +27,19 @@ are claimed; confirmed capacity is unknown.
 | 5. UI integration and smoke proof · FINAL-12 due 29 Nov 10:15; FINAL-13 due 13:30; FINAL-14 due 18:00; FINAL-17 due 30 Nov 12:15 with review/rework through 13:20 | Deliver an accessible course flow and verify selected release profile. Must: US01, US08; other Must cases remain release-blocking. | Danaya (UI); Ratislav (API); Yerassyl (release) | Accepted design/API/schema and FINAL-05 release decision | FINAL-02 contains local Chromium design-prototype checks. They do not prove integrated runtime, live OAuth, hosted UI or student behavior. **Design evidence available; product smoke / hosted result unknown.** | Select public synthetic profile only if its own checks pass. Otherwise use offline prototype or hold release. |
 | 6. Pilot observation and actuals · FINAL-18 due 2 Dec 10:30; FINAL-19 due 11:45; planned observation cutoff 10:00 | If authorized, observe 10 exploratory / 20 target / 30 stretch participants and record privacy-safe outcomes. No recruitment without release approval. | Yerassyl (release/authorization); Danaya (pilot UX); Gleb (actuals); all owners support | Authorized workspace release, consent/privacy, quotas, instrumented events | FINAL-18 dated 14 Dec says there was no authorized release ID, observation window or verified live snapshot; metrics and pilot target are unavailable. **Not evidenced; do not report zero or success.** | Keep recruitment and personal workspace on HOLD. If not authorized, report only synthetic/demo observations separately. |
 | 7. Evidence close and portfolio freeze · FINAL-19 review target 2 Dec 12:20-12:45; FINAL-21 due 16:30, review through 17:00, acceptance target 18:30 | Reconcile actuals, freeze accepted sources and prepare reviewable submission artifacts. | Gleb (finance and 01/03); Yerassyl (final package); each owner for own artifact | Accepted source pins, exact test evidence, reviewer decisions, actuals from FINAL-19 | FINAL-18 and FINAL-15 review notes identify missing live evidence and unresolved FINAL-15 corrections. The historical freeze targets elapsed; actual freeze/submission evidence is not present. **Not verified.** | Submit a scoped review package now; retain unknowns and late status. Do not backdate acceptance or claim the portfolio was frozen. |
-| 8. FINAL-15 owner packet · 18 Dec 2026 | Supply 01/03 PDFs and editable sources, normalized forecast, 12-story traceability and recipient handoffs. | Gleb | This repository state; source contract; permissioned SRC-03 original still needed for M10 | This packet is being produced in the current branch; current branch is `feature/FINAL-15-deliver-docs`. Reviewer decision and recipient receipts are pending. **Owner-prepared; not accepted.** | Request independent review on exact commit. Close only after arithmetic, source, story and recipient checks. |
+| 8. FINAL-15 owner packet · 18 Dec 2026 | Supply 01/03 PDFs and editable sources, normalized forecast, 12-story traceability and recipient handoffs. | Gleb | This repository state; source contract; permissioned SRC-03 original still needed for M10 | Owner-prepared revision is available in PR #72 on `feature/FINAL-15-deliver-docs`; PDFs and editable sources are rebuilt and producer-checked. SRC-03 monthly extract, reviewer decision and recipient receipts remain pending. **Not accepted.** | Request scoped independent review on the exact PR head. Do not mark complete until monthly-source disposition and recipient/reviewer decisions are recorded. |
 | 9. After exam | Consider maintenance, OCR, Teams/Graph or broader deployment only if separately authorized and resourced. | No owner or date committed | Post-exam sponsor, consent/legal review, operator capacity, provider and cost approval | No post-exam service commitment or approved dates are evidenced. **Deferred / unplanned.** | No automatic continuation. Create a separately reviewed scope and resource decision first. |
+
+## Current submission overlay (not a change to the historical baseline)
+
+The following are current coordination targets, added on top of the November
+delivery baseline. They are not historical completion dates or an official
+exam cutoff:
+
+| Date (Asia/Almaty) | Goal / owner | Dependency and evidence | Gate / fallback |
+|---|---|---|---|
+| 19 Dec 2026 · internal packaging target (no hour specified) | Assemble the reviewed ten-file package; each file owner supplies their own English artifact. Gleb supplies FINAL-15 files 01/03 and sources; Yerassyl coordinates the package. | Exact PR heads, file checksums, independent review dispositions, source pointers and recipient receipts. Completion is not yet evidenced. | If any owner artifact or receipt is missing, record the gap and do not label the full package accepted. |
+| 20 Dec 2026 · individual Teams submission day (official hour not confirmed) | Each of the four students submits the same ten separate English files individually. | Coordinator to confirm the official upload cutoff and Teams location. No submission receipt is available in this evidence cut. | Do not invent a cutoff time. Confirm with the coordinator; retain a local verified copy and upload receipt per person. |
 
 ## Priorities and story-to-stage coverage
 
@@ -105,9 +116,9 @@ must verify the exact revision, dates and acceptance states.
 
 ## Sources
 
-- [Approved V2 scope, team roles, dates, gates, quotas and story acceptance](../AGENT_PLAYBOOK.md).
-- Delivery schemas and rubric: [artifact schemas](../ARTIFACT_SCHEMAS.md) and [rubric matrix](../RUBRIC_MATRIX.md).
-- Exact native task delivery/review windows: [task index](../TASK_INDEX.md), all dates in Asia/Almaty.
-- Revision-specific evidence and limits: [FINAL-03 handoff](../handoffs/FINAL-03.md), [FINAL-07 handoff](../handoffs/FINAL-07.md), [ingestion QA](../quality/INGESTION_QA.md) and [UI shell QA](../quality/UX_SHELL_QA.md).
-- [FINAL-18 handoff](../handoffs/FINAL-18.md): live analytics status as of 14 December 2026.
-- `FINAL-15_Guide.md`: owner-specific corrections and submission steps supplied in the working tree; not part of the indexed project sources.
+- [Approved V2 scope, team roles, dates, gates, quotas and story acceptance](https://github.com/yerassyl-clou/SmartCampus/blob/96f682c82864184012dab4e3e62f0e0e2e51e89b/docs/final-exam/AGENT_PLAYBOOK.md).
+- [Delivery schemas](https://github.com/yerassyl-clou/SmartCampus/blob/96f682c82864184012dab4e3e62f0e0e2e51e89b/docs/final-exam/ARTIFACT_SCHEMAS.md) and [rubric matrix](https://github.com/yerassyl-clou/SmartCampus/blob/96f682c82864184012dab4e3e62f0e0e2e51e89b/docs/final-exam/RUBRIC_MATRIX.md).
+- [Exact native task delivery/review windows](https://github.com/yerassyl-clou/SmartCampus/blob/96f682c82864184012dab4e3e62f0e0e2e51e89b/docs/final-exam/TASK_INDEX.md); all source dates use Asia/Almaty.
+- Revision-specific evidence and limits: [FINAL-03 handoff](https://github.com/yerassyl-clou/SmartCampus/blob/96f682c82864184012dab4e3e62f0e0e2e51e89b/docs/final-exam/handoffs/FINAL-03.md), [FINAL-07 handoff](https://github.com/yerassyl-clou/SmartCampus/blob/96f682c82864184012dab4e3e62f0e0e2e51e89b/docs/final-exam/handoffs/FINAL-07.md), [ingestion QA](https://github.com/yerassyl-clou/SmartCampus/blob/96f682c82864184012dab4e3e62f0e0e2e51e89b/docs/final-exam/quality/INGESTION_QA.md) and [UI shell QA](https://github.com/yerassyl-clou/SmartCampus/blob/96f682c82864184012dab4e3e62f0e0e2e51e89b/docs/final-exam/quality/UX_SHELL_QA.md).
+- [FINAL-18 handoff](https://github.com/yerassyl-clou/SmartCampus/blob/96f682c82864184012dab4e3e62f0e0e2e51e89b/docs/final-exam/handoffs/FINAL-18.md): live analytics status as of 14 December 2026.
+- **SRC-03:** the [source register and controlled-source request route](https://github.com/yerassyl-clou/SmartCampus/blob/96f682c82864184012dab4e3e62f0e0e2e51e89b/docs/final-exam/SOURCE_REGISTER.md). The workbook itself is permissioned and has not been supplied; no month allocations are inferred.

@@ -5,7 +5,9 @@
     "Prepared English Business Case and Product Roadmap editable sources and PDF outputs",
     "Normalized historical annual finance rows and kept monthly allocation and M10 unverified",
     "Restored the approved V2 US01-US12 mapping and planned test references",
-    "Prepared resource baseline, candidate risk transfer and recipient handoff packet"
+    "Prepared dated sprint backlog using the approved Task Index dates, estimates and dependencies",
+    "Prepared canonical RSK-V2-01 through RSK-V2-08 register and FINAL-14 issue cross-reference",
+    "Prepared resource baseline and recipient handoff packet; SRC-03 monthly extract requested and pending"
   ],
   "proof": [
     "docs/final-exam/business/BUSINESS_CASE.md",
@@ -14,11 +16,13 @@
     "docs/final-exam/submission/03-product-roadmap.pdf",
     "docs/final-exam/finance/FORECAST.csv",
     "docs/final-exam/requirements/USER_STORIES.md",
+    "docs/final-exam/planning/SPRINT_BACKLOG.md",
+    "docs/final-exam/risk/RISK_REGISTER.md",
     "docs/final-exam/handoffs/FINAL-15.md"
   ],
   "estimated_owner_minutes": "300-480 (historical task estimate, not measured for this session)",
   "actual_owner_minutes": null,
-  "method": "AI-assisted document preparation from repository evidence; human owner and reviewer confirmation are separate and pending",
+  "method": "AI-assisted document preparation from pinned repository evidence and task contracts; no private workbook values inferred; human owner, recipient and reviewer confirmations are separate and pending",
   "date": "2026-12-18",
   "ai_tools_and_purpose": "Copilot SDK in VS Code for source review, drafting, arithmetic cross-checks, Markdown-to-PDF generation and validation",
   "english_slide_summary": "SmartCampus proposes source-backed study workflows, but user value and demand remain hypotheses. The historical annual forecast reconciles to $2,040 projected net; its M10 break-even date is unverified. The roadmap is evidence-gated, with hosted release and live pilot still on HOLD/unverified.",

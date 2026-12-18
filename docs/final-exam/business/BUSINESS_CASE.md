@@ -1,7 +1,7 @@
 # SmartCampus Student Workspace: Business Case
 
 **Document 01 · Owner: Gleb · Evidence cut: 18 December 2026, Asia/Almaty**
-**Status: Owner-prepared review draft; independent acceptance pending**
+**Status: Owner submission · independent review and acceptance pending**
 
 ## Executive case
 
@@ -163,7 +163,8 @@ verify source access and content; independent reviewer acceptance is pending.
 
 ## Source notes
 
-- SRC-02: [approved V2 product and resource contract](../AGENT_PLAYBOOK.md).
-- SRC-03: [source register](../SOURCE_REGISTER.md), which points to the historical SIS89/SIS1011 forecast. The permissioned original workbook and monthly schedule were not available in this repository snapshot.
-- Local/synthetic verification scope and limitations: [UI shell QA](../quality/UX_SHELL_QA.md), [schema QA](../quality/SCHEMA_QA.md) and [ingestion QA](../quality/INGESTION_QA.md).
-- [FINAL-18 handoff](../handoffs/FINAL-18.md): live analytics unavailable and workspace release on HOLD as of 14 December 2026.
+- **SRC-02 — approved V2 product and resource contract:** [pinned repository source](https://github.com/yerassyl-clou/SmartCampus/blob/96f682c82864184012dab4e3e62f0e0e2e51e89b/docs/final-exam/AGENT_PLAYBOOK.md).
+- **SRC-03 — historical forecast:** [source register and evidence route](https://github.com/yerassyl-clou/SmartCampus/blob/96f682c82864184012dab4e3e62f0e0e2e51e89b/docs/final-exam/SOURCE_REGISTER.md). The permissioned original is `ITPM_Migration_Package.zip` → `02_Original_Project_Files/SmartCampus_Profit_Forecast.xlsx` → `12-Month Forecast`. The route is not the monthly data; the workbook/extract has not been supplied to this worktree.
+- **Local verification boundaries:** [FINAL-02 UI shell QA](https://github.com/yerassyl-clou/SmartCampus/blob/96f682c82864184012dab4e3e62f0e0e2e51e89b/docs/final-exam/quality/UX_SHELL_QA.md), [FINAL-03 schema QA](https://github.com/yerassyl-clou/SmartCampus/blob/96f682c82864184012dab4e3e62f0e0e2e51e89b/docs/final-exam/quality/SCHEMA_QA.md) and [FINAL-07 ingestion QA](https://github.com/yerassyl-clou/SmartCampus/blob/96f682c82864184012dab4e3e62f0e0e2e51e89b/docs/final-exam/quality/INGESTION_QA.md).
+- **Live status:** [FINAL-18 handoff](https://github.com/yerassyl-clou/SmartCampus/blob/96f682c82864184012dab4e3e62f0e0e2e51e89b/docs/final-exam/handoffs/FINAL-18.md), dated 14 December 2026; live analytics unavailable and workspace release on HOLD.
+- **Current FINAL task-board observations:** [11 December snapshot](https://github.com/yerassyl-clou/SmartCampus/blob/ff1a6f9244e931282bd78d082758bc3876d87cb6/docs/final-exam/evidence/FINAL-13/board-2026-12-11.json) and [14 December snapshot](https://github.com/yerassyl-clou/SmartCampus/blob/ff1a6f9244e931282bd78d082758bc3876d87cb6/docs/final-exam/evidence/FINAL-13/board-2026-12-14.json).

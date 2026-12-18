@@ -13,7 +13,8 @@ Prepared English deliverables for the SmartCampus academic V2 project:
 - `planning/ROADMAP.md` and `submission/03-product-roadmap.pdf`
 - `finance/FORECAST.csv` and `finance/RESOURCE_PLAN.md`
 - `requirements/USER_STORIES.md` and `requirements/PRODUCT_BACKLOG.md`
-- `risk/CHANGE_REGISTER.md` and `handoffs/FINAL-15.md`
+- `planning/SPRINT_BACKLOG.md`, `risk/RISK_REGISTER.md`,
+  `risk/CHANGE_REGISTER.md` and `handoffs/FINAL-15.md`
 - `activity/FINAL-15.csv` and `contributions/FINAL-15.json`
 
 The documentation corrects duplicate annual finance rows, restores the
@@ -44,6 +45,16 @@ or used.
 6. Kept all 12 approved stories and marked tests as planned unless the
    exact-mode evidence exists. No hosted acceptance, user outcome or release
    is claimed.
+7. Added a dated sprint backlog using the approved Task Index dates,
+   dependencies and estimates; planning values are not actual effort or
+   completion evidence.
+8. Replaced unapproved candidate risk notes with canonical RSK-V2-01…08,
+   preserving the Task Index ratings, owners and triggers. Linked FINAL-14
+   issues as related evidence only, not as replacement risk IDs.
+9. Requested the permissioned SRC-03 12-Month Forecast extract or a scoped
+   coordinator disposition from Yerassyl in FINAL-15 ClickUp comment
+   `1100310000326425`. No reply is yet recorded; monthly forecast values and
+   M10 remain unverified.
 
 ## Verification performed
 
@@ -54,8 +65,12 @@ or used.
 | Annual break-even threshold | $2,720 / $170 = 16 department-months | Shown as volume threshold, not month |
 | Calendar break-even | Needs monthly source schedule and cumulative series | Not calculated; M10 left unverified |
 | Story inventory | US01-US12 with 9/1/1/1 priorities | Crosswalk includes all IDs, owners and planned T-cases |
-| PDF generation | PDFs generated from current Markdown sources by documented script | Both PDFs built with ReportLab 4.4.9; pypdf text extraction confirms required content and non-empty pages |
-| PDF shape | Files open, pages readable and all required sections present | 01: 4 pages; 03: 4 pages; source cross-check and PDF checksums recorded in handoff |
+| PDF generation | PDFs generated from current Markdown sources by documented script | Rebuilt 18 Dec at 19:48:40 +05:00; 01 has 4 pages and 03 has 5; exact SHA-256 values recorded in handoff |
+| Standalone PDF use | Approved source pointers are readable outside the repository; no relative repository links | Final pypdf extraction and HTTPS annotation check pending after latest Roadmap edit |
+| Sprint/risk handoff | Dated estimates, dependencies, evidence gates and canonical risks link to approved source | 21 planned task rows and all 8 canonical risks present; source dates/ratings retained; recipient confirmation pending |
+| Recipient route | Danaya receives File 02 through FINAL-12; Ratislav confirms risk transfer through FINAL-14 | Correct routes recorded; no recipient receipt/acceptance is yet recorded |
+| Forecast shape | Monthly rows only from a permissioned source; annual math reconciles | 12 monthly rows blank; annual $2,040 / -$680 / -$340 and one $800 startup per scenario verified |
+| PDF visual check | Files open outside the source editor without broken layout | macOS Quick Look rendered both first-page previews; first page of each inspected; remaining pages validated by PDF extraction, not full-page visual review |
 | Independent review / recipient receipts | Exact committed revision and consumer decision | Pending; no external reviewer or consumer decision is claimed |
 
 The PDF checks above are producer-side checks only. They are not independent
@@ -63,21 +78,41 @@ review, acceptance of the business assumptions, or instructor-view access.
 
 ## Commands run
 
-- `python3 docs/final-exam/submission/sources/build_documents.py` — generated
+- `python3 docs/final-exam/submission/sources/build_documents.py` — rebuilt
   both PDFs from the editable Markdown sources.
 - `python3 -m py_compile docs/final-exam/submission/sources/build_documents.py`
   — passed.
 - `python3 -m json.tool docs/final-exam/contributions/FINAL-15.json` — passed.
-- Forecast CSV validation — confirmed 12 M1-M12 rows are unallocated, annual
-  base/downside calculations equal $2,040 / -$680 / -$340, and startup is
-  charged once in the annual base.
-- PDF text extraction with pypdf 5.9.0 — verified both files have 4
-  non-empty pages, expected business-case statements, and US01-US12 in the
-  roadmap; no independent visual review was performed.
-- `shasum -a 256 docs/final-exam/submission/01-business-case.pdf
-  docs/final-exam/submission/03-product-roadmap.pdf` — hashes recorded in
-  `handoffs/FINAL-15.md`.
-- `git diff --check` — passed.
+- Final validation at `2026-12-18T19:49:24+05:00` — verified 12 monthly rows
+  stay blank; base/downside calculations equal $2,040 / -$680 / -$340; startup
+  appears once in each scenario; 12 stories, 21 sprint rows and 8 canonical
+  risks are present; JSON is valid; Python compilation and text-file
+  `git diff --check` passed.
+- pypdf 5.9.0 at `2026-12-18T19:49:24+05:00` — 01: 4 pages, 8 absolute
+  HTTPS links; 03: 5 pages, 10 absolute HTTPS links; required text present in
+  both. No relative link annotations found.
+- `qlmanage -t -s 1200 -o /tmp/final15-pdf-check ...` — rendered both
+  first-page previews; they opened and were visually inspected. This was not
+  a full-page independent visual review.
+- `shasum -a 256` — final PDF, forecast, sprint backlog and risk-register
+  hashes are listed below and in `handoffs/FINAL-15.md`.
+- `git diff --check -- '*.md' '*.csv' '*.json' '*.py'` — passed. Binary PDF
+  streams are excluded from this whitespace check.
+
+## Evidence register
+
+Evidence IDs identify owner-produced artifacts or observed process records;
+they do not imply independent review or recipient acceptance. Modes and
+classifications distinguish generated documents from source confirmation.
+
+| Evidence ID | Event timestamp (Asia/Almaty) | Mode / classification / role | Command or source | Expected → observed | Exact SHA-256 / safe pointer |
+|---|---|---|---|---|---|
+| EV-FINAL-15-01 | 2026-12-18T19:48:40+05:00 (PDF metadata creation time); text/link validation 19:49:24+05:00 | Local build; owner submission artifact; Gleb producer | `python3 docs/final-exam/submission/sources/build_documents.py`; pypdf/Quick Look check | English business case with user need, evidence and projection limits → 4 pages, required text present, 8 absolute HTTPS links | `4866a444fbf9bf1ef22afa29f12790f87519eb3987f6daf1506f2ae02bed06b5`; `submission/01-business-case.pdf` |
+| EV-FINAL-15-02 | 2026-12-18T19:48:40+05:00 (PDF metadata creation time); text/link validation 19:49:24+05:00 | Local build; owner submission artifact; Gleb producer | Same build; pypdf link/text check; Quick Look thumbnail | Dated stages, priorities, goals/dependencies, HOLD/release overlay and source pointers → 5 pages, required text present, 10 absolute HTTPS links | `9fcee9952385d4c0b9f9adca27f930c32fa262e8dcb941b9e3176418de31033d`; `submission/03-product-roadmap.pdf` |
+| EV-FINAL-15-03 | 2026-12-18T19:49:24+05:00 | Local arithmetic check; historical projection with monthly values explicitly unknown; Gleb owner | Python CSV validation; `shasum -a 256` | 12 M1–M12 values blank until source; annual totals and startup reconcile → 12 blank rows, $2,040 / -$680 / -$340, one $800 startup per scenario | `dafcfdb793c86e5e702ca2083469b94e04a5adb98ca83f17c5c66cc87975dd07`; `finance/FORECAST.csv` |
+| EV-FINAL-15-04 | 2026-12-18T19:49:24+05:00 | Source cross-check; historical plan/estimates, not actual work; Gleb owner | Compared against pinned Task Index `96f682c…`; row-count check; `shasum -a 256` | Dated owners, estimates, dependencies and evidence gates → 21 baseline task rows; completion/actual effort not inferred | `13c0133aa2d1bbf24af8f2e3c04037dbff0da7d7bc95b9c07440a3a189084619`; `planning/SPRINT_BACKLOG.md` |
+| EV-FINAL-15-05 | 2026-12-18T19:49:24+05:00 | Source cross-check; approved baseline risk input, recipient confirmation pending; Gleb owner | Compared against pinned Task Index and FINAL-14 issue log SHA `137bc7e…`; ID-count check; `shasum -a 256` | Preserve approved IDs/ratings/owners/triggers and distinguish related issues → 8 canonical RSK-V2 risks; Ratislav receipt pending | `5336e528723a200a192b51e73c6e5436548b698240a488d9f8144a175f9981ad`; `risk/RISK_REGISTER.md` |
+| EV-FINAL-15-06 | 2026-12-18T19:43:28.238+05:00 | ClickUp task comment; source-access request metadata, not workbook data; Gleb requester | Comment retrieved from [FINAL-15](https://app.clickup.com/t/z8q7hby8dy#comment-1100310000326425) | Request permissioned SRC-03 extract or scoped disposition → comment posted; no source or owner decision received as of evidence cut | SHA-256 of retrieved comment text `c5ae6c956579aa5c935d164c51c25d0eef324d32a28f92b01d97bc12b98345d8`; exact ClickUp comment pointer above |
 
 ## Limitations and open gates
 
@@ -89,20 +124,25 @@ review, acceptance of the business assumptions, or instructor-view access.
   live dashboard or pilot result as of 14 December 2026.
 - FINAL-03/07 evidence is local/disposable and does not prove hosted
   Supabase, live TUS, OAuth, release or production cleanup.
-- The recipient's FINAL-02 and FINAL-14 content has not been independently
-  accepted. Proposed risk IDs/ratings are not canonical.
-- This branch is not the branch name stated in the historical instruction.
-  Do not claim PR #43 was updated or that this revision is published unless
-  the owner does so and records the exact SHA.
+- Danaya has not confirmed the US01–US12 handoff through FINAL-12, and
+  Ratislav has not confirmed risk transfer through FINAL-14. FINAL-19 and
+  FINAL-21 receipts are also pending.
+- The permissioned SRC-03 workbook or a scoped coordinator disposition is
+  still required for M1–M12/cumulative cash flow and historical M10. No
+  annual totals are allocated by assumption.
+- Current branch is `feature/FINAL-15-deliver-docs`, reviewed through PR #72.
+  Record the exact updated head after publication; do not claim independent
+  acceptance or Done.
 
 ## Handoff and next review
 
-See `handoffs/FINAL-15.md` for source paths, consumer actions, proposed risk
+See `handoffs/FINAL-15.md` for source paths, consumer actions, canonical risk
 inputs and status. Reviewer should verify the exact commit, rebuild both
-PDFs, read them outside the source editor, check the CSV totals and 12-story
-crosswalk, then record acceptance or concrete rework. Danaya, Ratislav,
-FINAL-19 and FINAL-21 recipients must independently acknowledge their
-respective inputs before these are marked accepted.
+PDFs, read them outside the source editor, inspect absolute-link references,
+check CSV totals and the 12-story crosswalk, then record acceptance or
+concrete rework. Danaya, Ratislav, FINAL-19 and FINAL-21 recipients must
+independently acknowledge their respective inputs before these are marked
+accepted.
 
 ## Slide-ready English summary
 
