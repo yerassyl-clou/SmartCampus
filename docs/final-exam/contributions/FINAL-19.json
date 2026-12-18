@@ -1,0 +1,34 @@
+{
+  "id": "FINAL-19",
+  "role": "Owner — finance and resource actuals, performance evidence, and file 08",
+  "work_items": [
+    "Prepared an English financial and resource management report with historical forecast scenarios separated from exam-window actuals.",
+    "Normalized the annual forecast once, left unsupported monthly allocation unknown, and documented why the historical M10 break-even claim is unverified.",
+    "Reconciled the two observed FINAL task-board snapshots separately from historical SIS89 story points and SIS6-7 planning.",
+    "Prepared a review handoff for Danaya containing source tables, chart, timeline, retrospective proposals, cost/effort unknowns and evidence limits."
+  ],
+  "proof": [
+    "docs/final-exam/submission/08-financial-and-resource-management-report.pdf",
+    "docs/final-exam/submission/sources/08-financial-resource-management-report.md",
+    "docs/final-exam/submission/sources/build_08.py",
+    "docs/final-exam/finance/FORECAST.csv",
+    "docs/final-exam/finance/ACTUALS.md",
+    "docs/final-exam/monitoring/BURNUP.csv",
+    "docs/final-exam/monitoring/DAILY_PERFORMANCE.csv",
+    "docs/final-exam/monitoring/EVENT_TIMELINE.md",
+    "docs/final-exam/monitoring/RETROSPECTIVE.md",
+    "docs/final-exam/contributions/TEAM_CONTRIBUTION.md"
+  ],
+  "estimated_owner_minutes": "240-420 (4-7 hour task estimate; capacity unconfirmed)",
+  "actual_human_minutes": null,
+  "method": "AI-assisted evidence reconciliation, forecast arithmetic validation, report generation and documentation. No time tracker or contemporaneous owner timesheet was supplied; the estimate and elapsed calendar time are not actual effort.",
+  "date": "2026-12-18",
+  "ai_tools": [
+    "Copilot SDK in VS Code — repository inspection, evidence reconciliation, report/source drafting, PDF generation and static validation."
+  ],
+  "slide_summary": "USD 0 is an approved operating cap, not verified project spend. Historical USD 2,040 is a projection, not revenue; actual cash, quota consumption and team hours remain unknown. Only two FINAL-board snapshots are verified.",
+  "speaker_notes": "Show the finance report's annual scenario table and two-panel accepted-scope chart. Distinguish forecast from actual, explain that the 16-department-month threshold is an annual volume threshold rather than M10, and keep FINAL task counts separate from SIS89 story points. No individual contribution share is assigned without comparable owner confirmation.",
+  "approved_visuals": [],
+  "confirmed_by": null,
+  "confirmed_at": null
+}
