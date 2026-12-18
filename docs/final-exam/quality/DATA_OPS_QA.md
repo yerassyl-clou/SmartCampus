@@ -2,12 +2,15 @@
 
 ## Scope and safety
 
-The upgrade test loads accepted migrations 001–003 from base `96f682c` after
-checking their SHA-256 pins, then applies pending migrations 004–005 in a
-disposable PostgreSQL 16 Docker container with synthetic Auth and Storage
-schemas. It replays 004–005 to check idempotence. Python unit tests use fake
-RPC, Storage and Auth adapters. No hosted Supabase project, real account,
-provider credential, personal document or production Storage object is used.
+The upgrade test reads migrations 001–003 from the checkout and verifies their
+SHA-256 pins against the accepted FINAL-07 producer `3cd3edde` before applying
+them. It then applies pending migrations 004–005 in a disposable PostgreSQL 16
+Docker container with synthetic Auth and Storage schemas. This avoids relying
+on `git show` for a path absent from the `96f682c` base tree and works with
+shallow CI checkouts. The test replays 004–005 to check idempotence. Python
+unit tests use fake RPC, Storage and Auth adapters. No hosted Supabase project,
+real account, provider credential, personal document or production Storage
+object is used.
 
 The prior local consumer receipt is pinned to
 [`aba518c4ba23cff87440807b099e1a648c84bf9d`](https://github.com/yerassyl-clou/SmartCampus/commit/aba518c4ba23cff87440807b099e1a648c84bf9d),
@@ -53,7 +56,7 @@ Source fingerprints for the tested implementation and tests:
 | `backend/app/data/cleanup.py` | `5faf7f62434234dd609c25bab38c2aa3d6203af2189ad936d1ab52e7f6d32c08` |
 | `backend/app/data/usage.py` | `b4c056a1edcd3871a68b3e287624ef77038213b0a25f14a2816ffa1f340a0940` |
 | `backend/tests/test_v2_data_ops.py` | `9444e2351b3d1b237352271320dd9c8951a10eeb72afeae26a87420100cd85be` |
-| `backend/tests/test_v2_schema_postgres.py` | `92b6ea11c148f54b1a844b8a3a401e69dd95edb444f7631298c135b24bf72e32` |
+| `backend/tests/test_v2_schema_postgres.py` | `575ba8c6b6c0f799fd30421d98713d5364183c82ef1e3f8082a0a1b73123c245` |
 | `contracts/DATA_OPS_V2.md` | `4914921f448f1c1086b5a9759e994caa53ec4f0aac3e99aa11b4a66e20d284d5` |
 | `contracts/DATA_OPS_V2_FIXTURES.json` | `9c15b3511b7c4c4868b9346bc44a9621a1fd3ec0b846ff4ea5192eff2ff972c9` |
 | `database/supabase/migrations/001_workspace.sql` | `11cd1b71ec7406db7be6aebcc809ba8b213821bba5f036ae4f86f952b035f887` |
@@ -86,7 +89,7 @@ Source fingerprints for the tested implementation and tests:
 | Check | Command | Observed result |
 |---|---|---|
 | Full backend suite (worktree atop `c482f2ac`) | `backend/.venv/bin/python -m pytest backend/tests -q` | 162 passed, 1 expected opt-in PostgreSQL test skipped |
-| Disposable PostgreSQL upgrade integration (worktree atop `c482f2ac`) | `SMARTCAMPUS_POSTGRES_TEST=1 backend/.venv/bin/python -m pytest backend/tests/test_v2_schema_postgres.py -q` | 1 harness passed in 42.71s; accepted 001–003 hash pins, 004–005 upgrade/replay, PostgreSQL regressions, local PostgREST and recovery included |
+| Disposable PostgreSQL upgrade integration (worktree atop `c482f2ac`) | `SMARTCAMPUS_POSTGRES_TEST=1 backend/.venv/bin/python -m pytest backend/tests/test_v2_schema_postgres.py -q` | 1 harness passed in 42.52s; accepted 001–003 hash pins, 004–005 upgrade/replay, PostgreSQL regressions, local PostgREST and recovery included |
 | Focused data-ops unit tests | `backend/.venv/bin/python -m pytest backend/tests/test_v2_data_ops.py -q` | 11 passed |
 | Python compilation | `backend/.venv/bin/python -m py_compile backend/app/data/usage.py backend/tests/test_v2_data_ops.py backend/tests/test_v2_schema_postgres.py` | Passed |
 | JSON contract fixture | `backend/.venv/bin/python -m json.tool contracts/DATA_OPS_V2_FIXTURES.json` | Passed |

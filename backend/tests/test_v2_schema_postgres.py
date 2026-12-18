@@ -20,7 +20,6 @@ import pytest
 
 ROOT = Path(__file__).resolve().parents[2]
 POSTGRES_TEST = os.getenv("SMARTCAMPUS_POSTGRES_TEST") == "1"
-ACCEPTED_MIGRATION_REVISION = "96f682c82864184012dab4e3e62f0e0e2e51e89b"
 ACCEPTED_MIGRATION_HASHES = {
     "001_workspace.sql": "11cd1b71ec7406db7be6aebcc809ba8b213821bba5f036ae4f86f952b035f887",
     "002_grants.sql": "5d4164198bcb575143b18a59ee240e423ee77bdbabbbdbe83b40b393d4bf0d19",
@@ -312,13 +311,7 @@ def test_v2_schema_on_disposable_postgres():
         )
         for migration_name in accepted_migrations:
             migration_path = f"database/supabase/migrations/{migration_name}"
-            accepted_migration = command(
-                [
-                    "git",
-                    "show",
-                    f"{ACCEPTED_MIGRATION_REVISION}:{migration_path}",
-                ]
-            ).stdout
+            accepted_migration = (ROOT / migration_path).read_text()
             assert hashlib.sha256(accepted_migration.encode()).hexdigest() == (
                 ACCEPTED_MIGRATION_HASHES[migration_name]
             )
