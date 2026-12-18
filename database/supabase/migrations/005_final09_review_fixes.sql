@@ -61,6 +61,195 @@ create table if not exists public.product_event_operation_scopes (
   bound_at timestamptz not null default statement_timestamp()
 );
 
+-- Producer provenance is recorded independently of analytics, in the transaction
+-- that created the source. A registered release or shared account alone is not proof.
+create table if not exists public.producer_instance_release (
+  singleton boolean primary key default true check (singleton),
+  release_id text not null references public.workspace_release_registry(release_id),
+  verification_ref text not null check (length(btrim(verification_ref)) between 1 and 500)
+);
+create table if not exists public.product_source_release_evidence (
+  source_kind text not null,
+  source_key uuid not null,
+  release_id text not null references public.workspace_release_registry(release_id),
+  primary key(source_kind, source_key)
+);
+alter table public.producer_instance_release enable row level security;
+alter table public.product_source_release_evidence enable row level security;
+revoke all on public.producer_instance_release, public.product_source_release_evidence
+  from public, anon, authenticated, service_role;
+
+-- Explicit operator setup for a dedicated producer database; never infer a
+-- default merely because only one account or release happens to be registered.
+create or replace function public.configure_producer_instance_release(
+  p_release_id text, p_verification_ref text
+) returns void language plpgsql security definer set search_path = pg_catalog, public as $$
+begin
+  if current_setting('role', true) is distinct from 'service_role' then
+    raise exception using errcode = '42501', message = 'trusted_service_required';
+  end if;
+  if nullif(btrim(p_verification_ref), '') is null or length(p_verification_ref) > 500 then
+    raise exception using errcode = '22023', message = 'invalid_producer_evidence';
+  end if;
+  if p_release_id is null then
+    delete from public.producer_instance_release where singleton;
+    return;
+  end if;
+  if not exists (select 1 from public.workspace_release_registry
+                 where release_id = p_release_id and verified_at <= statement_timestamp()) then
+    raise exception using errcode = '22023', message = 'unverified_workspace_release';
+  end if;
+  insert into public.producer_instance_release(singleton, release_id, verification_ref)
+  values (true, p_release_id, p_verification_ref)
+  on conflict(singleton) do update set release_id=excluded.release_id,
+                                      verification_ref=excluded.verification_ref;
+end;
+$$;
+revoke all on function public.configure_producer_instance_release(text,text)
+  from public, anon, authenticated, service_role;
+grant execute on function public.configure_producer_instance_release(text,text) to service_role;
+
+-- Resolve origin from trusted producer context, not request arguments or
+-- user-editable profile metadata. A contradictory signed claim fails closed.
+create or replace function public.current_verified_producer_release()
+returns text language sql stable security definer set search_path=pg_catalog,public as $$
+  with context as (
+    select (select release_id from public.producer_instance_release where singleton) as dedicated,
+           nullif(current_setting('request.jwt.claims',true),'')::jsonb
+              #>> '{app_metadata,smartcampus_release_id}' as signed
+  )
+  select r.release_id from context c join public.workspace_release_registry r
+    on r.release_id = coalesce(c.signed,c.dedicated)
+  where (c.signed is null or c.dedicated is null or c.signed=c.dedicated)
+    and r.verified_at <= statement_timestamp()
+$$;
+revoke all on function public.current_verified_producer_release()
+  from public, anon, authenticated, service_role;
+
+-- A true quota denial may abort its reservation and leave no ai_usage_ledger
+-- row. The server's limiter records it separately, before asynchronous telemetry.
+create table if not exists public.live_rate_limit_receipts (
+  operation_id uuid primary key, release_id text not null references public.workspace_release_registry,
+  owner_key uuid not null references public.auth_profiles(owner_key) on delete cascade,
+  outcome_code text not null check(outcome_code ~ '^[a-z0-9_]{1,80}$'),
+  occurred_at timestamptz not null default statement_timestamp()
+);
+alter table public.live_rate_limit_receipts enable row level security;
+revoke all on public.live_rate_limit_receipts from public, anon, authenticated, service_role;
+
+create or replace function public.record_live_rate_limit_source(
+  p_operation_id uuid, p_owner_key uuid, p_outcome_code text
+) returns void language plpgsql security definer set search_path=pg_catalog,public as $$
+declare
+  v_release text;
+  prior public.live_rate_limit_receipts%rowtype;
+begin
+  if current_setting('role',true) is distinct from 'service_role' then
+    raise exception using errcode='42501', message='trusted_service_required';
+  end if;
+  v_release := public.current_verified_producer_release();
+  if v_release is null then
+    raise exception using errcode='P0002', message='event_source_unverified';
+  end if;
+  if p_operation_id is null or p_owner_key is null or p_outcome_code is null
+     or p_outcome_code !~ '^[a-z0-9_]{1,80}$' then
+    raise exception using errcode='22023', message='invalid_product_event';
+  end if;
+  if not exists (select 1 from public.workspace_release_accounts a
+    join public.workspace_release_registry r on r.workspace_id=a.workspace_id
+    where r.release_id=v_release and a.owner_key=p_owner_key
+      and a.verified_at<=statement_timestamp()) then
+    raise exception using errcode='22023', message='unverified_workspace_release';
+  end if;
+  insert into public.live_rate_limit_receipts(operation_id,release_id,owner_key,outcome_code)
+  values (p_operation_id,v_release,p_owner_key,p_outcome_code) on conflict do nothing;
+  select * into strict prior from public.live_rate_limit_receipts where operation_id=p_operation_id;
+  if (prior.release_id,prior.owner_key,prior.outcome_code) is distinct from
+     (v_release,p_owner_key,p_outcome_code) then
+    raise exception using errcode='23505', message='idempotency_conflict';
+  end if;
+end;
+$$;
+revoke all on function public.record_live_rate_limit_source(uuid,uuid,text)
+  from public, anon, authenticated, service_role;
+grant execute on function public.record_live_rate_limit_source(uuid,uuid,text) to service_role;
+
+create or replace function public.capture_product_source_release()
+returns trigger language plpgsql security definer set search_path = pg_catalog, public as $$
+declare
+  v_source uuid;
+  v_parent_course uuid;
+  v_needs_course boolean := false;
+  v_release text;
+  v_workspace uuid;
+begin
+  if tg_op = 'DELETE' then
+    if tg_table_name in ('ai_usage_ledger', 'signup_admissions') then
+      v_source := old.operation_id;
+    else
+      v_source := old.id;
+    end if;
+    delete from public.product_source_release_evidence
+    where source_kind=tg_table_name and source_key=v_source;
+    return old;
+  end if;
+  v_release := public.current_verified_producer_release();
+  select workspace_id into v_workspace from public.workspace_release_registry
+  where release_id=v_release;
+  if not found then return new; end if;
+
+  if tg_table_name in ('ai_usage_ledger','signup_admissions') then
+    v_source := new.operation_id;
+  else
+    v_source := new.id;
+  end if;
+  if tg_table_name in ('documents','deadlines') then
+    v_needs_course := true;
+    v_parent_course := new.course_id;
+  elsif tg_table_name = 'messages' then
+    if new.role <> 'assistant' then return new; end if;
+    v_needs_course := true;
+    select course_id into v_parent_course from public.threads
+      where id=new.thread_id and owner_key=new.owner_key;
+  elsif tg_table_name = 'cleanup_jobs' then
+    if new.target_type='course' then
+      v_needs_course := true;
+      v_parent_course := new.target_id;
+    elsif new.target_type='document' then
+      v_needs_course := true;
+      select course_id into v_parent_course from public.documents
+        where id=new.target_id and owner_key=new.owner_key;
+    elsif not exists (
+      select 1 from public.workspace_release_accounts
+      where owner_key=new.owner_key and workspace_id=v_workspace
+    ) then return new;
+    end if;
+  end if;
+  if v_needs_course and not exists (
+    select 1 from public.product_source_release_evidence src
+    join public.workspace_release_registry r on r.release_id=src.release_id
+    where src.source_kind='courses' and src.source_key=v_parent_course
+      and r.workspace_id=v_workspace
+  ) then return new; end if;
+  insert into public.product_source_release_evidence(source_kind,source_key,release_id)
+  values (tg_table_name,v_source,v_release);
+  return new;
+end;
+$$;
+revoke all on function public.capture_product_source_release()
+  from public, anon, authenticated, service_role;
+do $$
+declare t text;
+begin
+  foreach t in array array['courses','documents','deadlines','messages',
+                       'ai_usage_ledger','signup_admissions','cleanup_jobs'] loop
+    execute format('drop trigger if exists capture_product_source_release on public.%I',t);
+    execute format('create trigger capture_product_source_release after insert or delete on public.%I
+      for each row execute function public.capture_product_source_release()',t);
+  end loop;
+end;
+$$;
+
 create table if not exists public.workspace_metric_eligibility_snapshots (
   workspace_id uuid not null,
   release_id text not null references public.workspace_release_registry(release_id),
@@ -83,6 +272,22 @@ create table if not exists public.workspace_metric_eligibility_snapshots (
   )
 );
 
+-- Exact-window, non-identifying evidence of new registrations. Dated coverage
+-- is not a count, and present membership is not a history of deleted users.
+create table if not exists public.workspace_registration_counts (
+  workspace_id uuid not null,
+  release_id text not null references public.workspace_release_registry(release_id),
+  window_from timestamptz not null,
+  window_until timestamptz not null,
+  cutoff timestamptz not null,
+  registration_count bigint not null check (registration_count >= 0),
+  source_version text not null check (char_length(btrim(source_version)) between 1 and 120),
+  primary key (workspace_id, release_id, window_from, window_until, cutoff),
+  check (window_from < window_until and window_until <= cutoff)
+);
+alter table public.workspace_registration_counts enable row level security;
+revoke all on public.workspace_registration_counts from public, anon, authenticated, service_role;
+
 create table if not exists public.metric_report_snapshot_values (
   snapshot_id uuid not null
     references public.metric_report_snapshots(snapshot_id) on delete cascade,
@@ -100,6 +305,12 @@ create table if not exists public.metric_report_snapshot_values (
   primary key (snapshot_id, metric, mode)
 );
 
+-- Old frozen values retain their original envelope; unknown historical
+-- per-metric bounds stay NULL rather than being reconstructed at read time.
+alter table public.metric_report_snapshot_values
+  add column if not exists effective_from timestamptz,
+  add column if not exists effective_until timestamptz;
+
 create table if not exists public.metric_report_snapshot_accounts (
   snapshot_id uuid not null
     references public.metric_report_snapshots(snapshot_id) on delete cascade,
@@ -116,7 +327,8 @@ create table if not exists public.cleanup_completion_receipts (
 
 alter table public.cleanup_completion_receipts
   add column if not exists target_type text,
-  add column if not exists release_id text;
+  add column if not exists release_id text,
+  add column if not exists operation_proof bytea;
 update public.cleanup_completion_receipts receipt
 set target_type = job.target_type
 from public.cleanup_jobs job
@@ -128,6 +340,17 @@ alter table public.product_events
 create index if not exists product_events_workspace_window_idx
   on public.product_events(workspace_id, release_id, occurred_at, event_type)
   where workspace_id is not null;
+
+alter table public.product_event_operation_scopes
+  add column if not exists independently_observed boolean not null default false;
+-- Previous first-append bindings are not independently verified. Do not
+-- fabricate provenance for them on upgrade or alter already frozen snapshots.
+update public.product_events e set workspace_id=null
+where workspace_id is not null and e.mode='live' and not exists (
+  select 1 from public.product_event_operation_scopes s
+  where s.operation_id=e.operation_id and s.release_id=e.release_id
+    and s.workspace_id=e.workspace_id and s.independently_observed
+);
 
 alter table public.cleanup_jobs
   alter column operation_id drop not null;
@@ -240,6 +463,56 @@ begin
   on conflict (workspace_id, owner_key) do nothing;
 end;
 $$;
+
+-- Trusted intake of aggregate source evidence only; cannot rewrite history.
+create or replace function public.record_workspace_registration_count(
+  p_workspace_id uuid, p_release_id text, p_window_from timestamptz,
+  p_window_until timestamptz, p_cutoff timestamptz, p_count bigint,
+  p_source_version text
+)
+returns void language plpgsql security definer
+set search_path = pg_catalog, public
+as $$
+begin
+  if current_setting('role', true) <> 'service_role' then
+    raise exception using errcode = '42501', message = 'trusted_service_required';
+  end if;
+  if p_workspace_id is null or p_release_id is null or p_count is null or p_count < 0
+     or p_window_from is null or p_window_until is null or p_cutoff is null
+     or p_window_from >= p_window_until or p_window_until > p_cutoff
+     or p_cutoff > statement_timestamp() or p_source_version is null
+     or char_length(btrim(p_source_version)) not between 1 and 120 then
+    raise exception using errcode = '22023', message = 'invalid_registration_count';
+  end if;
+  if not exists (
+    select 1 from public.workspace_release_registry release_record
+    where release_record.release_id = p_release_id
+      and release_record.workspace_id = p_workspace_id
+      and release_record.verified_at <= p_cutoff
+  ) then
+    raise exception using errcode = '22023', message = 'unverified_workspace_release';
+  end if;
+  insert into public.workspace_registration_counts
+    (workspace_id, release_id, window_from, window_until, cutoff, registration_count, source_version)
+  values (p_workspace_id, p_release_id, p_window_from, p_window_until, p_cutoff, p_count, p_source_version)
+  on conflict (workspace_id, release_id, window_from, window_until, cutoff) do nothing;
+  if not exists (
+    select 1 from public.workspace_registration_counts evidence
+    where evidence.workspace_id = p_workspace_id and evidence.release_id = p_release_id
+      and evidence.window_from = p_window_from and evidence.window_until = p_window_until
+      and evidence.cutoff = p_cutoff and evidence.registration_count = p_count
+      and evidence.source_version = p_source_version
+  ) then
+    raise exception using errcode = '23505', message = 'registration_count_conflict';
+  end if;
+end;
+$$;
+revoke all on function public.record_workspace_registration_count(
+  uuid, text, timestamptz, timestamptz, timestamptz, bigint, text
+) from public, anon, authenticated, service_role;
+grant execute on function public.record_workspace_registration_count(
+  uuid, text, timestamptz, timestamptz, timestamptz, bigint, text
+) to service_role;
 
 create or replace function public.record_workspace_metric_eligibility_snapshot(
   p_workspace_id uuid,
@@ -566,6 +839,10 @@ declare
   v_eligible_at_event boolean := false;
   v_workspace_id uuid;
   v_receipt public.cleanup_completion_receipts%rowtype;
+  v_source_release text;
+  v_source_kind text;
+  v_source_key uuid;
+  v_denied_at timestamptz;
 begin
   if current_setting('role', true) <> 'service_role' then
     raise exception using errcode = '42501', message = 'trusted_service_required';
@@ -601,6 +878,29 @@ begin
     and release_record.verified_at <= statement_timestamp();
   if p_release_id is not null and v_workspace_id is null then
     raise exception using errcode = '22023', message = 'unverified_workspace_release';
+  end if;
+  if p_mode = 'live' or (p_release_id is not null and p_event_type in
+       ('ai_admitted','ai_settled','operation_error','signup_admitted')) then
+    v_source_kind := case p_event_type
+      when 'course_created' then 'courses' when 'document_ready' then 'documents'
+      when 'deadline_saved' then 'deadlines' when 'grounded_chat' then 'messages'
+      when 'signup_admitted' then 'signup_admissions' else 'ai_usage_ledger' end;
+    v_source_key := case when v_source_kind in ('signup_admissions','ai_usage_ledger')
+                         then p_operation_id else p_activity_id end;
+    if p_event_type='rate_limited' then
+      select release_id, occurred_at into v_source_release, v_denied_at from public.live_rate_limit_receipts
+      where operation_id=p_operation_id and owner_key=p_owner_key
+        and outcome_code=p_outcome_code;
+    else
+      select release_id into v_source_release from public.product_source_release_evidence
+      where source_kind=v_source_kind and source_key=v_source_key;
+    end if;
+    if not found then
+      raise exception using errcode='P0002', message='event_source_unverified';
+    end if;
+    if v_source_release is distinct from p_release_id then
+      raise exception using errcode='23505', message='operation_scope_conflict';
+    end if;
   end if;
   if p_event_type = 'operation_error' then
     perform 1
@@ -641,7 +941,7 @@ begin
   if p_event_type = 'delete_completed' then
     if p_mode <> 'ops' or p_owner_key is not null or p_activity_id is null
        or p_release_id is null or p_operation_id is null
-       or v_actor_class not in ('automated', 'ops', 'staff') then
+       or v_actor_class is distinct from 'automated' then
       raise exception using errcode = '22023', message = 'invalid_product_event';
     end if;
     select * into v_receipt
@@ -651,14 +951,24 @@ begin
     if not found or v_receipt.target_type is null then
       raise exception using errcode = 'P0002', message = 'event_admission_not_found';
     end if;
-    if v_receipt.release_id is not null
-       and v_receipt.release_id <> p_release_id then
+    if v_receipt.operation_proof is null or v_receipt.release_id is null then
+      raise exception using errcode='P0002', message='event_source_unverified';
+    end if;
+    if v_receipt.operation_proof is distinct from
+       sha256(convert_to('cleanup:v1:' || p_activity_id::text || ':' || p_operation_id::text, 'UTF8')) then
+      raise exception using errcode='23505', message='idempotency_conflict';
+    end if;
+    if v_receipt.release_id <> p_release_id then
       raise exception using errcode = '23505', message = 'cleanup_release_conflict';
     end if;
     insert into public.product_event_operation_scopes(
-      operation_id, workspace_id, release_id
-    ) values (p_operation_id, v_workspace_id, p_release_id)
-    on conflict (operation_id) do nothing;
+      operation_id, workspace_id, release_id, independently_observed
+    ) values (p_operation_id, v_workspace_id, p_release_id, true)
+    on conflict (operation_id) do update
+      set independently_observed = product_event_operation_scopes.independently_observed
+                                   or excluded.independently_observed
+      where product_event_operation_scopes.workspace_id=excluded.workspace_id
+        and product_event_operation_scopes.release_id=excluded.release_id;
     if not exists (
       select 1
       from public.product_event_operation_scopes scope
@@ -668,9 +978,6 @@ begin
     ) then
       raise exception using errcode = '23505', message = 'operation_scope_conflict';
     end if;
-    update public.cleanup_completion_receipts
-    set release_id = p_release_id
-    where cleanup_job_id = p_activity_id and release_id is null;
     select event.event_id into v_event_id
     from public.product_events event
     where event.event_type = 'delete_completed'
@@ -681,7 +988,8 @@ begin
         select 1 from public.product_events event
         where event.event_id = v_event_id
           and (event.actor_class <> v_actor_class or event.mode <> 'ops'
-               or event.owner_key is not null)
+               or event.owner_key is not null or event.operation_id is distinct from p_operation_id
+               or event.outcome_code is distinct from p_outcome_code)
       ) then
         raise exception using errcode = '23505', message = 'idempotency_conflict';
       end if;
@@ -700,11 +1008,15 @@ begin
     p_operation_id, p_event_type, p_owner_key, p_actor_class,
     p_release_id, p_mode, p_outcome_code, p_activity_id
   );
-  if p_release_id is not null then
+  if v_source_release is not null then
     insert into public.product_event_operation_scopes(
-      operation_id, workspace_id, release_id
-    ) values (p_operation_id, v_workspace_id, p_release_id)
-    on conflict (operation_id) do nothing;
+      operation_id, workspace_id, release_id, independently_observed
+    ) values (p_operation_id, v_workspace_id, p_release_id, true)
+    on conflict (operation_id) do update
+      set independently_observed = product_event_operation_scopes.independently_observed
+                                   or excluded.independently_observed
+      where product_event_operation_scopes.workspace_id=excluded.workspace_id
+        and product_event_operation_scopes.release_id=excluded.release_id;
     if not exists (
       select 1
       from public.product_event_operation_scopes scope
@@ -714,10 +1026,14 @@ begin
     ) then
       raise exception using errcode = '23505', message = 'operation_scope_conflict';
     end if;
+  else
+    -- A non-live fixture label isn't independent source proof.
+    v_workspace_id := null;
   end if;
   update public.product_events
-  set workspace_id = v_workspace_id
-  where event_id = v_event_id and workspace_id is distinct from v_workspace_id;
+  set workspace_id = v_workspace_id, occurred_at = coalesce(v_denied_at,occurred_at)
+  where event_id = v_event_id and (workspace_id is distinct from v_workspace_id
+            or (v_denied_at is not null and occurred_at is distinct from v_denied_at));
   return v_event_id;
 end;
 $$;
@@ -846,9 +1162,12 @@ declare
   v_registration_coverage_as_of timestamptz;
   v_registration_source_version text;
   v_registration_limitation text;
+  v_registration_count bigint;
   v_live_admitted bigint;
   v_missing_delete_proof boolean;
+  v_delete_count bigint;
   v_metric text;
+  v_mode text;
   v_metric_coverage public.metric_coverage%rowtype;
   v_eligibility_evidence public.workspace_metric_eligibility_snapshots%rowtype;
 begin
@@ -905,6 +1224,7 @@ begin
         'no dated eligibility evidence exists for the requested historical cutoff';
     end if;
   else
+  -- Eligibility is a stock at the cutoff, not an interval cohort at p_until.
   select count(distinct profile.owner_key) into v_workspace_accounts
   from public.auth_profiles profile
   join auth.users user_record on user_record.id = profile.owner_key
@@ -920,7 +1240,6 @@ begin
     and profile.consent_accepted_at is not null
     and user_record.email_confirmed_at is not null
     and user_record.email_confirmed_at <= v_cutoff
-    and user_record.created_at < p_until
     and user_record.created_at <= v_cutoff
     and release_account.verified_at <= v_cutoff;
   v_eligible := case
@@ -929,7 +1248,7 @@ begin
   end;
   end if;
   v_window_until := least(p_until, v_cutoff);
-  v_activity_from := greatest(p_from, p_observed_from);
+  v_activity_from := least(v_window_until, greatest(p_from, p_observed_from));
   v_dau_from := greatest(
     v_activity_from,
     ((v_window_until at time zone 'Asia/Almaty')::date::timestamp
@@ -959,7 +1278,6 @@ begin
    and release_account.workspace_id = p_workspace_id
   where v_eligibility_status <> 'unavailable'
     and release_account.verified_at <= v_cutoff
-    and user_record.created_at < p_until
     and user_record.created_at <= v_cutoff
     and (
       v_cutoff < statement_timestamp()
@@ -980,54 +1298,31 @@ begin
   )
   select v_snapshot_id, report.metric, report.classification, report.release_id,
          report.mode,
-         case when report.metric = 'total_registered'
-                    and v_eligibility_status = 'unavailable'
-              then null
-              when report.metric = 'total_registered' then v_eligible
-              when report.mode = 'live' and report.coverage_status = 'unavailable'
-              then null
-              when report.mode = 'live' and v_activity_from >= v_window_until
-              then null
-              else report.value end,
+         case when report.metric = 'total_registered' then v_eligible else null end,
          case when report.metric in (
                     'active_accounts', 'activated_accounts', 'course_created',
                     'document_ready', 'grounded_chat', 'deadline_saved'
-              ) then v_eligible
-              else report.denominator end,
+              ) then v_eligible else null end,
          case when report.metric = 'total_registered'
-              then v_eligibility_status
-              when report.mode = 'live' and v_activity_from >= v_window_until
-              then 'unavailable'
-              else report.coverage_status end,
+              then v_eligibility_status else 'unavailable' end,
          case when report.metric = 'total_registered'
                     and v_eligibility_status = 'complete'
-              then 100
-              when report.metric = 'total_registered'
-                   and v_eligibility_status = 'unavailable'
-              then null
-              when report.mode = 'live' and v_activity_from >= v_window_until
-              then null
-              else report.coverage_percent end,
-         report.coverage_as_of,
+              then 100 else null end,
          case when report.metric = 'total_registered'
                     and v_eligibility_status <> 'unavailable'
-              then v_eligibility_source_version
-              else report.source_version end,
+              then v_cutoff else null end,
          case when report.metric = 'total_registered'
-                    and v_eligibility_limitation is not null
-              then v_eligibility_limitation
-              when report.mode = 'live' and v_activity_from >= v_window_until
-              then 'no elapsed effective observation interval'
-              when report.mode = 'live' and report.coverage_status = 'unavailable'
-              then coalesce(report.limitation, 'metric coverage is unavailable')
-              else report.limitation end
-  from public.summarize_unfrozen(p_from, p_until, p_release_id) report;
+              then v_eligibility_source_version else null end,
+         case when report.metric = 'total_registered'
+              then v_eligibility_limitation else null end
+  -- The legacy rollup supplies row identities only, never observations,
+  -- denominators or coverage for the frozen cutoff.
+  from public.summarize_unfrozen(v_activity_from, v_window_until, p_release_id) report;
 
-  for v_metric in
-    select snapshot_value.metric
+  for v_metric, v_mode in
+    select snapshot_value.metric, snapshot_value.mode
     from public.metric_report_snapshot_values snapshot_value
     where snapshot_value.snapshot_id = v_snapshot_id
-      and snapshot_value.mode = 'live'
       and snapshot_value.metric not in (
         'total_registered', 'active_accounts', 'rolling_30_day_mau',
         'eligible_active'
@@ -1037,7 +1332,7 @@ begin
     from public.metric_coverage coverage
     where coverage.metric = v_metric
       and coverage.release_id = p_release_id
-      and coverage.mode = 'live'
+      and coverage.mode = v_mode
       and coverage.window_from = v_activity_from
       and coverage.window_until = v_window_until
       and coverage.as_of <= v_cutoff;
@@ -1057,13 +1352,13 @@ begin
           end
       where snapshot_value.snapshot_id = v_snapshot_id
         and snapshot_value.metric = v_metric
-        and snapshot_value.mode = 'live';
+        and snapshot_value.mode = v_mode;
     else
       update public.metric_report_snapshot_values snapshot_value
       set value = case when v_metric_coverage.coverage_status = 'unavailable'
                        then null else snapshot_value.value end,
           denominator = case when v_metric = 'new_registered'
-                             then v_eligible else v_eligible end,
+                             then v_eligible else snapshot_value.denominator end,
           coverage_status = v_metric_coverage.coverage_status,
           coverage_percent = v_metric_coverage.coverage_percent,
           coverage_as_of = v_metric_coverage.as_of,
@@ -1071,7 +1366,7 @@ begin
           limitation = v_metric_coverage.limitation
       where snapshot_value.snapshot_id = v_snapshot_id
         and snapshot_value.metric = v_metric
-        and snapshot_value.mode = 'live';
+        and snapshot_value.mode = v_mode;
     end if;
   end loop;
 
@@ -1267,24 +1562,55 @@ begin
       and missing_event.release_id = p_release_id
       and missing_event.activity_id is not null
       and missing_event.workspace_id = p_workspace_id
-      and missing_event.occurred_at >= v_activity_from
-      and missing_event.occurred_at < v_window_until
       and missing_event.occurred_at <= v_cutoff
+      and (
+        (receipt.completed_at >= v_activity_from
+         and receipt.completed_at < v_window_until)
+        -- Without a completion time, the observed delivery may summarize an
+        -- operation from any prior time, including this requested interval.
+        or (receipt.completed_at is null and missing_event.occurred_at >= v_activity_from)
+      )
       and (receipt.cleanup_job_id is null
-           or receipt.release_id is distinct from p_release_id)
+           or receipt.release_id is distinct from p_release_id
+           or receipt.operation_proof is distinct from sha256(convert_to(
+                'cleanup:v1:' || missing_event.activity_id::text || ':' ||
+                missing_event.operation_id::text, 'UTF8'
+              ))
+           or not exists (
+             select 1 from public.product_event_operation_scopes scope
+             where scope.operation_id = missing_event.operation_id
+               and scope.workspace_id = p_workspace_id
+               and scope.release_id = p_release_id
+           ))
   ) into v_missing_delete_proof;
 
+  if v_registration_coverage <> 'unavailable' then
+    if v_cutoff < statement_timestamp() then
+      -- A historical cohort must survive later membership/account deletion.
+      select evidence.registration_count into v_registration_count
+      from public.workspace_registration_counts evidence
+      where evidence.workspace_id = p_workspace_id and evidence.release_id = p_release_id
+        and evidence.window_from = v_activity_from and evidence.window_until = v_window_until
+        and evidence.cutoff = v_cutoff and evidence.source_version = v_registration_source_version;
+      if not found then
+        v_registration_coverage := 'unavailable';
+        v_registration_coverage_percent := null;
+        v_registration_coverage_as_of := v_cutoff;
+        v_registration_source_version := null;
+        v_registration_limitation := 'No dated registration count for this source version and effective interval.';
+      end if;
+    else
+      select count(distinct user_record.id) into v_registration_count
+      from public.workspace_release_accounts release_account
+      join auth.users user_record on user_record.id = release_account.owner_key
+      where release_account.workspace_id = p_workspace_id
+        and release_account.verified_at <= v_cutoff
+        and user_record.email_confirmed_at >= v_activity_from
+        and user_record.email_confirmed_at < v_window_until;
+    end if;
+  end if;
   update public.metric_report_snapshot_values snapshot_value
-  set value = case when v_registration_coverage = 'unavailable' then null else (
-    select count(distinct user_record.id)
-    from public.workspace_release_accounts release_account
-    join auth.users user_record on user_record.id = release_account.owner_key
-    where release_account.workspace_id = p_workspace_id
-      and release_account.verified_at <= v_cutoff
-      and user_record.email_confirmed_at >= v_activity_from
-      and user_record.email_confirmed_at < v_window_until
-      and user_record.email_confirmed_at <= v_cutoff
-  ) end,
+  set value = v_registration_count,
       denominator = v_eligible,
       coverage_status = v_registration_coverage,
       coverage_percent = case
@@ -1449,6 +1775,23 @@ begin
     and snapshot_value.metric = 'activated_accounts'
     and snapshot_value.mode = 'live';
 
+  -- A denied request is a count, not a ratio. Match its event, scope and
+  -- coverage to the same clipped interval; never inherit a wider count.
+  update public.metric_report_snapshot_values snapshot_value
+  set value = case when snapshot_value.coverage_status <> 'unavailable' then (
+    select count(*)
+    from public.product_events event
+    join public.product_event_operation_scopes scope
+      on scope.operation_id = event.operation_id
+     and scope.workspace_id = event.workspace_id and scope.release_id = event.release_id
+    where event.event_type = 'rate_limited' and event.mode = 'live'
+      and event.actor_class = 'registered' and event.workspace_id = p_workspace_id
+      and event.release_id = p_release_id
+      and event.occurred_at >= v_activity_from and event.occurred_at < v_window_until
+  ) end, denominator = null
+  where snapshot_value.snapshot_id = v_snapshot_id
+    and snapshot_value.metric = 'rate_limited' and snapshot_value.mode = 'live';
+
   select count(distinct ledger.operation_id) into v_live_admitted
   from public.ai_usage_ledger ledger
   join public.product_events event
@@ -1465,6 +1808,7 @@ begin
    )
    and event.mode = 'live'
    and event.actor_class = 'registered'
+   and event.occurred_at <= v_cutoff
   where ledger.actor_class = 'registered'
     and ledger.state <> 'rejected'
     and ledger.created_at >= v_activity_from
@@ -1496,6 +1840,7 @@ begin
      )
      and event.mode = 'live'
      and event.actor_class = 'registered'
+     and event.occurred_at <= v_cutoff
     where ledger.actor_class = 'registered'
       and ledger.state in ('settled', 'uncertain')
       and ledger.settled_at >= v_activity_from
@@ -1532,6 +1877,7 @@ begin
      )
      and admission.mode = 'live'
      and admission.actor_class = 'registered'
+     and admission.occurred_at <= v_cutoff
     where error_event.event_type = 'operation_error'
       and error_event.workspace_id = p_workspace_id
       and exists (
@@ -1554,42 +1900,146 @@ begin
     and snapshot_value.metric = 'operation_error'
     and snapshot_value.mode = 'live';
 
-  update public.metric_report_snapshot_values snapshot_value
-  set value = (
-    select count(distinct event.activity_id)
+  -- Recreate non-live values for the same effective interval and cutoff as
+  -- their coverage. A worker record can be later than its domain operation;
+  -- neither an event nor a relevant settlement after cutoff is evidence yet.
+  with scoped_events as materialized (
+    select event.*, coalesce(scope.independently_observed, false) as source_proven
     from public.product_events event
-    join public.cleanup_completion_receipts receipt
-      on receipt.cleanup_job_id = event.activity_id
-    where event.event_type = 'delete_completed'
-      and event.actor_class = 'automated'
-      and event.mode = 'ops'
-      and event.activity_id is not null
-      and receipt.completed_at >= v_activity_from
-      and receipt.completed_at < v_window_until
-      and receipt.completed_at <= v_cutoff
-      and event.release_id = p_release_id
-      and event.workspace_id = p_workspace_id
+    left join public.product_event_operation_scopes scope
+      on scope.operation_id = event.operation_id
+     and scope.workspace_id = event.workspace_id and scope.release_id = event.release_id
+    where event.release_id = p_release_id
+      and (event.workspace_id is null or event.workspace_id = p_workspace_id)
+      and event.occurred_at <= v_cutoff
+      and ((event.mode = 'demo' and event.actor_class = 'demo')
+         or (event.mode = 'ops' and event.actor_class in ('ops', 'staff', 'automated')))
+  ), nonlive_values as (
+    select mode, 'demo_events'::text as metric, count(*) as value
+    from scoped_events where mode = 'demo'
+      and occurred_at >= v_activity_from and occurred_at < v_window_until
+    group by mode
+    union all
+    select mode, 'rate_limited', count(*)
+    from scoped_events where event_type = 'rate_limited'
+      and occurred_at >= v_activity_from and occurred_at < v_window_until
+    group by mode
+    union all
+    select event.mode, 'signup_admitted', count(distinct admission.operation_id)
+    from scoped_events event join public.signup_admissions admission using (operation_id)
+    where event.mode = 'ops' and event.event_type = 'signup_admitted'
+      and event.source_proven
+      and admission.state = 'admitted'
+      and admission.admitted_at >= v_activity_from and admission.admitted_at < v_window_until
+    group by event.mode
+    union all
+    select event.mode, 'ai_admitted', count(distinct ledger.operation_id)
+    from scoped_events event join public.ai_usage_ledger ledger using (operation_id)
+    where event.event_type = 'ai_admitted' and ledger.actor_class = event.mode
+      and event.source_proven
+      and ledger.state <> 'rejected'
+      and ledger.created_at >= v_activity_from and ledger.created_at < v_window_until
+    group by event.mode
+    union all
+    select event.mode, 'ai_settled', count(distinct ledger.operation_id)
+    from scoped_events event join public.ai_usage_ledger ledger using (operation_id)
+    where event.event_type = 'ai_settled' and ledger.actor_class = event.mode
+      and event.source_proven
+      and ledger.state in ('settled', 'uncertain')
+      and ledger.settled_at >= v_activity_from and ledger.settled_at < v_window_until
+    group by event.mode
+    union all
+    select event.mode, 'operation_error', count(distinct ledger.operation_id)
+    from scoped_events event join public.ai_usage_ledger ledger using (operation_id)
+    where event.event_type = 'operation_error' and ledger.actor_class = event.mode
+      and event.source_proven
+      and ledger.state in ('settled', 'uncertain')
+      and ledger.outcome_code = event.outcome_code
+      and ledger.outcome_code not in ('provider_success', 'success')
+      and ledger.created_at >= v_activity_from and ledger.created_at < v_window_until
+      and ledger.settled_at <= v_cutoff
       and exists (
-        select 1 from public.product_event_operation_scopes scope
-        where scope.operation_id = event.operation_id
-          and scope.workspace_id = p_workspace_id
-          and scope.release_id = p_release_id
+        select from scoped_events admission
+        where admission.operation_id = event.operation_id
+          and admission.mode = event.mode and admission.event_type = 'ai_admitted'
+          and admission.source_proven
       )
-      and receipt.release_id = p_release_id
-  ),
-      coverage_status = case when v_missing_delete_proof
-        then 'partial' else snapshot_value.coverage_status end,
-      coverage_percent = case when v_missing_delete_proof
-        then least(coalesce(snapshot_value.coverage_percent, 0), 99.99)
+    group by event.mode
+  )
+  update public.metric_report_snapshot_values row_value
+  set value = coalesce((
+        select counted.value from nonlive_values counted
+        where counted.metric = row_value.metric and counted.mode = row_value.mode
+      ), 0),
+      denominator = case when row_value.metric = 'operation_error' and exists (
+        select from public.metric_report_snapshot_values admitted_row
+        where admitted_row.snapshot_id = v_snapshot_id
+          and admitted_row.mode = row_value.mode and admitted_row.metric = 'ai_admitted'
+          and admitted_row.coverage_status <> 'unavailable'
+      ) then coalesce((
+        select admitted.value from nonlive_values admitted
+        where admitted.metric = 'ai_admitted' and admitted.mode = row_value.mode
+      ), 0) else null end
+  where row_value.snapshot_id = v_snapshot_id and row_value.mode in ('demo', 'ops')
+    and row_value.metric <> 'delete_completed' and row_value.coverage_status <> 'unavailable';
+
+  select count(distinct event.activity_id) into v_delete_count
+  from public.product_events event
+  join public.cleanup_completion_receipts receipt
+    on receipt.cleanup_job_id = event.activity_id
+  where event.event_type = 'delete_completed'
+    and event.actor_class = 'automated'
+    and event.mode = 'ops'
+    and event.activity_id is not null
+    and receipt.completed_at >= v_activity_from
+    and receipt.completed_at < v_window_until
+    and receipt.completed_at <= v_cutoff
+    and event.release_id = p_release_id
+    and event.workspace_id = p_workspace_id
+    and exists (
+      select 1 from public.product_event_operation_scopes scope
+      where scope.operation_id = event.operation_id
+        and scope.workspace_id = p_workspace_id
+        and scope.release_id = p_release_id
+    )
+    and event.occurred_at <= v_cutoff
+    and receipt.release_id = p_release_id
+    and receipt.operation_proof = sha256(convert_to(
+      'cleanup:v1:' || event.activity_id::text || ':' || event.operation_id::text, 'UTF8'
+    ));
+  update public.metric_report_snapshot_values snapshot_value
+  set value = case when v_missing_delete_proof and v_delete_count = 0
+                   then null else v_delete_count end,
+      coverage_status = case
+        when v_missing_delete_proof and v_delete_count = 0 then 'unavailable'
+        when v_missing_delete_proof then 'partial'
+        else snapshot_value.coverage_status end,
+      coverage_percent = case
+        when v_missing_delete_proof and v_delete_count = 0 then null
+        when v_missing_delete_proof
+          then least(coalesce(snapshot_value.coverage_percent, 0), 99.99)
         else snapshot_value.coverage_percent end,
       limitation = case when v_missing_delete_proof then concat_ws(
         '; ', nullif(snapshot_value.limitation, ''),
-        'Completion time is unavailable for one or more deletion events.'
+        'Completion time or source proof is unavailable for one or more deletion events.'
       ) else snapshot_value.limitation end
   where snapshot_value.snapshot_id = v_snapshot_id
     and snapshot_value.metric = 'delete_completed'
     and snapshot_value.mode = 'ops'
     and snapshot_value.coverage_status <> 'unavailable';
+
+  -- Preserve requested report envelope separately from actual per-row bounds.
+  -- A stock is measured at cutoff; intervals below are half-open.
+  update public.metric_report_snapshot_values row_value
+  set effective_from = case
+        when row_value.mode = 'live' and row_value.metric = 'total_registered' then v_cutoff
+        when row_value.mode = 'live' and row_value.metric = 'active_accounts' then v_dau_from
+        when row_value.mode = 'live' and row_value.metric = 'rolling_30_day_mau' then v_mau_from
+        else v_activity_from end,
+      effective_until = case
+        when row_value.mode = 'live' and row_value.metric = 'total_registered' then v_cutoff
+        else v_window_until end
+  where row_value.snapshot_id = v_snapshot_id;
 
   delete from public.metric_report_snapshot_accounts
   where snapshot_id = v_snapshot_id;
@@ -1597,6 +2047,20 @@ begin
   return v_snapshot_id;
 end;
 $$;
+
+-- PostgreSQL cannot append OUT columns with CREATE OR REPLACE. Only the
+-- older unshipped 005 shape needs replacement. Do not CASCADE; a third-party
+-- dependent view must be explicitly migrated instead of silently destroyed.
+do $append_effective_bounds$
+begin
+  if exists (
+    select 1 from pg_proc p where p.oid = to_regprocedure('public.summarize(uuid)')
+      and not ('effective_until' = any(p.proargnames))
+  ) then
+    drop function public.summarize(uuid);
+  end if;
+end;
+$append_effective_bounds$;
 
 create or replace function public.summarize(p_snapshot_id uuid)
 returns table (
@@ -1617,7 +2081,9 @@ returns table (
   coverage_percent numeric,
   coverage_as_of timestamptz,
   source_version text,
-  limitation text
+  limitation text,
+  effective_from timestamptz,
+  effective_until timestamptz
 )
 language plpgsql
 stable
@@ -1647,7 +2113,8 @@ begin
          snapshot.cutoff, snapshot.observed_from, snapshot_value.classification,
          snapshot.release_id, snapshot_value.mode, snapshot_value.value, snapshot_value.denominator,
          snapshot_value.coverage_status, snapshot_value.coverage_percent, snapshot_value.coverage_as_of,
-         snapshot_value.source_version, snapshot_value.limitation
+         snapshot_value.source_version, snapshot_value.limitation,
+         snapshot_value.effective_from, snapshot_value.effective_until
   from public.metric_report_snapshots snapshot
   join public.metric_report_snapshot_values snapshot_value
     on snapshot_value.snapshot_id = snapshot.snapshot_id
@@ -1779,12 +2246,18 @@ begin
       completed_at = v_completed_at, updated_at = v_completed_at, error_code = null
   where id = p_job_id;
   insert into public.cleanup_completion_receipts(
-    cleanup_job_id, completed_at, target_type, release_id
-  ) values (p_job_id, v_completed_at, v_job.target_type, null)
-  on conflict (cleanup_job_id) do update
-  set completed_at = excluded.completed_at,
-      target_type = coalesce(public.cleanup_completion_receipts.target_type,
-                             excluded.target_type);
+    cleanup_job_id, completed_at, target_type, release_id, operation_proof
+  ) values (
+    p_job_id, v_completed_at, v_job.target_type,
+    (select release_id from public.product_source_release_evidence
+     where source_kind='cleanup_jobs' and source_key=p_job_id),
+    -- Job-salted correlation, no owner, target or reversible raw operation ID.
+    case when v_job.operation_id is not null
+           and v_job.operation_id is distinct from v_job.owner_key
+           and v_job.operation_id is distinct from v_job.target_id
+         then sha256(convert_to('cleanup:v1:' || p_job_id::text || ':' ||
+                                v_job.operation_id::text, 'UTF8')) end
+  ) on conflict (cleanup_job_id) do nothing;
   delete from public.cleanup_job_objects where job_id = p_job_id;
   return 'completed';
 end;

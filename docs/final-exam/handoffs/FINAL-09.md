@@ -2,19 +2,19 @@
 
 | Item | Value |
 |---|---|
-| State | Current PR head is `615685f55e7655395981274b54fcc64ee9dc86c` on base `96f682c82864184012dab4e3e62f0e0e2e51e89b`. Actions [50292486976](https://github.com/yerassyl-clou/SmartCampus/actions/runs/50292486976) failed disposable integration (`signup_admitted`: 0 observed, 1 expected); backend unit tests and frontend checks passed. The local patch makes the synthetic admission timestamp deterministic and adds same-cutoff unavailable-eligibility coverage; local checks pass, but no Actions run covers this patch yet. Hosted acceptance is not claimed. |
+| State | Baseline CI verified at `9f29645`; this is not acceptance of later corrections. A successor needs its own head/base/candidate and CI receipt in PR #70. Hosted acceptance, public release and recruitment remain on hold. |
 | Branch | `feature/FINAL-09-implement-retrieval` |
 | Prior consumer code/test pin | [`aba518c4ba23cff87440807b099e1a648c84bf9d`](https://github.com/yerassyl-clou/SmartCampus/commit/aba518c4ba23cff87440807b099e1a648c84bf9d); historical dated local consumer receipt, not the current patch revision |
 | FINAL-09 QA record | [DATA_OPS_QA.md](../quality/DATA_OPS_QA.md); dated consumer receipt below |
 | FINAL-03 schema pin | Accepted standalone scope and evidence remain in [FINAL-03 handoff](./FINAL-03.md): tested code `6093f8084f1e4aa6689ac8770a33cea9b10c1bd0`; producer correction CI `49543122254` on `c4df5cce9629b1fdef1e621eba3254998eccdfbb`; migration 001 SHA-256 `11cd1b71ec7406db7be6aebcc809ba8b213821bba5f036ae4f86f952b035f887`; lifecycle/chunk lock cases passed. Public release and recruitment remain HOLD pending FINAL-05 authorization/hosted evidence. |
 | FINAL-07 ingestion pin | Accepted producer [`3cd3edde35fc4966ffc506d25172b37e61625f0b`](https://github.com/yerassyl-clou/SmartCampus/commit/3cd3edde35fc4966ffc506d25172b37e61625f0b); [producer CI 49817191566](https://github.com/yerassyl-clou/SmartCampus/actions/runs/49817191566) passed on merge candidate `96cfe4c0`; closeout is in current `main` at [`96f682c`](https://github.com/yerassyl-clou/SmartCampus/commit/96f682c82864184012dab4e3e62f0e0e2e51e89b). Historical pin `d3368fa573ce217c5fa2636f41197a8978d464ba` is superseded. |
 | FINAL-03 candidate verification | [CI run 49794045688](https://github.com/yerassyl-clou/SmartCampus/actions/runs/49794045688) passed on `c9c58328fb772366cc66ba5dc35019c2050ae958`: 135 backend, 1 expected skip, 7 disposable PostgreSQL/PostgREST/recovery, 19 offline metrics, frontend build and 85 browser tests. This verifies the producer candidate, not exact-head CI for this branch. |
-| Contracts | [DATA_OPS_V2.md](../../../contracts/DATA_OPS_V2.md) v2.6.0; [DATA_OPS_V2_FIXTURES.json](../../../contracts/DATA_OPS_V2_FIXTURES.json); [INGEST_V2.md](../../../contracts/INGEST_V2.md) v2.2.0 |
+| Contracts | [DATA_OPS_V2.md](../../../contracts/DATA_OPS_V2.md) v2.7.0; [DATA_OPS_V2_FIXTURES.json](../../../contracts/DATA_OPS_V2_FIXTURES.json); [INGEST_V2.md](../../../contracts/INGEST_V2.md) v2.2.0 |
 | Ordered migrations | Accepted 001–003, then 004–005; exact hashes and upgrade evidence are recorded in [DATA_OPS_QA.md](../quality/DATA_OPS_QA.md) |
 | Prior local consumer receipt | 2026-12-18: tested consumer [`aba518c4ba23cff87440807b099e1a648c84bf9d`](https://github.com/yerassyl-clou/SmartCampus/commit/aba518c4ba23cff87440807b099e1a648c84bf9d), tested base [`96f682c82864184012dab4e3e62f0e0e2e51e89b`](https://github.com/yerassyl-clou/SmartCampus/commit/96f682c82864184012dab4e3e62f0e0e2e51e89b); 161 backend passed / 1 expected opt-in skip and 7 disposable PostgreSQL/PostgREST/recovery checks passed. This receipt predates the targeted re-review fixes below. |
 | Historical PR revision/base Actions | [Project Actions run 50249650780](https://github.com/yerassyl-clou/SmartCampus/actions/runs/50249650780) passed on candidate `3eb29386` for the earlier head `c482f2ac` and base `96f682c`; it is historical and does not verify later revisions. [Run 50274379456](https://github.com/yerassyl-clou/SmartCampus/actions/runs/50274379456) on candidate `a3fafe1` for head `4142f673` is also historical. |
-| Last green PR revision/base Actions | [Project Actions run 50283082645](https://github.com/yerassyl-clou/SmartCampus/actions/runs/50283082645) tested merge candidate `a27f764` for head `505ddd013b54581e08733b4ce2f8f9a97cc71dfb` and base `96f682c82864184012dab4e3e62f0e0e2e51e89b`: 162 backend passed, 1 expected skip, 7 disposable schema/integration checks, 19 offline fixture checks, frontend build and 85 browser tests. Historical; it does not include the current head or patch. |
-| Current local patch receipt | Worktree changes atop current PR head `615685f55e7655395981274b54fcc64ee9dc86c`; accepted migrations 001–003 and forward migrations 004–005 are unchanged. The local patch is limited to disposable regression fixtures and these handoff/QA receipts. Full local backend, exact disposable integration, offline fixtures and frontend checks pass; exact-head Actions and merge candidate are pending after push. Exact hashes and expected/observed details are in [DATA_OPS_QA.md](../quality/DATA_OPS_QA.md). |
+| Verified baseline CI (18 Dec) | [Actions 50295269070](https://github.com/yerassyl-clou/SmartCampus/actions/runs/50295269070) tested head `9f29645359403cdc7ca8be1f23f88c91748028c3` on base `96f682c82864184012dab4e3e62f0e0e2e51e89b`, checking out `aaad6728de8a3402d9aede37afb22f7834a53e04`. Backend: 162 passed, one expected skip; separately enabled database/integration: 7 passed; offline fixtures: 19 passed. Frontend built and 85 Chromium tests passed. |
+| Successor handoff | Attach the exact new head, base, checked-out merge candidate, run URL, test outcomes and limitations to the PR **after** its checks finish. Do not reuse baseline CI to claim a successor passed, or make a receipt-only commit solely to record its own SHA. |
 | Hosted environment | Not configured or tested; requires FINAL-05 authorization |
 | English presentation | Existing [slide summary and speaker notes](../contributions/FINAL-09.json#L27-L28); the 10/20/30-user and 100-user resource figures remain estimates, not measured load results. |
 
@@ -24,14 +24,9 @@
    001 SHA-256 `11cd1b71ec7406db7be6aebcc809ba8b213821bba5f036ae4f86f952b035f887`.
    The FINAL-03 producer CI is recorded above; its accepted disposable schema
    evidence is not hosted acceptance.
-2. The dated prior FINAL-09 consumer receipt is pinned to
-   `aba518c4ba23cff87440807b099e1a648c84bf9d` on base
-   `96f682c82864184012dab4e3e62f0e0e2e51e89b`. The last green PR candidate
-   is Actions [50283082645](https://github.com/yerassyl-clou/SmartCampus/actions/runs/50283082645)
-   for head `505ddd0` / base `96f682c`, candidate `a27f764`; it is historical.
-   Current head `615685f` was checked by failed Actions
-   [50292486976](https://github.com/yerassyl-clou/SmartCampus/actions/runs/50292486976);
-   the local fixture correction has not yet been pushed or tested by Actions.
+2. For the verified pre-correction baseline, use the exact `9f29645` CI receipt above.
+   The older `615685f` run failed the signup fixture; the corrected fixture ran in
+   CI at `9f29645`. A green synthetic run is not a hosted or independent acceptance.
 3. Apply accepted migrations 001–003, then forward migrations 004–005. The
    disposable upgrade receipt and exact hashes are recorded in the QA handoff.
 4. Keep `owner_key` sourced only from verified Auth context. Do not expose
@@ -60,25 +55,21 @@ adapter.
 
 This branch does not contain API routes or concrete provider clients. Local
 PostgreSQL and fake-adapter results do not establish hosted policy, provider,
-cleanup or release acceptance.
+cleanup or release acceptance. Under FINAL-05, separately verify how the
+producer receives trusted release context. Do not treat a database test as
+proof that a hosted issuer provisions the signed metadata. The service
+limiter must record a confirmed denial before analytics delivery; the
+database contract is not proof that a hosted caller is already wired.
 
-## Targeted review receipt — 2026-12-18
+## Baseline checks at `9f29645` (18 December 2026)
 
-| Checklist item | Test/evidence → expected | Observed on local worktree | Remaining limitation |
+| Checklist item | Test/evidence → expected | Observed in baseline tests | Remaining limitation |
 |---|---|---|---|
-| 1. Metrics/coverage | `F09-METRICS-FINAL18-PG-01` → normal 2/4/5 and midnight null/0/0, denominator 6; missing dated eligibility → total_registered null/null/unavailable and DAU 2/null/complete | Same-release SQL checks passed for all three rows, effective intervals, cutoffs, coverage and denominator; frozen normal/midnight snapshots read back unchanged | Exact local integration is green; Actions for this patch is pending. No hosted acceptance |
-| 2. Provider-error cohort | `F09-METRICS-COHORT-BOUNDARY-PG-01` → same admission cohort for denominator and errors; confirmed failure counts once, out-of-cohort failure does not, success excluded | Disposable SQL checks passed for both sides of the reporting boundary and success exclusion | Synthetic disposable data only; exact-head Actions pending |
+| 1. Metrics/coverage | `F09-METRICS-FINAL18-PG-01` and missing-eligibility fixture | Normal DAU/MAU/eligible-active: 2/4/5; midnight: null/0/0. Known denominator: 6. Without dated eligibility: total_registered null/null/unavailable, but DAU 2/null/complete. | The baseline tests derived effective date bounds from the common envelope; these are not proof that the public RPC exported per-row bounds. |
+| 2. Provider-error cohort | `F09-METRICS-COHORT-BOUNDARY-PG-01` | Both sides of the admission-window boundary and exclusion of successful operations passed. | Synthetic disposable data; no provider calls. |
 | 3. Quota, completion, privacy | `F09-QUOTA-DISPATCH-PG-01`, `F09-QUOTA-DEMO-HOUR-PG-01`, `F09-CLEANUP-RETENTION-PG-01`, `F09-METRICS-PRUNE-PG-01` → matching admission/dispatch accounting, terminal replay protection, privacy after completion and stable counts after pruning | Existing disposable assertions passed for minute/day/hour limits, terminal upload replay, account/document receipts and Storage-before-Auth ordering | No scheduled prune or retention maximum is claimed; hosted Storage/Auth behavior is untested |
-| 4. Wire contract and handoff | `F09-UPGRADE-FROZEN-RPC-PG-01`, `F09-WIRE-SQL-PG-01` → frozen RPC permissions and actual retrieval result match fixtures; dated receipts distinguish local, historical CI and hosted gates | Upgrade/replay, retrieval SQL fixture, dispatch, signup, overage and unverified-release fixture assertions passed; FINAL-03/07 scope and release/recruitment HOLD remain unchanged | Current worktree has no tested merge SHA or Actions URL; attach exact result after push and CI |
+| 4. Wire contract | `F09-UPGRADE-FROZEN-RPC-PG-01` and `F09-WIRE-SQL-PG-01` | Upgrade/replay and retrieval fixture passed on the verified baseline. | Coverage of selected RPCs is not coverage of every error in the contract. |
 
-The current local worktree passed the full backend suite, exact disposable
-PostgreSQL/PostgREST/recovery harness, offline checker and frontend build and
-browser tests; detailed commands and migration hashes are in
-[DATA_OPS_QA.md](../quality/DATA_OPS_QA.md). Current PR head
-`615685f55e7655395981274b54fcc64ee9dc86c` on base
-`96f682c82864184012dab4e3e62f0e0e2e51e89b` failed
-[Actions 50292486976](https://github.com/yerassyl-clou/SmartCampus/actions/runs/50292486976)
-at the signup assertion; this local patch corrects the synthetic fixture but
-has not run in Actions. The last green run 50283082645 is historical and does
-not cover this patch. Push and test the exact revision before returning to
-Review. Hosted acceptance remains separate and is not claimed.
+These are baseline results only. See [DATA_OPS_QA.md](../quality/DATA_OPS_QA.md)
+for the test scope and historical receipts. For any later candidate, read the
+head-specific PR receipt before consuming its contract.

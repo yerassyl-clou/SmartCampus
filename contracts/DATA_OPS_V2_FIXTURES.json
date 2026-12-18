@@ -1,6 +1,6 @@
 {
   "contract": "DATA_OPS_V2",
-  "version": "v2.6.0",
+  "version": "v2.7.0",
   "migration": "database/supabase/migrations/005_final09_review_fixes.sql",
   "release_status": "local-contract-fixture; not hosted acceptance",
   "rpcs": {
@@ -128,7 +128,7 @@
         "p_outcome_code": "provider_timeout",
         "p_activity_id": null
       },
-      "precondition": "A live event requires a verified workspace release and owner membership. A settled or uncertain ai_usage_ledger row has the same non-success operation outcome; its admission event is in the same owner, release and mode cohort. A begin_ai_send dispatch denial is not a provider operation_error.",
+      "precondition": "A live event requires a verified workspace release, owner membership and separately captured producer-source release evidence. A settled or uncertain ai_usage_ledger row has the same non-success operation outcome; its admission event is in the same owner, release and mode cohort. A begin_ai_send dispatch denial is not a provider operation_error.",
       "success": "event UUID",
       "errors": [
         {"sqlstate": "42501", "message": "trusted_service_required"},
@@ -136,6 +136,25 @@
         {"sqlstate": "22023", "message": "invalid_product_event"},
         {"sqlstate": "P0002", "message": "event_admission_not_found"},
         {"sqlstate": "P0002", "message": "event_outcome_not_found"},
+        {"sqlstate": "P0002", "message": "event_source_unverified"},
+        {"sqlstate": "23505", "message": "operation_scope_conflict"},
+        {"sqlstate": "23505", "message": "cleanup_release_conflict"},
+        {"sqlstate": "22023", "message": "unverified_workspace_release"},
+        {"sqlstate": "23505", "message": "idempotency_conflict"}
+      ]
+    },
+    "record_live_rate_limit_source": {
+      "arguments": {
+        "p_operation_id": "00000000-0000-0000-0000-000000000221",
+        "p_owner_key": "00000000-0000-0000-0000-000000000001",
+        "p_outcome_code": "ai_quota_reached"
+      },
+      "precondition": "A genuine server-confirmed denial with verified producer context and owner membership; do not supply a release argument. Record before append_event.",
+      "success": null,
+      "errors": [
+        {"sqlstate": "42501", "message": "trusted_service_required"},
+        {"sqlstate": "P0002", "message": "event_source_unverified"},
+        {"sqlstate": "22023", "message": "invalid_product_event"},
         {"sqlstate": "22023", "message": "unverified_workspace_release"},
         {"sqlstate": "23505", "message": "idempotency_conflict"}
       ]
@@ -156,7 +175,8 @@
       "success": null,
       "errors": [
         {"sqlstate": "42501", "message": "trusted_service_required"},
-        {"sqlstate": "22023", "message": "invalid_metric_coverage"}
+        {"sqlstate": "22023", "message": "invalid_metric_coverage"},
+        {"sqlstate": "22023", "message": "unverified_workspace_release"}
       ]
     },
     "register_workspace_release": {
@@ -173,6 +193,18 @@
         {"sqlstate": "23505", "message": "workspace_release_conflict"}
       ]
     },
+    "configure_producer_instance_release": {
+      "arguments": {
+        "p_release_id": "release-abc",
+        "p_verification_ref": "synthetic isolated dedicated producer"
+      },
+      "success": null,
+      "errors": [
+        {"sqlstate": "42501", "message": "trusted_service_required"},
+        {"sqlstate": "22023", "message": "invalid_producer_evidence"},
+        {"sqlstate": "22023", "message": "unverified_workspace_release"}
+      ]
+    },
     "record_workspace_release_account": {
       "arguments": {
         "p_workspace_id": "00000000-0000-0000-0000-000000000601",
@@ -183,6 +215,24 @@
       "errors": [
         {"sqlstate": "42501", "message": "trusted_service_required"},
         {"sqlstate": "22023", "message": "invalid_workspace_account"}
+      ]
+    },
+    "record_workspace_registration_count": {
+      "arguments": {
+        "p_workspace_id": "00000000-0000-0000-0000-000000000601",
+        "p_release_id": "fixture-release-a",
+        "p_window_from": "2026-11-01T00:00:00+05:00",
+        "p_window_until": "2026-12-08T10:00:00+05:00",
+        "p_cutoff": "2026-12-08T10:00:00+05:00",
+        "p_count": 3,
+        "p_source_version": "registration-synthetic-v1"
+      },
+      "success": null,
+      "errors": [
+        {"sqlstate": "42501", "message": "trusted_service_required"},
+        {"sqlstate": "22023", "message": "invalid_registration_count"},
+        {"sqlstate": "22023", "message": "unverified_workspace_release"},
+        {"sqlstate": "23505", "message": "registration_count_conflict"}
       ]
     },
     "create_metric_report_snapshot": {
@@ -227,7 +277,9 @@
         "coverage_percent": 100,
         "coverage_as_of": "2030-01-02T00:00:30Z",
         "source_version": "fixture-v1",
-        "limitation": "AI provider operation errors over admitted AI reservations; rate limits are excluded."
+        "limitation": "AI provider operation errors over admitted AI reservations; rate limits are excluded.",
+        "effective_from": "2030-01-01T00:00:00Z",
+        "effective_until": "2030-01-02T00:00:00Z"
       },
       "unavailable_row": {
         "metric": "active_accounts",
@@ -408,8 +460,8 @@
     "ai_admitted": "Counts only with a matching non-rejected ai_usage_ledger row for the same operation, actor and owner/mode.",
     "ai_settled": "Counts only with a matching settled or uncertain ai_usage_ledger row.",
     "signup_admitted": "Counts only with a matching admitted signup_admissions row.",
-    "delete_completed": "Counts only with a matching completed cleanup_jobs row and job ID.",
-    "rate_limited": "Rejected request; separately counted and excluded from admitted-attempt denominator.",
+    "delete_completed": "Accepts only actor automated; counts a matching release-scoped cleanup completion receipt at its completion time. Its cleanup job may already have been pruned.",
+    "rate_limited": "Live means a trusted-limiter receipt with matching operation, owner, outcome and release. Use the receipt time inside the effective interval, the row's own coverage and a null denominator.",
     "meaningful_live_activity": [
       "document_ready with verified source bytes",
       "grounded_chat with valid citation in the same course",

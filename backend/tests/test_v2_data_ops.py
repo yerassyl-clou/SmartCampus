@@ -167,6 +167,23 @@ def test_usage_reconciles_provider_settlement_overage():
     )
 
 
+def test_live_rate_limit_source_uses_server_context_not_a_release_argument():
+    operation, owner = uuid4(), uuid4()
+    client = FakeRpc([FakeResponse(None), FakeResponse(None)])
+    repository = UsageRepository(client)
+    repository.configure_producer_instance_release("qa", "dedicated test database")
+    repository.record_live_rate_limit_source(operation, owner, "request_quota")
+    assert client.calls == [
+        ("configure_producer_instance_release", {
+            "p_release_id": "qa", "p_verification_ref": "dedicated test database",
+        }),
+        ("record_live_rate_limit_source", {
+            "p_operation_id": str(operation), "p_owner_key": str(owner),
+            "p_outcome_code": "request_quota",
+        }),
+    ]
+
+
 def test_signup_and_metrics_use_durable_rpc_contract():
     snapshot_id = uuid4()
     service_client = FakeRpc(

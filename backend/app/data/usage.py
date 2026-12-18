@@ -203,6 +203,23 @@ class UsageRepository:
             },
         )
 
+    def configure_producer_instance_release(
+        self, release_id: Optional[str], verification_ref: str
+    ) -> None:
+        """Operator setup for a dedicated producing database; None clears it."""
+        call_rpc(self._service_client, "configure_producer_instance_release", {
+            "p_release_id": release_id, "p_verification_ref": verification_ref,
+        })
+
+    def record_live_rate_limit_source(
+        self, operation_id: UUID, owner_key: UUID, outcome_code: str
+    ) -> None:
+        """Record a confirmed denial at the limiter, before async event delivery."""
+        call_rpc(self._service_client, "record_live_rate_limit_source", {
+            "p_operation_id": str(operation_id), "p_owner_key": str(owner_key),
+            "p_outcome_code": outcome_code,
+        })
+
     def record_workspace_release_account(
         self,
         workspace_id: UUID,

@@ -464,6 +464,16 @@ def test_v2_schema_on_disposable_postgres():
             """
         ) == "true:true:false:false"
 
+        # The dedicated disposable source database is explicitly configured by
+        # its service; neither membership nor the analytics caller chooses it.
+        release_test_workspace = "00000000-0000-0000-0000-000000000091"
+        register_release(release_test_workspace, "release-test")
+        psql("""
+            SET ROLE service_role;
+            SELECT public.configure_producer_instance_release(
+                'release-test', 'disposable dedicated project receipt');
+        """)
+
         owner_a = "00000000-0000-0000-0000-000000000001"
         owner_b = "00000000-0000-0000-0000-000000000002"
         psql(
@@ -2369,10 +2379,41 @@ def test_v2_schema_on_disposable_postgres():
             """
         )
 
-        release_test_workspace = "00000000-0000-0000-0000-000000000091"
-        register_release(release_test_workspace, "release-test")
         register_workspace_account(release_test_workspace, owner_a)
         register_workspace_account(release_test_workspace, owner_b)
+        # The course was produced before any analytics call. Both memberships
+        # are valid, but only the independently recorded source release is valid.
+        register_release("00000000-0000-0000-0000-000000000093", "release-next")
+        register_workspace_account("00000000-0000-0000-0000-000000000093", owner_a)
+        first_other_scope = psql(
+            f"""
+            SET ROLE service_role;
+            SELECT public.append_event(
+              '{uuid4()}', 'course_created', '{owner_a}', null,
+              'release-next', 'live', null, '{course_a}'
+            );
+            """, expect_success=False)
+        assert "operation_scope_conflict" in first_other_scope.stderr
+        assert scalar(f"""
+            SELECT release_id FROM public.product_source_release_evidence
+            WHERE source_kind='courses' AND source_key='{course_a}';
+        """) == "release-test"
+        rate_op = str(uuid4())
+        # Producer and telemetry are separate operations. A true limiter
+        # refusal need not have a successful AI reservation in the ledger.
+        rate_probe = psql(f"""
+            BEGIN;
+            SET LOCAL ROLE service_role;
+            SELECT public.record_live_rate_limit_source('{rate_op}','{owner_a}','request_quota');
+            SELECT public.append_event('{rate_op}','rate_limited','{owner_a}',null,
+                                       'release-test','live','request_quota',null);
+            RESET ROLE;
+            SELECT 'denial:' || (e.occurred_at=r.occurred_at)::text
+            FROM public.product_events e JOIN public.live_rate_limit_receipts r USING(operation_id)
+            WHERE r.operation_id='{rate_op}';
+            ROLLBACK;
+        """)
+        assert "denial:true" in rate_probe.stdout
         event_ids = {}
         for event_type, operation, activity in (
             ("course_created", "00000000-0000-0000-0000-000000000301", course_a),
@@ -2397,8 +2438,6 @@ def test_v2_schema_on_disposable_postgres():
             );
             """
         ) == event_ids["course_created"]
-        register_release("00000000-0000-0000-0000-000000000093", "release-next")
-        register_workspace_account("00000000-0000-0000-0000-000000000093", owner_a)
         second_release_event = psql(
             f"""
             SET ROLE service_role;
@@ -2941,6 +2980,19 @@ def test_v2_schema_on_disposable_postgres():
             );
             """
         )
+        # Receipt evidence is an aggregate at this exact cutoff, not today's
+        # workspace membership. The source version must match metric coverage.
+        for kind, count in (("normal", 6), ("midnight", 0)):
+            psql(f"""
+                SET ROLE service_role;
+                SELECT public.record_workspace_registration_count(
+                  '{fixture_workspace}', 'fixture-release-a',
+                  '{final18_reference[f"{kind}_observed_from"]}',
+                  '{final18_reference[f"{kind}_cutoff"]}',
+                  '{final18_reference[f"{kind}_cutoff"]}',
+                  {count}, 'final-18-check-v1'
+                );
+            """)
         normal_dau_snapshot = create_metrics_snapshot(
             owner_b,
             fixture_workspace,
@@ -2959,6 +3011,49 @@ def test_v2_schema_on_disposable_postgres():
             final18_reference["midnight_observed_from"],
             cutoff=final18_reference["midnight_cutoff"],
         )
+        # With a historical interval but the current default cutoff, stock
+        # and activity denominators include current eligible accounts, also
+        # accounts confirmed after the historical interval ended.
+        newly_eligible_owner = str(uuid4())
+        psql(f"""
+            INSERT INTO auth.users(id, raw_user_meta_data, created_at, email_confirmed_at)
+            VALUES ('{newly_eligible_owner}', '{{}}', statement_timestamp(),
+                    statement_timestamp());
+        """)
+        register_workspace_account(fixture_workspace, newly_eligible_owner)
+        current_stock_snapshot = create_metrics_snapshot(
+            owner_b,
+            fixture_workspace,
+            "fixture-release-a",
+            final18_reference["normal_observed_from"],
+            final18_reference["normal_cutoff"],
+            final18_reference["normal_observed_from"],
+        )
+        assert scalar(f"""
+            SET ROLE authenticated;
+            SET request.jwt.claim.sub = '{owner_b}';
+            SELECT value || ':' || coverage_status ||
+                   ':' || (window_until < as_of)::text ||
+                   ':' || (effective_from = as_of AND effective_until = as_of)::text ||
+                   ':' || (coverage_as_of = as_of)::text
+            FROM public.summarize('{current_stock_snapshot}')
+            WHERE metric = 'total_registered' AND mode = 'live';
+        """) == "7:complete:true:true:true"
+        assert scalar(f"""
+            SET ROLE authenticated;
+            SET request.jwt.claim.sub = '{owner_b}';
+            SELECT value || ':' || denominator || ':' || coverage_status
+            FROM public.summarize('{current_stock_snapshot}')
+            WHERE metric = 'new_registered' AND mode = 'live';
+        """) == "6:7:complete"
+        assert scalar(f"""
+            SET ROLE authenticated;
+            SET request.jwt.claim.sub = '{owner_b}';
+            SELECT value || ':' || denominator || ':' || coverage_status
+            FROM public.summarize('{current_stock_snapshot}')
+            WHERE metric = 'active_accounts' AND mode = 'live';
+        """) == "2:7:complete"
+        psql(f"DELETE FROM auth.users WHERE id = '{newly_eligible_owner}';")
         assert scalar(
             f"""
             SET ROLE authenticated;
@@ -3124,20 +3219,6 @@ def test_v2_schema_on_disposable_postgres():
                 ("eligible_active", "eligible_active"),
             ):
                 expected = reference[fixture_metric]
-                if fixture_metric == "dau":
-                    effective_from = """greatest(
-                      window_from, observed_from,
-                      ((least(window_until, as_of) at time zone 'Asia/Almaty')
-                        ::date::timestamp at time zone 'Asia/Almaty')
-                    )"""
-                elif fixture_metric == "rolling_30_day_mau":
-                    effective_from = """greatest(
-                      window_from, observed_from,
-                      (((least(window_until, as_of) at time zone 'Asia/Almaty')
-                        ::date - 29)::timestamp at time zone 'Asia/Almaty')
-                    )"""
-                else:
-                    effective_from = "greatest(window_from, observed_from)"
                 expected_from = expected.get("from", observed_from)
                 expected_until = expected.get("until", cutoff)
                 expected_value = (
@@ -3177,8 +3258,8 @@ def test_v2_schema_on_disposable_postgres():
                       AND {limitation_check}
                       AND as_of = '{cutoff}'
                       AND coverage_as_of = '{cutoff}'
-                      AND {effective_from} = '{expected_from}'
-                      AND least(window_until, as_of) = '{expected_until}'
+                      AND effective_from = '{expected_from}'
+                      AND effective_until = '{expected_until}'
                     )::text
                     FROM public.summarize('{snapshot_id}')
                     WHERE metric = '{sql_metric}' AND mode = 'live';
@@ -3515,6 +3596,240 @@ def test_v2_schema_on_disposable_postgres():
             WHERE metric = 'active_accounts' AND mode = 'live';
             """
         ) == "2:6"
+        # The new source contract does not depend on current personal data.
+        # This fixture owner has no other activity rows.
+        psql(f"DELETE FROM auth.users WHERE id = '{fixture_owners[5]}';")
+        reconstructed_snapshot = create_metrics_snapshot(
+            owner_b, fixture_workspace, "fixture-release-a",
+            final18_reference["normal_observed_from"], final18_reference["normal_cutoff"],
+            final18_reference["normal_observed_from"], cutoff=final18_reference["normal_cutoff"],
+        )
+        assert scalar(f"""
+            SET ROLE authenticated;
+            SET request.jwt.claim.sub = '{owner_b}';
+            SELECT value || ':' || denominator || ':' || coverage_status
+            FROM public.summarize('{reconstructed_snapshot}')
+            WHERE metric='new_registered' AND mode='live';
+        """) == "6:6:complete"
+        # Without exact source counts, a coverage record must never turn
+        # today's smaller survivor count (or zero) into historical fact.
+        wider_start = (datetime.fromisoformat(final18_reference["normal_observed_from"])
+                       - timedelta(seconds=1)).isoformat()
+        coverage_end = final18_reference["normal_cutoff"]
+        effective_start = final18_reference["normal_observed_from"]
+        psql(f"""
+            SET ROLE service_role;
+            SELECT public.record_metric_coverage('new_registered','fixture-release-a','live',
+              '{wider_start}','{coverage_end}','complete',100,'final-18-check-v1',
+              null,'{coverage_end}');
+        """)
+        unknown_snapshot = create_metrics_snapshot(
+            owner_b, fixture_workspace, "fixture-release-a", wider_start, coverage_end,
+            wider_start, cutoff=coverage_end,
+        )
+        assert scalar(f"""
+            SET ROLE authenticated;
+            SET request.jwt.claim.sub = '{owner_b}';
+            SELECT (value IS NULL)::text || ':' || denominator || ':' || coverage_status
+            FROM public.summarize('{unknown_snapshot}')
+            WHERE metric='new_registered' AND mode='live';
+        """) == "true:6:unavailable"
+        # Only own/source-matched events in [effective_start, coverage_end)
+        # contribute. Coverage is deliberately absent for the requested envelope.
+        for when in (wider_start, effective_start, coverage_end):
+            oid = str(uuid4())
+            psql(f"""
+                INSERT INTO public.product_event_operation_scopes(operation_id,workspace_id,release_id)
+                VALUES ('{oid}', '{fixture_workspace}','fixture-release-a');
+                INSERT INTO public.product_events(operation_id,event_type,owner_key,
+                  actor_class,workspace_id,release_id,mode,occurred_at)
+                VALUES ('{oid}','rate_limited','{fixture_owners[0]}','registered',
+                  '{fixture_workspace}','fixture-release-a','live','{when}');
+            """)
+        psql(f"""
+            SET ROLE service_role;
+            SELECT public.record_metric_coverage('rate_limited','fixture-release-a','live',
+              '{effective_start}','{coverage_end}','complete',100,'final-18-check-v1',
+              null,'{coverage_end}');
+        """)
+        clipped_snapshot = create_metrics_snapshot(
+            owner_b, fixture_workspace, "fixture-release-a", wider_start, coverage_end,
+            effective_start, cutoff=coverage_end,
+        )
+        assert scalar(f"""
+            SET ROLE authenticated;
+            SET request.jwt.claim.sub = '{owner_b}';
+            SELECT value || ':' || (denominator IS NULL)::text || ':' || coverage_status ||
+                   ':' || (window_from = '{wider_start}')::text ||
+                   ':' || (effective_from = '{effective_start}')::text ||
+                   ':' || (effective_until = '{coverage_end}')::text
+            FROM public.summarize('{clipped_snapshot}')
+            WHERE metric='rate_limited' AND mode='live';
+        """) == "1:true:complete:true:true:true"
+
+        # Check the exported record_metric_coverage error against the actual RPC.
+        expected_coverage_error = next(
+            case for case in data_ops_fixtures["rpcs"]["record_metric_coverage"]["errors"]
+            if case["message"] == "unverified_workspace_release"
+        )
+        coverage_err = psql(f"""
+            \\set VERBOSITY verbose
+            SET ROLE service_role;
+            SELECT public.record_metric_coverage('new_registered','missing-metric-fixture','live',
+              '{effective_start}','{coverage_end}','complete',100,'final-18-check-v1',
+              null,'{coverage_end}');
+        """, expect_success=False)
+        assert expected_coverage_error["message"] in coverage_err.stderr
+        assert expected_coverage_error["sqlstate"] in coverage_err.stderr
+
+        # Keep demo/ops evidence clipped and point-in-time, regardless of
+        # the metadata or event rows a wider legacy report could have read.
+        clipped_from = "2026-12-01T00:00:00+05:00"
+        clipped_until = "2026-12-01T01:00:00+05:00"
+        requested_from = "2026-11-30T23:00:00+05:00"
+        requested_until = "2026-12-01T02:00:00+05:00"
+        future_coverage = "2026-12-01T01:01:00+05:00"
+        in_window = "2026-12-01T00:30:00+05:00"
+        reported_after_cutoff = "2026-12-01T01:05:00+05:00"
+        delete_op, stale_op, late_op = [str(uuid4()) for _ in range(3)]
+        delete_job, stale_job, late_job = [str(uuid4()) for _ in range(3)]
+        psql(f"""
+            INSERT INTO public.product_event_operation_scopes
+              (operation_id, workspace_id, release_id)
+            VALUES
+              ('{delete_op}', '{fixture_workspace}', 'fixture-release-a'),
+              ('{stale_op}', '{fixture_workspace}', 'fixture-release-a'),
+              ('{late_op}', '{fixture_workspace}', 'fixture-release-a');
+            INSERT INTO public.cleanup_completion_receipts
+              (cleanup_job_id,completed_at,target_type,release_id,operation_proof)
+            VALUES
+              ('{delete_job}','{in_window}','document','fixture-release-a',
+               sha256(convert_to('cleanup:v1:{delete_job}:{delete_op}', 'UTF8'))),
+              ('{stale_job}','{in_window}','document','fixture-release-a',null),
+              ('{late_job}','{in_window}','document','fixture-release-a',
+               sha256(convert_to('cleanup:v1:{late_job}:{late_op}', 'UTF8')));
+            INSERT INTO public.product_events
+              (operation_id,event_type,actor_class,mode,activity_id,workspace_id,release_id,occurred_at)
+            VALUES
+              ('{delete_op}','delete_completed','automated','ops','{delete_job}',
+               '{fixture_workspace}','fixture-release-a','{in_window}'),
+              ('{stale_op}','delete_completed','automated','ops','{stale_job}',
+               '{fixture_workspace}','fixture-release-a','{in_window}'),
+              ('{late_op}','delete_completed','automated','ops','{late_job}',
+               '{fixture_workspace}','fixture-release-a','{reported_after_cutoff}'),
+              ('{uuid4()}','rate_limited','demo','demo',null,null,'fixture-release-a','{in_window}'),
+              ('{uuid4()}','rate_limited','demo','demo',null,null,'fixture-release-a','{reported_after_cutoff}');
+        """)
+
+        def nonlive_coverage(start, until, verified_at):
+            psql(f"""
+                SET ROLE service_role;
+                SELECT public.record_metric_coverage('rate_limited','fixture-release-a','demo',
+                  '{start}','{until}','complete',100,'synthetic-cut',null,'{verified_at}');
+                SELECT public.record_metric_coverage('delete_completed','fixture-release-a','ops',
+                  '{start}','{until}','complete',100,'synthetic-cut',null,'{verified_at}');
+            """)
+
+        def nonlive_snapshot():
+            return create_metrics_snapshot(
+                owner_b, fixture_workspace, "fixture-release-a",
+                requested_from, requested_until, clipped_from, cutoff=clipped_until,
+            )
+
+        def nonlive_rows(snapshot):
+            return scalar(f"""
+                SET ROLE authenticated;
+                SET request.jwt.claim.sub = '{owner_b}';
+                SELECT string_agg(
+                  metric || ':' || coalesce(value::text,'null') || ':' || coverage_status ||
+                  ':' || (denominator IS NULL)::text ||
+                  ':' || (effective_from = '{clipped_from}'
+                          AND effective_until = '{clipped_until}')::text,
+                  ',' ORDER BY metric
+                )
+                FROM public.summarize('{snapshot}')
+                WHERE (metric='rate_limited' AND mode='demo')
+                   OR (metric='delete_completed' AND mode='ops');
+            """)
+
+        nonlive_coverage(requested_from, requested_until, clipped_until)
+        expected_unknown = (
+            "delete_completed:null:unavailable:true:true,rate_limited:null:unavailable:true:true"
+        )
+        assert nonlive_rows(nonlive_snapshot()) == expected_unknown
+        nonlive_coverage(clipped_from, clipped_until, future_coverage)
+        assert nonlive_rows(nonlive_snapshot()) == expected_unknown
+        nonlive_coverage(clipped_from, clipped_until, clipped_until)
+        assert nonlive_rows(nonlive_snapshot()) == (
+            "delete_completed:1:partial:true:true,rate_limited:1:complete:true:true"
+        )
+        # Historical snapshots with a requested end strictly before their
+        # cutoff can observe delayed delivery. Completion, not delivery, is
+        # what places deletion evidence in the requested interval.
+        delivery_cutoff = "2026-12-01T01:10:00+05:00"
+        psql(f"""
+            UPDATE public.product_events
+            SET occurred_at = '{reported_after_cutoff}'
+            WHERE operation_id = '{stale_op}';
+            UPDATE public.product_events
+            SET occurred_at = '2026-12-01T01:15:00+05:00'
+            WHERE operation_id = '{late_op}';
+        """)
+        delayed_snapshot = create_metrics_snapshot(
+            owner_b, fixture_workspace, "fixture-release-a",
+            requested_from, clipped_until, clipped_from, cutoff=delivery_cutoff,
+        )
+        assert nonlive_rows(delayed_snapshot) == (
+            "delete_completed:1:partial:true:true,rate_limited:1:complete:true:true"
+        )
+        psql(f"""
+            DELETE FROM public.product_events WHERE operation_id = '{delete_op}';
+            DELETE FROM public.cleanup_completion_receipts
+            WHERE cleanup_job_id IN ('{delete_job}', '{stale_job}', '{late_job}');
+        """)
+        unknown_completion_snapshot = create_metrics_snapshot(
+            owner_b, fixture_workspace, "fixture-release-a",
+            requested_from, clipped_until, clipped_from, cutoff=delivery_cutoff,
+        )
+        assert nonlive_rows(unknown_completion_snapshot) == (
+            "delete_completed:null:unavailable:true:true,rate_limited:1:complete:true:true"
+        )
+
+        # An operation can be in the ledger window but its metric receipts
+        # arrive only after the reporting cutoff.
+        late_live_op = str(uuid4())
+        psql(f"""
+            INSERT INTO public.ai_usage_ledger
+              (operation_id,actor_class,subject_key,almaty_day,reserved_tokens,
+               state,outcome_code,created_at,send_started_at,settled_at)
+            VALUES ('{late_live_op}','registered','{fixture_owners[0]}','2026-12-01',100,
+                    'settled','provider_timeout','{in_window}','{in_window}','{in_window}');
+            INSERT INTO public.product_event_operation_scopes
+              (operation_id,workspace_id,release_id,independently_observed)
+            VALUES ('{late_live_op}','{fixture_workspace}','fixture-release-a',true);
+            INSERT INTO public.product_events
+              (operation_id,event_type,owner_key,actor_class,mode,workspace_id,
+               release_id,outcome_code,occurred_at)
+            SELECT '{late_live_op}', event_type, '{fixture_owners[0]}','registered','live',
+              '{fixture_workspace}','fixture-release-a','provider_timeout','{reported_after_cutoff}'
+            FROM (VALUES ('ai_admitted'), ('ai_settled'), ('operation_error')) events(event_type);
+            SET ROLE service_role;
+            SELECT public.record_metric_coverage(metric,'fixture-release-a','live',
+              '{clipped_from}','{clipped_until}','complete',100,'synthetic-cut',null,
+              '{clipped_until}')
+            FROM (VALUES ('ai_admitted'), ('ai_settled'), ('operation_error')) metrics(metric);
+        """)
+        late_live_snapshot = nonlive_snapshot()
+        assert scalar(f"""
+            SET ROLE authenticated;
+            SET request.jwt.claim.sub = '{owner_b}';
+            SELECT string_agg(metric || ':' || value || ':' ||
+                     coalesce(denominator::text,'null'), ',' ORDER BY metric)
+            FROM public.summarize('{late_live_snapshot}')
+            WHERE mode='live' AND metric IN ('ai_admitted','ai_settled','operation_error');
+        """) == "ai_admitted:0:null,ai_settled:0:null,operation_error:0:0"
+        psql(f"DELETE FROM public.ai_usage_ledger WHERE operation_id = '{late_live_op}';")
+
         fixture_owner_list = ", ".join(f"'{owner}'" for owner in fixture_owners)
         psql(
             f"""
@@ -3523,6 +3838,8 @@ def test_v2_schema_on_disposable_postgres():
             DELETE FROM public.product_event_operation_scopes
             WHERE release_id = 'fixture-release-a';
             DELETE FROM public.workspace_metric_eligibility_snapshots
+            WHERE release_id = 'fixture-release-a';
+            DELETE FROM public.workspace_registration_counts
             WHERE release_id = 'fixture-release-a';
             DELETE FROM public.metric_coverage
             WHERE release_id = 'fixture-release-a';
@@ -5014,6 +5331,12 @@ def test_v2_schema_on_disposable_postgres():
             SET active = true, revoked_at = null, expires_at = null;
             """
         )
+        # Completion must already be tied to the queued request, independently
+        # of when or how many times the reporting worker receives its message.
+        assert scalar(f"""
+          SELECT (operation_proof IS NOT NULL AND release_id='release-test')::text
+          FROM public.cleanup_completion_receipts WHERE cleanup_job_id='{account_job}';
+        """) == "true"
         account_delete_snapshot = create_metrics_snapshot(
             owner_a,
             release_test_workspace,
@@ -5051,6 +5374,36 @@ def test_v2_schema_on_disposable_postgres():
             SELECT public.prune_completed_cleanup_receipts();
             """
         )
+        # Use the same completion actor that the ops report counts.
+        for non_worker_actor in ("ops", "staff"):
+            invalid_actor = psql(
+                f"""
+                SET ROLE service_role;
+                SELECT public.append_event(
+                  '00000000-0000-0000-0000-000000000404',
+                  'delete_completed', null, '{non_worker_actor}', 'release-test', 'ops',
+                  null, '{account_job}'
+                );
+                """,
+                expect_success=False,
+            )
+            assert "invalid_product_event" in invalid_actor.stderr
+
+        completion_args = "'delete_completed', null, 'automated', 'release-test', 'ops'"
+        for operation, outcome in (
+            (str(uuid4()), "null"),
+            ("00000000-0000-0000-0000-000000000404", "'different_result'"),
+        ):
+            conflict = psql(f"""
+                SET ROLE service_role;
+                SELECT public.append_event('{operation}', {completion_args}, {outcome}, '{account_job}');
+            """, expect_success=False)
+            assert "idempotency_conflict" in conflict.stderr
+        assert scalar(f"""
+            SET ROLE service_role;
+            SELECT public.append_event('00000000-0000-0000-0000-000000000404',
+                {completion_args}, null, '{account_job}') IS NOT NULL;
+        """) == "t"
         assert scalar(
             f"""
             SELECT (SELECT count(*) FROM public.cleanup_jobs WHERE id = '{account_job}')

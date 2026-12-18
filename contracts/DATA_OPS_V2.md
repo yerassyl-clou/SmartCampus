@@ -1,6 +1,6 @@
 # DATA_OPS_V2
 
-Version: v2.6.0 · FINAL-09 retrieval, quotas, metrics and cleanup contract
+Version: v2.7.0 · FINAL-09 retrieval, quotas, metrics and cleanup contract
 
 ## Trust and access
 
@@ -14,8 +14,10 @@ application roles.
 
 Apply migrations `001_workspace.sql`, `002_grants.sql`, `003_uploads.sql`,
 `004_usage_search_cleanup.sql`, then `005_final09_review_fixes.sql`. Migrations
-001–003 remain the accepted producer versions; FINAL-09 changes are delivered
-only in forward migrations 004–005.
+001–003 remain the accepted producer versions. The supported upgrade applies
+corrected 004–005 to accepted 001–003; the corrected pair can then be replayed.
+It is not an in-place upgrade procedure for any earlier draft of 005 in a
+hosted database. Existing frozen snapshots and their results are not rewritten.
 
 ## Owner-scoped retrieval
 
@@ -84,13 +86,37 @@ deadline. Admission, settlement, signup and deletion events are accepted only
 when their operation, actor/owner, mode, release and terminal state match the
 durable source row.
 
+**Producer attribution.** Capture the release when the source record is written,
+not when analytics first consumes it. On a multi-workspace producer, use the
+verified issuer's `app_metadata.smartcampus_release_id`. A producer instance
+dedicated to one verified release can instead be explicitly bound with the
+service-only `configure_producer_instance_release` RPC. Leave that binding
+unset for shared instances. Membership or an analytics caller's selected
+release is not independent evidence. Missing or disagreeing producer context
+leaves the source unattributed; analytics must not invent a release. A
+document, deadline or assistant message also requires matching course
+workspace evidence. Release-labeled AI admission, settlement, provider-error
+and signup events also need matching producer ledger/admission evidence.
+A fixture event with a matching registered release label and no workspace
+binding can contribute only to the separate `demo_events` (demo mode) or
+`rate_limited` (demo or ops mode) counts, subject to mode, cutoff, effective
+interval and coverage checks. It is neither verified workspace evidence nor
+an input to live metrics.
+This code does not provision or verify a hosted JWT issuer or authorize a
+hosted deployment.
+
 `create_metric_report_snapshot` captures one server-validated cutoff
 (`statement_timestamp()` by default; an authorized operator may request a
 bounded past cutoff for reproducible reporting), verified workspace/release
 membership and the eligible-account denominator at that same cutoff.
 `summarize(p_snapshot_id)` returns those frozen values; its `as_of` field is
-the recorded cutoff. Live events require a verified release and owner
-membership in that release's workspace. `mode='live'` alone is not evidence
+the recorded cutoff. `window_from` and `window_until` are the requested report
+envelope; `effective_from` and `effective_until` are the bounds actually used
+for that row. Intervals are half-open (`from <= t < until`); live
+`total_registered` is a stock measured at one instant, with both effective
+bounds equal to the cutoff. A snapshot created before these columns existed
+returns null for those bounds; do not reconstruct them in a client. Live
+events require a verified release and owner membership in that workspace. `mode='live'` alone is not evidence
 that a workspace/release was verified. Registered production
 metrics require `mode='live'`; demo, preview,
 test and ops traffic are excluded from those aggregates. Demo and ops rows are
@@ -101,18 +127,39 @@ is `null`, never an observed zero. Activity, registration and eligible
 denominators use the same release-scoped account cohort and stored cutoff.
 Snapshot rows include `active_accounts` (Almaty-day DAU),
 `rolling_30_day_mau` and `eligible_active`; observation start clips each count
-window. Each live metric is gated by its own coverage over that metric's
-effective interval; an unavailable source or empty interval produces a null
-count with a limitation, while a separately verified denominator remains
-available when known. A historical cutoff requires dated eligibility evidence;
+window. Each interval metric uses coverage for its own metric, release, mode
+and effective interval, recorded at or before cutoff. This also applies to
+demo and ops rows; coverage stored for a larger interval or after cutoff is
+not coverage for that snapshot. An unavailable source or empty interval
+produces a null count with a limitation rather than an observed zero.
+A separately verified denominator remains available where the metric
+defines one. Non-live provider-error rows use an admitted-attempt denominator
+only when the matching mode and interval has admission coverage. Rate-limit
+and deletion rows have no denominator. `total_registered` uses its own
+eligibility evidence at cutoff instead of interval coverage. A historical
+cutoff requires dated eligibility evidence;
 without it eligibility is unavailable rather than inferred from present-day
-profile state. Registration counts also require their own source coverage.
+profile state. A historical `new_registered` value also requires a dated,
+non-identifying registration count for the same workspace, release, effective
+window, cutoff and coverage source version. Do not reconstruct it from today's
+Auth records. If that receipt is missing, the value is null/unavailable; the
+independently known eligible denominator, if any, remains available. Live
+`rate_limited` counts only its effective interval and has no denominator. A
+confirmed live denial is recorded by the trusted limiter before asynchronous
+analytics delivery, even if a rejected reservation left no ledger row. Use
+`UsageRepository.record_live_rate_limit_source` at that producer boundary,
+then use the same operation, owner and outcome in the event. The receipt uses
+the producer's server-recorded timestamp and release, not the later event
+delivery time or a release supplied by the caller.
 Partial coverage is labeled and carries its as-of time, source version and
 limitation.
 Admitted, settled, signup and delete counts are
 recomputed from their durable ledger, admission or completed-cleanup evidence.
 Non-identifying cleanup completion receipts preserve completion timestamps if
-their cleanup job is later pruned. Provider errors must match a settled or
+their cleanup job is later pruned. A legacy deletion without matching release
+and operation proof is not counted again in a new snapshot. If such a record
+affects an otherwise covered window, show partial coverage and the limitation;
+previously frozen values are not recalculated. Provider errors must match a settled or
 uncertain ledger outcome, exclude success outcomes, and use the same
 release-scoped admission-time cohort as their denominator. Settlement may
 occur outside the reporting interval; it is included only when recorded by
@@ -130,15 +177,15 @@ The current release-scoped mapping is:
 | `ai_settled` | Durable ledger row in `settled` or `uncertain` state | Settled/uncertain operations, reported separately by mode |
 | `signup_admitted` | Durable admitted signup identity row | Operational admission count |
 | `operation_error` | Must match a non-success settled/uncertain ledger outcome and persisted admission cohort on operation, owner, release and mode | AI provider error count over admitted AI attempts; dispatch denials from `begin_ai_send` are not provider errors |
-| `rate_limited` | Server-confirmed rejected request | Separate count; excluded from admitted-attempt denominator |
-| `delete_completed` | Non-identifying completion receipt matching the event's cleanup job ID | Anonymized ops aggregate dated by actual completion |
+| `rate_limited` | Live: matching trusted-limiter receipt for operation, owner, outcome and release. A demo fixture remains separate. | Independent count; excluded from admitted-attempt denominator |
+| `delete_completed` | Only actor `automated`; requires a completion receipt bound to the job, its recorded release and its operation proof; no account or target identifier | Anonymized ops aggregate dated by actual completion |
 | `signup_admitted`, `ai_settled` | Durable admission/settlement state | Operational event only; not a meaningful-activity metric |
 
 `release_id` is part of event deduplication. Replaying the same operation and
 event for the same release is idempotent; attempting to reuse it with different
 attributes raises `idempotency_conflict`. The metrics RPC is an aggregate
 projection only; API, UI and CSV consumers must preserve its values,
-denominators, coverage and as-of fields without substituting zero for null.
+denominators, effective bounds, coverage and as-of fields without substituting zero for null.
 
 ## Frozen RPC interface
 
@@ -155,11 +202,14 @@ they are not positional JSON contracts.
 | `reserve_signup` | `p_operation_id`, `p_identity_key` | One row: `admitted`, `created`, `retry_after_seconds`; operation/identity mismatch raises `idempotency_conflict` |
 | `read_context` | `p_course_id`, `p_query`, `p_limit` | Rows: `chunk_id`, `document_id`, `course_id`, `document_title`, `locator`, `excerpt`, `rank`; authenticated owner/course scope |
 | `append_event` | `p_operation_id`, `p_event_type`, `p_owner_key`, `p_actor_class`, `p_release_id`, `p_mode`, `p_outcome_code`, `p_activity_id` | Event UUID; rejects unverified activity/admission and conflicting replay. `operation_error` requires a matching settled/uncertain ledger outcome; dispatch denials from `begin_ai_send` are not provider errors |
-| `record_metric_coverage` | `p_metric`, `p_release_id`, `p_mode`, `p_window_from`, `p_window_until`, `p_coverage_status`, `p_coverage_percent`, `p_source_version`, `p_limitation`, `p_as_of` | `void`; invalid or inconsistent coverage raises `invalid_metric_coverage` |
+| `record_live_rate_limit_source` | `p_operation_id`, `p_owner_key`, `p_outcome_code` | `void`; service-only. Resolves release from verified producer context; identical replay keeps the original receipt, changed attributes raise `23505/idempotency_conflict`. |
+| `record_metric_coverage` | `p_metric`, `p_release_id`, `p_mode`, `p_window_from`, `p_window_until`, `p_coverage_status`, `p_coverage_percent`, `p_source_version`, `p_limitation`, `p_as_of` | `void`; invalid or inconsistent coverage raises `22023/invalid_metric_coverage`; an unverified release raises `22023/unverified_workspace_release` |
 | `register_workspace_release` | `p_workspace_id`, `p_release_id`, `p_verification_ref`, `p_source_version` | `void`; service-only verified scope registration |
+| `configure_producer_instance_release` | `p_release_id`, `p_verification_ref` | `void`; service-only explicit binding for a dedicated producer. Register the release first. A null release and nonempty verification reference clear the binding for subsequent writes. |
 | `record_workspace_release_account` | `p_workspace_id`, `p_owner_key`, `p_evidence_ref` | `void`; service-only membership evidence for the frozen eligible denominator |
+| `record_workspace_registration_count` | `p_workspace_id`, `p_release_id`, `p_window_from`, `p_window_until`, `p_cutoff`, `p_count`, `p_source_version` | `void`; service-only aggregate evidence. Identical replay is a no-op; a changed count or version for the same slice raises `23505/registration_count_conflict`. |
 | `create_metric_report_snapshot` | `p_workspace_id`, `p_release_id`, `p_from`, `p_until`, `p_observed_from`, `p_eligibility_coverage_status`, `p_eligibility_source_version`, `p_eligibility_limitation`, `p_cutoff` | Snapshot UUID; `p_cutoff` defaults to server time and may be a validated past cutoff; rejects an unverified workspace/release or invalid eligibility basis |
-| `summarize` | `p_snapshot_id` | Frozen rows include snapshot/workspace/window/`as_of` cutoff/release/mode/value/denominator/coverage/source/limitation; requires operator authorization |
+| `summarize` | `p_snapshot_id` | Frozen rows include snapshot/workspace/requested window/`as_of` cutoff/release/mode/value/denominator/coverage/source/limitation, followed by nullable `effective_from`, `effective_until`; requires operator authorization |
 | `request_cleanup` | `p_target_type`, `p_target_id`, `p_operation_id` | One row: `job_id`, `state`, `created`; idempotency mismatch raises `idempotency_conflict` |
 | `claim_cleanup` | `p_job_id`, `p_lease_token`, `p_lease_seconds` | One row with state and exact `objects` snapshot; active competing lease raises `cleanup_in_progress` |
 | `verify_cleanup_storage` | `p_job_id`, `p_lease_token` | Boolean; `true` only after all snapshotted exact keys are absent |
@@ -187,12 +237,15 @@ owner-prefixed key until Storage absence is verified. It then scrubs the key
 and bucket from the completed receipt. Messages citing a removed document are
 retained with their content replaced by `[Source removed]`; their citation
 rows are deleted. Unrelated messages remain unchanged. Completed cleanup
-receipts become eligible for pruning after 180 days.
+jobs become eligible for pruning after 180 days.
 `prune_completed_cleanup_receipts` is also invoked by cleanup request/claim
 paths; this migration does not configure a scheduled job or guarantee a maximum
-retention period. The validated `delete_completed` product event is retained as
-non-identifying completion evidence, so pruning a cleanup job cannot turn an
-observed deletion count into zero. A failed worker transition requires the
+retention period. The completion receipt retains actual completion time and
+operation proof without the account or target ID. Pruning the job does not
+invalidate that receipt. `delete_completed` can be repeated with matching
+operation and outcome; conflicting operation/outcome is an idempotency error.
+A different release is not a new completion. Older receipts lacking independent
+release or operation proof cannot establish new verified attribution. A failed worker transition requires the
 matching live lease. Dependency failures are recorded and remain retryable. A
 delete request is not a deletion receipt.
 
