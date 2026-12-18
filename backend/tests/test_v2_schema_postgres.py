@@ -112,8 +112,24 @@ def check_workspace_session_rls(psql, scalar, owner, outsider):
     assert scalar(owner_request + "SELECT count(*) FROM storage.objects WHERE bucket_id = 'smartcampus-documents';") == "1"
     assert scalar(outsider_request + "SELECT count(*) FROM storage.objects WHERE bucket_id = 'smartcampus-documents';") == "0"
 
+    # Even with a permissive policy, only the mediated delivery check may pass.
+    delivery = (ROOT / "database/supabase/migrations/20261218161659_private_document_delivery.sql").read_text()
+    psql(delivery)
+    psql(delivery)
+    visible = "SELECT count(*) FROM storage.objects WHERE bucket_id = 'smartcampus-documents';"
+    permitted = f"SELECT public.can_read_document_upload('smartcampus-documents', '{object_key}');"
+    assert scalar(owner_request + visible) == "0"
+    assert scalar(owner_request + permitted) == "t"
+    assert scalar(outsider_request + permitted) == "f"
+    psql("UPDATE public.consent_policy SET current_version = 'privacy-next' WHERE policy_key = 1;")
+    assert scalar(owner_request + permitted) == "f"
+    psql(owner_request + "SELECT public.accept_current_user_consent('privacy-next');")
+    assert scalar(owner_request + permitted) == "t"
+    assert scalar(owner_request + visible) == "0"
+
     psql(f"DELETE FROM auth.sessions WHERE id = '{owner_session}';")
     assert scalar(owner_request + verify) == "invalid"
+    assert scalar(owner_request + permitted) == "f"
     assert scalar(owner_request + "SELECT count(*) FROM public.courses;") == "0"
     assert scalar(owner_request + "SELECT count(*) FROM public.auth_profiles;") == "0"
     assert scalar(owner_request + "SELECT count(*) FROM storage.objects WHERE bucket_id = 'smartcampus-documents';") == "0"
