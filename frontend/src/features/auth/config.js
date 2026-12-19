@@ -16,6 +16,8 @@ function safeOrigin(value) {
 
 export function readAuthConfig(env) {
   if (env.VITE_APP_MODE !== 'workspace' || env.VITE_RELEASE_MODE === 'synthetic') return null
+  // Deployment URLs and custom aliases cannot initiate the branch's PKCE flow.
+  if (env.VITE_WORKSPACE_ORIGIN && safeOrigin(env.VITE_WORKSPACE_ORIGIN) !== location.origin) return null
   const authOrigin = safeOrigin(env.VITE_SUPABASE_URL)
   const apiOrigin = env.VITE_API_BASE_URL ? safeOrigin(env.VITE_API_BASE_URL) : ''
   const key = env.VITE_SUPABASE_PUBLISHABLE_KEY
