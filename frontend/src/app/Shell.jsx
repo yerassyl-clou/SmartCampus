@@ -36,7 +36,7 @@ function Landing({ locale, t }) {
 }
 
 function Page({ route, locale, t, callback }) {
-  if (route.access.startsWith('verified')) return <ProtectedPage route={route} t={t} />
+  if (route.access.startsWith('verified')) return <ProtectedPage locale={locale} route={route} t={t} />
   switch (route.id) {
     case 'landing': return <Landing locale={locale} t={t} />
     case 'signIn': return <SignIn t={t} />
