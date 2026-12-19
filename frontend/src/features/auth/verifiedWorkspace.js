@@ -27,6 +27,7 @@ export function requireWorkspaceUuid(value) {
 // are validated by feature callers, and the transport owns the API prefix.
 const routes = [
   ['/session/consent', ['POST']],
+  ['/account', ['DELETE']],
   ['/admin/metrics', ['GET', 'POST']],
   ['/admin/metrics/export', ['GET']],
   ['/admin/metrics/accounts', ['GET']],

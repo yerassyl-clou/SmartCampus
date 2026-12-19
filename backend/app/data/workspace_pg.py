@@ -65,12 +65,20 @@ def transaction(actor, consent=True, *, repeatable=False):
 def session_info(actor):
     with transaction(actor, consent=False) as db:
         row = profile(db, actor)
+        deletion = bool(
+            not os.getenv("VERCEL") and os.getenv("SMARTCAMPUS_ACCOUNT_CLEANUP") == "1" and not row["admin"]
+            and row["current_version"] == row["consent_version"]
+            and db.execute("""
+                SELECT 1 FROM smartcampus_private.launch_participants
+                WHERE owner_key=%s AND role='student'
+            """, (actor,)).fetchone()
+        )
     current, accepted = row["current_version"], row["consent_version"]
     state = ("accepted" if accepted == current else
              "declined" if row["declined_version"] == current else
              "stale" if accepted else "missing")
     return dict(role="admin" if row["admin"] else "student", verified=True,
-                allowed_mode="workspace", current_notice_version=current,
+                allowed_mode="workspace", current_notice_version=current, account_cleanup_available=deletion,
                 notice_version=accepted, consent_state=state,
                 prefs={"locale": "en", "theme": "light"})
 
