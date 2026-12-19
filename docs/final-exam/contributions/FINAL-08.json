@@ -1,0 +1,22 @@
+{
+  "id": "FINAL-08",
+  "role": "backend / technical evidence",
+  "owner": "Ratislav",
+  "work_items": [
+    "quality/WORKSPACE_API_QA.md, backend/app/routes/v2/workspace.py, and backend/tests/test_v2_workspace.py implement F13-CONSENT-01 versioned consent and retain F08-STORE-01 isolation."
+  ],
+  "proof": "30 Nov GitHub CI run 46460111281: 131 backend tests passed. 16 Dec F13-CONSENT-01 remediation adds persisted actor/version consent, restart and rollover regressions; PR #56 CI pending on pushed SHA.",
+  "estimated_minutes": 180,
+  "actual_minutes": null,
+  "method": "observed local checks and PR CI",
+  "date": "2026-12-16T15:40:00+05:00",
+  "ai_tools": [
+    "Codex: 30 Nov baseline implementation and verification",
+    "Antigravity: 16 Dec F13-CONSENT-01 versioned consent remediation and tests"
+  ],
+  "slide_summary": "Workspace API enforces versioned actor/notice consent across restarts and rollovers while keeping unconfigured storage fail-closed until FINAL-03/05.",
+  "speaker_notes": "Distinguish F13-CONSENT-01 versioned consent enforcement from F08-STORE-01 hosted DB wiring; note human hours unconfirmed.",
+  "visual": "quality/WORKSPACE_API_QA.md documents the mounted API and its fixture-only storage adapter.",
+  "confirmed_by": null,
+  "confirmed_at": null
+}

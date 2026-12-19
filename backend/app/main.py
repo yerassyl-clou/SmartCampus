@@ -31,3 +31,8 @@ async def database_unavailable(request: Request, error: DatabaseUnavailable):
     logging.getLogger(__name__).warning("course_data_failure category=database_unavailable")
     return JSONResponse(status_code=503, headers={"X-SmartCampus-Error": "database_unavailable"},
                         content={"detail": "Course data is unavailable. Please ask the project team to seed the database."})
+
+
+from .routes.v2.application import api as workspace_api
+
+app.mount("/api/v2", workspace_api)
