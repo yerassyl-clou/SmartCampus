@@ -136,15 +136,30 @@ class ApiV2ContractTests(unittest.TestCase):
 
     def test_session_and_courses_contract(self):
         sessions = [op for op in self.catalog["operations"] if op["path"] == "/api/v2/session"]
-        self.assertGreaterEqual(len(sessions), 2)
+        self.assertGreaterEqual(len(sessions), 4)
+        states = set()
         for op in sessions:
             data = op["response"]["data"]
             self.assertIn(data["role"], {"student", "admin"})
             self.assertIs(data["verified"], True)
             self.assertEqual(data["allowed_mode"], "workspace")
             self.assertEqual(data["current_notice_version"], self.catalog["notice_version"])
-            self.assertIn(data["notice_version"], {self.catalog["notice_version"], None})
+            self.assertIn(data["consent_state"], {"accepted", "missing", "declined", "stale"})
+            states.add(data["consent_state"])
+            if data["consent_state"] == "accepted":
+                self.assertEqual(data["notice_version"], data["current_notice_version"])
+            elif data["consent_state"] == "missing":
+                self.assertIsNone(data["notice_version"])
+            elif data["consent_state"] == "stale":
+                self.assertIsNotNone(data["notice_version"])
+                self.assertNotEqual(data["notice_version"], data["current_notice_version"])
             self.assertEqual(set(data["prefs"].keys()), {"locale", "theme"})
+        self.assertEqual(states, {"accepted", "missing", "declined", "stale"})
+
+        decline = next(op for op in self.catalog["operations"] if op.get("scenario") == "save_current_notice_decline")
+        self.assertEqual(decline["status"], 200)
+        self.assertEqual(decline["request"], {"notice_version": self.catalog["notice_version"], "accepted": False})
+        self.assertEqual(decline["response"]["data"], {"accepted": False})
 
         course_list = next(op for op in self.catalog["operations"] if op["method"] == "GET" and op["path"] == "/api/v2/courses")
         data = course_list["response"]["data"]
@@ -193,6 +208,33 @@ class ApiV2ContractTests(unittest.TestCase):
             elif path.endswith("/candidates") and method == "GET":
                 for row in data["items"]:
                     _decode_candidate_row(row, course_id)
+
+        # Distinct excerpts must use distinct chunk_ids, and candidate source must match /source lookup.
+        chunks_seen = {}
+        def record_chunk(src):
+            cid = src["chunk_id"]
+            payload = (src["document_id"], src["page_or_section"], src["quote"])
+            if cid in chunks_seen:
+                self.assertEqual(chunks_seen[cid], payload, f"chunk_id {cid} reused for different excerpt")
+            else:
+                chunks_seen[cid] = payload
+
+        source_lookup = next(op for op in ops if op["method"] == "GET" and "/source?" in op["path"])["response"]["data"]
+        record_chunk(source_lookup)
+        cand_items = next(op for op in ops if op["method"] == "GET" and op["path"].endswith("/candidates"))["response"]["data"]["items"]
+        for row in cand_items:
+            record_chunk(row["source"])
+        matched = next(row["source"] for row in cand_items if row["source"]["chunk_id"] == source_lookup["chunk_id"])
+        self.assertEqual(matched, source_lookup)
+        for op in ops:
+            if op.get("content_type") == "text/csv":
+                continue
+            data = op["response"]["data"]
+            if op["path"].endswith("/messages"):
+                rows = data["items"] if op["method"] == "GET" else [data]
+                for msg in rows:
+                    for cite in msg.get("citations", []):
+                        record_chunk(cite)
 
     def test_admin_metrics_json_and_csv_parity(self):
         ops = self.catalog["operations"]

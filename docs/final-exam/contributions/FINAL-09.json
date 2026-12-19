@@ -1,0 +1,32 @@
+{
+  "task_id": "FINAL-09",
+  "role": "owner-scoped retrieval, usage accounting and safe deletion",
+  "work_items": [
+    "Added the data-operations migration (now numbered 007) with retrieval, AI/signup quotas, event metrics and cleanup RPCs",
+    "Added persisted upload-capacity and processing quotas with concurrency locks",
+    "Added typed Python RPC, search, usage and cleanup adapters",
+    "Added adapter and disposable PostgreSQL integration tests",
+    "Added data-operations contract, QA record, task record and consumer handoff"
+  ],
+  "proof": [
+    "database/supabase/migrations/007_usage_search_cleanup.sql",
+    "backend/app/data/rpc.py",
+    "backend/app/data/search.py",
+    "backend/app/data/usage.py",
+    "backend/app/data/cleanup.py",
+    "backend/tests/test_v2_data_ops.py",
+    "backend/tests/test_v2_schema_postgres.py",
+    "contracts/DATA_OPS_V2.md",
+    "docs/final-exam/quality/DATA_OPS_QA.md"
+  ],
+  "estimated_minutes": 240,
+  "actual_owner_minutes": null,
+  "method": "AI-assisted implementation with synthetic local verification; human effort not independently measured",
+  "date": "2026-12-15",
+  "ai_tools_and_purpose": "Copilot SDK in VS Code for codebase inspection, migration implementation, tests, and documentation",
+  "english_slide_summary": "Owner-scoped retrieval, durable quotas and auditable cleanup protect user data and enforce safe operating limits.",
+  "speaker_notes": "Distinguish disposable PostgreSQL and fake-adapter tests from hosted Supabase, Storage, Auth, and provider acceptance.",
+  "approved_visuals": [],
+  "confirmed_by": null,
+  "confirmed_at": null
+}

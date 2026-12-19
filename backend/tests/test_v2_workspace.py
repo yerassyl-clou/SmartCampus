@@ -62,7 +62,8 @@ def test_versioned_consent_persistence_decline_restart_and_rollover(tmp_path, mo
         monkeypatch.setenv("SMARTCAMPUS_NOTICE_VERSION", notice_version)
         reopened = FixtureStore(db_path)
         api.dependency_overrides.update({require_actor: lambda: current_actor[0], store: lambda: reopened})
-        return TestClient(app, base_url="http://testserver/api/v2/")
+        # Call workspace_api directly in isolated fixture mode; main.app keeps #74 session_router on GET/DELETE /api/v2/session.
+        return TestClient(api, base_url="http://testserver/")
 
     try:
         # Phase 1: fresh actors before any consent decision.
@@ -128,7 +129,10 @@ def test_versioned_consent_persistence_decline_restart_and_rollover(tmp_path, mo
 def test_default_boundary():
     c=TestClient(app)
     assert c.get("/api/health").status_code==200
-    r=c.get("/api/v2/session")
+    # #74 session_router owns GET/DELETE /api/v2/session (404 when SMARTCAMPUS_WORKSPACE_AUTH is unset).
+    s=c.get("/api/v2/session")
+    assert s.status_code==404 and "no-store" in s.headers["cache-control"]
+    r=c.get("/api/v2/courses")
     assert r.status_code==401 and r.headers["cache-control"]=="no-store"
     assert set(r.json())=={"error","request_id"}
     assert c.post("/api/v2/courses",content=b"x"*65537).status_code==413

@@ -35,12 +35,12 @@ function Landing({ locale, t }) {
   </section>
 }
 
-function Page({ route, locale, t }) {
+function Page({ route, locale, t, callback }) {
   if (route.access.startsWith('verified')) return <ProtectedPage route={route} t={t} />
   switch (route.id) {
     case 'landing': return <Landing locale={locale} t={t} />
     case 'signIn': return <SignIn t={t} />
-    case 'callback': return <AuthCallback t={t} />
+    case 'callback': return <AuthCallback t={t} callback={callback} />
     case 'demo': return <DemoHome locale={locale} t={t} />
     case 'demoCourse': return <DemoCourse slug={route.params.slug} locale={locale} t={t} />
     case 'privacy': return <Card narrow>
@@ -53,7 +53,7 @@ function Page({ route, locale, t }) {
   }
 }
 
-export default function Shell({ pathname }) {
+export default function Shell({ pathname, callback }) {
   const [locale,setLocale] = useState(()=>{
     const preferred = readPreference('sc-v2-locale')
     return locales.includes(preferred) ? preferred : 'en'
@@ -101,7 +101,7 @@ export default function Shell({ pathname }) {
       </div>
     </header>
     <main id="sc-main" ref={main} tabIndex="-1">
-      <Page route={route} locale={locale} t={t} />
+      <Page route={route} locale={locale} t={t} callback={callback} />
     </main>
   </div>
 }
