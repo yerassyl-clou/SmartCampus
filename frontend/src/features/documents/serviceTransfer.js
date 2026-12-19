@@ -37,7 +37,7 @@ export function createTransfer({ client, file, courseId, syllabus, accessToken }
     const {uploadUrl,headers} = resource('uploads/' + intent, accessToken)
     const res = await fetch(uploadUrl, {
       method:'DELETE', headers:{...headers,'Idempotency-Key':cancelKey},
-      signal, credentials:'omit', cache:'no-store', redirect:'error', referrerPolicy:'no-referrer',
+      signal, credentials:'same-origin', cache:'no-store', redirect:'error', referrerPolicy:'no-referrer',
     })
     if (![204,404,410].includes(res.status)) throw res
   }

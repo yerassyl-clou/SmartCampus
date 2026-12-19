@@ -1,0 +1,69 @@
+"""The Preview connects only with the bundled Supabase CA and a verified server name."""
+import hashlib
+import json
+import ssl
+from pathlib import Path
+from uuid import uuid4
+
+from fastapi import HTTPException
+import psycopg
+import pytest
+
+from backend.app.data import workspace_pg as pg
+from backend.app.routes.session import verified_claims
+
+POOLER = "aws-0-eu-central-1.pooler.supabase.com"
+DSN = f"host={POOLER} port=6543 dbname=postgres sslmode=verify-full sslrootcert=system"
+
+
+def test_pooler_ca_is_bundled_and_valid():
+    config = Path(__file__).resolve().parents[1] / "vercel.json"
+    path = json.loads(config.read_text())["functions"]["app/main.py"]["includeFiles"]
+    assert (config.parent / path).resolve() == pg.POOLER_CA
+    ca = ssl.create_default_context(cafile=str(pg.POOLER_CA)).get_ca_certs(binary_form=True)
+    assert len(ca) == 1
+    assert hashlib.sha256(ca[0]).hexdigest() == "807025ad50d4ed219d2c9c7d299c004f824eb00cf7f65afef607d07b72e6cafa"
+
+
+def test_preview_uses_verified_pooler_and_sanitizes_failures(monkeypatch, caplog):
+    monkeypatch.setenv("VERCEL", "1")
+    monkeypatch.setenv("VERCEL_ENV", "preview")
+    monkeypatch.setenv("SMARTCAMPUS_DATABASE_URL", DSN)
+    calls = []
+
+    def fake_connection(dsn, **kw):
+        calls.append(kw)
+        raise psycopg.OperationalError("certificate rejected. Synthetic marker NOT_FOR_LOGS")
+
+    actor = str(uuid4())
+    token = verified_claims.set({"sub": actor})
+    monkeypatch.setattr(psycopg, "connect", fake_connection)
+    try:
+        with pytest.raises(HTTPException) as exc:
+            with pg.transaction(actor):
+                pytest.fail("connection must fail")
+        assert exc.value.status_code == 503
+    finally:
+        verified_claims.reset(token)
+    assert len(calls) == 1
+    assert calls[0]["sslmode"] == "verify-full"
+    assert calls[0]["sslrootcert"] == str(pg.POOLER_CA)
+    assert calls[0]["prepare_threshold"] is None
+    assert "category=tls" in caplog.text
+    assert "NOT_FOR_LOGS" not in caplog.text and POOLER not in caplog.text
+
+
+def test_missing_ca_and_unexpected_targets_cannot_fall_back(monkeypatch, tmp_path):
+    monkeypatch.setenv("VERCEL_ENV", "preview")
+    monkeypatch.setenv("VERCEL", "1")
+    for value in (DSN + " hostaddr=127.0.0.1", "host=/tmp", "host=127.0.0.1",
+                  DSN.replace(POOLER, POOLER + ".invalid"), DSN.replace(POOLER, "example.invalid," + POOLER)):
+        with pytest.raises(HTTPException) as error:
+            pg.preview_tls(value)
+        assert error.value.status_code == 503
+    assert pg.preview_tls(DSN.replace("verify-full", "require"))["sslmode"] == "verify-full"
+    monkeypatch.setattr(pg, "POOLER_CA", tmp_path / "missing.crt")
+    with pytest.raises(HTTPException):
+        pg.preview_tls(DSN)
+    monkeypatch.delenv("VERCEL")
+    assert pg.preview_tls("host=/private/tmp/synthetic") == {}

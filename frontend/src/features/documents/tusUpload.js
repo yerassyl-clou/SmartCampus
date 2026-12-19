@@ -61,7 +61,8 @@ async function request(target, method, headers, signal, body) {
       signal,
       body,
       cache: 'no-store',
-      credentials: 'omit',
+      // Vercel authenticates the same-origin workspace proxy via its deployment cookie.
+      credentials: new URL(target).origin === globalThis.location?.origin ? 'same-origin' : 'omit',
       redirect: 'error',
       referrerPolicy: 'no-referrer',
     })
