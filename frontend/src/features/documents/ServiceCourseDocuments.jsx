@@ -1,4 +1,6 @@
 import React, { useEffect, useState } from 'react'
+import ServiceUpload, {documentTranslator} from './ServiceUpload.jsx'
+import {downloadFile} from './serviceTransfer.js'
 import { Action, Card } from '../../app/components.jsx'
 import { requireWorkspaceUuid } from '../auth/verifiedWorkspace.js'
 import { formatDemoDate } from '../demo/syntheticReplay.js'
@@ -33,8 +35,9 @@ function parseCandidate(row, courseId, documentIds) {
 }
 
 export default function ServiceCourseDocuments({
-  client, courseId, locale, t, denied, perform, openSource, openMutation, updateDeadline, pending,
+  client, courseId, locale, t:translate, accessToken, consentGranted, denied, perform, openSource, openMutation, updateDeadline, pending,
 }) {
+  const t = documentTranslator(locale, translate)
   const [snapshot, setSnapshot] = useState(null)
   const [attempt, setAttempt] = useState(0)
   const [problem, setProblem] = useState('')
@@ -47,8 +50,14 @@ export default function ServiceCourseDocuments({
       const [docsPage, candidatesPage] = await Promise.all([
         client.listDocuments(courseId, { signal }), client.listCandidates(courseId, { signal }),
       ])
-      const documents = rows(docsPage, row => requireWorkspaceUuid(row?.id))
-      const documentIds = new Set(documents)
+      const documents = rows(docsPage, row => {
+        if (!row?.title?.trim() || !Number.isSafeInteger(row.version) || row.version < 1 ||
+            !['reserved','processing','ready','failed','uploading','uploaded'].includes(row.status)) {
+          throw new Error('Invalid document')
+        }
+        return {id:requireWorkspaceUuid(row.id),title:row.title,status:row.status}
+      })
+      const documentIds = new Set(documents.map(row => row.id))
       const candidates = rows(candidatesPage, row => parseCandidate(row, courseId, documentIds))
       if (!signal.aborted) setSnapshot({ documents, candidates })
     }
@@ -62,7 +71,7 @@ export default function ServiceCourseDocuments({
     const trigger = event.currentTarget
     setProblem('')
     await perform(async signal => {
-      const { data } = await client.getDocumentSource(documentId, { signal })
+      const { data } = await client.getDocumentSource(documentId, { signal, chunkId:original?.chunk_id })
       const source = excerpt(data)
       if (source.document_id !== documentId ||
           (original && !Object.keys(original).every(key => original[key] === source[key]))) {
@@ -71,6 +80,26 @@ export default function ServiceCourseDocuments({
       signal.throwIfAborted()
       openSource(trigger, { locator: source.page_or_section, excerpt: source.quote })
     }, () => setProblem('sourceGone'))
+  }
+
+  function remove(event,row) {
+    openMutation(event, 'delete-document:' + row.id, {
+      title:t('deleteDoc'), text:row.title + ' · ' + t('confirmDoc'), action:t('deleteDoc'),
+    }, () => null, (_, options) => client.deleteDocument(row.id,options), data => {
+      if (data?.status !== 'deleted') throw new Error('Invalid delete receipt')
+      setSnapshot(previous => ({
+        documents:previous.documents.filter(item => item.id !== row.id),
+        candidates:previous.candidates.filter(item => item.source.document_id !== row.id),
+      }))
+    }, 'serviceSaveError', 'removed')
+  }
+
+  function download(row) {
+    setProblem('')
+    perform(signal => downloadFile(row,accessToken,signal), error => {
+      if (error.status === 403) location.reload()
+      else setProblem('downloadError')
+    })
   }
 
   function decide(event, row, confirm) {
@@ -87,16 +116,26 @@ export default function ServiceCourseDocuments({
 
   return <Card className="sc-work-pane" id="documents">
     <h2>{t('documents')}</h2>
-    <p className="sc-muted">{t('serviceUploadHeld')}</p>
+    {accessToken && consentGranted
+      ? <ServiceUpload {...{client,courseId,accessToken,t,perform,pending}}
+        refresh={()=>{setSnapshot(null); setAttempt(n=>n+1)}}/>
+      : <a href={location.pathname}>{t('reloadNotice')}</a>}
     {problem && <p role="alert" className="sc-error">{t(problem)}</p>}
     {!snapshot && !problem && <p role="status">{t('loading')}</p>}
     {!snapshot && problem && <Action onClick={() => setAttempt(value => value + 1)}>{t('retry')}</Action>}
     {snapshot && <>
       {snapshot.documents.length === 0 && <p>{t('emptyDocs')}</p>}
       <ul className="sc-work-list">
-        {snapshot.documents.map((id, index) => <li key={id}>
-          <strong>{t('serviceDocument')} {index + 1}</strong>
-          <Action disabled={pending} onClick={event => showSource(event, id)}>{t('source')}</Action>
+        {snapshot.documents.map(row => <li key={row.id}>
+          <strong dir="auto">{row.title}</strong>
+          <span className="sc-document-state">{t(['uploaded','uploading'].includes(row.status)?'processing':row.status)}</span>
+          <div className="sc-actions">
+            {row.status === 'ready' && <>
+              <Action disabled={pending} onClick={event => showSource(event, row.id)}>{t('source')}</Action>
+              <Action disabled={pending} onClick={()=>download(row)}>{t('download')}</Action>
+            </>}
+            <Action disabled={pending} onClick={event=>remove(event,row)}>{t('deleteDoc')}</Action>
+          </div>
         </li>)}
       </ul>
       {snapshot.candidates.length > 0 && <section className="sc-work-result">

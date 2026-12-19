@@ -21,13 +21,13 @@ export function documentOperations({ call, uuid, pagination, invalidInput }) {
     async listDocuments(courseId, options = {}) {
       return call('GET', coursePath(courseId) + '/documents' + pagination(options), { signal: options.signal })
     },
-    async reserveUpload(courseId, file, { idempotencyKey, signal } = {}) {
+    async reserveUpload(courseId, file, { idempotencyKey, signal, syllabus = false } = {}) {
       const name = file?.name
       const suffix = typeof name === 'string' && /\.(pdf|docx)$/i.exec(name)?.[1].toLowerCase()
-      if (!suffix || !Number.isSafeInteger(file.size) || file.size < 1 || file.size > maxFileBytes ||
+      if (typeof syllabus !== 'boolean' || !suffix || !Number.isSafeInteger(file.size) || file.size < 1 || file.size > maxFileBytes ||
           (file.type && file.type !== mimeTypes[suffix])) throw invalidInput()
       return call('POST', coursePath(courseId) + '/uploads', {
-        idempotencyKey, signal, body: { name, mime: mimeTypes[suffix], bytes: file.size },
+        idempotencyKey, signal, body: { name, mime: mimeTypes[suffix], bytes: file.size, syllabus },
       })
     },
     async finalizeDocument(id, version, options) {
@@ -39,8 +39,9 @@ export function documentOperations({ call, uuid, pagination, invalidInput }) {
     async deleteDocument(id, { idempotencyKey, signal } = {}) {
       return call('DELETE', documentPath(id), { idempotencyKey, signal })
     },
-    async getDocumentSource(id, { signal } = {}) {
-      return call('GET', documentPath(id) + '/source', { signal })
+    async getDocumentSource(id, { signal, chunkId } = {}) {
+      const query = chunkId === undefined ? '' : '?chunk_id=' + uuid(chunkId)
+      return call('GET', documentPath(id) + '/source' + query, { signal })
     },
     async listCandidates(courseId, options = {}) {
       return call('GET', coursePath(courseId) + '/candidates' + pagination(options), { signal: options.signal })
