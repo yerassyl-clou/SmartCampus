@@ -44,8 +44,7 @@ exam cutoff:
 ## Priorities and story-to-stage coverage
 
 The V2 priorities are **9 Must, 1 Should, 1 Could and 1 Won't this cycle**.
-Criteria and planned test IDs are in
-`docs/final-exam/requirements/USER_STORIES.md`. A named test means a test is
+Criteria and planned test IDs are in the [USER_STORIES.md — V2 stories, priorities and planned tests](https://github.com/yerassyl-clou/SmartCampus/blob/feature/FINAL-15-deliver-docs/docs/final-exam/requirements/USER_STORIES.md). A named test means a test is
 planned/contracted, not that it passed in a release.
 
 | ID | Priority | Roadmap placement | Delivery boundary |
@@ -116,9 +115,10 @@ must verify the exact revision, dates and acceptance states.
 
 ## Sources
 
-- [Approved V2 scope, team roles, dates, gates, quotas and story acceptance](https://github.com/yerassyl-clou/SmartCampus/blob/main/docs/final-exam/AGENT_PLAYBOOK.md).
-- [Delivery schemas](https://github.com/yerassyl-clou/SmartCampus/blob/main/docs/final-exam/ARTIFACT_SCHEMAS.md) and [rubric matrix](https://github.com/yerassyl-clou/SmartCampus/blob/main/docs/final-exam/RUBRIC_MATRIX.md).
-- [Exact native task delivery/review windows](https://github.com/yerassyl-clou/SmartCampus/blob/main/docs/final-exam/TASK_INDEX.md); all source dates use Asia/Almaty.
+- [AGENT_PLAYBOOK.md — approved V2 scope, team roles, dates, gates, quotas and story acceptance](https://github.com/yerassyl-clou/SmartCampus/blob/main/docs/final-exam/AGENT_PLAYBOOK.md).
+- [ARTIFACT_SCHEMAS.md — delivery schemas](https://github.com/yerassyl-clou/SmartCampus/blob/main/docs/final-exam/ARTIFACT_SCHEMAS.md) and [RUBRIC_MATRIX.md — rubric matrix](https://github.com/yerassyl-clou/SmartCampus/blob/main/docs/final-exam/RUBRIC_MATRIX.md).
+- [TASK_INDEX.md — exact native task delivery/review windows](https://github.com/yerassyl-clou/SmartCampus/blob/main/docs/final-exam/TASK_INDEX.md); all source dates use Asia/Almaty.
+- [USER_STORIES.md — V2 user stories, priorities and planned tests](https://github.com/yerassyl-clou/SmartCampus/blob/feature/FINAL-15-deliver-docs/docs/final-exam/requirements/USER_STORIES.md).
 - **FINAL-01 — baseline and contracts:** [task record](https://github.com/yerassyl-clou/SmartCampus/blob/main/docs/final-exam/tasks/FINAL-01.md).
 - **FINAL-02 — design input:** [task record](https://github.com/yerassyl-clou/SmartCampus/blob/main/docs/final-exam/tasks/FINAL-02.md), [design handoff](https://github.com/yerassyl-clou/SmartCampus/blob/main/docs/final-exam/handoffs/FINAL-02.md) and [evidence index](https://github.com/yerassyl-clou/SmartCampus/blob/main/docs/final-exam/evidence/FINAL-02/captures.json).
 - **FINAL-03 — schema and ownership:** [task record](https://github.com/yerassyl-clou/SmartCampus/blob/main/docs/final-exam/tasks/FINAL-03.md), [handoff](https://github.com/yerassyl-clou/SmartCampus/blob/main/docs/final-exam/handoffs/FINAL-03.md) and [schema QA report](https://github.com/yerassyl-clou/SmartCampus/blob/main/docs/final-exam/quality/SCHEMA_QA.md).
