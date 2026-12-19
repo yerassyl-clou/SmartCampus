@@ -1,0 +1,178 @@
+import base64
+import json
+import time
+
+import httpx
+import pytest
+from fastapi.testclient import TestClient
+
+from app.main import app
+from app.routes import session
+
+
+PATH = "/api/v2/session"
+ORIGIN = "https://testproject.supabase.co"
+KEY = "sb_publishable_test"
+OWNER = "4b6a9d78-b0ba-45bf-8676-07ea8251cda6"
+
+
+def bearer(**overrides):
+    claims = {
+        "sub": OWNER,
+        "session_id": "78594b74-de8e-4f89-a5a5-22ec2df18057",
+        "iss": ORIGIN + "/auth/v1",
+        "aud": "authenticated",
+        "role": "authenticated",
+        "exp": int(time.time()) + 60,
+        "is_anonymous": False,
+        **overrides,
+    }
+    payload = base64.urlsafe_b64encode(json.dumps(claims).encode()).decode().rstrip("=")
+    return {"Authorization": f"Bearer header.{payload}.signature"}
+
+
+@pytest.fixture
+def client(monkeypatch):
+    monkeypatch.delenv("VERCEL", raising=False)
+    monkeypatch.setenv("SMARTCAMPUS_WORKSPACE_AUTH", "1")
+    monkeypatch.setenv("SMARTCAMPUS_SUPABASE_URL", ORIGIN)
+    monkeypatch.setenv("SMARTCAMPUS_SUPABASE_PUBLISHABLE_KEY", KEY)
+    return TestClient(app)
+
+
+@pytest.fixture
+def supabase(monkeypatch):
+    def configure(*responses):
+        replies = iter(responses)
+        requests = []
+
+        def dispatch(request):
+            requests.append(request)
+            response = next(replies)
+            if isinstance(response, Exception):
+                raise response
+            return response
+
+        def make_client(origin, publishable_key, token):
+            return httpx.AsyncClient(
+                base_url=origin,
+                headers={"apikey": publishable_key, "Authorization": f"Bearer {token}"},
+                transport=httpx.MockTransport(dispatch),
+            )
+
+        monkeypatch.setattr(session, "supabase_client", make_client)
+        return requests
+
+    return configure
+
+
+def owner_user():
+    return httpx.Response(200, json={
+        "id": OWNER, "email": "owner@example.test", "user_metadata": {"full_name": "Sample Owner"},
+    })
+
+
+def test_workspace_is_disabled_by_default(client, supabase, monkeypatch):
+    requests = supabase()
+    monkeypatch.delenv("SMARTCAMPUS_WORKSPACE_AUTH")
+    assert client.get(PATH, headers=bearer()).status_code == 404
+    assert client.delete(PATH, headers=bearer()).status_code == 404
+    assert client.get("/api/deadlines").status_code == 200
+    assert requests == []
+
+
+@pytest.mark.parametrize(("environment", "release", "status"), [
+    ("production", "workspace", 404),
+    ("preview", "synthetic", 404),
+    ("preview", "workspace", 401),
+])
+def test_hosted_workspace_gate(client, supabase, monkeypatch, environment, release, status):
+    requests = supabase()
+    monkeypatch.setenv("VERCEL", "1")
+    monkeypatch.setenv("VERCEL_ENV", environment)
+    monkeypatch.setenv("SMARTCAMPUS_RELEASE_MODE", release)
+    assert client.get(PATH).status_code == status
+    assert requests == []
+
+
+def test_misconfigured_endpoint_fails_closed(client, supabase, monkeypatch):
+    requests = supabase()
+    monkeypatch.setenv("SMARTCAMPUS_SUPABASE_URL", "https://outside.test")
+    response = client.get(PATH, headers=bearer())
+    assert response.status_code == 503
+    assert "no-store" in response.headers["cache-control"]
+    assert requests == []
+
+
+@pytest.mark.parametrize("claims", [
+    {"iss": "https://anotherproject.supabase.co/auth/v1"},
+    {"aud": "anon"},
+    {"exp": 1},
+    {"exp": "9999999999"},
+    {"role": "service_role"},
+    {"session_id": "malformed"},
+    {"session_id": "00000000-0000-0000-0000-000000000000"},
+    {"is_anonymous": True},
+])
+def test_rejects_bad_claims_before_network(client, supabase, claims):
+    requests = supabase()
+    assert client.get(PATH, headers=bearer(**claims)).status_code == 401
+    assert requests == []
+
+
+def test_rejects_missing_and_malformed_session(client, supabase):
+    requests = supabase()
+    assert client.get(PATH).status_code == 401
+    assert client.get(PATH, headers={"Authorization": "Bearer abc.def.ghi"}).status_code == 401
+    assert requests == []
+
+
+def test_verifies_with_gotrue_and_rls_then_serves_owner(client, supabase):
+    requests = supabase(owner_user(), httpx.Response(200, json="active"))
+    headers = bearer(aud=["authenticated"])
+    response = client.get(PATH, headers=headers)
+    assert response.status_code == 200
+    assert response.headers["cache-control"] == "private, no-store"
+    assert response.json() == {"data": {
+        "verified": True, "allowed_mode": "workspace", "role": "owner",
+        "email": "owner@example.test", "display_name": "Sample Owner",
+    }}
+    assert [(request.method, request.url.path) for request in requests] == [
+        ("GET", "/auth/v1/user"), ("POST", "/rest/v1/rpc/workspace_session_access"),
+    ]
+    assert all(request.headers["Authorization"] == headers["Authorization"] for request in requests)
+    assert all(request.headers["apikey"] == KEY for request in requests)
+
+
+@pytest.mark.parametrize(("result", "status"), [("denied", 403), ("invalid", 401), (True, 503)])
+def test_rpc_controls_access(client, supabase, result, status):
+    supabase(owner_user(), httpx.Response(200, json=result))
+    response = client.get(PATH, headers=bearer())
+    assert response.status_code == status
+    assert "owner@example.test" not in response.text
+    assert "no-store" in response.headers["cache-control"]
+
+
+def test_signature_rejection_or_mismatched_subject_cannot_reach_rpc(client, supabase):
+    requests = supabase(httpx.Response(401), httpx.Response(200, json={"id": "different"}))
+    assert client.get(PATH, headers=bearer()).status_code == 401
+    assert client.get(PATH, headers=bearer()).status_code == 401
+    assert [request.url.path for request in requests] == ["/auth/v1/user"] * 2
+
+
+def test_logout_revokes_current_session_and_is_safe_to_retry(client, supabase):
+    revoked = httpx.Response(403, json={"error_code": "session_not_found"})
+    requests = supabase(httpx.Response(204), revoked, revoked)
+    assert client.delete(PATH, headers=bearer()).status_code == 204
+    assert client.get(PATH, headers=bearer()).status_code == 401
+    assert client.delete(PATH, headers=bearer()).status_code == 204
+    assert requests[0].url.path == "/auth/v1/logout"
+    assert requests[0].url.params == httpx.QueryParams({"scope": "local"})
+
+
+def test_logout_distinguishes_expiration_and_outage_from_revocation(client, supabase):
+    requests = supabase(httpx.ReadTimeout("upstream timed out"), httpx.Response(401))
+    assert client.delete(PATH, headers=bearer(exp=1)).status_code == 401
+    assert client.delete(PATH, headers=bearer()).status_code == 503
+    assert client.delete(PATH, headers=bearer()).status_code == 401
+    assert len(requests) == 2

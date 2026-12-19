@@ -2,6 +2,14 @@
 
 React 18 and Vite student workspace with an academic chat and an Upcoming deadlines dashboard. Both consume the existing FastAPI contracts; backend and database code are unchanged.
 
+## Google sign-in for the protected workspace Preview
+
+Set `VITE_APP_MODE=workspace`, `VITE_SUPABASE_URL` and `VITE_SUPABASE_PUBLISHABLE_KEY` on the protected Preview branch. Leave `VITE_API_BASE_URL` empty so the browser sends session requests to the same Preview origin and includes the Preview protection cookie. Keep `VITE_RELEASE_MODE=synthetic` on the public demo to hold auth regardless of the other variables.
+
+Register the exact Preview URL ending in `/auth/callback` in the staging Supabase redirect allowlist. Google redirects to the provider callback in the Supabase dashboard. Supabase redirects back to SmartCampus in the same tab so the browser can exchange the code using its tab-local PKCE verifier. [Supabase Google sign-in](https://supabase.com/docs/guides/auth/social-login/auth-google) · [Supabase redirect URLs](https://supabase.com/docs/guides/auth/redirect-urls)
+
+The workspace displays account details after `GET /api/v2/session` verifies access. Supabase refreshes the session after expiry. Sign-out requires `DELETE /api/v2/session` to confirm revocation before the browser clears the session. The Playwright workspace project uses local provider and API fixtures. Verify a real Google sign-in on the protected Preview separately.
+
 ## Run locally
 
 Use Node.js 20+ from the repository setup instructions:

@@ -103,6 +103,9 @@ class FixtureStore:
             course_cols = [r[1] for r in db.execute("PRAGMA table_info(courses)").fetchall()]
             if "created_at" not in course_cols:
                 db.execute("ALTER TABLE courses ADD COLUMN created_at TEXT NOT NULL DEFAULT ''")
+            deadline_cols = [r[1] for r in db.execute("PRAGMA table_info(deadlines)").fetchall()]
+            if "origin" not in deadline_cols:
+                db.execute("ALTER TABLE deadlines ADD COLUMN origin TEXT NOT NULL DEFAULT 'manual'")
 
     @contextmanager
     def connection(self):

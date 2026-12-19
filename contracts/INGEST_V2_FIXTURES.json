@@ -1,0 +1,232 @@
+{
+  "contract": "INGEST_V2",
+  "migration": "database/supabase/migrations/003_uploads.sql",
+  "rpcs": {
+    "create_document_upload_intent": {
+      "arguments": {
+        "p_course_id": "00000000-0000-0000-0000-000000000101",
+        "p_document_id": "00000000-0000-0000-0000-000000000102",
+        "p_operation_id": "00000000-0000-0000-0000-000000000103",
+        "p_filename": "lecture.pdf",
+        "p_media_type": "application/pdf",
+        "p_reserved_bytes": 1000
+      },
+      "sql_return_type": "TABLE (intent_id uuid, bucket_id text, object_key text, status text, expires_at timestamptz)",
+      "success": [
+        {
+          "intent_id": "00000000-0000-0000-0000-000000000104",
+          "bucket_id": "smartcampus-documents",
+          "object_key": "00000000-0000-0000-0000-000000000001/00000000-0000-0000-0000-000000000101/00000000-0000-0000-0000-000000000102/00000000-0000-0000-0000-000000000104.pdf",
+          "status": "reserved",
+          "expires_at": "2030-01-01T00:30:00Z"
+        }
+      ],
+      "errors": [
+        {
+          "sqlstate": "42501",
+          "message": "authenticated_user_required"
+        },
+        {
+          "sqlstate": "42501",
+          "message": "verified_consent_required"
+        },
+        {
+          "sqlstate": "22023",
+          "message": "invalid_upload_request"
+        },
+        {
+          "sqlstate": "22023",
+          "message": "upload_size_limit_exceeded"
+        },
+        {
+          "sqlstate": "22023",
+          "message": "invalid_upload_metadata"
+        },
+        {
+          "sqlstate": "23505",
+          "message": "idempotency_conflict"
+        },
+        {
+          "sqlstate": "P0001",
+          "message": "upload_intent_expired"
+        },
+        {
+          "sqlstate": "P0002",
+          "message": "document_not_available"
+        },
+        {
+          "sqlstate": "23505",
+          "message": "document_upload_in_progress"
+        },
+        {
+          "sqlstate": "P0001",
+          "message": "user_storage_quota_reached"
+        },
+        {
+          "sqlstate": "P0001",
+          "message": "global_storage_quota_reached"
+        }
+      ]
+    },
+    "claim_document_upload": {
+      "arguments": {
+        "p_intent_id": "00000000-0000-0000-0000-000000000104",
+        "p_owner_key": "00000000-0000-0000-0000-000000000001",
+        "p_lease_token": "00000000-0000-0000-0000-000000000105",
+        "p_lease_seconds": 120
+      },
+      "sql_return_type": "public.upload_intents",
+      "success": {
+        "id": "00000000-0000-0000-0000-000000000104",
+        "operation_id": "00000000-0000-0000-0000-000000000103",
+        "owner_key": "00000000-0000-0000-0000-000000000001",
+        "course_id": "00000000-0000-0000-0000-000000000101",
+        "document_id": "00000000-0000-0000-0000-000000000102",
+        "bucket_id": "smartcampus-documents",
+        "object_key": "00000000-0000-0000-0000-000000000001/00000000-0000-0000-0000-000000000101/00000000-0000-0000-0000-000000000102/00000000-0000-0000-0000-000000000104.pdf",
+        "original_filename": "lecture.pdf",
+        "media_type": "application/pdf",
+        "reserved_bytes": 1000,
+        "capacity_bytes": 10000000,
+        "actual_bytes": null,
+        "object_absent_at": null,
+        "sha256": null,
+        "file_format": null,
+        "page_count": null,
+        "status": "processing",
+        "error_code": null,
+        "expires_at": "2030-01-01T00:30:00Z",
+        "lease_token": "00000000-0000-0000-0000-000000000105",
+        "lease_expires_at": "2030-01-01T00:02:00Z",
+        "created_at": "2030-01-01T00:00:00Z",
+        "updated_at": "2030-01-01T00:00:00Z"
+      },
+      "errors": [
+        {
+          "sqlstate": "22023",
+          "message": "invalid_processing_lease"
+        },
+        {
+          "sqlstate": "P0002",
+          "message": "upload_intent_not_found"
+        },
+        {
+          "sqlstate": "P0001",
+          "message": "upload_intent_expired"
+        },
+        {
+          "sqlstate": "55P03",
+          "message": "upload_processing_in_progress"
+        },
+        {
+          "sqlstate": "P0001",
+          "message": "upload_not_retryable"
+        }
+      ]
+    },
+    "complete_document_upload": {
+      "arguments": {
+        "p_intent_id": "00000000-0000-0000-0000-000000000104",
+        "p_lease_token": "00000000-0000-0000-0000-000000000105",
+        "p_actual_bytes": 32,
+        "p_sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "p_file_format": "pdf",
+        "p_page_count": 1,
+        "p_chunks": [
+          {
+            "locator": "page:1",
+            "excerpt": "Verified synthetic PDF text"
+          }
+        ]
+      },
+      "sql_return_type": "public.upload_intents",
+      "success": {
+        "id": "00000000-0000-0000-0000-000000000104",
+        "operation_id": "00000000-0000-0000-0000-000000000103",
+        "owner_key": "00000000-0000-0000-0000-000000000001",
+        "course_id": "00000000-0000-0000-0000-000000000101",
+        "document_id": "00000000-0000-0000-0000-000000000102",
+        "bucket_id": "smartcampus-documents",
+        "object_key": "00000000-0000-0000-0000-000000000001/00000000-0000-0000-0000-000000000101/00000000-0000-0000-0000-000000000102/00000000-0000-0000-0000-000000000104.pdf",
+        "original_filename": "lecture.pdf",
+        "media_type": "application/pdf",
+        "reserved_bytes": 1000,
+        "capacity_bytes": 10000000,
+        "actual_bytes": 32,
+        "object_absent_at": null,
+        "sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "file_format": "pdf",
+        "page_count": 1,
+        "status": "ready",
+        "error_code": null,
+        "expires_at": "2030-01-01T00:30:00Z",
+        "lease_token": null,
+        "lease_expires_at": null,
+        "created_at": "2030-01-01T00:00:00Z",
+        "updated_at": "2030-01-01T00:00:01Z"
+      },
+      "errors": [
+        {
+          "sqlstate": "P0002",
+          "message": "upload_intent_not_found"
+        },
+        {
+          "sqlstate": "55P03",
+          "message": "processing_lease_lost"
+        },
+        {
+          "sqlstate": "22023",
+          "message": "upload_size_reservation_mismatch"
+        },
+        {
+          "sqlstate": "22023",
+          "message": "invalid_ingestion_metadata"
+        },
+        {
+          "sqlstate": "22023",
+          "message": "invalid_page_count"
+        },
+        {
+          "sqlstate": "22023",
+          "message": "invalid_ingestion_chunks"
+        },
+        {
+          "sqlstate": "P0002",
+          "message": "document_not_found"
+        }
+      ]
+    },
+    "fail_document_upload": {
+      "arguments": {
+        "p_intent_id": "00000000-0000-0000-0000-000000000104",
+        "p_lease_token": "00000000-0000-0000-0000-000000000105",
+        "p_error_code": "malformed_document"
+      },
+      "sql_return_type": "void",
+      "success": null,
+      "errors": [
+        {
+          "sqlstate": "55P03",
+          "message": "processing_lease_lost"
+        }
+      ]
+    },
+    "release_expired_document_upload": {
+      "arguments": {
+        "p_intent_id": "00000000-0000-0000-0000-000000000104"
+      },
+      "sql_return_type": "boolean",
+      "success": true,
+      "non_error_false_cases": [
+        "intent is not releasable or not expired",
+        "the exact Storage object still exists"
+      ],
+      "errors": [
+        {
+          "sqlstate": "P0002",
+          "message": "upload_intent_not_found"
+        }
+      ]
+    }
+  }
+}
