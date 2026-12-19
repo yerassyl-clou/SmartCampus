@@ -220,7 +220,27 @@ def build_story(markdown: str, styles) -> list:
         elif line == "---":
             story.append(Spacer(1, 4))
         else:
-            story.append(Paragraph(inline_markup(line), styles["BodyCustom"]))
+            paragraph_lines = [line]
+            i += 1
+            while i < len(lines):
+                next_line = lines[i].strip()
+                if (
+                    not next_line
+                    or next_line.startswith(("# ", "## ", "### ", "|", "- "))
+                    or next_line == "---"
+                    or (
+                        next_line.startswith("**")
+                        and next_line.endswith("**")
+                        and len(next_line) < 190
+                    )
+                ):
+                    break
+                paragraph_lines.append(next_line)
+                i += 1
+            story.append(
+                Paragraph(inline_markup(" ".join(paragraph_lines)), styles["BodyCustom"])
+            )
+            continue
         i += 1
     return story
 
@@ -255,7 +275,7 @@ class ReviewPDF(BaseDocTemplate):
         canvas.line(17 * mm, 13 * mm, A4[0] - 17 * mm, 13 * mm)
         canvas.setFont("Helvetica", 7.5)
         canvas.setFillColor(MUTED)
-        canvas.drawString(17 * mm, 8.5 * mm, "SmartCampus | FINAL-15 | Owner submission · review pending")
+        canvas.drawString(17 * mm, 8.5 * mm, "SmartCampus | FINAL-15 — Business Case and Product Roadmap | Owner submission · review pending")
         canvas.drawRightString(A4[0] - 17 * mm, 8.5 * mm, f"Page {doc.page}")
         canvas.restoreState()
 
