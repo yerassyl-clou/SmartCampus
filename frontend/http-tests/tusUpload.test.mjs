@@ -7,7 +7,7 @@ import { test } from 'node:test'
 import { TusUploadError, uploadTus } from '../src/features/documents/tusUpload.js'
 
 const fileLimit = 10_000_000
-const chunkSize = 6 * 1024 * 1024
+const chunkSize = 3 * 1024 * 1024
 const reservedPath = '/storage/v1/upload/resumable/reserved-document-fixture'
 const protocolHeaders = { 'Tus-Resumable': '1.0.0' }
 const authorization = 'Bearer synthetic-loopback-token'
@@ -103,16 +103,16 @@ test('uploads the exact cap with real bounded PATCH requests and confirmed progr
   const result = await uploadTus(file, { ...storage.upload, onProgress: offset => progress.push(offset) })
 
   assert.equal(result.offset, fileLimit)
-  assert.deepEqual(progress, [0, chunkSize, fileLimit])
-  assert.deepEqual(storage.calls.map(call => call.method), ['HEAD', 'PATCH', 'PATCH'])
+  assert.deepEqual(progress, [0, chunkSize, 2*chunkSize, 3*chunkSize, fileLimit])
+  assert.deepEqual(storage.calls.map(call => call.method), ['HEAD', 'PATCH', 'PATCH', 'PATCH', 'PATCH'])
   for (const call of storage.calls) {
     assert.equal(call.version, '1.0.0')
     assert.equal(call.authorization, authorization)
     assert.equal(call.url, reservedPath)
   }
-  const [, first, last] = storage.calls
-  assert.deepEqual([first.offset, last.offset], ['0', String(chunkSize)])
-  assert.deepEqual([first.bytes, last.bytes], [chunkSize, fileLimit - chunkSize])
+  const [, first, , , last] = storage.calls
+  assert.deepEqual([first.offset, last.offset], ['0', String(3*chunkSize)])
+  assert.deepEqual([first.bytes, last.bytes], [chunkSize, fileLimit - 3*chunkSize])
   assert.equal(first.contentType, 'application/offset+octet-stream')
   assert.equal(last.contentType, first.contentType)
   assert.equal(sha256(Buffer.concat(storage.committed)), sha256(Buffer.from(await file.arrayBuffer())))
@@ -131,10 +131,10 @@ test('retry reads the server offset after a committed chunk loses its acknowledg
 
   const result = await uploadTus(file, transfer)
   assert.equal(result.offset, file.size)
-  assert.deepEqual(progress, [0, chunkSize, fileLimit])
-  assert.deepEqual(storage.calls.map(call => call.method), ['HEAD', 'PATCH', 'HEAD', 'PATCH'])
-  assert.equal(storage.calls.at(-1).offset, String(chunkSize))
-  assert.deepEqual(storage.committed.map(body => body.length), [chunkSize, fileLimit - chunkSize])
+  assert.deepEqual(progress, [0, chunkSize, 2*chunkSize, 3*chunkSize, fileLimit])
+  assert.deepEqual(storage.calls.map(call => call.method), ['HEAD', 'PATCH', 'HEAD', 'PATCH', 'PATCH', 'PATCH'])
+  assert.equal(storage.calls.at(-1).offset, String(3*chunkSize))
+  assert.deepEqual(storage.committed.map(body => body.length), [chunkSize, chunkSize, chunkSize, fileLimit - 3*chunkSize])
   assert.equal(sha256(Buffer.concat(storage.committed)), sha256(Buffer.from(await file.arrayBuffer())))
 })
 
@@ -243,7 +243,7 @@ test('resumes the original file and replays uncertain finalization with one key'
   assert.deepEqual(finalized[0], finalized[1])
   assert.equal(finalized[0].id, reservation.document_id)
   assert.equal(finalized[0].version, 1)
-  assert.deepEqual(storage.calls.map(call => call.method), ['HEAD', 'PATCH', 'HEAD', 'PATCH'])
+  assert.deepEqual(storage.calls.map(call => call.method), ['HEAD', 'PATCH', 'HEAD', 'PATCH', 'PATCH', 'PATCH'])
 })
 
 test('accepts explicit Storage credentials and rejects unrelated headers before transfer', options, async t => {

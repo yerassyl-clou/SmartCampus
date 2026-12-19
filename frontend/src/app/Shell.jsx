@@ -44,7 +44,7 @@ function Page({ route, locale, t, callback }) {
     case 'demo': return <DemoHome locale={locale} t={t} />
     case 'demoCourse': return <DemoCourse slug={route.params.slug} locale={locale} t={t} />
     case 'privacy': return <Card narrow>
-      <h1>{t('privacy')}</h1><p>{t('privacyText')}</p><p>{t('guestReadOnly')}</p>
+      <h1>{t('privacy')}</h1><p>{t('privacyText')}</p><p>{t('consentInfo')}</p><p>{t('dataControls')}</p><p>{t('guestReadOnly')}</p>
       <Action href="/demo">{t('demo')}</Action>
     </Card>
     default: return <Card narrow>

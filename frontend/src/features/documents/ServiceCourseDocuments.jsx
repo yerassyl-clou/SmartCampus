@@ -1,6 +1,5 @@
 import React, { useEffect, useState } from 'react'
 import ServiceUpload, {documentTranslator} from './ServiceUpload.jsx'
-import {downloadFile} from './serviceTransfer.js'
 import { Action, Card } from '../../app/components.jsx'
 import { requireWorkspaceUuid } from '../auth/verifiedWorkspace.js'
 import { formatDemoDate } from '../demo/syntheticReplay.js'
@@ -92,14 +91,6 @@ export default function ServiceCourseDocuments({
     }, 'serviceSaveError', 'removed')
   }
 
-  function download(row) {
-    setProblem('')
-    perform(signal => downloadFile(row,accessToken,signal), error => {
-      if (error.status === 403) location.reload()
-      else setProblem('downloadError')
-    })
-  }
-
   function decide(event, row, confirm) {
     const action = confirm ? 'confirm' : 'reject'
     openMutation(event, action + ':' + row.id, {
@@ -130,7 +121,6 @@ export default function ServiceCourseDocuments({
           <div className="sc-actions">
             {row.status === 'ready' && <>
               <Action disabled={pending} onClick={event => showSource(event, row.id)}>{t('source')}</Action>
-              <Action disabled={pending} onClick={()=>download(row)}>{t('download')}</Action>
             </>}
             <Action disabled={pending} onClick={event=>remove(event,row)}>{t('deleteDoc')}</Action>
           </div>

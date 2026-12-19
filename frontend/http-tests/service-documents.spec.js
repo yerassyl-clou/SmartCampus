@@ -1,7 +1,6 @@
 import { test, expect } from '@playwright/test'
-import { readFile } from 'node:fs/promises'
 
-test('a lost PATCH receipt resumes the original file, then verifies the exact candidate, downloads and deletes', async ({page}) => {
+test('a lost PATCH receipt resumes the original file, then verifies the exact candidate, removes binary access and deletes', async ({page}) => {
   const course = crypto.randomUUID()
   const documentId = crypto.randomUUID()
   const intent = crypto.randomUUID()
@@ -56,7 +55,7 @@ test('a lost PATCH receipt resumes the original file, then verifies the exact ca
       expect(url.searchParams.get('chunk_id')).toBe(source.chunk_id)
       return reply(source)
     }
-    if (path.endsWith('/'+documentId+'/download')) return route.fulfill({body:bytes,contentType:'application/pdf'})
+    expect(path.endsWith('/download')).toBe(false)
     if (path.endsWith('/'+documentId) && request.method()==='DELETE') {
       ready = false
       return reply({status:'deleted'})
@@ -70,16 +69,13 @@ test('a lost PATCH receipt resumes the original file, then verifies the exact ca
   await page.getByRole('checkbox').check()
   await button('Upload file').click()
   await page.locator('.sc-upload button.sc-primary:enabled').click()
-  await expect(button("Download")).toBeVisible()
+  await expect(button('Delete document')).toBeVisible()
+  await expect(button('Download')).toHaveCount(0)
+  await expect(page.getByText(/The original is removed/)).toBeVisible()
   expect(methods).toEqual(['reserve','HEAD','PATCH','HEAD','finalize'])
   await button('Source excerpt').last().click()
   await expect(page.getByRole('dialog')).toContainText(source.quote)
   await page.keyboard.press('Escape')
-  const waiting = page.waitForEvent('download')
-  await button('Download').click()
-  const download = await waiting
-  expect(download.suggestedFilename()).toBe(row.title)
-  expect(await readFile(await download.path())).toEqual(bytes)
   await button('Delete document').click()
   await page.getByRole('dialog').getByRole('button',{name:'Delete document'}).click()
   await expect(page.getByText(row.title)).toHaveCount(0)

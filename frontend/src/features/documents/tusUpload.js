@@ -1,6 +1,7 @@
 const tusVersion = '1.0.0'
 export const maxFileBytes = 10_000_000
-const chunkBytes = 6 * 1024 * 1024
+// Leave margin below the standard Vercel request size limit.
+const chunkBytes = 3 * 1024 * 1024
 const loopbackHosts = new Set(['localhost', '127.0.0.1', '[::1]'])
 const storageHeaders = new Set(['authorization', 'apikey', 'x-signature'])
 

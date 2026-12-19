@@ -8,8 +8,9 @@ const labels = {
   chooseFile:['Choose a file','Выбрать файл','Файлды таңдау'],
   isSyllabus:['This is a syllabus','Это силлабус','Бұл силлабус'],
   uploadFile:['Upload file','Загрузить файл','Файлды жүктеу'],
-  download:['Download','Скачать','Жүктеп алу'],
-  downloadError:['Download failed. Try again.','Не удалось скачать файл. Повторите попытку.','Файл жүктелмеді. Қайталап көріңіз.'],
+  textOnly:['After processing we keep the extracted text and file details. The original is removed.',
+    'После обработки сохраняются текст и сведения о файле. Оригинал удаляется.',
+    'Өңдеуден кейін мәтін мен файл туралы мәліметтер сақталады. Түпнұсқа жойылады.'],
   failed:['Could not read the document. Delete it and upload a readable file.','Не удалось прочитать документ. Удалите его и загрузите читаемый файл.','Құжатты оқу мүмкін болмады. Оны жойып, оқылатын файлды жүктеңіз.'],
   processing:['Processing','Обработка','Өңделуде'],
   reserved:['Awaiting upload','Ожидание загрузки','Жүктеуді күтуде'],
@@ -42,6 +43,16 @@ export default function ServiceUpload({client,courseId,accessToken,t,perform,pen
     if (!next || error) input.current.value = ''
   }
 
+  function cancel() {
+    if (!transfer.current) return select(null)
+    perform(async signal => {
+      await transfer.current.cancel(signal)
+      signal.throwIfAborted()
+      select(null)
+      refresh()
+    }, () => setProblem('uploadError'))
+  }
+
   function upload() {
     if (!file || pending) return
     transfer.current ??= createTransfer({client,file,courseId,syllabus,accessToken})
@@ -71,9 +82,10 @@ export default function ServiceUpload({client,courseId,accessToken,t,perform,pen
 
   return <div className="sc-upload">
     <small id="document-formats">{t('formats')}</small>
+    <small className="sc-muted">{t('textOnly')}</small>
     <div className="sc-work-file">
       <label className="sc-action">{t('chooseFile')}
-        <input ref={input} type="file" accept=".pdf,.docx" disabled={pending}
+        <input ref={input} type="file" accept=".pdf,.docx" disabled={pending || !!transfer.current}
           aria-describedby="document-formats" onChange={event=>select(event.target.files[0])}/>
       </label>
       {file && <span dir="auto">{file.name}</span>}
@@ -84,7 +96,7 @@ export default function ServiceUpload({client,courseId,accessToken,t,perform,pen
       {t('isSyllabus')}
     </label>
     <Action primary disabled={pending || !file} onClick={upload}>{t(problem && file ? 'retry' : 'uploadFile')}</Action>
-    {file && !pending && <Action onClick={()=>select(null)}>{t('cancel')}</Action>}
+    {file && !pending && <Action onClick={cancel}>{t('cancel')}</Action>}
     {progress !== null && file && <div role="status">
       <progress aria-label={t('uploadFile')} value={progress} max={file.size}/>
       {progress === file.size ? t('processing') : Math.floor(progress/file.size*100)+'%'}

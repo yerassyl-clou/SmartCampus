@@ -29,6 +29,8 @@ const routes = [
   ['/session/consent', ['POST']],
   ['/admin/metrics', ['GET', 'POST']],
   ['/admin/metrics/export', ['GET']],
+  ['/admin/metrics/accounts', ['GET']],
+  ['/admin/metrics/accounts/export', ['GET']],
   ['/courses', ['GET', 'POST']],
   ['/courses/' + uuidSegment, ['GET', 'PATCH', 'DELETE']],
   ['/courses/' + uuidSegment + '/(documents|candidates)', ['GET']],
@@ -105,7 +107,7 @@ export async function openWorkspaceSession(config, session, { signal: lifetime, 
       const reason = await response.clone().json().catch(() => null)
       onAccessDenied?.(reason?.error?.code)
     }
-    if (raw && response.ok && path.split('?')[0] === '/admin/metrics/export') return response
+    if (raw && response.ok && ['/admin/metrics/export','/admin/metrics/accounts/export'].includes(path.split('?')[0])) return response
     return readEnvelope(response, requestSignal)
   }
   return { ...eligibility, call }
