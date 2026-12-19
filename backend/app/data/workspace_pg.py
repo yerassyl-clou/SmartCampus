@@ -62,17 +62,22 @@ def transaction(actor, consent=True, *, repeatable=False):
         raise HTTPException(503, "storage_unavailable") from None
 
 
+def cleanup_enabled():
+    return not os.getenv("VERCEL") and os.getenv("SMARTCAMPUS_ACCOUNT_CLEANUP") == "1"
+
+
+def may_delete_account(db):
+    if not cleanup_enabled():
+        return False
+    ready = db.execute("SELECT to_regprocedure('smartcampus_private.api_account_cleanup_allowed()') "
+                       "IS NOT NULL AS installed").fetchone()["installed"]
+    return ready and db.execute("SELECT smartcampus_private.api_account_cleanup_allowed() AS allowed").fetchone()["allowed"]
+
+
 def session_info(actor):
     with transaction(actor, consent=False) as db:
         row = profile(db, actor)
-        deletion = bool(
-            not os.getenv("VERCEL") and os.getenv("SMARTCAMPUS_ACCOUNT_CLEANUP") == "1" and not row["admin"]
-            and row["current_version"] == row["consent_version"]
-            and db.execute("""
-                SELECT 1 FROM smartcampus_private.launch_participants
-                WHERE owner_key=%s AND role='student'
-            """, (actor,)).fetchone()
-        )
+        deletion = may_delete_account(db)
     current, accepted = row["current_version"], row["consent_version"]
     state = ("accepted" if accepted == current else
              "declined" if row["declined_version"] == current else

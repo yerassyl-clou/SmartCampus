@@ -1,6 +1,7 @@
 """T13 on the disposable Unix-socket cluster only. Never connect to hosted Auth."""
 import json
 from types import SimpleNamespace
+from pathlib import Path
 from uuid import UUID, uuid4
 
 from fastapi import FastAPI
@@ -62,6 +63,11 @@ def test_student_account_cleanup(lab, monkeypatch):
     actor = student
     assert remove(confirm=True).status_code == 503
     monkeypatch.setenv("SMARTCAMPUS_ACCOUNT_CLEANUP", "1")
+    assert remove(confirm=True).status_code == 403  # No separately installed worker guard.
+    guard = Path(__file__).resolve().parents[2] / "database/supabase/operations/account_eligibility.sql"
+    db.execute(guard.read_text())
+    db.execute("""INSERT INTO smartcampus_private.launch_participants(owner_key,role,active,google_email,issuer)
+        SELECT owner_key,'student',true,google_email,issuer FROM smartcampus_private.workspace_owner""")
     for actor in (singleton, operator):
         assert remove(confirm=True).status_code == 403
     actor = student

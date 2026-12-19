@@ -489,18 +489,13 @@ class AccountDeletion(Payload):
 def pg_delete_account(body: AccountDeletion, request: Request, key: Key, actor=Depends(require_actor)):
     if not body.confirm or request.query_params:
         raise HTTPException(422, "invalid_request")
-    if os.getenv("SMARTCAMPUS_ACCOUNT_CLEANUP") != "1" or os.getenv("VERCEL"):
+    if not pg.cleanup_enabled():
         raise HTTPException(503, "cleanup_unavailable")
 
     with pg.transaction(actor, consent=True) as db:
         # The profile lock serializes workspace mutations. All preflight reads
         # must precede request_cleanup, which revokes consent and visibility.
-        if not db.execute("""
-            SELECT 1 FROM smartcampus_private.launch_participants l
-            JOIN public.auth_profiles p USING (owner_key)
-            WHERE p.owner_key=auth.uid() AND l.role='student' AND NOT p.is_admin
-              AND p.account_class='registered' AND public.current_user_has_active_consent()
-        """).fetchone():
+        if not pg.may_delete_account(db):
             raise HTTPException(403, "student_required")
         if db.execute("""
             SELECT 1 FROM public.upload_intents i

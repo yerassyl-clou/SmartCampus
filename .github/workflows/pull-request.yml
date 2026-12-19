@@ -73,7 +73,7 @@ jobs:
           export PATH="$(pg_config --bindir):$PATH"
           .venv/bin/python tools/closed_stage/compatibility.py
           SMARTCAMPUS_CHAT_TEST=1 SMARTCAMPUS_POSTGRES_TEST=1 .venv/bin/python -m pytest -q \
-            backend/tests/test_pg_chat.py backend/tests/test_groq_chat.py backend/tests/test_text_uploads.py
+            backend/tests/test_pg_chat.py backend/tests/test_groq_chat.py backend/tests/test_text_uploads.py backend/tests/test_account_control.py
       - working-directory: frontend
         run: |
           npm ci
