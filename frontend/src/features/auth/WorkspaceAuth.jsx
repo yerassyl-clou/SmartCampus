@@ -227,7 +227,7 @@ export function ProtectedPage({ route, t, locale }) {
     </nav>
     </aside>
     <div>
-    {session.call && ['courses','course','deadlines','thread','admin'].includes(route.id)
+    {session.call && ['courses','course','deadlines','thread','admin','settings'].includes(route.id)
       ? <React.Suspense fallback={<p role="status">{t('authChecking')}</p>}>
         <ServicePage {...{session,authConfig,route,t,locale,signOut}} recheck={()=>setAttempt(n=>n+1)}/>
       </React.Suspense>

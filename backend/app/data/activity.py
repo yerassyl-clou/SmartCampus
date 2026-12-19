@@ -18,7 +18,7 @@ def record(db, actor, operation, kind, syllabus=None):
         FROM public.auth_profiles p CROSS JOIN public.workspace_release_registry r
         LEFT JOIN public.workspace_release_accounts a
           ON a.owner_key=p.owner_key AND a.workspace_id=r.workspace_id
-        JOIN auth.users u ON u.id=p.owner_key
+        JOIN smartcampus_private.api_accounts u ON u.id=p.owner_key
         LEFT JOIN smartcampus_private.launch_participants l ON l.owner_key=p.owner_key
         WHERE (l.owner_key IS NULL OR l.role='student')
           AND u.email_confirmed_at<=statement_timestamp() AND u.deleted_at IS NULL
@@ -38,7 +38,7 @@ def freeze_accounts(db, snapshot, workspace, release, run_id, lower, day, end, c
             FROM public.auth_profiles p
             LEFT JOIN public.workspace_release_accounts a
               ON a.owner_key=p.owner_key AND a.workspace_id=%(workspace)s
-            JOIN auth.users u ON u.id=p.owner_key
+            JOIN smartcampus_private.api_accounts u ON u.id=p.owner_key
             LEFT JOIN smartcampus_private.launch_participants l ON l.owner_key=p.owner_key
             WHERE (a.verified_at<=%(end)s OR l.role='student')
               AND u.email_confirmed_at<=%(end)s AND u.deleted_at IS NULL

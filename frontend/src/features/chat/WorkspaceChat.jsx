@@ -164,7 +164,9 @@ function VerifiedSource({ client, citation, t, onDenied }) {
       {result?.unavailable && <p role="alert" className="sc-error">{t('chatSourceUnavailable')}</p>}
       {result?.source && <>
         <p className="sc-muted">{result.source.page_or_section}</p>
-        <blockquote>{result.source.quote}</blockquote>
+        <blockquote>{result.source.quote.slice(0, result.source.quote.indexOf(citation.quote))}
+          <mark>{citation.quote}</mark>
+          {result.source.quote.slice(result.source.quote.indexOf(citation.quote) + citation.quote.length)}</blockquote>
       </>}
       <form method="dialog"><Action type="submit">{t('close')}</Action></form>
     </dialog>

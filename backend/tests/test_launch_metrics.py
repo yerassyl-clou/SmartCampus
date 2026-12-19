@@ -45,15 +45,13 @@ def database(monkeypatch):
                                  row_factory=dict_row, autocommit=True) as db:
                 stage = ROOT / "tools/closed_stage"
                 migrations = ROOT / "database/supabase/migrations"
+                db.execute("SET TIME ZONE 'UTC'")
                 # Isolate this projection from the mutable stage provisioning scripts.
                 db.execute((stage / "bootstrap.sql").read_text())
                 for path in sorted(migrations.glob("*.sql")):
-                    version = int(path.name.split("_")[0])
-                    if version <= 20261219123000 or version == 20261219210100:
-                        db.execute(path.read_text())
+                    db.execute(path.read_text())
                 db.execute((stage / "release.sql").read_text())
-                db.execute("""CREATE TABLE smartcampus_private.launch_participants(
-                    owner_key uuid primary key, run_id text, role text, active boolean)""")
+                db.execute((ROOT / "database/supabase/operations/preview_api.sql").read_text())
                 monkeypatch.setenv("SMARTCAMPUS_METRICS_WORKSPACE_ID", str(WORKSPACE))
                 monkeypatch.setenv("SMARTCAMPUS_METRICS_RELEASE_ID", "closed-rc")
                 monkeypatch.setenv("SMARTCAMPUS_CAPTURE_FROM_INSTALL", "1")
@@ -72,8 +70,9 @@ def test_frozen_accounts(database, monkeypatch):
                              (other, "different", "student")]:
         db.execute("""INSERT INTO auth.users(id,email,email_confirmed_at,raw_user_meta_data)
                       VALUES (%s,%s,now(),'{"name":"Example"}')""", (owner, str(owner)+"@example.test"))
-        db.execute("INSERT INTO smartcampus_private.launch_participants VALUES (%s,%s,%s,false)",
-                   (owner, run, role))
+        db.execute("""INSERT INTO smartcampus_private.launch_participants(owner_key,run_id,role,active,google_email,issuer)
+                      SELECT id,%s,%s,true,email,'https://staging.supabase.co/auth/v1' FROM auth.users WHERE id=%s""",
+                   (run, role, owner))
     db.execute("UPDATE public.auth_profiles SET is_admin=true WHERE owner_key=%s", (OPERATOR,))
     db.execute("INSERT INTO public.operator_acl(owner_key) VALUES (%s)", (OPERATOR,))
     issuer = "https://staging.supabase.co/auth/v1"
@@ -87,6 +86,7 @@ def test_frozen_accounts(database, monkeypatch):
     claims = dict(sub=str(OPERATOR), session_id=str(session), role="authenticated", aud="authenticated",
                   exp=int(time.time()) + 300, is_anonymous=False, amr=[dict(method="oauth")], iss=issuer)
     db.execute("SELECT set_config('request.jwt.claims',%s,false)", (json.dumps(claims),))
+    db.execute("SELECT public.accept_current_user_consent('privacy-v2')")
     args = reports.operator(db, OPERATOR)
     # Existing workspace enrollment predates the launch roster.
     db.execute("DELETE FROM smartcampus_private.launch_participants WHERE owner_key=%s", (real,))

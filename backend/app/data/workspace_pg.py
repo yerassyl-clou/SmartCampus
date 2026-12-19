@@ -9,21 +9,7 @@ from fastapi import HTTPException
 
 
 def profile(db, actor):
-    row = db.execute("""
-        SELECT p.consent_version, p.declined_version, policy.current_version,
-               p.is_admin AND EXISTS (
-                   SELECT FROM public.operator_acl acl
-                   WHERE acl.owner_key=p.owner_key AND active AND revoked_at IS NULL
-                   AND (expires_at IS NULL OR expires_at > statement_timestamp())
-               ) AS admin
-        FROM public.auth_profiles p
-        JOIN auth.users u ON u.id=p.owner_key
-        JOIN public.consent_policy policy ON policy.policy_key=1
-        WHERE p.owner_key=%s AND p.account_status='active'
-          AND u.email_confirmed_at <= statement_timestamp() AND u.deleted_at IS NULL
-          AND (u.banned_until IS NULL OR u.banned_until <= statement_timestamp())
-        FOR UPDATE OF p FOR SHARE OF policy
-    """, (actor,)).fetchone()
+    row = db.execute("SELECT * FROM smartcampus_private.api_profile() WHERE auth.uid()=%s", (actor,)).fetchone()
     if not row:
         raise HTTPException(403, "workspace_denied")
     if not row["current_version"].strip():
@@ -45,9 +31,12 @@ def transaction(actor, consent=True, *, repeatable=False):
     if not claims or claims.get("sub") != sub:
         raise HTTPException(401, "session_required")
     try:
-        with psycopg.connect(dsn, row_factory=dict_row, connect_timeout=5) as db:
+        with psycopg.connect(dsn, row_factory=dict_row, connect_timeout=5, prepare_threshold=None) as db:
             if repeatable:
                 db.execute("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ")
+            db.execute("SET LOCAL ROLE smartcampus_workspace_api")
+            db.execute("SET LOCAL search_path = pg_catalog, public")
+            db.execute("SET LOCAL lock_timeout = '3s'")
             db.execute("SELECT set_config('request.jwt.claim.sub', %s, true), "
                        "set_config('request.jwt.claims', %s, true)",
                        (sub, json.dumps(claims)))
@@ -73,15 +62,28 @@ def transaction(actor, consent=True, *, repeatable=False):
         raise HTTPException(503, "storage_unavailable") from None
 
 
+def cleanup_enabled():
+    return not os.getenv("VERCEL") and os.getenv("SMARTCAMPUS_ACCOUNT_CLEANUP") == "1"
+
+
+def may_delete_account(db):
+    if not cleanup_enabled():
+        return False
+    ready = db.execute("SELECT to_regprocedure('smartcampus_private.api_account_cleanup_allowed()') "
+                       "IS NOT NULL AS installed").fetchone()["installed"]
+    return ready and db.execute("SELECT smartcampus_private.api_account_cleanup_allowed() AS allowed").fetchone()["allowed"]
+
+
 def session_info(actor):
     with transaction(actor, consent=False) as db:
         row = profile(db, actor)
+        deletion = may_delete_account(db)
     current, accepted = row["current_version"], row["consent_version"]
     state = ("accepted" if accepted == current else
              "declined" if row["declined_version"] == current else
              "stale" if accepted else "missing")
     return dict(role="admin" if row["admin"] else "student", verified=True,
-                allowed_mode="workspace", current_notice_version=current,
+                allowed_mode="workspace", current_notice_version=current, account_cleanup_available=deletion,
                 notice_version=accepted, consent_state=state,
                 prefs={"locale": "en", "theme": "light"})
 
@@ -184,13 +186,12 @@ def cleanup(request, actor, key, target, ident):
     # resumes a failed cleanup without bringing private content back online.
     with transaction(actor) as db:
         lease = uuid4()
-        db.execute("SET LOCAL ROLE service_role")
-        job = db.execute("SELECT * FROM public.claim_cleanup(%s,%s,120)", (job_id, lease)).fetchone()
+        job = db.execute("SELECT * FROM smartcampus_private.claim_cleanup(%s,%s,120)", (job_id, lease)).fetchone()
         if job["state"] != "completed":
             if str(job["owner_key"]) != actor or job["target_id"] != target_id or job["target_type"] != kind:
                 raise HTTPException(409, "cleanup_mismatch")
-            if not db.execute("SELECT public.verify_cleanup_storage(%s,%s) AS ok",
+            if not db.execute("SELECT smartcampus_private.verify_cleanup_storage(%s,%s) AS ok",
                               (job_id, lease)).fetchone()["ok"]:
                 raise HTTPException(503, "cleanup_pending")
-            db.execute("SELECT public.complete_cleanup(%s,%s)", (job_id, lease))
+            db.execute("SELECT smartcampus_private.complete_cleanup(%s,%s)", (job_id, lease))
     return {"status": "deleted"}

@@ -46,6 +46,7 @@ def test_chat_roundtrip(monkeypatch, synthetic_chat_cluster):
     import psycopg
     from backend.app.routes.session import verified_claims
 
+    monkeypatch.setenv("SMARTCAMPUS_AI_MODE", "extractive")
     dsn = synthetic_chat_cluster
     monkeypatch.setenv("SMARTCAMPUS_DATABASE_URL", dsn)
     monkeypatch.delenv("SMARTCAMPUS_METRICS_RELEASE_ID", raising=False)

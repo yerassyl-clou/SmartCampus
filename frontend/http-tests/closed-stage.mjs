@@ -1,8 +1,8 @@
 /** Run from the repository root with a fresh closed_stage instance. No network mocks. */
+import { writeFileSync } from 'node:fs'
 import { chromium } from 'playwright'
 import assert from 'node:assert/strict'
 import { execFileSync } from 'node:child_process'
-import { readFileSync } from 'node:fs'
 import { syllabusPdf } from './syllabus.mjs'
 
 const base = 'http://127.0.0.1:5197'
@@ -56,15 +56,48 @@ async function upload(page, file, syllabus) {
   assert.equal(reservation.status(),201,'reservation')
   const {data}=await reservation.json()
   const row=page.locator('#documents li').filter({hasText:file.name})
-  await controls(row,'Download').waitFor({timeout:14000})
-  const incoming=page.waitForEvent('download')
-  await controls(row,'Download').click()
-  const download=await incoming
-  assert.equal(download.suggestedFilename(),file.name)
-  const actual=readFileSync(await download.path())
-  assert.ok(actual.equals(file.buffer),'download differs')
-  console.log(file.name,actual.length,'ready and byte match')
+  await row.locator('.sc-document-state').filter({hasText:/^Ready$/}).waitFor({timeout:14000})
+  assert.equal(await page.locator('#documents').getByText(/download/i).count(),0)
+  const headers=auth(reservation)
+  assert.equal((await page.request.get(api+'/documents/'+data.document_id+'/download',{headers})).status(),404)
+  const duplicate=await replayPost(page,reservation)
+  assert.deepEqual(duplicate,data)
+  console.log(file.name,'ready, reservation replayed, original unavailable')
   return data.document_id
+}
+const api='/api/v2'
+const report=api+'/admin/metrics'
+const auth=response=>({Authorization:response.request().headers().authorization})
+async function replayPost(page,response){
+  const request=response.request()
+  const headers={...auth(response),'Idempotency-Key':request.headers()['idempotency-key']}
+  const replay=await page.request.post(response.url(),{headers,data:request.postDataJSON()})
+  assert.equal(replay.status(),response.status())
+  return (await replay.json()).data
+}
+async function send(page,question,kind){
+  const textarea=page.locator('textarea')
+  await textarea.fill(question)
+  const sent=page.waitForResponse(r=>r.url().endsWith('/messages')&&r.request().method()==='POST')
+  await controls(page,'Send').click()
+  const reply=await sent
+  assert.equal(reply.status(),200)
+  const answer=(await reply.json()).data
+  assert.equal(answer.kind,kind)
+  await page.locator('[data-role=assistant] p').filter({hasText:answer.text}).first().waitFor()
+  return {answer,reply}
+}
+async function csvParity(page,button,expected){
+  const csvDownload=page.waitForEvent('download')
+  await controls(page,button).click()
+  const file=await (await csvDownload).path()
+  execFileSync('.venv/bin/python',['-c',`import csv,json,sys
+with open(sys.argv[1]) as f: rows=list(csv.DictReader(f))
+assert rows==[{k:'null' if v is None else str(v) for k,v in row.items()} for row in json.load(sys.stdin)]`,file],
+    {input:JSON.stringify(expected)})
+}
+async function forbidden(page,headers,urls,status){
+  for(const url of urls)assert.equal((await page.request.get(url,{headers})).status(),status)
 }
 async function logout(page) {
   const invalidated=page.waitForResponse(r=>r.request().method()==='DELETE'&&r.url().endsWith('/session'))
@@ -78,6 +111,7 @@ try {
   const path=await course(student,label)
   const pdf=await upload(student,{name:'Brief.pdf',mimeType:'application/pdf',buffer:syllabusPdf(10_000_000)},true)
   const doc=await upload(student,{name:'Fieldwork.docx',mimeType:'application/vnd.openxmlformats-officedocument.wordprocessingml.document',buffer:lab('docx')},false)
+  if(process.env.STAGE_EVIDENCE) await student.screenshot({path:process.env.STAGE_EVIDENCE+'/uploads.png',fullPage:true})
   const candidate=student.locator('#documents .sc-work-result li').filter({hasText:'Orchid'})
   const inspect=student.waitForResponse(r=>r.url().includes('/'+doc+'/source?chunk_id='))
   await candidate.locator('button').first().click()
@@ -89,86 +123,137 @@ try {
   await student.getByRole('dialog').locator('button[type=submit]').click()
   await student.locator('#work-deadlines').getByText(/Orchid/).waitFor()
   await controls(student,'New chat').click()
-  await student.locator('textarea').fill('When is Orchid fieldwork due?')
-  const sent=student.waitForResponse(r=>r.url().endsWith('/messages')&&r.request().method()==='POST')
-  await controls(student,'Send').click()
-  const reply=await sent
-  assert.equal(reply.status(),200)
-  const answer=(await reply.json()).data
-  assert.equal(answer.citations[0].chunk_id,excerpt.chunk_id)
+  const {answer,reply}=await send(student,'When is Orchid fieldwork due?','grounded')
+  assert.deepEqual(answer.citations,[excerpt])
+  assert.equal(excerpt.quote,'Orchid fieldwork is due on 2027-02-18.')
   const threadPath=new URL(student.url()).pathname
-  const original=reply.request()
-  const headers={Authorization:original.headers().authorization,'Idempotency-Key':original.headers()['idempotency-key']}
-  const replay=await student.request.post(reply.url(),{headers,data:original.postDataJSON()})
-  assert.equal((await replay.json()).data.id,answer.id)
+  const headers=auth(reply)
+  assert.deepEqual(await replayPost(student,reply),answer)
+  const second=await send(student,'When is the project proposal due?','grounded')
+  assert.equal(second.answer.citations[0].document_id,pdf)
+  const missing=await send(student,'When is the asteroid expedition due?','insufficient')
+  assert.deepEqual(missing.answer.citations,[])
+  assert.equal(missing.answer.text,'I could not verify that in the course materials.')
   await student.reload()
-  await controls(student,'Open source').click()
+  await student.locator('[data-role=assistant]').getByText(missing.answer.text,{exact:true}).waitFor()
+  assert.equal(await student.locator('[data-role=user]').count(),3)
+  await controls(student,'Open source').first().click()
   await student.getByRole('dialog').getByText(/Orchid/).waitFor()
   await student.keyboard.press('Escape')
   await fits(student)
   console.log('deadline, second chunk in both paths, replay and persisted chat passed')
   if(process.env.STAGE_EVIDENCE)await student.screenshot({path:process.env.STAGE_EVIDENCE+'/course.png'})
+  const other=await account('Student B',375)
+  const otherPath=await course(other,'Systems lab')
+  const otherPdf=await upload(other,{name:'Systems.pdf',mimeType:'application/pdf',buffer:syllabusPdf(10_000_000)},false)
+  await other.locator('button[aria-controls="work-chat"]').click()
+  await controls(other,'New chat').click()
+  const mobile=await send(other,'When is the project proposal due?','grounded')
+  assert.equal(mobile.answer.citations[0].document_id,otherPdf)
+  assert.equal(mobile.answer.citations[0].quote,'Project proposal is due on 2026-11-28.')
+  const otherHeaders=auth(mobile.reply)
+  await controls(other,'Open source').click()
+  await other.getByRole('dialog').getByText(/Project proposal is due/).waitFor()
+  assert.equal(await other.getByRole('dialog').locator('mark').innerText(),mobile.answer.citations[0].quote)
+  assert.equal(await other.getByRole('dialog').locator('mark').evaluate(node=>getComputedStyle(node).clipPath),'none')
+  await fits(other)
+  if(process.env.STAGE_EVIDENCE)await other.screenshot({path:process.env.STAGE_EVIDENCE+'/mobile-source.png'})
+  await other.keyboard.press('Escape')
+  const source=api+'/documents/'+doc+'/source?chunk_id='+excerpt.chunk_id
+  const firstPrivate=[path.replace('/app',api),source,reply.url()]
+  const secondPrivate=[otherPath.replace('/app',api),api+'/documents/'+otherPdf+'/source',mobile.reply.url()]
+  await forbidden(other,otherHeaders,firstPrivate,404)
+  await forbidden(student,headers,secondPrivate,404)
+  console.log('mobile PDF citation and mutual student isolation passed')
   const operator=await account('Operator',375)
-  await course(operator,'Systems lab')
-  await upload(operator,{name:'Operator.pdf',mimeType:'application/pdf',buffer:syllabusPdf(10_000_000)},false)
-  await operator.locator('button[aria-controls="work-chat"]').click()
-  await controls(operator,'New chat').click()
-  await operator.locator('textarea').fill('When is the project proposal due?')
-  await controls(operator,'Send').click()
-  await controls(operator,'Open source').click()
-  await operator.getByRole('dialog').getByText(/Project proposal is due/).waitFor()
-  await fits(operator)
-  if(process.env.STAGE_EVIDENCE)await operator.screenshot({path:process.env.STAGE_EVIDENCE+'/mobile-source.png'})
-  await operator.keyboard.press('Escape')
-  console.log('mobile PDF citation passed')
   const reportResponse=operator.waitForResponse(r=>r.url().endsWith('/admin/metrics')&&r.request().method()==='POST')
   await operator.goto('/app/admin')
-  const result=await reportResponse
+  const live=await reportResponse
+  assert.equal(live.status(),200)
+  const real=(await live.json()).data
+  assert.ok(real.every(row=>row.classification==='registered'&&row.mode==='live'))
+  for(const key of ['total_registered','active_accounts','rolling_30_day_mau','document_uploaded','user_messages'])
+    assert.equal(real.find(row=>row.metric===key).value,0,key)
+  await operator.getByText('No accounts in this group',{exact:true}).waitFor()
+  const synthetic=operator.waitForResponse(r=>r.url().endsWith('/admin/metrics?synthetic=true')&&r.request().method()==='POST')
+  await controls(operator,'Synthetic run').click()
+  const result=await synthetic
   assert.equal(result.status(),200,'operator report')
   const rows=(await result.json()).data
-  const operatorHeaders={Authorization:result.request().headers().authorization}
-  const api='/api/v2'
-  for(const url of [path.replace('/app',api),api+'/documents/'+pdf+'/download',api+'/documents/'+doc+'/source?chunk_id='+excerpt.chunk_id])
-    assert.equal((await operator.request.get(url,{headers:operatorHeaders})).status(),404)
+  const operatorHeaders=auth(result)
+  await forbidden(operator,operatorHeaders,[...firstPrivate,...secondPrivate],404)
   const sid=rows[0].snapshot_id
-  const report=api+'/admin/metrics'
+  assert.notEqual(sid,real[0].snapshot_id)
   const snapshot='?snapshot_id='+sid
-  for(const url of [report+snapshot,report+'/export'+snapshot])
-    assert.equal((await student.request.get(url,{headers})).status(),403)
+  const protectedPaths=['','/export','/accounts','/accounts/export'].map(suffix=>report+suffix+snapshot)
+  for(const [who,identity] of [[student,headers],[other,otherHeaders]]){
+    await forbidden(who,identity,protectedPaths,403)
+    assert.equal((await who.request.post(result.url(),{headers:{...identity,'Idempotency-Key':crypto.randomUUID()},data:{}})).status(),403)
+  }
   const read=await operator.request.get(report+snapshot,{headers:operatorHeaders})
   assert.deepEqual((await read.json()).data,rows)
+  await operator.getByText(sid,{exact:true}).waitFor()
   assert.equal(await operator.locator('.report-metrics > div').count(),rows.length)
   for(const [i,row] of rows.entries()){
     const metric=operator.locator('.report-metrics > div').nth(i)
-    if(row.value===null)assert.ok(row.limitation && (await metric.innerText()).includes(row.limitation))
+    if(row.value===null)assert.ok(row.limitation && (await metric.innerText()).includes('Data unavailable'))
     else assert.equal(await metric.locator('strong').innerText(),String(row.value))
   }
   const values=Object.fromEntries(rows.map(r=>[r.metric,r.value]))
   assert.equal(rows.length,12)
   assert.ok(rows.every(row=>row.snapshot_id===sid && row.as_of===rows[0].as_of &&
-    row.release_id==='closed-rc' && row.classification==='registered' &&
+    row.release_id==='closed-rc' && row.classification==='synthetic' && row.mode==='test' && row.timezone==='Asia/Almaty' &&
     row.workspace_id==='33333333-3333-4333-8333-333333333333'))
   console.log('report',sid,rows[0].as_of,values)
-  for(const [key,count] of Object.entries({total_registered:1,active_accounts:1,rolling_30_day_mau:1,
-    document_uploaded:2,document_ready:2,syllabus_uploaded:1,syllabus_ready:1,user_messages:1,
-    assistant_messages:1,chat_users:1,daily_active_history:null}))assert.equal(values[key],count,key)
-  await operator.getByText(sid,{exact:true}).waitFor()
-  const csvDownload=operator.waitForEvent('download')
-  await controls(operator,'Download CSV').click()
-  const csvFile=await (await csvDownload).path()
-  execFileSync('.venv/bin/python',['-c',`import csv,json,sys
-with open(sys.argv[1]) as f: rows=list(csv.DictReader(f))
-assert rows==[{k:'null' if v is None else str(v) for k,v in row.items()} for row in json.load(sys.stdin)]`,csvFile],{input:JSON.stringify(rows)})
+  for(const [key,count] of Object.entries({total_registered:2,active_accounts:2,rolling_30_day_mau:2,
+    document_uploaded:3,document_ready:3,syllabus_uploaded:1,syllabus_ready:1,user_messages:4,
+    assistant_messages:4,chat_users:2,daily_active_history:null}))assert.equal(values[key],count,key)
+  const expected=[
+    {account_id:'22222222-2222-4222-8222-222222222222',document_uploaded:2,user_messages:3},
+    {account_id:'44444444-4444-4444-8444-444444444444',document_uploaded:1,user_messages:1},
+  ]
+  async function roster(query=''){
+    const res=await operator.request.get(report+'/accounts'+snapshot+query,{headers:operatorHeaders})
+    assert.equal(res.status(),200)
+    return (await res.json()).data
+  }
+  const {page,page_size,total,accounts,...scope}=await roster()
+  assert.deepEqual([page,page_size,total],[1,25,2])
+  assert.deepEqual(accounts,expected)
+  const transfers=rows.find(row=>row.metric==='document_uploaded')
+  for(const key of ['snapshot_id','workspace_id','release_id','classification','mode','window_from','window_until',
+    'timezone','as_of','observed_from','effective_from','effective_until','coverage_status','limitation'])
+    assert.equal(scope[key],transfers[key],key)
+  assert.doesNotMatch(JSON.stringify([scope,accounts,rows]),/@|Orchid|fieldwork|proposal|Brief|Systems|asteroid|\.pdf|\.docx/i)
+  for(const i of [1,2,3]){
+    const part=await roster('&page_size=1&page='+i)
+    assert.deepEqual(part,{...scope,page:i,page_size:1,total,accounts:expected.slice(i-1,i)})
+  }
+  const table=operator.locator('.report-accounts tbody tr')
+  await table.nth(1).waitFor()
+  assert.equal(await table.count(),2)
+  for(const [i,row] of expected.entries())
+    assert.deepEqual(await table.nth(i).locator('th,td').allTextContents(),Object.values(row).map(String))
+  await csvParity(operator,'Download CSV',rows)
+  await csvParity(operator,'Download accounts CSV',expected.map(row=>({...scope,...row})))
   await fits(operator)
   if(process.env.STAGE_EVIDENCE)await operator.screenshot({path:process.env.STAGE_EVIDENCE+'/report.png',fullPage:true})
+  const retention=JSON.parse(lab('evidence').toString())
+  assert.equal(retention.ready,3)
+  console.log('Storage',retention)
+  if(process.env.STAGE_EVIDENCE){
+    writeFileSync(process.env.STAGE_EVIDENCE+'/slice.json',JSON.stringify({retention,scope,accounts,rows,real},null,2))
+    await operator.setViewportSize({width:1360,height:960})
+    await operator.screenshot({path:process.env.STAGE_EVIDENCE+'/operator.png',fullPage:true})
+    await operator.setViewportSize({width:375,height:900})
+  }
   const before=lab('count').toString()
-  const same=await operator.request.post(report,{headers:{...operatorHeaders,'Idempotency-Key':result.request().headers()['idempotency-key']},data:{}})
-  assert.deepEqual((await same.json()).data,rows)
+  assert.deepEqual(await replayPost(operator,result),rows)
   assert.equal(lab('count').toString(),before)
   lab('expire')
   try{
     lab('verify-expiry')
-    assert.equal((await operator.request.get(report+'/export'+snapshot,{headers:operatorHeaders})).status(),403)
+    await forbidden(operator,operatorHeaders,protectedPaths,403)
     assert.equal((await operator.request.post(report,{headers:{...operatorHeaders,'Idempotency-Key':crypto.randomUUID()},data:{}})).status(),403)
     assert.equal(lab('count').toString(),before)
   }finally{lab('renew')}
@@ -177,28 +262,30 @@ assert rows==[{k:'null' if v is None else str(v) for k,v in row.items()} for row
   await student.goto('/app/admin')
   await student.getByText('Access denied').waitFor()
   await student.goto(path)
-  await controls(student,'Download').first().waitFor()
+  const docSource=controls(student.locator('#documents li').filter({hasText:'Fieldwork.docx'}),'Source excerpt')
+  await docSource.waitFor()
   lab('rollover')
-  for(const identity of [headers,operatorHeaders])
-    assert.equal((await student.request.get(api+'/documents/'+pdf+'/download',{headers:identity})).status(),403)
-  await controls(student,'Download').first().click()
-  await controls(student,'Accept and continue').waitFor()
+  for(const identity of [headers,otherHeaders,operatorHeaders])
+    await forbidden(student,identity,[source],403)
+  await docSource.click()
   await controls(student,'Accept and continue').click()
-  await controls(student,'Download').first().waitFor()
-  assert.equal((await student.request.get(api+'/documents/'+pdf+'/download',{headers})).status(),200)
-  assert.equal((await operator.request.get(report+snapshot,{headers:operatorHeaders})).status(),403)
-  await operator.goto('/app/courses')
-  await accept(operator)
+  await docSource.waitFor()
+  assert.equal((await student.request.get(source,{headers})).status(),200)
+  await forbidden(operator,operatorHeaders,protectedPaths,403)
+  for(const identity of [operator,other]){
+    await identity.goto('/app/courses')
+    await accept(identity)
+  }
   console.log('consent rollover and independent reacceptance passed')
   console.log(execFileSync('.venv/bin/python',['tools/closed_stage/stage.py','verify'],{encoding:'utf8'}).trim())
   await student.goto(threadPath)
-  await controls(student,'Open source').waitFor()
+  await controls(student,'Open source').first().waitFor()
   await student.locator('#work-deadlines').getByText(/Orchid/).waitFor()
   const cited=student.locator('#documents li').filter({hasText:'Fieldwork.docx'})
   await controls(cited,'Delete document').click()
   await student.getByRole('dialog').locator('button[type=submit]').click()
   await student.locator('[data-role=assistant]').getByText('[Source removed]',{exact:true}).waitFor()
-  assert.equal(await controls(student,'Open source').count(),0)
+  assert.equal(await controls(student,'Open source').count(),1)
   assert.equal(await student.locator('#work-deadlines').getByText(/Orchid/).count(),0)
   assert.equal((await student.request.get(api+'/documents/'+doc+'/source?chunk_id='+excerpt.chunk_id,{headers})).status(),404)
   console.log('deleting cited DOCX removes its quote and deadline from the open thread')
@@ -207,9 +294,34 @@ assert rows==[{k:'null' if v is None else str(v) for k,v in row.items()} for row
   await student.getByRole('dialog').locator('button[type=submit]').click()
   await item.waitFor({state:'detached'})
   assert.equal((await student.request.get(api+'/documents/'+pdf+'/download',{headers})).status(),404)
+  assert.deepEqual((await roster()).accounts,expected)
+  assert.deepEqual((await (await operator.request.get(report+snapshot,{headers:operatorHeaders})).json()).data,rows)
+  const fresh=await operator.request.post(result.url(),{headers:{...operatorHeaders,'Idempotency-Key':crypto.randomUUID()},data:{}})
+  const latest=(await fresh.json()).data
+  assert.notEqual(latest[0].snapshot_id,sid)
+  for(const key of ['document_uploaded','document_ready','user_messages'])
+    assert.equal(latest.find(row=>row.metric===key).value,values[key])
   await logout(student)
   assert.equal((await student.request.get(api+'/session',{headers})).status(),401)
+  await other.goto('/app/settings')
+  await controls(other,'Withdraw consent').waitFor()
+  assert.equal(await controls(other,'Delete account').count(),0)
+  if(process.env.STAGE_EVIDENCE) await other.screenshot({path:process.env.STAGE_EVIDENCE+'/settings.png',fullPage:true})
+  await controls(other,'Withdraw consent').click()
+  await controls(other.getByRole('dialog'),'Close').click()
+  assert.equal((await other.request.get(otherPath.replace('/app',api),{headers:otherHeaders})).status(),200)
+  await controls(other,'Withdraw consent').click()
+  await controls(other.getByRole('dialog'),'Confirm').click()
+  await controls(other,'Accept and continue').waitFor()
+  assert.equal((await other.request.get(otherPath.replace('/app',api),{headers:otherHeaders})).status(),403)
+  await controls(other,'Accept and continue').click()
+  await controls(other,'Withdraw consent').waitFor()
+  assert.equal((await other.request.get(otherPath.replace('/app',api),{headers:otherHeaders})).status(),200)
+  console.log('Settings: cancel, consent withdrawal, data blocked, reacceptance and access restored')
+  await logout(other)
+  await forbidden(other,otherHeaders,[api+'/session'],401)
   await logout(operator)
+  await forbidden(operator,operatorHeaders,protectedPaths,401)
   assert.deepEqual(failures,[])
   console.log('deleted file, logout, revoked session and no external connections passed')
 } catch(error) {

@@ -1,4 +1,5 @@
 """SMARTCAMPUS_POSTGRES_TEST=1 with PostgreSQL tools on PATH. Local socket only."""
+import json
 import os
 from pathlib import Path
 import subprocess
@@ -35,6 +36,7 @@ def lab(monkeypatch):
                 db.execute((root / "tools/closed_stage/bootstrap.sql").read_text())
                 for migration in sorted((root / "database/supabase/migrations").glob("*.sql")):
                     db.execute(migration.read_text())
+                db.execute((root / "database/supabase/operations/preview_api.sql").read_text())
                 actor, session = str(uuid4()), str(uuid4())
                 db.execute("INSERT INTO auth.users(id,email,email_confirmed_at) VALUES (%s,'a@example.test',now())", (actor,))
                 db.execute("INSERT INTO auth.sessions(id,user_id) VALUES (%s,%s)", (session, actor))
@@ -46,9 +48,10 @@ def lab(monkeypatch):
                     aud="authenticated", iss="https://lab.supabase.co/auth/v1", exp=int(time.time())+600,
                     is_anonymous=False, amr=[{"method":"oauth"}]))
                 try:
-                    with files.pg.transaction(actor, consent=False) as tx:
-                        tx.execute("SELECT public.accept_current_user_consent((SELECT current_version FROM public.consent_policy))")
-                        course = tx.execute("SELECT public.create_owned_course('A') AS id").fetchone()["id"]
+                    with db.transaction():
+                        db.execute("SELECT set_config('request.jwt.claims',%s,true)", (json.dumps(verified_claims.get()),))
+                        db.execute("SELECT public.accept_current_user_consent((SELECT current_version FROM public.consent_policy))")
+                        course = db.execute("SELECT public.create_owned_course('A')").fetchone()[0]
                     yield db, actor, course
                 finally:
                     verified_claims.reset(token)
@@ -72,11 +75,12 @@ def test_text_upload_lifecycle(lab):
         'smartcampus_private.upload_parts'::regclass""").fetchone()[0] == "u"
     for content, status in [(make_pdf(), "ready"), (b"bogus", "failed")]:
         upload, doc = reserve(len(content))
-        with files.pg.transaction(actor) as tx:
-            assert not tx.execute("""
+        with db.transaction():
+            db.execute("SELECT set_config('request.jwt.claims',%s,true)", (json.dumps(verified_claims.get()),))
+            assert not db.execute("""
                 SELECT public.can_write_document_upload(bucket_id,object_key) AS allowed
                 FROM public.upload_intents WHERE id=%s
-            """, (upload,)).fetchone()["allowed"]
+            """, (upload,)).fetchone()[0]
         files.tus(actor, upload, content[:3], "0")
         assert files.tus(actor, upload, None, None).headers["Upload-Offset"] == "3"
         with pytest.raises(HTTPException) as error:

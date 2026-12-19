@@ -1,6 +1,8 @@
-"""Course chat and human-reviewed dates for the local workspace service."""
+"""Course chat and human-reviewed dates for the workspace service."""
+import json
+import os
 import re
-from uuid import UUID, NAMESPACE_URL, uuid4, uuid5
+from uuid import UUID, NAMESPACE_URL, uuid5
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request
 
@@ -8,7 +10,7 @@ from .chat import Question
 from .workspace import Key, page, require_actor, response
 from ...data.activity import record
 from ...data.workspace_pg import mutate, owned_deadline, transaction
-from ...services.chat_v2 import answer, LEAD
+from ...services.chat_v2 import answer, groq_selector, LEAD
 from ...services.deadline_candidates import extract_candidates
 
 router = APIRouter()
@@ -139,7 +141,7 @@ GENERIC = set("due deadline deadlines date dates assignment assignments submit s
               "срок сроки сдачи дата задание задания тапсыру мерзімі күні".split())
 
 
-def extract_answer(body, rows):
+def extract_answer(body, rows, selector=None):
     terms = set(re.findall(r"\w{2,}", body.question.lower())) - STOP
     subject = terms - GENERIC
     best, score = None, 0
@@ -162,39 +164,90 @@ def extract_answer(body, rows):
                     best, score = dict(row, quote=quote), matched
                 break
     return answer(body.question, body.locale, [best] if best else [],
-                  lambda q, locale, sources: sources[0]["chunk_id"])
+                  selector or (lambda q, locale, sources: sources[0]["chunk_id"]))
 
 
-def admit(db, actor):
+def admit(db, actor, operation, budget):
     from psycopg.errors import RaiseException
 
-    operation = uuid4()
-    db.execute("SET LOCAL ROLE service_role")
     try:
-        db.execute("SELECT * FROM public.reserve_ai(%s,'registered',%s,1)", (operation, actor))
-        if not db.execute("SELECT public.begin_ai_send(%s) AS ok", (operation,)).fetchone()["ok"]:
+        reservation = db.execute("SELECT * FROM smartcampus_private.reserve_ai(%s,'registered',%s,%s)",
+                                 (operation, actor, budget)).fetchone()
+        if not reservation["created"]:
+            raise HTTPException(409, "operation_conflict")
+        if not db.execute("SELECT smartcampus_private.begin_ai_send(%s) AS ok", (operation,)).fetchone()["ok"]:
             raise HTTPException(429, "chat_limit")
-        db.execute("SELECT * FROM public.settle_ai(%s,0,'local_extractive',false)", (operation,))
     except RaiseException as exc:
-        if exc.diag.message_primary == "ai_quota_reached":
+        if exc.diag.message_primary in ("ai_quota_reached", "ai_in_flight_limit_reached"):
             raise HTTPException(429, "chat_limit") from None
         raise
-    db.execute("RESET ROLE")
+
+
+def settle(db, operation, tokens, outcome):
+    db.execute("SELECT * FROM smartcampus_private.settle_ai(%s,%s,%s,%s)",
+               (operation, tokens or 0, outcome, tokens is None))
+
+
+def select_answer(body, rows, secret):
+    if not secret:
+        return extract_answer(body, rows), 0
+    from openai import OpenAI
+
+    # Zero if no eligible excerpt or the prompt exceeds the input allowance.
+    tokens = 0
+
+    def usage(count):
+        nonlocal tokens
+        tokens = count if type(count) is int and 0 < count <= 100000 else None
+
+    with OpenAI(api_key=secret, base_url="https://api.groq.com/openai/v1",
+                max_retries=0, timeout=8) as client:
+        result = extract_answer(body, rows, groq_selector(client, usage))
+    return result, tokens
 
 
 @router.post("/threads/{ident}/messages")
 def send(request: Request, ident: UUID, body: Question, key: Key, actor=Depends(require_actor)):
     if not body.question.strip() or "\x00" in body.question:
         raise HTTPException(422, "invalid_request")
+    mode = os.getenv("SMARTCAMPUS_AI_MODE")
+    secret = os.getenv("GROQ_API_KEY", "").strip() if mode == "groq" else ""
+    if not secret and (mode != "extractive" or os.getenv("VERCEL")):
+        raise HTTPException(503, "provider_unavailable")
+
+    operation = uuid5(NAMESPACE_URL, f"smartcampus/chat/{actor}/{key}")
+    admitted = False
+    with transaction(actor, consent=True) as db:
+        thread(db, actor, ident)
+
+        def start():
+            nonlocal admitted
+            admit(db, actor, operation, 1500 if secret else 1)
+            admitted = True
+            return {"pending": True}
+
+        receipt = mutate(db, request, actor, key, body.model_dump(), start)
+        if not admitted:
+            if "id" not in receipt:
+                raise HTTPException(receipt.get("status", 503), receipt.get("error", "provider_unavailable"))
+            items = messages(db, actor, ident, message_id=receipt["id"])["items"]
+            return response(request, required(items)[0])
+
+    # Commit the dispatch and fingerprint before network I/O. Only the request
+    # that created the receipt can dispatch, even after a process interruption.
     with transaction(actor, consent=True) as db:
         course_id = thread(db, actor, ident)["course_id"]
-
-        def save():
-            admit(db, actor)
-            rows = db.execute("""
-                SELECT chunk_id::text, document_id::text, locator AS page_or_section, excerpt AS quote
-                FROM public.read_context(%s,%s,4)""", (course_id, search_query(body.question)))
-            result = extract_answer(body, rows)
+        rows = db.execute("""
+            SELECT chunk_id::text, document_id::text, locator AS page_or_section, excerpt AS quote
+            FROM public.read_context(%s,%s,4)""", (course_id, search_query(body.question))).fetchall()
+        try:
+            result, tokens = select_answer(body, rows, secret)
+        except Exception as exc:
+            error = exc if isinstance(exc, HTTPException) else HTTPException(503, "provider_unavailable")
+            settle(db, operation, None, "provider_error")
+            receipt = {"status": error.status_code, "error": error.detail}
+        else:
+            settle(db, operation, tokens, "groq" if secret else "local_extractive")
             for role, content in (("user", body.question), ("assistant", result["text"])):
                 row = db.execute("""
                     INSERT INTO messages(owner_key,thread_id,role,content,locale)
@@ -209,11 +262,16 @@ def send(request: Request, ident: UUID, body: Question, key: Key, actor=Depends(
             record(db, actor, key, "assistant_messages")
             if result["citations"]:
                 record(db, actor, row["id"], "grounded_chat")
-            return row
-
-        receipt = mutate(db, request, actor, key, body.model_dump(), save)
-        items = messages(db, actor, ident, message_id=receipt["id"])["items"]
-        return response(request, required(items)[0])
+            receipt = row
+        db.execute("""
+            UPDATE smartcampus_private.workspace_requests SET result=%s::jsonb
+            WHERE owner_key=%s AND operation_id=%s
+        """, (json.dumps(receipt), actor, key))
+        if "id" in receipt:
+            items = messages(db, actor, ident, message_id=receipt["id"])["items"]
+            return response(request, required(items)[0])
+    # Raise after commit so ambiguous dispatches remain fully charged.
+    raise HTTPException(receipt["status"], receipt["error"])
 
 
 def available(db, actor, course_id=None):

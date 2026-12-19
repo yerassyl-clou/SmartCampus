@@ -70,10 +70,13 @@ jobs:
           python -m venv .venv
           .venv/bin/python -m pip install -r backend/requirements-ci.txt
           test -x "$(pg_config --bindir)/initdb"
-          SMARTCAMPUS_CHAT_TEST=1 .venv/bin/python -m pytest backend/tests/test_pg_chat.py -q
+          export PATH="$(pg_config --bindir):$PATH"
+          .venv/bin/python tools/closed_stage/compatibility.py
+          SMARTCAMPUS_CHAT_TEST=1 SMARTCAMPUS_POSTGRES_TEST=1 .venv/bin/python -m pytest -q \
+            backend/tests/test_pg_chat.py backend/tests/test_groq_chat.py backend/tests/test_text_uploads.py backend/tests/test_account_control.py
       - working-directory: frontend
         run: |
           npm ci
           npx playwright install --with-deps chromium
       - run: sh tools/closed_stage/build.sh
-      - run: sh tools/closed_stage/rehearse.sh
+      - run: SC_COHORT=1 sh tools/closed_stage/rehearse.sh

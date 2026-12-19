@@ -82,3 +82,42 @@ test('a lost PATCH receipt resumes the original file, then verifies the exact ca
   await expect(page.getByText('Brief')).toHaveCount(0)
   expect(ready).toBe(false)
 })
+
+test('account removal requires explicit confirmation and reports only a pending receipt', async ({page}) => {
+  const receipt = crypto.randomUUID()
+  const keys = []
+  await page.setViewportSize({width:375,height:820})
+  await page.addInitScript(() => localStorage.setItem('sb-127-auth-token', JSON.stringify({
+    access_token:'test-access', refresh_token:'test-refresh', token_type:'bearer',
+    expires_at:Math.floor(Date.now()/1000)+3600, user:{id:'test'},
+  })))
+  await page.route('**/api/v2/**', async route => {
+    const req=route.request()
+    if(new URL(req.url()).pathname==='/api/v2/session') return route.fulfill({json:{request_id:'test',data:{
+      verified:true, allowed_mode:'workspace',role:'student',current_notice_version:'v1',notice_version:'v1',
+      consent_state:'accepted',account_cleanup_available:true,
+    }}})
+    expect(new URL(req.url()).pathname).toBe('/api/v2/account')
+    expect(req.method()).toBe('DELETE')
+    expect(req.postDataJSON()).toEqual({confirm:true})
+    expect(req.headers().authorization).toBe('Bearer test-access')
+    keys.push(req.headers()['idempotency-key'])
+    if(keys.length===1)return route.abort()
+    return route.fulfill({status:202,json:{request_id:'test',data:{status:'pending',receipt_id:receipt}}})
+  })
+  await page.goto('/app/settings')
+  const action=name=>page.getByRole('button',{name,exact:true})
+  await action('Delete account').click()
+  await action('Close').click()
+  expect(keys).toHaveLength(0)
+  await action('Delete account').click()
+  await action('Confirm').click()
+  await expect(page.getByRole('alert')).toBeVisible()
+  await action('Confirm').click()
+  await expect(page.getByRole('status')).toContainText(receipt)
+  await expect(page.getByRole('status')).toContainText('pending')
+  expect(keys).toHaveLength(2)
+  expect(keys[0]).toMatch(/^[a-f0-9-]{36}$/)
+  expect(keys[1]).toBe(keys[0])
+  await expect(action('Delete account')).toHaveCount(0)
+})

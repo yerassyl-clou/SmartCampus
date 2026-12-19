@@ -185,7 +185,7 @@ def serve(dsn, root, test=False):
     (home / "objects").mkdir(exist_ok=True, mode=0o700)
     sys.addaudithook(guard)
     os.environ.update(SMARTCAMPUS_WORKSPACE_SERVICE="1", SMARTCAMPUS_WORKSPACE_AUTH="1",
-                      SMARTCAMPUS_RELEASE_MODE="workspace", SMARTCAMPUS_DATABASE_URL=dsn,
+                      SMARTCAMPUS_RELEASE_MODE="workspace", SMARTCAMPUS_DATABASE_URL=psycopg.conninfo.make_conninfo(dsn, user="sc_preview_login"),
                       SMARTCAMPUS_SUPABASE_URL=REMOTE_LABEL, SMARTCAMPUS_SUPABASE_PUBLISHABLE_KEY=PUBLIC,
                       SMARTCAMPUS_PRIVATE_ROOT=str(home / "objects"),
                       SMARTCAMPUS_METRICS_WORKSPACE_ID="33333333-3333-4333-8333-333333333333",

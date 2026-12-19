@@ -204,13 +204,6 @@ def give_consent(body: Consent, request: Request, key: Key, actor=Depends(requir
                 "ON CONFLICT(owner, notice_version) DO UPDATE SET accepted=excluded.accepted, updated_at=excluded.updated_at",
                 (actor, current, int(body.accepted), now),
             )
-            if body.accepted and os.getenv("SMARTCAMPUS_METRICS_RELEASE_ID") and db.execute(
-                "SELECT 1 FROM auth_profiles WHERE owner_key=%s AND account_class='registered' AND NOT is_admin",
-                (actor,)).fetchone():
-                db.execute("SET LOCAL ROLE service_role")
-                db.execute("SELECT public.record_workspace_release_account(%s,%s,%s)",
-                           (os.environ["SMARTCAMPUS_METRICS_WORKSPACE_ID"], actor, "Verified workspace consent"))
-                db.execute("RESET ROLE")
             return {"accepted": body.accepted}
         return response(request,mutate(db,request,actor,key,body.model_dump(),save))
 
@@ -378,10 +371,8 @@ def pg_consent(body: Consent, request: Request, key: Key, actor=Depends(require_
             if body.accepted and os.getenv("SMARTCAMPUS_METRICS_RELEASE_ID") and db.execute(
                 "SELECT 1 FROM auth_profiles WHERE owner_key=%s AND account_class='registered' AND NOT is_admin",
                 (actor,)).fetchone():
-                db.execute("SET LOCAL ROLE service_role")
-                db.execute("SELECT public.record_workspace_release_account(%s,%s,%s)",
+                db.execute("SELECT smartcampus_private.record_workspace_release_account(%s,%s,%s)",
                            (os.environ["SMARTCAMPUS_METRICS_WORKSPACE_ID"], actor, "Verified workspace consent"))
-                db.execute("RESET ROLE")
             return {"accepted": body.accepted}
         return response(request, pg.mutate(db, request, actor, key, body.model_dump(), save))
 
@@ -488,3 +479,44 @@ def pg_delete_deadline(ident: UUID, request: Request, key: Key, actor=Depends(re
                        (actor, ident))
             return {"status": "deleted"}
         return response(request, pg.mutate(db, request, actor, key, {}, save))
+
+
+class AccountDeletion(Payload):
+    confirm: StrictBool
+
+
+@pg_router.delete("/account", status_code=202)
+def pg_delete_account(body: AccountDeletion, request: Request, key: Key, actor=Depends(require_actor)):
+    if not body.confirm or request.query_params:
+        raise HTTPException(422, "invalid_request")
+    if not pg.cleanup_enabled():
+        raise HTTPException(503, "cleanup_unavailable")
+
+    with pg.transaction(actor, consent=True) as db:
+        # The profile lock serializes workspace mutations. All preflight reads
+        # must precede request_cleanup, which revokes consent and visibility.
+        if not pg.may_delete_account(db):
+            raise HTTPException(403, "student_required")
+        if db.execute("""
+            SELECT 1 FROM public.upload_intents i
+            WHERE i.owner_key=auth.uid() AND NOT EXISTS (
+                SELECT FROM smartcampus_private.text_uploads t WHERE t.intent_id=i.id)
+            UNION ALL
+            SELECT 1 FROM public.documents d
+            WHERE d.owner_key=auth.uid() AND d.source_key IS NOT NULL AND NOT EXISTS (
+                SELECT 1 FROM public.upload_intents i
+                JOIN smartcampus_private.text_uploads t ON t.intent_id=i.id
+                WHERE i.owner_key=d.owner_key AND i.document_id=d.id
+                  AND i.bucket_id=d.source_bucket AND i.object_key=d.source_key)
+            LIMIT 1
+        """).fetchone() is not None:
+            raise HTTPException(503, "cleanup_unavailable")
+        if db.execute("""
+            SELECT 1 FROM smartcampus_private.workspace_requests
+            WHERE owner_key=auth.uid() AND operation_id=%s
+        """, (key,)).fetchone():
+            raise HTTPException(409, "idempotency_conflict")
+        row = db.execute("""
+            SELECT job_id FROM public.request_cleanup('account',auth.uid(),%s)
+        """, (key,)).fetchone()
+        return response(request, {"status": "pending", "receipt_id": str(row["job_id"])})
