@@ -281,7 +281,11 @@ function ServiceWorkspaceView({ client, route, locale, translate, signOut, inspe
     {course && inspectDocuments && <ServiceCourseDocuments {...documentProps} key={course.id} client={client}
       courseId={course.id} locale={locale} t={t} denied={deny} perform={perform} pending={pending}
       openSource={(trigger, source) => setSpec({ title: t('source'), trigger, source })}
-      openMutation={openMutation} updateDeadline={updateDeadline} />}
+      openMutation={openMutation} updateDeadline={updateDeadline}
+      documentRemoved={() => {
+        setSnapshot(null)
+        setAttempt(value => value + 1)
+      }} />}
     {conversation && courseContent?.(course)}
     </div>}
     {course && <div id="work-chat" data-active={pane==='chat'}>

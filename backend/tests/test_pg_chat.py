@@ -118,3 +118,18 @@ def test_chat_roundtrip(monkeypatch, synthetic_chat_cluster):
     for _ in range(3):
         assert post(endpoint, question).json()["data"]["kind"] == "insufficient"
     assert post(endpoint, question).status_code == 429
+
+
+def test_named_assignment_must_match_in_the_returned_quote():
+    unrelated = "Quiz is due in April."
+    target = "Orchid fieldwork is due on 2027-02-18."
+    ask = pg_chat.Question(question="When is Orchid fieldwork due?")
+    for text in (unrelated, "Fieldwork for another course is due soon.", "Orchid. Fieldwork is due soon."):
+        result = pg_chat.extract_answer(ask, [{"quote": text, "chunk_id": "a"}])
+        assert result["kind"] == "insufficient" and result["citations"] == []
+    long = unrelated + " " + "Текст " * 170 + target
+    result = pg_chat.extract_answer(ask, [{"quote": unrelated, "chunk_id": "a"},
+                                          {"quote": long, "chunk_id": "b"}])
+    item, = result["citations"]
+    assert item["chunk_id"] == "b" and target in item["quote"] and item["quote"] in long
+    assert len(item["quote"].encode()) <= 600 and unrelated not in item["quote"]

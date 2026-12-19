@@ -135,21 +135,32 @@ def search_query(question):
     return " ".join(terms) or question
 
 
+GENERIC = set("due deadline deadlines date dates assignment assignments submit submission "
+              "срок сроки сдачи дата задание задания тапсыру мерзімі күні".split())
+
+
 def extract_answer(body, rows):
     terms = set(re.findall(r"\w{2,}", body.question.lower())) - STOP
+    subject = terms - GENERIC
     best, score = None, 0
     for row in rows:
-        text = row["quote"]
-        hits = [m for m in re.finditer(r"\w+", text) if m.group().lower() in terms]
-        matched = len({m.group().lower() for m in hits})
-        if matched <= score:
-            continue
-        # Keep the match inside the exact UTF-8 excerpt accepted by answer().
-        start = hits[0].start()
-        left = text[:start].encode()
-        offset = max(0, len(left)-160) if len(text.encode()) > 600 else 0
-        quote = text.encode()[offset:offset+600].decode(errors="ignore")
-        best, score = dict(row, quote=quote), matched
+        # Rank the actual excerpt. A deadline word elsewhere in a chunk is
+        # insufficient evidence for a named assignment.
+        for part in re.split(r"(?<=[.!?])\s+|[\r\n]+", row["quote"]):
+            hits = [m for m in re.finditer(r"\w+", part) if m.group().lower() in subject]
+            if not hits:
+                continue
+            raw = part.encode()
+            for hit in hits:
+                offset = max(0, len(part[:hit.start()].encode()) - 160) if len(raw) > 600 else 0
+                quote = raw[offset:offset+600].decode(errors="ignore")
+                words = set(re.findall(r"\w+", quote.lower()))
+                if not subject.issubset(words):
+                    continue
+                matched = len(terms & words)
+                if matched > score:
+                    best, score = dict(row, quote=quote), matched
+                break
     return answer(body.question, body.locale, [best] if best else [],
                   lambda q, locale, sources: sources[0]["chunk_id"])
 

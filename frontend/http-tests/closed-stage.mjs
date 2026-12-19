@@ -96,6 +96,7 @@ try {
   assert.equal(reply.status(),200)
   const answer=(await reply.json()).data
   assert.equal(answer.citations[0].chunk_id,excerpt.chunk_id)
+  const threadPath=new URL(student.url()).pathname
   const original=reply.request()
   const headers={Authorization:original.headers().authorization,'Idempotency-Key':original.headers()['idempotency-key']}
   const replay=await student.request.post(reply.url(),{headers,data:original.postDataJSON()})
@@ -190,6 +191,17 @@ assert rows==[{k:'null' if v is None else str(v) for k,v in row.items()} for row
   await accept(operator)
   console.log('consent rollover and independent reacceptance passed')
   console.log(execFileSync('.venv/bin/python',['tools/closed_stage/stage.py','verify'],{encoding:'utf8'}).trim())
+  await student.goto(threadPath)
+  await controls(student,'Open source').waitFor()
+  await student.locator('#work-deadlines').getByText(/Orchid/).waitFor()
+  const cited=student.locator('#documents li').filter({hasText:'Fieldwork.docx'})
+  await controls(cited,'Delete document').click()
+  await student.getByRole('dialog').locator('button[type=submit]').click()
+  await student.locator('[data-role=assistant]').getByText('[Source removed]',{exact:true}).waitFor()
+  assert.equal(await controls(student,'Open source').count(),0)
+  assert.equal(await student.locator('#work-deadlines').getByText(/Orchid/).count(),0)
+  assert.equal((await student.request.get(api+'/documents/'+doc+'/source?chunk_id='+excerpt.chunk_id,{headers})).status(),404)
+  console.log('deleting cited DOCX removes its quote and deadline from the open thread')
   const item=student.locator('#documents li').filter({hasText:'Brief.pdf'})
   await controls(item,'Delete document').click()
   await student.getByRole('dialog').locator('button[type=submit]').click()

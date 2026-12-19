@@ -35,7 +35,7 @@ function parseCandidate(row, courseId, documentIds) {
 }
 
 export default function ServiceCourseDocuments({
-  client, courseId, locale, t:translate, accessToken, consentGranted, denied, perform, openSource, openMutation, updateDeadline, pending,
+  client, courseId, locale, t:translate, accessToken, consentGranted, denied, perform, openSource, openMutation, updateDeadline, documentRemoved, pending,
 }) {
   const t = documentTranslator(locale, translate)
   const [snapshot, setSnapshot] = useState(null)
@@ -87,10 +87,8 @@ export default function ServiceCourseDocuments({
       title:t('deleteDoc'), text:row.title + ' · ' + t('confirmDoc'), action:t('deleteDoc'),
     }, () => null, (_, options) => client.deleteDocument(row.id,options), data => {
       if (data?.status !== 'deleted') throw new Error('Invalid delete receipt')
-      setSnapshot(previous => ({
-        documents:previous.documents.filter(item => item.id !== row.id),
-        candidates:previous.candidates.filter(item => item.source.document_id !== row.id),
-      }))
+      // The server may also remove derived deadlines and redact chat history.
+      documentRemoved()
     }, 'serviceSaveError', 'removed')
   }
 
