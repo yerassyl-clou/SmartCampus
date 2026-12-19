@@ -2,6 +2,9 @@
 const env = process.env
 const workspace = env.VERCEL_ENV === 'preview' &&
   env.VITE_RELEASE_MODE === 'workspace' && env.VITE_APP_MODE === 'workspace'
+// Preserve the OAuth-only Preview unless the service UI is explicitly enabled.
+const apiPath = env.VITE_SMARTCAMPUS_WORKSPACE_SERVICE === '1'
+  ? '/api/v2/:path*' : '/api/v2/session'
 const api = env.WORKSPACE_API_ORIGIN || ''
 const auth = env.VITE_SUPABASE_URL || ''
 if (workspace && (!/^https:\/\/smartcampus-backend-[a-z0-9-]+-yerassyl-clous-projects\.vercel\.app$/.test(api) ||
@@ -16,7 +19,7 @@ const previewConfig = {
     ? 'test "$VERCEL_ENV" = preview && test -n "$VERCEL_BRANCH_URL" && VITE_WORKSPACE_ORIGIN="https://$VERCEL_BRANCH_URL" npm run build'
     : 'test "$VERCEL_ENV" = preview && test "$VITE_RELEASE_MODE" = synthetic && npm run build',
   rewrites: [
-    ...(workspace ? [{source: '/api/v2/session', destination: api + '/api/v2/session'}] : []),
+    ...(workspace ? [{source: apiPath, destination: api + apiPath}] : []),
     ...['/demo/:path*', '/app/:path*', '/auth/callback', '/signin', '/privacy', '/legacy']
       .map(source => ({source, destination: '/index.html'})),
   ],
