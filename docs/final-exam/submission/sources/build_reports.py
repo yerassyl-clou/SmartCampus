@@ -147,12 +147,12 @@ def page(canvas, doc):
     canvas.line(18 * mm, 14 * mm, w - 18 * mm, 14 * mm)
     canvas.setFillColor(MUTED)
     canvas.setFont("Helvetica", 7)
-    canvas.drawString(18 * mm, 9 * mm, "FINAL-14 QA VALIDATED  |  16 DEC 2026")
+    canvas.drawString(18 * mm, 9 * mm, "FINAL-14 QA REVISED  |  19 DEC 2026")
     canvas.drawRightString(w - 18 * mm, 9 * mm, f"{doc.page}")
     canvas.restoreState()
 
 
-def table(rows, widths, header=True, font="CellX"):
+def table(rows, widths, header=True, font="CellX", pad=5):
     data = []
     for ri, row in enumerate(rows):
         data.append(
@@ -163,8 +163,8 @@ def table(rows, widths, header=True, font="CellX"):
         ("VALIGN", (0, 0), (-1, -1), "TOP"),
         ("LEFTPADDING", (0, 0), (-1, -1), 5),
         ("RIGHTPADDING", (0, 0), (-1, -1), 5),
-        ("TOPPADDING", (0, 0), (-1, -1), 5),
-        ("BOTTOMPADDING", (0, 0), (-1, -1), 5),
+        ("TOPPADDING", (0, 0), (-1, -1), pad),
+        ("BOTTOMPADDING", (0, 0), (-1, -1), pad),
         ("GRID", (0, 0), (-1, -1), 0.35, colors.HexColor("#D4DEE7")),
     ]
     if header:
@@ -195,7 +195,7 @@ def doc(name, story):
 s = [
     rich("06  |  Testing Report", "TitleX"),
     P(
-        "SmartCampus • English submission candidate • evidence cut-off: 16 December 2026 • QA owner: Ratislav Ovchinnikov",
+        "SmartCampus • English submission candidate • evidence cut-off: 19 December 2026 • QA owner: Ratislav Ovchinnikov",
         "SubX",
     ),
     rich("PARTIAL LOCAL VERIFICATION  /  PUBLIC RELEASE HOLD", "CalloutX"),
@@ -203,10 +203,10 @@ s = [
 s += [
     rich("1. Scope and method", "H1X"),
     P(
-        "This report consolidates release cases T01-T16 from the FINAL-14 casebook (#58) anchored on stacked backend candidate aff14e6 (merging FINAL-04 9df9119, FINAL-08 c00d314, and FINAL-11 aff14e6). Status reflects the strongest result supported by acceptance criteria, not simply the presence of code or an isolated fixture test. PASS means the bounded scenario passed in the named local mode. PARTIAL means material hosted or integrated acceptance conditions remain unverified. BLOCKED means no qualifying execution exists for the acceptance path."
+        "This report consolidates release cases T01-T16 from the FINAL-14 casebook (#58) anchored on stacked local backend candidate f9d44ae (merging local FINAL-04 9df9119, FINAL-08 dc5b47f, and FINAL-11 f9d44ae; published remote PR heads remain #55 6167dcc, #56 abb18bf, and #57 a24ea7c pending push). Status reflects the strongest result supported by acceptance criteria, not simply code presence or an isolated fixture test. PASS means the bounded scenario passed in the named local mode. PARTIAL means material hosted or integrated acceptance conditions remain unverified. BLOCKED means no qualifying execution exists for the acceptance path."
     ),
     P(
-        "On 16 December, backend remediation closed synthetic integration blockers F04-CONTRACT-01 (v2.1.0 contracts/fixtures matching #54/#60 decoders and FINAL-18 JSON/CSV metrics parity), F13-CONSENT-01 (persisted (owner, notice_version) consent, explicit decline/stale state, and rollover enforcement), and F11-SOURCE-01 (optional chunk_id excerpt resolution under ownership/consent binding while preserving document-level fallback). Hosted persistence (F08-STORE-01) and live provider quota metering (F11-PROVIDER-01) remain fail-closed pending FINAL-03/05/07/09."
+        "Local backend remediation closed synthetic blockers F04-CONTRACT-01 (v2.1.0 contracts/fixtures matching #54/#60 decoders and FINAL-18 JSON/CSV metrics parity), F13-CONSENT-01 (persisted (owner, notice_version) consent, explicit decline/stale state, and rollover enforcement), and F11-SOURCE-01 (optional chunk_id excerpt resolution under ownership/consent binding while preserving document-level fallback). Upstream main (5b96728) now merges #68 (c9c5832), #69 (ff76bcb / 96f682c), #70 (DATA_OPS_V2 v2.7.0), and #74 (80816c6, owner-only Google OAuth on protected Preview). Draft #75 (30b3db7) verified private 10,000,000-byte delivery and consent checks only on a separate paused synthetic lab, not in-app browser UI. Hosted persistence (F08-STORE-01) and live provider metering (F11-PROVIDER-01) remain fail-closed."
     ),
 ]
 s += [
@@ -221,10 +221,16 @@ s += [
                 "30 Nov baseline; predates 16 Dec #55-#58 updates",
             ],
             [
-                "16 Dec stacked API & CI",
-                "FINAL-04 9df9119, FINAL-08 c00d314, FINAL-11 aff14e6, FINAL-14 release suite",
-                "151 backend pytest passed (Python 3.12.16) + 19 check_metrics.py passed; Frontend build Playwright passed (run 49778967069)",
-                "Local Python 3.12.16 fixture + PR #58 Playwright; hosted DB/Groq held",
+                "16-19 Dec stacked API & CI",
+                "Local stack: #55 9df9119, #56 dc5b47f, #57 f9d44ae; PR #58 137bc7e CI",
+                "152 backend pytest passed locally (Python 3.12.16) + 19 check_metrics.py; PR #58 CI 49789613919 passed",
+                "Local stack & #58 CI only; NOT exact-head CI for #55/#56/#57 (still remote 6167dcc/abb18bf/a24ea7c)",
+            ],
+            [
+                "Merged main & draft #75",
+                "main 5b96728 (#68/#69/#70/#74); draft #75 30b3db7",
+                "#69 local 10,000,000-byte cap accepted; #74 Preview OAuth verified; #75 paused lab direct service proof",
+                "Isolated/disposable proofs; not in-app browser UI, hosted Storage/TUS, or production release",
             ],
             [
                 "Danaya & stage checkpoints",
@@ -281,7 +287,7 @@ case_rows = [
     [
         "T06 Parser / recovery",
         "BLOCKED",
-        "Parser/lease checks exist on unaccepted branch #43; no accepted stored-byte recovery run against integrated candidate.",
+        "Historical #43 10 MiB mismatch superseded offline by #69 (96f682c), which locally verified the 10,000,000-byte cap; hosted Storage/TUS, end-to-end cleanup, and release qualification remain unverified.",
     ],
     [
         "T07 Quota / duplicate / TUS",
@@ -321,12 +327,12 @@ case_rows = [
     [
         "T14 UI / localization",
         "PARTIAL",
-        "375/1440 px, EN/RU/KK, light/dark, and keyboard drawer checked in prior Playwright runs. Integrated FINAL-10/12 CI run queued on PR push.",
+        "375/1440 px, EN/RU/KK, light/dark, and keyboard drawer checked in prior Playwright runs. Integrated FINAL-10/12 CI remains pending.",
     ],
     [
         "T15 Analytics / parity",
         "PARTIAL",
-        "Student analytics denied (403); v2.1.0 JSON/CSV parity (19 checks) passed via check_metrics.py. Authorized hosted SQL/API/UI/CSV parity pending.",
+        "Student analytics denied (403); dated #70 DATA_OPS_V2 v2.7.0 JSON/CSV slice (2/4/5 of 6; midnight null/0/0; unavailable null/null) verified locally in test_v2_admin.py + 19 check_metrics.py checks. Hosted SQL/API/UI/CSV parity pending.",
     ],
     [
         "T16 Release / rollback",
@@ -334,7 +340,7 @@ case_rows = [
         "No signed stage/prod manifest, rollback proof, or offline defense-laptop playback verification (F20-ACCESS-01); HOLD maintained.",
     ],
 ]
-s += [table(case_rows, [26 * mm, 19 * mm, 120 * mm])]
+s += [table(case_rows, [26 * mm, 19 * mm, 120 * mm], pad=3.5)]
 s += [
     P(
         "*PASS is limited to offline/local authored guest demonstration. It is not a hosted or public production pass.",
@@ -351,10 +357,10 @@ s += [
     ),
     rich("5. Reproducibility and provenance", "H1X"),
     P(
-        "Case inventory and plan are maintained in docs/final-exam/quality/cases.csv and TEST_PLAN.md (#58), built on stacked PRs #55 (9df9119), #56 (c00d314), and #57 (aff14e6). Both PDFs 06 and 07 are built deterministically with ReportLab (invariant=1) from docs/final-exam/submission/sources/build_reports.py and verified by identical SHA-256 hashes across two consecutive runs."
+        "Case inventory and plan are maintained in docs/final-exam/quality/cases.csv and TEST_PLAN.md (#58). Tested local stack commits reachable in #58 are #55 (9df9119), #56 (c00d314 -> dc5b47f), and #57 (aff14e6 -> f9d44ae); currently published GitHub PR heads remain #55 (6167dcc), #56 (abb18bf), and #57 (a24ea7c), so per-PR publication and exact-head CI remain pending (do NOT substitute #58 CI 49789613919 on 137bc7e for #55-#57). Both PDFs 06 and 07 are built deterministically with ReportLab (invariant=1) from docs/final-exam/submission/sources/build_reports.py and verified by identical SHA-256 hashes across two consecutive runs."
     ),
     P(
-        "Review status: validated QA candidate prepared by Ratislav Ovchinnikov (16 Dec 2026); PR CI run and Yerassyl formal review acceptance required before FINAL-14 merge.",
+        "Review status: 19 Dec 2026 QA revision prepared by Ratislav Ovchinnikov; per-PR publication/exact-head CI for #55-#57, PR #58 re-review, and Yerassyl formal acceptance remain pending.",
         "SmallX",
     ),
 ]
@@ -364,18 +370,32 @@ doc("06-testing-report.pdf", s)
 s = [
     rich("07  |  Risk and Issue Register", "TitleX"),
     P(
-        "SmartCampus • English submission candidate • status cut-off: 16 December 2026 • QA owner: Ratislav Ovchinnikov",
+        "SmartCampus • English submission candidate • status cut-off: 19 December 2026 • QA owner: Ratislav Ovchinnikov",
         "SubX",
     ),
     rich("RELEASE POSTURE  /  HOLD", "CalloutX"),
     P(
-        "Consolidated register for PR #58 (FINAL-14) and submission file 07. Named action owners follow team handoffs; formal owner dispositions and hosted CI runs remain subject to team sign-off."
+        "Consolidated register for PR #58 (FINAL-14) and submission file 07, reconciled against FINAL-15 PR #72 (4dd1bc0) canonical risk IDs RSK-V2-01..RSK-V2-08 and USER_STORIES.md US07. Named action owners follow team handoffs; formal owner dispositions and hosted acceptance remain subject to team sign-off."
     ),
 ]
 s += [
-    rich("1. Cross-reference rule", "H1X"),
+    rich("1. Cross-reference rule and canonical #72 crosswalk", "H1X"),
     P(
-        "Cross-references use file 02 story IDs V2-US01-V2-US12 and release cases T01-T16, paired with QA issue IDs R14-01..R14-04 from docs/final-exam/risk/ISSUE_LOG.md. Risk IDs R-01..R-09 remain stable across the package; the V2-US07 class conflict noted against Gleb #43 stays explicitly flagged until owner reconciliation."
+        "Story references follow V2-US01..US12 and T01..T16. Per FINAL-15 (#72, 4dd1bc0), US07 is personal-data control (review privacy notice, sign out, request account deletion with revoked access and isolated deletion; planned T13), NOT chat; Danaya's final confirmation remains pending so US07 stays marked unresolved until owner sign-off. The eight canonical Task Index risk IDs (RSK-V2-01..RSK-V2-08) from #72 RISK_REGISTER.md are mapped below to package IDs R-01..R-09 and QA issues R14-01..R14-04 (R14-01..04 are release issues, not replacement risk IDs)."
+    ),
+    table(
+        [
+            ["Canonical #72 ID", "Rating / owner", "Package & issue map", "19 Dec status"],
+            ["RSK-V2-01 Privacy / legal", "High x Critical / Yerassyl", "R-01, R-07; R14-03", "Open / HOLD; no authorized release ID"],
+            ["RSK-V2-02 Google OAuth / identity", "Medium x High / Yerassyl, Ratislav", "R-01; R14-01", "Open; #74 Preview OAuth merged, external/full app unverified"],
+            ["RSK-V2-03 Tenant leak / bypass", "Medium x Critical / Gleb, Ratislav", "R-02; R14-01", "Open; local/#75 lab proofs only, not browser/hosted"],
+            ["RSK-V2-04 Upload / TUS / cap", "High x High / Gleb, Danaya, Yerassyl", "R-03; R14-02 (historical)", "Open hosted; #69 verified 10,000,000 B cap offline"],
+            ["RSK-V2-05 Groq quota / cost", "High x High / Ratislav, Gleb", "R-04, R-09; R14-01", "Open; F11-PROVIDER-01 fail-closed; spend unknown"],
+            ["RSK-V2-06 Capacity / LMS cutoff", "High x High / Yerassyl", "R-07; R14-03", "Open; 20 Dec exact cutoff hour & effort unconfirmed"],
+            ["RSK-V2-07 Weak pilot response", "Medium x Medium / Danaya, Yerassyl", "R-06; R14-04 context", "Unmeasured; release & recruitment HOLD"],
+            ["RSK-V2-08 Bad citation / date", "Medium x High / Ratislav, Gleb", "R-04, R-05; R14-01", "Open hosted; F11-SOURCE-01 fixed locally"],
+        ],
+        [37 * mm, 38 * mm, 30 * mm, 60 * mm],
     ),
 ]
 risk_rows = [
@@ -406,9 +426,9 @@ risk_rows = [
     [
         "R-03 Intake, parser, or cleanup may accept unsafe content or leak reserved quota/objects.",
         "High / High",
-        "Uploads held; byte-cap disagreement (10 MiB in #43 vs 10,000,000 bytes contract, R14-02).",
+        "Historical #43 10 MiB mismatch superseded offline by #69 (10,000,000 B cap verified); hosted Storage/TUS and cleanup remain unverified (R14-02, RSK-V2-04).",
         "V2-US04; T05-T08",
-        "Gleb + Ratislav: reconcile 10,000,000-byte boundary; wire FINAL-05/07 parser/reservation adapters; test all failure classes.",
+        "Gleb + Ratislav: wire accepted #69/#70 contracts & approved #75 delivery; verify hosted Storage/TUS and cleanup.",
         "Open",
     ],
     [
@@ -444,11 +464,11 @@ risk_rows = [
         "Open",
     ],
     [
-        "R-08 File 02/07 crosswalk mismatch may persist if V2-US07 conflict goes unreconciled.",
+        "R-08 File 02/07 crosswalk mismatch may persist if V2-US07 reconciliation stays unsigned.",
         "Medium / Medium",
-        "File 02 notes V2-US07 conflict in PR #43 draft.",
+        "#72 USER_STORIES.md defines US07 as personal-data control (not chat); Danaya confirmation pending.",
         "V2-US07; T13",
-        "Danaya + Gleb: reconcile class/mapping explicitly; Ratislav keeps flag visible until accepted.",
+        "Danaya + Gleb: confirm US07 mapping in File 02; keep marked unresolved until accepted.",
         "Open",
     ],
     [
@@ -469,44 +489,44 @@ issue_rows = [
     ["ID", "Issue / evidence", "File 02 refs", "Next action / owner", "State"],
     [
         "I-01",
-        "R14-01: G03/07/09 remain open; F08-STORE-01 (503 storage_unavailable) and F11-PROVIDER-01 (503 provider_unavailable) remain fail-closed.",
+        "R14-01: #68 (c9c5832) merged; #69 (ff76bcb/96f682c) offline-accepted; #70 (5b96728, DATA_OPS_V2 v2.7.0) merged; #74 (80816c6) Preview OAuth merged; #75 (30b3db7) open draft paused-lab direct service proof only (not browser/hosted). #52 (Yerassyl) remains open. F08-STORE-01 & F11-PROVIDER-01 stay fail-closed.",
         "V2-US02-US09; T02-T16",
-        "Gleb merges accepted adapters (#52/#68-#70); Ratislav wires and retests T03-T13.",
+        "Yerassyl (#52/#75) + Gleb (#68-#70 follow-ups) + Ratislav: wire approved adapters and run hosted T03-T13.",
         "Open",
     ],
     [
         "I-02",
-        "R14-02: PR #43 draft accepts 10 MiB while v2 contract limits uploads to 10,000,000 bytes.",
+        "R14-02 (RSK-V2-04): Historical #43 10 MiB discrepancy vs 10,000,000 B contract. #69 locally verified 10,000,000 B; hosted Storage/TUS, cleanup, and release qualification remain unverified.",
         "V2-US04; T05-T07",
-        "Gleb reconciles byte boundary and reruns size/lease boundary checks.",
+        "Gleb + Yerassyl + Ratislav: verify hosted Storage/TUS, two-account isolation, and cleanup on approved stage.",
         "Open",
     ],
     [
         "I-03",
-        "R14-03: Signed FINAL-13/17 stage manifest/rollback and F20-ACCESS-01 offline laptop playback/instructor access check remain pending.",
+        "R14-03: Signed FINAL-13/17 stage manifest/rollback and F20-ACCESS-01 offline defense-laptop playback/examiner access remain pending.",
         "V2-US09, US12; T16",
-        "Yerassyl supplies immutable target/rollback; team completes defense-laptop MP4 playback & rehearsal.",
+        "Yerassyl supplies immutable target/rollback; Ratislav + team run defense-laptop MP4 playback & examiner access check.",
         "Open",
     ],
     [
         "I-04",
-        "R14-04: Combined #54/#60 runs are local only; FINAL-10/12 merged CI & authorized T15 SQL/API/UI/CSV parity remain open.",
+        "R14-04 (context): Combined #54/#60 runs are local only; FINAL-10/12 merged CI & authorized T15 SQL/API/UI/CSV parity remain open (dated #70 slice verified offline only).",
         "V2-US03-US09; T04-T15",
         "Danaya + Ratislav + Yerassyl verify merged PR CI and authorized stage parity.",
         "Open",
     ],
     [
         "I-05",
-        "Closed locally: F04-CONTRACT-01 (9df9119), F13-CONSENT-01 (c00d314), F11-SOURCE-01 (aff14e6) fixed on PRs #55-#57.",
+        "Tested local stack commits inside #58: #55 9df9119 (F04-CONTRACT-01), #56 c00d314/dc5b47f (F13-CONSENT-01 + #70 pin), #57 aff14e6/f9d44ae (F11-SOURCE-01 + #70 slice test). Published GitHub PR heads remain #55 6167dcc, #56 abb18bf, #57 a24ea7c.",
         "V2-US03, US05, US06, US09",
-        "Pending GitHub write push + Python 3.12 / Node 22 CI confirmation and Yerassyl PR review.",
-        "Review",
+        "Per-PR push & exact-head CI pending for #55-#57; do NOT substitute #58 CI 49789613919.",
+        "Pending",
     ],
     [
         "I-06",
-        "Approved V2-US07 class conflict vs Gleb #43 draft label and unrecorded #43 billing actuals.",
-        "V2-US07; File 02 note",
-        "Danaya + Gleb + Yerassyl reconcile explicitly; do not infer or fabricate financial actuals.",
+        "#72 US07 reconciliation (personal-data control, not chat; planned T13) pending Danaya confirmation; actual #43/FINAL billing spend and human minutes remain unknown.",
+        "V2-US07; #72/#73 note",
+        "Danaya confirms US07 in File 02; team keeps unsupported spend/effort unknown.",
         "Open",
     ],
     [
@@ -521,14 +541,14 @@ s += [table(issue_rows, [12 * mm, 60 * mm, 26 * mm, 51 * mm, 15 * mm])]
 s += [
     rich("4. Change register", "H1X"),
     P(
-        "Since the 14 Dec draft register, Ratislav closed the synthetic API remediation items F04-CONTRACT-01 (9df9119), F13-CONSENT-01 (c00d314), and F11-SOURCE-01 (aff14e6) across stacked branches PR #55-#57 and added release qualification assertions in PR #58. No new product scope was added, and no hosted gate was relaxed: F08-STORE-01, F11-PROVIDER-01, R14-01..04, and F20-ACCESS-01 remain explicitly open until upstream producer branches, release manifests, and physical laptop checks complete. Actual human hours and AI/provider spend remain null/unknown."
+        "19 Dec 2026 refresh reconciles File 07 with merged #68 (c9c5832), #69 (ff76bcb/96f682c), #70 (5b96728, DATA_OPS_V2 v2.7.0), #74 (80816c6, Preview OAuth), open draft #75 (30b3db7, paused-lab direct service proof only), Yerassyl's open #52, and FINAL-15 #72 (4dd1bc0) canonical risks RSK-V2-01..RSK-V2-08 plus US07 (marked pending Danaya confirmation). Local #58-stack commits (9df9119, dc5b47f, f9d44ae) are separated explicitly from published remote heads (#55 6167dcc, #56 abb18bf, #57 a24ea7c). No new scope was added and no hosted gate was relaxed. Actual human hours and AI/provider spend remain unknown."
     ),
     rich("5. Monitoring and escalation", "H1X"),
     P(
-        "Review whenever an accepted Gleb/Danaya producer revision lands, PR #55-#58 GitHub Actions CI completes, or FINAL-13 stage configuration changes. Escalate immediately on failed cross-owner denial, consent bypass on notice rollover, source leakage after deletion, bypassable metering, or target mismatch. Preserve sanitized evidence and keep hosted mode HOLD until cleared."
+        "Review whenever #55-#57 exact-head CI completes, draft #75 is approved or amended, Danaya confirms US07/FINAL-12, or FINAL-13 stage configuration changes. Escalate immediately on failed cross-owner denial, consent bypass on notice rollover, source leakage after deletion, bypassable metering, or target mismatch. Preserve sanitized evidence and keep hosted mode HOLD until cleared."
     ),
     P(
-        "Review status: validated 16 Dec 2026 QA export (Ratislav Ovchinnikov); risk dispositions and hosted clearance require human team acceptance. Release posture: HOLD.",
+        "Review status: 19 Dec 2026 QA export (Ratislav Ovchinnikov); risk dispositions, US07 owner sign-off, #55-#57 publication/CI, and hosted clearance remain pending. Release posture: HOLD.",
         "SmallX",
     ),
 ]

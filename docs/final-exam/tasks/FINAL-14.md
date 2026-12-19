@@ -1,14 +1,14 @@
 # FINAL-14 · Ratislav’s delivery
 
-Owner: Ratislav Ovchinnikov. Candidate parent revision: `b2ceb5b` (merged `codex/final-11-chat-extraction-api` `aff14e6`, including `FINAL-04` `9df9119` and `FINAL-08` `c00d314`). Updated 2026-12-16T15:55:00+05:00. Exact candidate head, CI run and eventual merge are tracked on pull request `#58`.
+Owner: Ratislav Ovchinnikov. Candidate parent revision: `bb975c5` (merged `codex/final-11-chat-extraction-api` `f9d44ae`, including local `FINAL-04` `9df9119` and `FINAL-08` `dc5b47f`). Updated 2026-12-19T14:35:00+05:00. Published remote PR heads for `#55`–`#57` remain `6167dcc`, `abb18bf`, `a24ea7c` pending push; PR `#58` previous CI head was `137bc7e`.
 
 ## Evidence and speaking notes
 
-`quality/cases.csv`, `quality/TEST_PLAN.md`, `quality/TESTING_REPORT.md`, `risk/ISSUE_LOG.md`, `risk/TECHNICAL_DEBT_LIST.md`, `backend/tests/test_v2_release.py`, and validated PDFs `submission/06-testing-report.pdf` & `submission/07-risk-and-issue-register.pdf` document `T01–T16`.
+`quality/cases.csv`, `quality/TEST_PLAN.md`, `quality/TESTING_REPORT.md`, `risk/ISSUE_LOG.md`, `risk/TECHNICAL_DEBT_LIST.md`, `backend/tests/test_v2_release.py`, and validated PDFs `submission/06-testing-report.pdf` & `submission/07-risk-and-issue-register.pdf` document `T01–T16` (`1 PASS*`, `9 PARTIAL`, `6 BLOCKED`, unchanged).
 
-Local checks on this revision: on pinned Python `3.12.16` (`backend/requirements-ci.txt`), `python -m pytest backend/tests -q` passed `151 passed, 1 warning in 1.90s` (`test_v2_contracts.py`, `test_v2_workspace.py`, `test_v2_dates.py`, `test_v2_chat.py`, `test_v2_release.py`), and `check_metrics.py` passed `19/19`. GitHub Actions `Frontend build` Playwright job passed on PR `#58` ([run 49778967069](https://github.com/yerassyl-clou/SmartCampus/actions/runs/49778967069)). ReportLab `submission/sources/build_reports.py` (`invariant=1`) produced byte-identical double-run SHA-256 hashes:
-- `docs/final-exam/submission/06-testing-report.pdf`: `a02d6c318e962c9122bbf7064b81af25a0d2126dbed546f5a45486012e91289f`
-- `docs/final-exam/submission/07-risk-and-issue-register.pdf`: `9e8d4cf7c31a726712100d9b81acbb73203a5b29092b70bca5f8d69b4bca9acf`
+Local checks on this revision: on pinned Python `3.12.16` (`backend/requirements-ci.txt`), `python -m pytest backend/tests -q` passed `152 passed, 1 warning in 2.06s` (including `test_v2_admin.py` dated `#70` `DATA_OPS_V2 v2.7.0` slice parity), and `check_metrics.py` passed `19/19`. Prior PR `#58` GitHub Actions CI passed at `137bc7e` ([run 49789613919](https://github.com/yerassyl-clou/SmartCampus/actions/runs/49789613919)) — do **not** substitute `#58` CI for `#55`–`#57` exact-head CI. ReportLab `submission/sources/build_reports.py` (`invariant=1`) produced byte-identical double-run SHA-256 hashes:
+- `docs/final-exam/submission/06-testing-report.pdf`: `f891854d6adf28be8ca69c3bb8c1f34cfd4703d6ba5c6c3b02a9e8b96c39484f`
+- `docs/final-exam/submission/07-risk-and-issue-register.pdf`: `d71fc0cf1eae62033527131460ba7df8f4f273f0c9145c4f529b575c4a873c8d`
 
 Historical baselines prior to the 16 Dec remediation remain `142` backend tests (`a24ea7c`) and `85` frontend Chromium Playwright tests (`6c328b2`). Recommendation: **HOLD public release**.
 

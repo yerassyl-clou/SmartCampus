@@ -6,11 +6,11 @@
     "quality/cases.csv, quality/TEST_PLAN.md, quality/TESTING_REPORT.md, risk/ISSUE_LOG.md, and risk/TECHNICAL_DEBT_LIST.md document T01–T16 against candidate aff14e6.",
     "Updated backend/tests/test_v2_release.py and generated deterministic English submission PDFs 06-testing-report.pdf and 07-risk-and-issue-register.pdf from docs/final-exam/submission/sources/build_reports.py."
   ],
-  "proof": "Python 3.12.16 pytest backend/tests passed 151/151 (1.90s), check_metrics.py passed 19/19, Frontend build Playwright passed (run 49778967069), and deterministic PDF SHA-256 digests verified (06: a02d6c318e962c9122bbf7064b81af25a0d2126dbed546f5a45486012e91289f; 07: 9e8d4cf7c31a726712100d9b81acbb73203a5b29092b70bca5f8d69b4bca9acf). Recommendation: HOLD public release.",
+  "proof": "Python 3.12.16 pytest backend/tests passed 152/152 (2.06s), check_metrics.py passed 19/19, prior PR #58 CI 49789613919 passed at 137bc7e (not exact-head CI for #55-#57), and deterministic PDF SHA-256 digests verified (06: f891854d6adf28be8ca69c3bb8c1f34cfd4703d6ba5c6c3b02a9e8b96c39484f; 07: d71fc0cf1eae62033527131460ba7df8f4f273f0c9145c4f529b575c4a873c8d). Reconciled with #68/#69/#70/#74/#75/#52/#72 (RSK-V2-01..08 & US07). Recommendation: HOLD public release.",
   "estimated_minutes": 135,
   "actual_minutes": null,
   "method": "AI-assisted QA validation, Python 3.12 pytest execution, and deterministic PDF generation",
-  "date": "2026-12-16T16:00:00+05:00",
+  "date": "2026-12-19T14:35:00+05:00",
   "ai_tools": [
     "Codex: 2026-11-30 initial release QA preparation",
     "Antigravity: 2026-12-16 stacked candidate qualification, test_v2_release.py expansion, and ReportLab 06/07 PDF generation"
