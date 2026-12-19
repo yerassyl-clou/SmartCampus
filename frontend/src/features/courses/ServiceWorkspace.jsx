@@ -72,6 +72,8 @@ function ServiceWorkspaceView({ client, route, locale, translate, signOut, inspe
   const toggleKey = useRef(new Map())
   const mutations = useRef(new Map())
 
+  const recheck = useRef()
+  recheck.current = documentProps?.recheck
   const deny = useCallback(error => {
     if (![401, 403].includes(error.status)) return false
     revoked.current = true
@@ -81,6 +83,7 @@ function ServiceWorkspaceView({ client, route, locale, translate, signOut, inspe
     setNotice('')
     setPending(false)
     setProblem('denied')
+    if (error.status === 403) recheck.current?.()
     return true
   }, [])
 

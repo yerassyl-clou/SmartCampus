@@ -187,7 +187,7 @@ def serve(dsn, root, test=False):
                       SMARTCAMPUS_SUPABASE_URL=REMOTE_LABEL, SMARTCAMPUS_SUPABASE_PUBLISHABLE_KEY=PUBLIC,
                       SMARTCAMPUS_PRIVATE_ROOT=str(home / "objects"),
                       SMARTCAMPUS_METRICS_WORKSPACE_ID="33333333-3333-4333-8333-333333333333",
-                      SMARTCAMPUS_METRICS_RELEASE_ID="closed-rc",
+                      SMARTCAMPUS_METRICS_RELEASE_ID="closed-rc", SMARTCAMPUS_CAPTURE_FROM_INSTALL="1",
                       SMARTCAMPUS_METRICS_OBSERVED_FROM=observed.isoformat(),
                       PYTHON_DOTENV_DISABLED="1")
     from backend.app.routes import session

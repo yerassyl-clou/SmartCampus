@@ -19,18 +19,42 @@ def test_extractive_answer_requires_match_and_retains_exact_utf8():
     assert other["kind"] == "insufficient" and not other["citations"]
 
 
-@pytest.mark.skipif(not os.getenv("SMARTCAMPUS_CHAT_TEST_SOCKET"), reason="needs private PostgreSQL")
-def test_chat_roundtrip(monkeypatch):
-    import psycopg
+@pytest.fixture
+def synthetic_chat_cluster(monkeypatch):
+    import subprocess
+    import sys
+    import tempfile
+    from pathlib import Path
 
-    socket_dir = os.environ["SMARTCAMPUS_CHAT_TEST_SOCKET"]
-    assert socket_dir.startswith("/") and os.path.exists(socket_dir + "/.s.PGSQL.5432")
-    dsn = psycopg.conninfo.make_conninfo(host=socket_dir, dbname="postgres", port=5432)
+    if os.environ.get("SMARTCAMPUS_CHAT_TEST") != "1":
+        pytest.skip("set SMARTCAMPUS_CHAT_TEST=1 with local PostgreSQL 16")
+    script = Path(__file__).resolve().parents[2] / "tools/closed_stage/stage.py"
+    with tempfile.TemporaryDirectory(prefix="sc-chat.", dir="/tmp") as home:
+        monkeypatch.setenv("HOME", str(Path(home).resolve()))
+        def stage(action):
+            return subprocess.check_output([sys.executable, str(script), action], text=True).strip()
+        try:
+            stage("start")
+            yield stage("dsn")
+        finally:
+            if (Path(home) / ".smartcampus-closed-stage/cluster/postmaster.pid").exists():
+                stage("stop")
+
+
+def test_chat_roundtrip(monkeypatch, synthetic_chat_cluster):
+    import time
+    import psycopg
+    from backend.app.routes.session import verified_claims
+
+    dsn = synthetic_chat_cluster
     monkeypatch.setenv("SMARTCAMPUS_DATABASE_URL", dsn)
-    owner, other, course, document, chunk = [str(uuid4()) for _ in range(5)]
+    monkeypatch.delenv("SMARTCAMPUS_METRICS_RELEASE_ID", raising=False)
+    course, document, chunk = [str(uuid4()) for _ in range(3)]
     with psycopg.connect(dsn) as db:
+        owner, other = [str(r[0]) for r in db.execute("SELECT id FROM auth.users ORDER BY email DESC")]
+        sessions = {user: str(uuid4()) for user in [owner, other]}
         for user in (owner, other):
-            db.execute("INSERT INTO auth.users(id,email_confirmed_at) VALUES (%s,now())", (user,))
+            db.execute("INSERT INTO auth.sessions VALUES (%s,%s,now()+interval '1 hour')", (sessions[user],user))
             db.execute("""UPDATE auth_profiles SET verified_consent=true,consent_accepted_at=now(),
                 consent_version=(SELECT current_version FROM consent_policy) WHERE owner_key=%s""", (user,))
         db.execute("INSERT INTO courses(id,owner_key,title) VALUES (%s,%s,'Math')", (course, owner))
@@ -42,7 +66,13 @@ def test_chat_roundtrip(monkeypatch):
     app = FastAPI()
     app.include_router(pg_chat.router)
     actor = owner
-    app.dependency_overrides[pg_chat.require_actor] = lambda: actor
+    async def signed_actor():
+        now = int(time.time())
+        verified_claims.set(dict(sub=actor, session_id=sessions[actor], exp=now+3600, iat=now,
+            role="authenticated", aud="authenticated", iss="https://staging.supabase.co/auth/v1",
+            is_anonymous=False, amr=[{"method": "oauth", "timestamp": now}]))
+        return actor
+    app.dependency_overrides[pg_chat.require_actor] = signed_actor
 
     @app.middleware("http")
     async def trace(request, call_next):

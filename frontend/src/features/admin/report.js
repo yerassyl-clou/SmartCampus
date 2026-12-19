@@ -1,8 +1,9 @@
-// Internal view contract. The authorized adapter must select one workspace,
-// release and snapshot and map effective bounds to from/until. Never infer
-// registrations from denominators or syllabus counts from document_ready.
-const keys = ['total_registered', 'new_registered', 'active_accounts', 'rolling_30_day_mau',
-  'document_ready', 'syllabus_uploads', 'syllabus_ready']
+const scope = ['snapshot_id', 'workspace_id', 'release_id', 'classification', 'mode',
+  'window_from', 'window_until', 'timezone', 'as_of', 'observed_from']
+const keys = new Set(['total_registered', 'new_registered', 'active_accounts', 'rolling_30_day_mau',
+  'document_uploaded', 'document_ready', 'syllabus_uploaded', 'syllabus_ready',
+  'user_messages', 'assistant_messages', 'chat_users', 'daily_active_history'])
+const uuid = /^[\da-f]{8}-(?:[\da-f]{4}-){3}[\da-f]{12}$/i
 
 function instant(value) {
   if (typeof value !== 'string' || !/^\d{4}-\d\d-\d\dT.+(Z|[+-]\d\d:\d\d)$/.test(value)
@@ -10,54 +11,68 @@ function instant(value) {
   return Date.parse(value)
 }
 
-function metric(row) {
-  const { value, coverage_status: coverage } = row
-  if (!['complete', 'partial', 'unavailable', 'observed'].includes(coverage)
-    || (value !== null && (!Number.isSafeInteger(value) || value < 0))) throw new Error('Invalid metric')
-  return { value: coverage === 'unavailable' ? null : value, coverage }
+function count(value) {
+  return value === null || (Number.isSafeInteger(value) && value >= 0)
 }
 
-export function normalizeReport(report) {
-  if (report === null) return null
-  const cutoff = instant(report.as_of)
-  const metrics = []
-  for (const key of keys) {
-    if (!Object.hasOwn(report.metrics, key)) continue
-    const row = report.metrics[key]
-    const { from, until } = row
-    if (from != null || until != null) {
-      if (instant(from) > instant(until) || instant(until) > cutoff) throw new Error('Invalid interval')
-    }
-    metrics.push({ key, ...metric(row), from, until })
+export function normalizeReport(rows) {
+  if (!Array.isArray(rows)) throw new Error('Invalid report')
+  if (!rows.length) return null
+  const first = rows[0]
+  if (scope.some(key => typeof first[key] !== 'string' || !first[key].trim())
+    || !uuid.test(first.snapshot_id) || !uuid.test(first.workspace_id)
+    || first.timezone !== 'Asia/Almaty' || first.classification !== 'registered'
+    || first.mode !== 'live') throw new Error('Invalid scope')
+  const cutoff = instant(first.as_of)
+  if (instant(first.window_from) > instant(first.window_until)
+    || instant(first.window_until) > cutoff || instant(first.observed_from) > cutoff) {
+    throw new Error('Invalid window')
   }
-  // Optional daily DAU observations supplied by the adapter, never snapshot totals.
-  const history = (report.history ?? []).flatMap(point => {
-    if (!/^\d{4}-\d\d-\d\d$/.test(point?.date)) return []
-    const day = Date.parse(point.date + 'T00:00:00Z')
-    if (!Number.isFinite(day) || new Date(day).toISOString().slice(0,10) !== point.date
-      || point.date > almatyDay(cutoff)) return []
-    const count = metric(point)
-    return count.value === null ? [] : [{ date: point.date, ...count }]
-  }).sort((a,b) => a.date.localeCompare(b.date))
-  if (new Set(history.map(p => p.date)).size !== history.length) throw new Error('Duplicate day')
-  return { asOf: report.as_of, metrics, history }
+  const seen = new Set()
+  const metrics = rows.map(row => {
+    if (scope.some(key => row[key] !== first[key])) throw new Error('Mixed report scope')
+    const { metric, effective_from: from, effective_until: until, coverage_status: status,
+      coverage_percent: percent, coverage_as_of: checked, source_version: source, limitation } = row
+    if (!keys.has(metric) || seen.has(metric)) throw new Error('Unexpected metric')
+    seen.add(metric)
+    if (!count(row.value) || !count(row.denominator)
+      || !['complete', 'partial', 'unavailable'].includes(status)
+      || (percent !== null && (!Number.isFinite(percent) || percent < 0 || percent > 100))
+      || [source, limitation].some(x => x !== null && typeof x !== 'string')) {
+      throw new Error('Invalid aggregate')
+    }
+    if ((from !== null || until !== null) && (instant(from) > instant(until) || instant(until) > cutoff)) {
+      throw new Error('Invalid interval')
+    }
+    if (checked !== null) instant(checked)
+    const unavailable = status === 'unavailable' || row.value === null
+    return { ...row, value: unavailable ? null : row.value,
+      coverage_status: unavailable ? 'unavailable' : status }
+  })
+  return { ...Object.fromEntries(scope.map(key => [key, first[key]])), metrics }
 }
 
-const almatyDay = time => new Intl.DateTimeFormat('sv-SE', { timeZone:'Asia/Almaty' }).format(time)
-
-// DATA_OPS_V2 v2.7.0 @ 5b96728, final_18_sql_reference.normal and
-// record_workspace_registration_count.arguments (synthetic coverage).
-export function localReportSource(config) {
-  if (!import.meta.env.DEV || config?.key !== 'sb_publishable_browser_test_fixture'
-    || !['localhost','127.0.0.1'].includes(location.hostname)
-    || config.authOrigin !== location.origin || (config.apiOrigin && config.apiOrigin !== location.origin)
-    || new URLSearchParams(location.search).get('analytics') !== 'synthetic') return null
+export function createAdminSource(call) {
+  let pendingKey
   return {
-    synthetic: true,
     async read(signal) {
-      const response = await fetch('/src/features/admin/synthetic.json', { signal, cache:'no-store' })
-      if (!response.ok) throw response
-      return response.json()
+      const key = pendingKey ??= crypto.randomUUID()
+      const payload = await call('POST', '/admin/metrics', {
+        idempotencyKey: key, body: {}, signal,
+      })
+      const report = normalizeReport(payload.data)
+      if (key === pendingKey) pendingKey = undefined
+      return report
+    },
+    async download(snapshot, signal) {
+      if (!uuid.test(snapshot)) throw new Error('Invalid snapshot')
+      const response = await call('GET', '/admin/metrics/export?snapshot_id=' + snapshot, {raw:true, signal})
+      if (!response.ok || !/^text\/csv\b/i.test(response.headers.get('content-type'))) {
+        throw new Error('Invalid CSV response')
+      }
+      const file = await response.blob()
+      signal?.throwIfAborted()
+      return file
     },
   }
 }

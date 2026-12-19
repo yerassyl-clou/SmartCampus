@@ -1,26 +1,33 @@
 # Closed local workspace
 
-Use only for synthetic data on macOS with Homebrew PostgreSQL 16 and the RC Python dependencies. Run from the repository root.
+Use synthetic data only. Run from the repository root as an unprivileged user with Python 3.12, Node 22 and PostgreSQL 16 (Homebrew or the binaries returned by pg_config). The browser suite needs Chromium and a free loopback port 5197.
 
-```sh
+~~~sh
+python3.12 -m venv .venv
+.venv/bin/python -m pip install -r backend/requirements-ci.txt
+(cd frontend && npm ci && npx playwright install chromium)
+sh tools/closed_stage/build.sh
+sh tools/closed_stage/rehearse.sh
+~~~
+
+Rehearsal uses a private temporary home, migrates both an empty and an older populated database, tests token rotation, runs a real HTTP browser session, and restores a backup. It leaves the private directory printed on startup and shuts down the stage. Set STAGE_EVIDENCE to an existing private directory to keep synthetic screenshots. The standard frontend Playwright suite builds a different mode into dist. Run build.sh again before serving this stage.
+
+~~~sh
 .venv/bin/python tools/closed_stage/stage.py start
 .venv/bin/python tools/closed_stage/stage.py check
 .venv/bin/python tools/closed_stage/stage.py serve
-```
+~~~
 
-Build frontend/dist first for serve with VITE_SUPABASE_URL=http://127.0.0.1:5197, VITE_SUPABASE_PUBLISHABLE_KEY=sb_publishable_browser_test_fixture and VITE_SMARTCAMPUS_WORKSPACE_SERVICE=1. Open http://127.0.0.1:5197. The Google button opens a synthetic Operator or Student selector. The issuer label exists only for the in-process mock. Both users are registered and the operator has the admin ACL. Only the local cluster allows two workspace owners. The access function is unchanged.
+Open http://127.0.0.1:5197/signin and use Continue with Google. The loopback PKCE emulator offers Student and Operator. Only this lab replaces the singleton owner constraint with a key per synthetic owner. The original access function checks each session. Files live under the private local directory, outside the web root. This service uses a dedicated local database role with administrative privileges. Keep the emulator, credentials, local storage adapter and producer coverage flag confined to this lab. A hosted environment still needs its own authorization, restricted database access, storage adapter and OAuth callback.
 
-Stop the foreground server with Ctrl-C. The following commands inspect the socket database, verify a database backup during a pause in writes, and stop PostgreSQL.
+Stop the foreground server with Ctrl-C before the following operations.
 
-```sh
-/opt/homebrew/opt/postgresql@16/bin/psql -X "$(.venv/bin/python tools/closed_stage/stage.py dsn)"
+~~~sh
 .venv/bin/python tools/closed_stage/stage.py migrations
 .venv/bin/python tools/closed_stage/stage.py verify
 .venv/bin/python tools/closed_stage/stage.py stop
-```
+~~~
 
-Start reuses the private ~/.smartcampus-closed-stage cluster and installs new migrations. Socket trust relies on the private directory permissions. Keep the entire directory private.
+Start reuses ~/.smartcampus-closed-stage and checks digests of applied SQL. The cluster accepts connections only through its private Unix socket. The migrations command checks a clean install and an upgrade after 005 with a prior synthetic account, course, deadline, thread and message. Both checks retain the singleton owner constraint.
 
-The migrations command creates two temporary databases for a clean install and an upgrade from migration 005 with a synthetic owner, course, deadline, thread and message. Both checks retain the original singleton owner constraint. Neither uses the local account override.
-
-Pause writes before running verify. It reads the live database and objects tree, writes a new private backup-*/ directory containing stage.dump and objects/, and restores both to separate temporary locations. It compares table counts and aggregate hashes, every file’s byte length and SHA-256, and each active ready document’s source key, size and digest. It rejects symlinks, special files and unsafe database paths. The command removes the disposable restore locations and prints the retained backup directory name on success. Keep the dump and objects from the same successful run together.
+Pause writes before verify. It saves stage.dump and objects together in a new private backup directory, then restores them to separate temporary locations. It compares table counts and aggregate hashes, every file’s length and SHA-256, and active source keys, sizes and digests. It rejects symlinks, special files and unsafe database paths. The restored test locations are removed. Keep the original backup pair private and together.

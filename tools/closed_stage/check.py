@@ -19,7 +19,8 @@ def check(app):
             code = parse_qs(urlparse(redirect.headers["location"]).query)["code"][0]
             path = "/auth/v1/token?grant_type=pkce"
             body = dict(auth_code=code, code_verifier=verifier)
-            token = browser.post(path, json=body).json()["access_token"]
+            tokens = browser.post(path, json=body).json()
+            token = tokens["access_token"]
             assert browser.post(path, json=body).status_code == 400
             headers = {"Authorization": "Bearer " + token}
             path = "/api/v2/session"
@@ -27,6 +28,14 @@ def check(app):
             assert result.status_code == 200, result.text
             assert result.json()["data"]["role"] == role
             assert browser.get(path, headers={"Authorization": "Bearer " + token + "x"}).status_code == 401
+            refresh = "/auth/v1/token?grant_type=refresh_token"
+            receipt = {"refresh_token": tokens["refresh_token"]}
+            rotated = browser.post(refresh, json=receipt)
+            assert rotated.status_code == 200
+            assert browser.post(refresh, json=receipt).status_code == 400
+            assert browser.get(path, headers=headers).status_code == 401
+            headers = {"Authorization": "Bearer " + rotated.json()["access_token"]}
+            assert browser.get(path, headers=headers).json()["data"]["role"] == role
             assert browser.delete(path, headers=headers).status_code == 204
             assert browser.get(path, headers=headers).status_code == 401
-            print(account, "PKCE, session and revocation verified")
+            print(account, "PKCE, session, token rotation and revocation verified")

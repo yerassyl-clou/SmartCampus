@@ -6,8 +6,8 @@
 .report-metrics dd { display:grid; gap:6px; margin:8px 0 0 }
 .report-metrics strong { font-size:38px; line-height:1.2; color:var(--sc-accent); overflow-wrap:anywhere }
 .report-metrics span { color:var(--sc-muted) }
-.report-bars { list-style:none; padding:0 }
-.report-bars li { display:grid; grid-template-columns:auto 1fr auto; align-items:center; gap:8px; margin-block:10px }
-.report-bars span { height:12px; background:var(--sc-accent); border-radius:4px }
-.report-bars small { grid-column:1/-1 }
-.admin-report footer { margin-top:24px; padding-top:16px; border-top:1px solid var(--sc-line) }
+.report-scope { display:flex; flex-wrap:wrap; gap:12px 24px; margin:16px 0; padding:16px 0; border-block:1px solid var(--sc-line) }
+.report-scope dt { color:var(--sc-muted); font-size:.85rem }
+.report-scope dd { margin:4px 0 0 }
+.report-scope div, .report-metrics div { min-width:0; overflow-wrap:anywhere }
+.admin-report .sc-actions { flex-wrap:wrap }

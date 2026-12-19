@@ -2,6 +2,7 @@
 from contextlib import contextmanager
 import hashlib
 import stat
+import shutil
 import tempfile
 import os
 from pathlib import Path
@@ -16,6 +17,8 @@ ROOT = HERE.parents[1]
 HOME = Path.home() / ".smartcampus-closed-stage"
 DATA = HOME / "cluster"
 BIN = Path("/opt/homebrew/opt/postgresql@16/bin")
+if not (BIN / "pg_ctl").exists() and shutil.which("pg_config"):
+    BIN = Path(subprocess.check_output(["pg_config", "--bindir"], text=True).strip())
 DSN = psycopg.conninfo.make_conninfo(host=str(HOME), port=55497, user="postgres", dbname="smartcampus")
 PG_ENV = {"PATH": "/usr/bin:/bin", "LC_ALL": "C", "PGHOST": str(HOME),
           "PGUSER": "postgres", "PGPORT": "55497", "PGDATABASE": "smartcampus"}
@@ -39,7 +42,7 @@ def start():
     with psycopg.connect(DSN, autocommit=True) as db:
         db.execute("CREATE TABLE IF NOT EXISTS local_install(name text PRIMARY KEY, sha text)")
         migrations = sorted((ROOT / "database/supabase/migrations").glob("*.sql"))
-        for file in [HERE / "bootstrap.sql", *migrations, HERE / "accounts.sql"]:
+        for file in [HERE / "bootstrap.sql", *migrations, HERE / "accounts.sql", HERE / "release.sql"]:
             digest = hashlib.sha256(file.read_bytes()).hexdigest()
             done = db.execute("SELECT sha FROM local_install WHERE name=%s", (file.name,)).fetchone()
             if done:

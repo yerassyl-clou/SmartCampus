@@ -14,6 +14,10 @@ api = FastAPI(docs_url=None, redoc_url=None, openapi_url=None)
 api.include_router(demo_router)
 if service:
     from .pg_chat import router as pg_chat_router
+    from .files import router as files_router
+    from .reports import router as reports_router
+    api.include_router(reports_router)
+    api.include_router(files_router)
     api.include_router(pg_router)
     api.include_router(pg_chat_router)
 

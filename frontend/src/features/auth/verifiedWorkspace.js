@@ -27,7 +27,7 @@ export function requireWorkspaceUuid(value) {
 // are validated by feature callers, and the transport owns the API prefix.
 const routes = [
   ['/session/consent', ['POST']],
-  ['/admin/metrics', ['GET']],
+  ['/admin/metrics', ['GET', 'POST']],
   ['/admin/metrics/export', ['GET']],
   ['/courses', ['GET', 'POST']],
   ['/courses/' + uuidSegment, ['GET', 'PATCH', 'DELETE']],
@@ -101,7 +101,10 @@ export async function openWorkspaceSession(config, session, { signal: lifetime, 
       throw new WorkspaceApiError('network')
     }
     requestSignal.throwIfAborted()
-    if ([401, 403].includes(response.status)) onAccessDenied?.()
+    if ([401, 403].includes(response.status)) {
+      const reason = await response.clone().json().catch(() => null)
+      onAccessDenied?.(reason?.error?.code)
+    }
     if (raw && response.ok && path.split('?')[0] === '/admin/metrics/export') return response
     return readEnvelope(response, requestSignal)
   }

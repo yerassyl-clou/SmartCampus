@@ -19,16 +19,17 @@ from .routes.session import router as session_router
 app = FastAPI(title="SmartCampus API", version="0.1.0")
 # Hosted previews use the frontend's same-origin API rewrite. The legacy demo
 # uses a local SQLite database and is available through the local server.
-if not os.getenv("VERCEL"):
+if not os.getenv("VERCEL") and os.getenv("SMARTCAMPUS_WORKSPACE_SERVICE") != "1":
     app.add_middleware(CORSMiddleware, allow_origins=["http://localhost:5173", "http://127.0.0.1:5173"], allow_methods=["*"], allow_headers=["*"])
     app.include_router(deadlines_router)
     app.include_router(chat_router)
     app.include_router(feedback_router)
-from .routes.admin_metrics import router as metrics_router
 from .routes.v2.application import api as workspace_api
 
 app.include_router(session_router)
-app.include_router(metrics_router)
+if os.getenv("SMARTCAMPUS_WORKSPACE_SERVICE") == "1":
+    from .routes.v2.files import transfer
+    app.include_router(transfer)
 app.mount("/api/v2", workspace_api)
 
 

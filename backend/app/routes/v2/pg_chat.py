@@ -6,6 +6,7 @@ from fastapi import APIRouter, Depends, HTTPException, Query, Request
 
 from .chat import Question
 from .workspace import Key, page, require_actor, response
+from ...data.activity import record
 from ...data.workspace_pg import mutate, owned_deadline, transaction
 from ...services.chat_v2 import answer, LEAD
 from ...services.deadline_candidates import extract_candidates
@@ -193,6 +194,10 @@ def send(request: Request, ident: UUID, body: Question, key: Key, actor=Depends(
                     INSERT INTO message_citations(owner_key,message_id,document_id,chunk_id)
                     VALUES (%s,%s,%s,%s)""",
                     (actor, row["id"], citation["document_id"], citation["chunk_id"]))
+            record(db, actor, key, "user_messages")
+            record(db, actor, key, "assistant_messages")
+            if result["citations"]:
+                record(db, actor, row["id"], "grounded_chat")
             return row
 
         receipt = mutate(db, request, actor, key, body.model_dump(), save)
@@ -235,11 +240,13 @@ def decide(ident, request, actor, key, confirming):
                 (actor, ident, source["document_id"], source["chunk_id"], confirming)).fetchone())
             if not confirming:
                 return {"status": "rejected"}
-            return db.execute("""
+            saved = db.execute("""
                 INSERT INTO deadlines(owner_key,course_id,title,due_on,origin,source_document_id,source_locator)
                 VALUES (%s,%s,%s,%s,'extracted',%s,%s) RETURNING id::text""",
                 (actor, item["course_id"], item["title"], item["date"],
                  source["document_id"], source["page_or_section"])).fetchone()
+            record(db, actor, saved["id"], "deadline_saved")
+            return saved
 
         receipt = mutate(db, request, actor, key, {}, save)
         return response(request, owned_deadline(db, actor, receipt["id"]) if confirming else receipt)

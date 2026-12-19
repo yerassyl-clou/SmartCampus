@@ -48,3 +48,32 @@ jobs:
       - run: npm run build
       - run: npx playwright install --with-deps chromium
       - run: npm test
+      - run: node --test http-tests/*.test.mjs
+      - run: npx playwright test -c playwright.workspace.config.js
+      - run: npx playwright test -c http-tests/playwright.documents.config.js
+
+  closed-stage:
+    name: Synthetic workspace on loopback
+    runs-on: ubuntu-24.04
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: npm
+          cache-dependency-path: frontend/package-lock.json
+      - run: |
+          python -m venv .venv
+          .venv/bin/python -m pip install -r backend/requirements-ci.txt
+          test -x "$(pg_config --bindir)/initdb"
+          SMARTCAMPUS_CHAT_TEST=1 .venv/bin/python -m pytest backend/tests/test_pg_chat.py -q
+      - working-directory: frontend
+        run: |
+          npm ci
+          npx playwright install --with-deps chromium
+      - run: sh tools/closed_stage/build.sh
+      - run: sh tools/closed_stage/rehearse.sh

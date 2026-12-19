@@ -1,4 +1,4 @@
-"""Operator reports. Both requests use the caller's JWT, including CSV replays."""
+"""Offline #76 reference transport only. Both requests use the caller's JWT, including CSV replays."""
 
 import os
 from datetime import datetime, timedelta
@@ -10,9 +10,9 @@ import httpx
 from fastapi import APIRouter, HTTPException, Request, Response
 from fastapi.responses import JSONResponse
 
-from ..data.admin_metrics import export_csv, project
-from ..data.usage import UsageRepository
-from . import session
+from app.data.admin_metrics import export_csv, project
+from app.data.usage import UsageRepository
+from app.routes import session
 
 router = APIRouter(prefix="/api/v2/admin/metrics")
 HEADERS = {"Cache-Control": "no-store", "Vary": "Authorization"}

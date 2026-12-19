@@ -33,7 +33,13 @@ FIELDS = COMMON + (
 METRICS = ("total_registered", "new_registered", "active_accounts", "rolling_30_day_mau")
 # Neither transfer intent nor generic document_ready proves either of these.
 MISSING = {
+    "document_uploaded": "No confirmed transfer receipt",
+    "document_ready": "No confirmed processing receipt",
     "syllabus_uploaded": "No confirmed syllabus transfer aggregate in DATA_OPS_V2 v2.7.0",
+    "user_messages": "No confirmed inbound message coverage",
+    "assistant_messages": "No confirmed saved response coverage",
+    "chat_users": "No confirmed distinct chat user coverage",
+    "daily_active_history": "No independently covered daily series",
     "syllabus_ready": "Ready documents are not classified as syllabuses in DATA_OPS_V2 v2.7.0",
 }
 
@@ -59,6 +65,17 @@ def project(rows: list[dict], snapshot: UUID, workspace: UUID, release: str) -> 
         ):
             raise ValueError("inconsistent snapshot")
         common = scope
+        start, end, cutoff, observed = (datetime.fromisoformat(scope[k]) for k in
+            ("window_from", "window_until", "as_of", "observed_from"))
+        if any(t.tzinfo is None for t in (start, end, cutoff, observed)) or not (
+                start <= end <= cutoff and observed <= cutoff):
+            raise ValueError("invalid snapshot bounds")
+        if row["coverage_as_of"] and datetime.fromisoformat(row["coverage_as_of"]) > cutoff:
+            raise ValueError("future coverage")
+        if row["effective_from"] or row["effective_until"] or row["value"] is not None:
+            left, right = (datetime.fromisoformat(row[k]) for k in ("effective_from", "effective_until"))
+            if not start <= left <= right <= cutoff or right != end:
+                raise ValueError("invalid metric bounds")
         status = row["coverage_status"]
         if status not in ("complete", "partial", "unavailable"):
             raise ValueError("unknown coverage")
@@ -88,6 +105,10 @@ def project(rows: list[dict], snapshot: UUID, workspace: UUID, release: str) -> 
                     coverage_percent=None,
                     limitation="Observation starts after the activity window opens",
                 )
+        if (metric == "new_registered" and status == "complete" and row["value"] is not None
+                and datetime.fromisoformat(row["effective_from"]) > start):
+            row.update(coverage_status="partial", coverage_percent=None,
+                       limitation=row["limitation"] or "Observation starts inside the registration window")
         if any(
             isinstance(v, str) and v.lstrip().startswith(("=", "+", "-", "@")) for v in row.values()
         ):

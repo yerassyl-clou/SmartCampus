@@ -32,7 +32,7 @@ def profile(db, actor):
 
 
 @contextmanager
-def transaction(actor, consent=True):
+def transaction(actor, consent=True, *, repeatable=False):
     import psycopg
     from psycopg.rows import dict_row
 
@@ -46,6 +46,8 @@ def transaction(actor, consent=True):
         raise HTTPException(401, "session_required")
     try:
         with psycopg.connect(dsn, row_factory=dict_row, connect_timeout=5) as db:
+            if repeatable:
+                db.execute("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ")
             db.execute("SELECT set_config('request.jwt.claim.sub', %s, true), "
                        "set_config('request.jwt.claims', %s, true)",
                        (sub, json.dumps(claims)))
@@ -56,7 +58,18 @@ def transaction(actor, consent=True):
             if consent and row["consent_version"] != row["current_version"]:
                 raise HTTPException(403, "consent_required")
             yield db
-    except psycopg.Error:
+    except psycopg.Error as exc:
+        # Keep SQL, constraint details, data and credentials out of API errors.
+        import logging
+        logging.getLogger(__name__).warning("workspace database error state=%s", exc.sqlstate)
+        if exc.sqlstate == "42501":
+            raise HTTPException(403, "access_denied") from None
+        if exc.sqlstate == "P0002":
+            raise HTTPException(404, "resource_missing") from None
+        if exc.sqlstate == "P0001" and "quota" in (exc.diag.message_primary or ""):
+            raise HTTPException(429, "quota_reached") from None
+        if exc.sqlstate in ("23505", "55P03"):
+            raise HTTPException(409, "operation_conflict") from None
         raise HTTPException(503, "storage_unavailable") from None
 
 
@@ -124,7 +137,38 @@ def owned_deadline(db, actor, ident):
     return format_deadline(row)
 
 
-def delete_course(db, actor, ident, key):
-    owned_course(db, actor, ident)
-    db.execute("SELECT * FROM public.request_cleanup('course',%s,%s)", (ident, key))
+def cleanup(request, actor, key, target, ident):
+    from ..routes.v2.files import private_file
+    from uuid import uuid4
+
+    with transaction(actor) as db:
+        def enqueue():
+            if target == "course":
+                owned_course(db, actor, ident)
+            elif not db.execute("SELECT 1 FROM documents WHERE owner_key=%s AND id=%s "
+                                "AND deleted_at IS NULL", (actor, ident)).fetchone():
+                raise HTTPException(404, "resource_missing")
+            job = db.execute("SELECT job_id FROM public.request_cleanup(%s,%s,%s)",
+                             (target, ident, key)).fetchone()
+            return {"job_id": str(job["job_id"])}
+        job_id = mutate(db, request, actor, key, {}, enqueue)["job_id"]
+
+    # Commit the tombstone before removing bytes. A retry with the same key
+    # resumes a failed cleanup without bringing private content back online.
+    with transaction(actor) as db:
+        lease = uuid4()
+        db.execute("SET LOCAL ROLE service_role")
+        job = db.execute("SELECT * FROM public.claim_cleanup(%s,%s,120)", (job_id, lease)).fetchone()
+        if job["state"] != "completed":
+            if str(job["owner_key"]) != actor or job["target_id"] != ident or job["target_type"] != target:
+                raise HTTPException(409, "cleanup_mismatch")
+            for obj in job["objects"]:
+                path = private_file(actor, obj["bucket_id"], obj["object_key"])
+                path.unlink(missing_ok=True)
+                if path.exists():
+                    raise HTTPException(503, "cleanup_pending")
+            if not db.execute("SELECT public.verify_cleanup_storage(%s,%s) AS ok",
+                              (job_id, lease)).fetchone()["ok"]:
+                raise HTTPException(503, "cleanup_pending")
+            db.execute("SELECT public.complete_cleanup(%s,%s)", (job_id, lease))
     return {"status": "deleted"}

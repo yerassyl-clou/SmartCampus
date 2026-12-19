@@ -143,7 +143,8 @@ function VerifiedSource({ client, citation, t, onDenied }) {
     try {
       const { data } = await client.getSource(citation.document_id, { chunkId: citation.chunk_id, signal: scope.signal })
       const source = sourceRow(data)
-      if (!Object.keys(citation).every(key => citation[key] === source[key])) throw new Error('Source mismatch')
+      if (citation.chunk_id !== source.chunk_id || citation.document_id !== source.document_id ||
+          citation.page_or_section !== source.page_or_section || !source.quote.includes(citation.quote)) throw new Error('Source mismatch')
       if (!scope.signal.aborted) setResult({ source })
     } catch (error) {
       if (scope.signal.aborted) return

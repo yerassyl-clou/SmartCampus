@@ -7,9 +7,13 @@ from pathlib import Path
 
 import httpx
 import pytest
-from app.main import app
+from fastapi import FastAPI
+from reference_admin_metrics import router
 from fastapi.testclient import TestClient
 from test_workspace_session import KEY, ORIGIN, bearer
+
+app = FastAPI()
+app.include_router(router)
 
 ROOT = Path(__file__).resolve().parents[2]
 BASE = "/api/v2/admin/metrics"
@@ -123,8 +127,7 @@ def test_frozen_pair(api, midnight):
         0,
         None if midnight else 2,
         0 if midnight else 4,
-        None,
-        None,
+        *([None] * 8),
     ]
     assert all(
         r["limitation"] and r["coverage_status"] == "unavailable"

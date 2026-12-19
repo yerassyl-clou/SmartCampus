@@ -46,7 +46,7 @@ export default function ServicePage({ session, authConfig, route, t, locale, sig
   const client = useMemo(() => workspaceClient(call), [call])
   const chat = useMemo(() => createChatClient(call), [call])
   const source = useMemo(() => route.id === 'admin' && session.role === 'admin' && consentGranted
-    ? reporting.createAdminSource?.(call) : null, [call, route.id, session.role, consentGranted])
+    ? reporting.createAdminSource(call) : null, [call, route.id, session.role, consentGranted])
   if (!consentGranted) return <Consent {...{session,t,signOut,recheck}}/>
   if (route.id === 'admin') return source ? <AdminReport {...{source,t,locale,signOut}}/> :
     <Card><h1>{t('admin')}</h1><p role="alert">{t('analyticsUnavailable')}</p><Action onClick={signOut}>{t('logout')}</Action></Card>
@@ -54,6 +54,6 @@ export default function ServicePage({ session, authConfig, route, t, locale, sig
   const workspaceRoute = thread ? {id:'course',params:{id:route.params.courseId}} : route
   return <ServiceWorkspace route={workspaceRoute} {...{client,locale,signOut}}
     conversation={thread && <ThreadChat embedded client={chat} {...{route,locale,t,signOut}}/>} translate={t} inspectDocuments
-    documentProps={{authConfig,accessToken,call,noticeVersion,consentGranted}}
+    documentProps={{accessToken,recheck,consentGranted,noticeVersion}}
     courseContent={course => <CourseChat client={chat} courseId={course.id} t={t}/>}/>
 }

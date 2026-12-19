@@ -127,10 +127,11 @@ function useEligibility(attempt) {
       const next = useService
         ? await openWorkspaceSession(authConfig, session, {
           signal: controller.signal,
-          onAccessDenied() {
+          onAccessDenied(reason) {
             if (!controller.signal.aborted && active) {
               controller.abort()
-              setResult({state:authState.denied,hasSession:true})
+              if (reason === 'consent_required') void verify(session,verifySession)
+              else setResult({state:authState.denied,hasSession:true})
             }
           },
         }).then(result => ({

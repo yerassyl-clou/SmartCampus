@@ -16,6 +16,7 @@ from typing import Annotated
 from ...auth_v2 import require_actor
 
 from ...data import workspace_pg as pg
+from ...data.activity import record
 
 router = APIRouter()
 pg_router = APIRouter()
@@ -203,6 +204,13 @@ def give_consent(body: Consent, request: Request, key: Key, actor=Depends(requir
                 "ON CONFLICT(owner, notice_version) DO UPDATE SET accepted=excluded.accepted, updated_at=excluded.updated_at",
                 (actor, current, int(body.accepted), now),
             )
+            if body.accepted and os.getenv("SMARTCAMPUS_METRICS_RELEASE_ID") and db.execute(
+                "SELECT 1 FROM auth_profiles WHERE owner_key=%s AND account_class='registered' AND NOT is_admin",
+                (actor,)).fetchone():
+                db.execute("SET LOCAL ROLE service_role")
+                db.execute("SELECT public.record_workspace_release_account(%s,%s,%s)",
+                           (os.environ["SMARTCAMPUS_METRICS_WORKSPACE_ID"], actor, "Verified workspace consent"))
+                db.execute("RESET ROLE")
             return {"accepted": body.accepted}
         return response(request,mutate(db,request,actor,key,body.model_dump(),save))
 
@@ -367,6 +375,13 @@ def pg_consent(body: Consent, request: Request, key: Key, actor=Depends(require_
                 WHERE owner_key=%s
             """, (body.accepted, current if body.accepted else None, body.accepted,
                   None if body.accepted else current, actor))
+            if body.accepted and os.getenv("SMARTCAMPUS_METRICS_RELEASE_ID") and db.execute(
+                "SELECT 1 FROM auth_profiles WHERE owner_key=%s AND account_class='registered' AND NOT is_admin",
+                (actor,)).fetchone():
+                db.execute("SET LOCAL ROLE service_role")
+                db.execute("SELECT public.record_workspace_release_account(%s,%s,%s)",
+                           (os.environ["SMARTCAMPUS_METRICS_WORKSPACE_ID"], actor, "Verified workspace consent"))
+                db.execute("RESET ROLE")
             return {"accepted": body.accepted}
         return response(request, pg.mutate(db, request, actor, key, body.model_dump(), save))
 
@@ -418,9 +433,7 @@ def pg_rename_course(ident: UUID, body: Course, request: Request, key: Key, acto
 
 @pg_router.delete("/courses/{ident}")
 def pg_delete_course(ident: UUID, request: Request, key: Key, actor=Depends(require_actor)):
-    with pg.transaction(actor) as db:
-        return response(request, pg.mutate(db, request, actor, key, {},
-                                           lambda: pg.delete_course(db, actor, ident, key)))
+    return response(request, pg.cleanup(request, actor, key, "course", ident))
 
 
 @pg_router.get("/deadlines")
@@ -437,10 +450,12 @@ def pg_create_deadline(ident: UUID, body: Deadline, request: Request, key: Key, 
     with pg.transaction(actor) as db:
         def save():
             pg.owned_course(db, actor, ident)
-            return db.execute("""
+            saved = db.execute("""
                 INSERT INTO public.deadlines(owner_key,course_id,title,due_on)
                 VALUES (%s,%s,%s,%s) RETURNING id::text AS id
             """, (actor, ident, body.title, body.date)).fetchone()
+            record(db, actor, saved["id"], "deadline_saved")
+            return saved
         receipt = pg.mutate(db, request, actor, key, body.model_dump(mode="json"), save)
         return response(request, pg.owned_deadline(db, actor, receipt["id"]))
 
