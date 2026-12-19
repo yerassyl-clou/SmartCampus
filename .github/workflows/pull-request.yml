@@ -22,8 +22,12 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: '3.12'
-      - run: python -m pip install -r backend/requirements-ci.txt
+      - run: python -m pip install -r backend/requirements.txt
       - run: python -m pytest backend/tests -q
+      - name: PostgreSQL, PostgREST, recovery, and data-operations integration
+        env:
+          SMARTCAMPUS_POSTGRES_TEST: '1'
+        run: python -m pytest backend/tests/test_v2_schema.py backend/tests/test_v2_schema_postgres.py -q
       - run: python docs/final-exam/pilot/check_metrics.py
 
   frontend:
