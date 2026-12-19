@@ -170,26 +170,22 @@ def extract_answer(body, rows, selector=None):
 def admit(db, actor, operation, budget):
     from psycopg.errors import RaiseException
 
-    db.execute("SET LOCAL ROLE service_role")
     try:
-        reservation = db.execute("SELECT * FROM public.reserve_ai(%s,'registered',%s,%s)",
+        reservation = db.execute("SELECT * FROM smartcampus_private.reserve_ai(%s,'registered',%s,%s)",
                                  (operation, actor, budget)).fetchone()
         if not reservation["created"]:
             raise HTTPException(409, "operation_conflict")
-        if not db.execute("SELECT public.begin_ai_send(%s) AS ok", (operation,)).fetchone()["ok"]:
+        if not db.execute("SELECT smartcampus_private.begin_ai_send(%s) AS ok", (operation,)).fetchone()["ok"]:
             raise HTTPException(429, "chat_limit")
     except RaiseException as exc:
         if exc.diag.message_primary in ("ai_quota_reached", "ai_in_flight_limit_reached"):
             raise HTTPException(429, "chat_limit") from None
         raise
-    db.execute("RESET ROLE")
 
 
 def settle(db, operation, tokens, outcome):
-    db.execute("SET LOCAL ROLE service_role")
-    db.execute("SELECT * FROM public.settle_ai(%s,%s,%s,%s)",
+    db.execute("SELECT * FROM smartcampus_private.settle_ai(%s,%s,%s,%s)",
                (operation, tokens or 0, outcome, tokens is None))
-    db.execute("RESET ROLE")
 
 
 def select_answer(body, rows, secret):

@@ -107,6 +107,8 @@ body { margin:0; background:var(--sc-bg); color:var(--sc-ink); font:16px/1.55 In
   clip-path:polygon(4% 0,100% 0,96% 100%,0 100%); box-decoration-break:clone
 }
 [data-sc-theme=dark] .sc-shell mark { background:#3e522c }
+/* A wrapped source quote must remain readable on every line. */
+.sc-shell .sc-reader mark { clip-path:none; padding:0; white-space:inherit }
 .sc-rail { display:grid; grid-template-columns:210px minmax(0,1fr); gap:5%; padding-block:30px }
 .sc-rail aside { border-right:1px solid var(--sc-line); padding-right:20px; min-height:65vh }
 .sc-rail nav .sc-action { width:100% }

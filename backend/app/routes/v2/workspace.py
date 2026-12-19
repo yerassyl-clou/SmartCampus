@@ -204,13 +204,6 @@ def give_consent(body: Consent, request: Request, key: Key, actor=Depends(requir
                 "ON CONFLICT(owner, notice_version) DO UPDATE SET accepted=excluded.accepted, updated_at=excluded.updated_at",
                 (actor, current, int(body.accepted), now),
             )
-            if body.accepted and os.getenv("SMARTCAMPUS_METRICS_RELEASE_ID") and db.execute(
-                "SELECT 1 FROM auth_profiles WHERE owner_key=%s AND account_class='registered' AND NOT is_admin",
-                (actor,)).fetchone():
-                db.execute("SET LOCAL ROLE service_role")
-                db.execute("SELECT public.record_workspace_release_account(%s,%s,%s)",
-                           (os.environ["SMARTCAMPUS_METRICS_WORKSPACE_ID"], actor, "Verified workspace consent"))
-                db.execute("RESET ROLE")
             return {"accepted": body.accepted}
         return response(request,mutate(db,request,actor,key,body.model_dump(),save))
 
@@ -378,10 +371,8 @@ def pg_consent(body: Consent, request: Request, key: Key, actor=Depends(require_
             if body.accepted and os.getenv("SMARTCAMPUS_METRICS_RELEASE_ID") and db.execute(
                 "SELECT 1 FROM auth_profiles WHERE owner_key=%s AND account_class='registered' AND NOT is_admin",
                 (actor,)).fetchone():
-                db.execute("SET LOCAL ROLE service_role")
-                db.execute("SELECT public.record_workspace_release_account(%s,%s,%s)",
+                db.execute("SELECT smartcampus_private.record_workspace_release_account(%s,%s,%s)",
                            (os.environ["SMARTCAMPUS_METRICS_WORKSPACE_ID"], actor, "Verified workspace consent"))
-                db.execute("RESET ROLE")
             return {"accepted": body.accepted}
         return response(request, pg.mutate(db, request, actor, key, body.model_dump(), save))
 

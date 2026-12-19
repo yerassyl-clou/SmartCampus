@@ -33,7 +33,7 @@ class Version(Payload):
 
 def intent(db, actor, ident, column="id"):
     assert column in ("id", "document_id")
-    db.execute("SELECT smartcampus_private.purge_expired_upload_parts()")
+    db.execute("SELECT smartcampus_private.api_sweep()")
     row = db.execute(f"""
         SELECT i.*,d.is_syllabus,i.expires_at <= clock_timestamp() AS expired FROM public.upload_intents i
         JOIN smartcampus_private.text_uploads t ON t.intent_id=i.id
@@ -66,7 +66,7 @@ def received(db, ident):
 @router.get("/courses/{ident}/documents")
 def documents(ident: UUID, request: Request, actor=Depends(require_actor)):
     with pg.transaction(actor) as db:
-        db.execute("SELECT smartcampus_private.purge_expired_upload_parts()")
+        db.execute("SELECT smartcampus_private.api_sweep()")
         pg.owned_course(db, actor, ident)
         items = db.execute("""
             SELECT id, title, 1 AS version,
@@ -83,7 +83,7 @@ def reserve(ident: UUID, body: Reservation, request: Request, key: Key, actor=De
     except RepositoryError as error:
         raise HTTPException(422, str(error)) from None
     with pg.transaction(actor) as db:
-        db.execute("SELECT smartcampus_private.purge_expired_upload_parts()")
+        db.execute("SELECT smartcampus_private.api_sweep()")
 
         def save():
             if pg.owned_course(db, actor, ident)["document_count"] >= 5:
@@ -152,7 +152,7 @@ def finalize(ident: UUID, body: Version, request: Request, key: Key, actor=Depen
             if received(db, row["id"]) != row["reserved_bytes"]:
                 raise HTTPException(409, "upload_incomplete")
             lease = uuid4()
-            db.execute("SELECT public.claim_document_upload(%s,%s,%s,120)", (row["id"], actor, lease))
+            db.execute("SELECT smartcampus_private.claim_document_upload(%s,%s,%s,120)", (row["id"], actor, lease))
             # Sequential index scan in bounded batches, including for tiny PATCHes.
             data = bytearray()
             with db.cursor(name="upload_parts") as parts:
@@ -169,10 +169,10 @@ def finalize(ident: UUID, body: Version, request: Request, key: Key, actor=Depen
             except Exception as error:
                 # A parser failure must commit the failed state and purge bytes.
                 code = error.code if isinstance(error, IngestionError) else "document_processing_failed"
-                db.execute("SELECT public.fail_document_upload(%s,%s,%s)", (row["id"], lease, code))
+                db.execute("SELECT smartcampus_private.fail_document_upload(%s,%s,%s)", (row["id"], lease, code))
                 return {"id": str(ident), "status": "failed", "error_code": code}
             chunks = [{"locator": loc, "excerpt": text} for loc, text in result.chunks]
-            db.execute("SELECT public.complete_document_upload(%s,%s,%s,%s,%s,%s,%s::jsonb)",
+            db.execute("SELECT smartcampus_private.complete_document_upload(%s,%s,%s,%s,%s,%s,%s::jsonb)",
                        (row["id"], lease, result.actual_bytes, result.sha256, result.file_format,
                         result.page_count, json.dumps(chunks)))
             record(db, actor, ident, "document_ready", row["is_syllabus"])

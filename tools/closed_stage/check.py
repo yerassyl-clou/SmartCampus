@@ -8,7 +8,35 @@ from fastapi.testclient import TestClient
 from emulator import LOCAL, CALLBACK, b64
 
 
+def check_privileges():
+    import os
+    import psycopg
+    with psycopg.connect(os.environ["SMARTCAMPUS_DATABASE_URL"]) as db:
+        login, privileged, inherits = db.execute("""
+            SELECT rolname, rolsuper OR rolbypassrls OR rolcreaterole OR rolcreatedb, rolinherit
+            FROM pg_roles WHERE rolname=session_user
+        """).fetchone()
+        assert login == "sc_preview_login" and not privileged and not inherits
+        db.execute("SET LOCAL ROLE smartcampus_workspace_api")
+        assert db.execute("""SELECT
+            pg_has_role(session_user,'service_role','MEMBER')
+            OR has_table_privilege('auth.users','SELECT')
+            OR has_table_privilege('auth.sessions','SELECT')
+            OR has_schema_privilege('storage','USAGE')
+            OR has_column_privilege('public.auth_profiles','is_admin','UPDATE')
+            OR has_column_privilege('smartcampus_private.launch_participants','google_email','SELECT')
+            OR has_table_privilege('public.operator_acl','INSERT')
+            OR has_function_privilege('public.reserve_ai(uuid,text,uuid,integer)','EXECUTE')
+            OR has_schema_privilege('public','CREATE')
+            OR has_schema_privilege('smartcampus_private','CREATE')
+        """).fetchone() == (False,)
+        assert db.execute("SELECT count(*) FROM public.auth_profiles").fetchone() == (0,)
+        assert db.execute("SELECT count(*) FROM smartcampus_private.report_accounts").fetchone() == (0,)
+        print("Scoped login, RLS and denied privileges verified")
+
+
 def check(app):
+    check_privileges()
     with TestClient(app, base_url=LOCAL) as browser:
         for account, role in [("operator", "admin"), ("student", "student"), ("studentb", "student")]:
             verifier = token_urlsafe(48)

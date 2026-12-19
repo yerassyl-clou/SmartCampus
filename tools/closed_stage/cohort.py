@@ -25,6 +25,8 @@ def provision(db, auth):
     for path in sorted((ROOT / "database/supabase/migrations").glob("*.sql")):
         db.execute(path.read_text())
     db.execute((HERE / "release.sql").read_text())
+    role = (ROOT / "database/supabase/operations/preview_api.sql").read_text()
+    db.execute("\n".join(line for line in role.splitlines() if not line.startswith("create role ")))
     tokens = {}
     for index in range(53):
         user, session = uuid4(), uuid4()
@@ -136,7 +138,7 @@ def main():
         with psycopg.connect(dsn, autocommit=True) as db:
             tokens = provision(db, auth)
         os.environ.update(SMARTCAMPUS_WORKSPACE_SERVICE="1", SMARTCAMPUS_WORKSPACE_AUTH="1",
-            SMARTCAMPUS_RELEASE_MODE="workspace", SMARTCAMPUS_DATABASE_URL=dsn,
+            SMARTCAMPUS_RELEASE_MODE="workspace", SMARTCAMPUS_DATABASE_URL=psycopg.conninfo.make_conninfo(dsn, user="sc_preview_login"),
             SMARTCAMPUS_SUPABASE_URL=REMOTE_LABEL, SMARTCAMPUS_SUPABASE_PUBLISHABLE_KEY=PUBLIC,
             SMARTCAMPUS_METRICS_WORKSPACE_ID="33333333-3333-4333-8333-333333333333",
             SMARTCAMPUS_METRICS_RELEASE_ID="closed-rc", SMARTCAMPUS_CAPTURE_FROM_INSTALL="1",

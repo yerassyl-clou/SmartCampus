@@ -155,6 +155,7 @@ try {
   await controls(other,'Open source').click()
   await other.getByRole('dialog').getByText(/Project proposal is due/).waitFor()
   assert.equal(await other.getByRole('dialog').locator('mark').innerText(),mobile.answer.citations[0].quote)
+  assert.equal(await other.getByRole('dialog').locator('mark').evaluate(node=>getComputedStyle(node).clipPath),'none')
   await fits(other)
   if(process.env.STAGE_EVIDENCE)await other.screenshot({path:process.env.STAGE_EVIDENCE+'/mobile-source.png'})
   await other.keyboard.press('Escape')
