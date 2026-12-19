@@ -51,7 +51,7 @@ def test_chat_roundtrip(monkeypatch, synthetic_chat_cluster):
     monkeypatch.delenv("SMARTCAMPUS_METRICS_RELEASE_ID", raising=False)
     course, document, chunk = [str(uuid4()) for _ in range(3)]
     with psycopg.connect(dsn) as db:
-        owner, other = [str(r[0]) for r in db.execute("SELECT id FROM auth.users ORDER BY email DESC")]
+        owner, other = [str(r[0]) for r in db.execute("SELECT id FROM auth.users WHERE email IN ('student@example.test','operator@example.test') ORDER BY email DESC")]
         sessions = {user: str(uuid4()) for user in [owner, other]}
         for user in (owner, other):
             db.execute("INSERT INTO auth.sessions VALUES (%s,%s,now()+interval '1 hour')", (sessions[user],user))

@@ -65,8 +65,9 @@ class Auth:
                 <main style="font:18px system-ui;margin:12vh auto;max-width:420px">
                 <h1>Local sign-in</h1><p>Choose a synthetic SmartCampus account.</p>
                 <form>{inputs}<button name=account value=operator>Operator</button>
-                <button name=account value=student>Student</button></form></main>""")
-        if account not in ("operator", "student"):
+                <button name=account value=student>Student</button>
+                <button name=account value=studentb>Student B</button></form></main>""")
+        if account not in ("operator", "student", "studentb"):
             raise HTTPException(400)
         code = secrets.token_urlsafe(36)
         self.codes[code] = (time.time() + 120, code_challenge, account)
@@ -179,6 +180,7 @@ def serve(dsn, root, test=False):
             raise PermissionError("Stage external commands and DNS disabled")
 
     with psycopg.connect(dsn) as db:
+        run_id, = db.execute("SELECT DISTINCT run_id FROM smartcampus_private.launch_participants").fetchone()
         observed, = db.execute("SELECT min(created_at) FROM auth.users").fetchone()
     (home / "objects").mkdir(exist_ok=True, mode=0o700)
     sys.addaudithook(guard)
@@ -189,6 +191,7 @@ def serve(dsn, root, test=False):
                       SMARTCAMPUS_METRICS_WORKSPACE_ID="33333333-3333-4333-8333-333333333333",
                       SMARTCAMPUS_METRICS_RELEASE_ID="closed-rc", SMARTCAMPUS_CAPTURE_FROM_INSTALL="1",
                       SMARTCAMPUS_METRICS_OBSERVED_FROM=observed.isoformat(),
+                      SMARTCAMPUS_TEST_RUN_ID=run_id, SMARTCAMPUS_AI_MODE="extractive",
                       PYTHON_DOTENV_DISABLED="1")
     from backend.app.routes import session
     auth = Auth(dsn, key.read_bytes())

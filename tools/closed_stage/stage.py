@@ -112,9 +112,18 @@ def object_manifest(root, destination=None):
 
 
 def verify_objects(db, manifest):
-    rows = db.execute("""SELECT source_key,source_bytes,source_sha256 FROM public.documents
-                         WHERE deleted_at IS NULL AND ingestion_status='ready'""").fetchall()
-    for key, size, digest in rows:
+    rows = db.execute("""SELECT d.source_key,d.source_bytes,d.source_sha256,
+                         EXISTS (SELECT FROM public.upload_intents i
+                             JOIN smartcampus_private.text_uploads t ON t.intent_id=i.id
+                             WHERE i.document_id=d.id AND i.owner_key=d.owner_key AND i.status='ready'),
+                         EXISTS (SELECT FROM public.document_chunks c WHERE c.owner_key=d.owner_key
+                             AND c.document_id=d.id AND c.deleted_at IS NULL AND btrim(c.excerpt)<>'')
+                         FROM public.documents d WHERE d.deleted_at IS NULL AND d.ingestion_status='ready'""").fetchall()
+    for key, size, digest, text_only, has_text in rows:
+        if text_only:
+            if not has_text or not size or not digest or key in manifest:
+                raise SystemExit("Ready text-only document lacks text, metadata, or still has original bytes")
+            continue
         if not key or chr(92) in key or any(part in ("", ".", "..") for part in key.split("/")):
             raise SystemExit("Unsafe ready document source key")
         if manifest.get(key) != (size, digest):
@@ -124,7 +133,10 @@ def verify_objects(db, manifest):
 
 def verify():
     backup = Path(tempfile.mkdtemp(prefix="backup-", dir=HOME))
-    run("pg_dump", "-Fc", "-f", backup / "stage.dump", "smartcampus")
+    with psycopg.connect(DSN) as db:
+        if db.execute("SELECT EXISTS(SELECT FROM smartcampus_private.upload_parts)").fetchone()[0]:
+            raise SystemExit("In-flight transfers. Finish or cancel transfers before backup.")
+    run("pg_dump", "--no-unlogged-table-data", "-Fc", "-f", backup / "stage.dump", "smartcampus")
     original = object_manifest(HOME / "objects", backup / "objects")
     with disposable_database() as replica, tempfile.TemporaryDirectory(dir=HOME) as scratch:
         restored = Path(scratch) / "objects"

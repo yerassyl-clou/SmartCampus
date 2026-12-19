@@ -15,8 +15,21 @@ def main(command):
         sys.stdout.buffer.write(result.getvalue())
         return
     with psycopg.connect(DSN) as db:
-        assert db.execute("SELECT count(*) FROM auth.users WHERE email LIKE '%@example.test'").fetchone() == (2,)
-        if command == "rollover":
+        assert db.execute("SELECT count(*) FROM auth.users WHERE email LIKE '%@example.test'").fetchone() == (3,)
+        if command == "evidence":
+            import json
+            row = db.execute("""
+                SELECT (SELECT min(run_id) FROM smartcampus_private.launch_participants),
+                  (SELECT count(*) FROM smartcampus_private.launch_participants WHERE active AND run_id IS NOT NULL),
+                  (SELECT count(*) FROM smartcampus_private.upload_parts),
+                  (SELECT count(*) FROM storage.objects),
+                  (SELECT count(*) FROM smartcampus_private.text_uploads),
+                  (SELECT count(*) FROM public.document_chunks WHERE deleted_at IS NULL),
+                  (SELECT count(*) FROM public.documents WHERE ingestion_status='ready' AND deleted_at IS NULL)
+            """).fetchone()
+            assert row[0] and row[1:4] == (3,0,0) and row[5] >= row[6], row
+            print(json.dumps(dict(zip(('run_id','participants','temporary_parts','objects','text_uploads','chunks','ready'),row))))
+        elif command == "rollover":
             db.execute("UPDATE public.consent_policy SET current_version='privacy-' || gen_random_uuid()::text")
         elif command == "expire":
             db.execute("UPDATE public.operator_acl SET expires_at=now()-interval '1 second'")

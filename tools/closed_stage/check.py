@@ -10,7 +10,7 @@ from emulator import LOCAL, CALLBACK, b64
 
 def check(app):
     with TestClient(app, base_url=LOCAL) as browser:
-        for account, role in [("operator", "admin"), ("student", "student")]:
+        for account, role in [("operator", "admin"), ("student", "student"), ("studentb", "student")]:
             verifier = token_urlsafe(48)
             params = dict(provider="google", redirect_to=CALLBACK+"?sb_flow_id="+"a"*32,
                           code_challenge=b64(sha256(verifier.encode()).digest()), code_challenge_method="s256")
