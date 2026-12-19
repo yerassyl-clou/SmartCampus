@@ -11,6 +11,8 @@ test('a lost PATCH receipt resumes the original file, then verifies the exact ca
   let ready = false
   let offset = 0
   const methods = []
+  const proxyRequests = []
+  await page.context().addCookies([{ name:'lab_access', value:'allowed', url:'http://127.0.0.1:5287', httpOnly:true }])
   await page.setViewportSize({width:375,height:820})
   await page.addInitScript(() => {
     localStorage.setItem('sb-127-auth-token', JSON.stringify({
@@ -38,6 +40,7 @@ test('a lost PATCH receipt resumes the original file, then verifies the exact ca
       return reply({document_id:documentId,intent_id:intent,version:1,status:'reserved'})
     }
     if (path.endsWith('/uploads/'+intent)) {
+      proxyRequests.push([request.method(), (await request.headerValue('cookie'))?.includes('lab_access=allowed')])
       methods.push(request.method())
       if (request.method()==='HEAD') return route.fulfill({status:200,headers:{
         'Tus-Resumable':'1.0.0','Upload-Length':String(bytes.length),'Upload-Offset':String(offset),
@@ -73,6 +76,7 @@ test('a lost PATCH receipt resumes the original file, then verifies the exact ca
   await expect(button('Download')).toHaveCount(0)
   await expect(page.getByText(/The original is removed/)).toBeVisible()
   expect(methods).toEqual(['reserve','HEAD','PATCH','HEAD','finalize'])
+  expect(proxyRequests).toEqual([['HEAD',true],['PATCH',true],['HEAD',true]])
   await button('Source excerpt').last().click()
   await expect(page.getByRole('dialog')).toContainText(source.quote)
   await page.keyboard.press('Escape')

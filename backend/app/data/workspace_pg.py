@@ -2,10 +2,47 @@
 import hashlib
 import json
 import os
+import re
+from pathlib import Path
 from contextlib import contextmanager
 from uuid import UUID
 
 from fastapi import HTTPException
+
+
+# Supabase publishes the shared pooler trust anchor at
+# https://supabase-downloads.s3-ap-southeast-1.amazonaws.com/prod/ssl/prod-ca-2021.crt
+# Package the public CA with the server. Never bootstrap trust from a live peer.
+POOLER_CA = Path(__file__).resolve().with_name("supabase-root-2021.crt")
+
+
+def preview_tls(dsn):
+    """Keep socket-only local fixtures independent of the hosted trust store."""
+    if os.getenv("VERCEL_ENV") != "preview" or not os.getenv("VERCEL"):
+        return {}
+    from psycopg.conninfo import conninfo_to_dict
+
+    params = conninfo_to_dict(dsn)
+    host = params.get("host", "")
+    if (not re.fullmatch(r"[a-z0-9-]+\.pooler\.supabase\.com", host)
+            or params.get("hostaddr") or params.get("service") or not POOLER_CA.is_file()):
+        raise HTTPException(503, "storage_unavailable")
+    # Keyword parameters override libpq URL defaults, including sslrootcert=system.
+    return {"sslmode": "verify-full", "sslrootcert": str(POOLER_CA), "gssencmode": "disable"}
+
+
+def failure_class(exc):
+    """Only fixed diagnostic labels can enter runtime logs."""
+    if exc.sqlstate:
+        return "postgres"
+    reason = str(exc).lower()
+    if "certificate" in reason or "ssl" in reason or "tls" in reason:
+        return "tls"
+    if "timeout" in reason or "timed out" in reason:
+        return "timeout"
+    if "authentication" in reason or "tenant or user not found" in reason:
+        return "authentication"
+    return "connection"
 
 
 def profile(db, actor):
@@ -31,7 +68,8 @@ def transaction(actor, consent=True, *, repeatable=False):
     if not claims or claims.get("sub") != sub:
         raise HTTPException(401, "session_required")
     try:
-        with psycopg.connect(dsn, row_factory=dict_row, connect_timeout=5, prepare_threshold=None) as db:
+        with psycopg.connect(dsn, row_factory=dict_row, connect_timeout=5, prepare_threshold=None,
+                             **preview_tls(dsn)) as db:
             if repeatable:
                 db.execute("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ")
             db.execute("SET LOCAL ROLE smartcampus_workspace_api")
@@ -50,7 +88,8 @@ def transaction(actor, consent=True, *, repeatable=False):
     except psycopg.Error as exc:
         # Keep SQL, constraint details, data and credentials out of API errors.
         import logging
-        logging.getLogger(__name__).warning("workspace database error state=%s", exc.sqlstate)
+        logging.getLogger(__name__).warning("workspace database error state=%s category=%s",
+                                            exc.sqlstate, failure_class(exc))
         if exc.sqlstate == "42501":
             raise HTTPException(403, "access_denied") from None
         if exc.sqlstate == "P0002":
