@@ -386,7 +386,7 @@ class FinancialReport(BaseDocTemplate):
         canvas.line(17 * mm, 13 * mm, A4[0] - 17 * mm, 13 * mm)
         canvas.setFillColor(MUTED)
         canvas.setFont("Helvetica", 7.3)
-        canvas.drawString(17 * mm, 8.5 * mm, "SmartCampus · FINAL-19 · Review draft")
+        canvas.drawString(17 * mm, 8.5 * mm, "SmartCampus · FINAL-19 — actual performance, finances and contributions · Review draft")
         canvas.drawRightString(A4[0] - 17 * mm, 8.5 * mm, f"Page {doc.page}")
         canvas.restoreState()
 

@@ -2,8 +2,8 @@
 
 **File 08 · SmartCampus Student Workspace · Owner: Gleb**
 **Evidence cutoff:** 18 December 2026, Asia/Almaty
-**Status:** Owner-prepared review draft; FINAL-15 acceptance and independent
-review are pending.
+**Status:** Owner-prepared review draft; FINAL-15 — business case, backlog,
+resource plan and risks acceptance and independent review are pending.
 
 ## Executive summary
 
@@ -23,13 +23,12 @@ unavailable, so the historical M10 break-even claim remains unverified. A
 {{FORECAST}}
 
 Source: SRC-03, historical SIS89/SIS1011 forecast pointer in the
-[pinned source register](https://github.com/yerassyl-clou/SmartCampus/blob/825b18c96cdd7645cba590a11bb07b983e5f695a/docs/final-exam/SOURCE_REGISTER.md).
-The annual scenario rows and explicit unknown-month rows are byte-identical
-to FINAL-15 PR #72's `finance/FORECAST.csv` at
-[revision `bdbc380e55a3dbc3e39726ea68e5c1d49121b4f9`](https://github.com/yerassyl-clou/SmartCampus/blob/bdbc380e55a3dbc3e39726ea68e5c1d49121b4f9/docs/final-exam/finance/FORECAST.csv)
-(Git blob SHA-1 `6393b965ad223b3c11088ebdfad06446f014d003`). This shared input
-does not imply FINAL-15 acceptance. The permissioned source workbook and
-monthly schedule were not present in the reviewed repository. M1-M12 remain
+[current source register](https://github.com/yerassyl-clou/SmartCampus/blob/feature/FINAL-19-actual-performance/docs/final-exam/SOURCE_REGISTER.md).
+The annual scenario rows and explicit unknown-month rows match the current
+[finance/FORECAST.csv](https://github.com/yerassyl-clou/SmartCampus/blob/feature/FINAL-19-actual-performance/docs/final-exam/finance/FORECAST.csv).
+This shared input does not imply FINAL-15 — business case, backlog, resource
+plan and risks acceptance. The permissioned source workbook and monthly
+schedule were not present in the reviewed repository. M1-M12 remain
 unallocated; annual values are recorded once, with one USD 800 startup cost.
 No labor rate was provided, so labor is not converted into a fabricated
 expense.
@@ -41,7 +40,7 @@ expense.
 Variance convention: supported actual minus approved budget in the same
 currency, scope and period. Unknown actual means unknown variance, not zero.
 Quota units are shown separately and are never added to dollars.
-The [coordinator's dated cost review](https://github.com/yerassyl-clou/SmartCampus/blob/825b18c96cdd7645cba590a11bb07b983e5f695a/docs/final-exam/management/CONTRIBUTION_AND_COST_EVIDENCE.md)
+The [FINAL-19 — actuals and variance ledger](https://github.com/yerassyl-clou/SmartCampus/blob/feature/FINAL-19-actual-performance/docs/final-exam/finance/ACTUALS.md)
 records the scoped provider-query failure and unavailable invoice.
 
 ## Planned resources and supported effort
@@ -51,7 +50,8 @@ records the scoped provider-query failure and unavailable invoice.
 The 8-SP SIS89 delivery, 13-SP SIS6-7 planning baseline and FINAL V2 task
 board are separate scopes. Story points, task estimates, local test duration
 and AI processing are not human labor hours. The historic 114-hour draft is
-not confirmed as the accepted FINAL-15 plan. All four owners' actual human
+not confirmed as the accepted FINAL-15 — business case, backlog, resource plan
+and risks plan. All four owners' actual human
 minutes remain unconfirmed in this evidence cut.
 
 ## Dated performance and scope
@@ -66,12 +66,16 @@ Markers are discrete and are not connected or interpolated. The SIS89 chart
 is a different historical 8-SP series; no graph joins those units. All
 points, unknowns and cutoff dates are reproducible from
 `docs/final-exam/monitoring/BURNUP.csv`; daily source events are in
-`DAILY_PERFORMANCE.csv`. The [11 Dec board snapshot](https://github.com/yerassyl-clou/SmartCampus/blob/ff1a6f9244e931282bd78d082758bc3876d87cb6/docs/final-exam/evidence/FINAL-13/board-2026-12-11.json)
-and [14 Dec snapshot](https://github.com/yerassyl-clou/SmartCampus/blob/ff1a6f9244e931282bd78d082758bc3876d87cb6/docs/final-exam/evidence/FINAL-13/board-2026-12-14.json)
-are the archived exact exports. The [17/18 Dec cutoff aggregates](https://app.clickup.co/t/z8q7hby8e2#comment-1100310000326391)
-are reviewer-confirmed; the missing all-21 filtered export remains an open
-evidence request recorded in `EV-FINAL-19-02.md`. Historical SIS89 points
-are supported by the [pinned sprint review](https://github.com/yerassyl-clou/SmartCampus/blob/96f682c82864184012dab4e3e62f0e0e2e51e89b/docs/SIS89_09_SPRINT_REVIEW.md)
+`DAILY_PERFORMANCE.csv`. The 11 and 14 Dec board observations are recorded in
+the normalized [BURNUP.csv](https://github.com/yerassyl-clou/SmartCampus/blob/feature/FINAL-19-actual-performance/docs/final-exam/monitoring/BURNUP.csv)
+and the [task-board evidence record](https://github.com/yerassyl-clou/SmartCampus/blob/feature/FINAL-19-actual-performance/docs/final-exam/management/TASK_BOARD_EVIDENCE.md).
+The raw FINAL-13 — isolated cloud candidate and rollback snapshot JSON files
+are not included in the current repository branch. The [FINAL-19 — actual
+performance, finances and contributions review comment](https://app.clickup.com/t/z8q7hby8e2#comment-1100310000326391)
+contains the reviewer-confirmed 17/18 Dec cutoff aggregates; the missing
+all-21 filtered export remains an open evidence request recorded in
+[EV-FINAL-19-02 — filtered task-export evidence request](https://github.com/yerassyl-clou/SmartCampus/blob/feature/FINAL-19-actual-performance/docs/final-exam/evidence/FINAL-19/EV-FINAL-19-02.md).
+Historical SIS89 points are supported by the [SIS89_09 sprint review](https://github.com/yerassyl-clou/SmartCampus/blob/feature/FINAL-19-actual-performance/docs/SIS89_09_SPRINT_REVIEW.md)
 and its separate CSVs.
 
 ## Four-owner contribution and actuals
@@ -94,8 +98,9 @@ authorization, account-specific quota, billing and privacy controls.
 
 Request the redacted Vercel/Supabase/provider usage and billing evidence for
 an explicit period, each owner's dated time confirmation, permissioned
-17/18 Dec all-21 board exports with filter/time, and FINAL-15's accepted
-forecast revision or scoped coordinator disposition. Record any later
+17/18 Dec all-21 board exports with filter/time, and FINAL-15 — business case,
+backlog, resource plan and risks accepted forecast revision or scoped
+coordinator disposition. Record any later
 evidence as a dated appendix; do not rewrite this 18 December cutoff.
 
 ### Slide-ready summary
@@ -121,3 +126,21 @@ Use the finance table with “actual unknown” visible.
 permissioned task evidence, check arithmetic, draft the report and generate
 the chart/PDF. Owner time, costs, interpretations and final acceptance
 remain subject to human confirmation and independent review.
+
+## Sources
+
+- **SRC-03 — historical forecast:** [source register](https://github.com/yerassyl-clou/SmartCampus/blob/feature/FINAL-19-actual-performance/docs/final-exam/SOURCE_REGISTER.md) and [current normalized forecast](https://github.com/yerassyl-clou/SmartCampus/blob/feature/FINAL-19-actual-performance/docs/final-exam/finance/FORECAST.csv). The permissioned original workbook and monthly allocation are not in the repository.
+- **FINAL-01 — publish V2 delivery contracts and baseline:** [task record](https://github.com/yerassyl-clou/SmartCampus/blob/feature/FINAL-19-actual-performance/docs/final-exam/tasks/FINAL-01.md) and [contribution record](https://github.com/yerassyl-clou/SmartCampus/blob/feature/FINAL-19-actual-performance/docs/final-exam/contributions/FINAL-01.json).
+- **FINAL-03 — freeze PostgreSQL schema and ownership:** [task record](https://github.com/yerassyl-clou/SmartCampus/blob/feature/FINAL-19-actual-performance/docs/final-exam/tasks/FINAL-03.md), [contribution record](https://github.com/yerassyl-clou/SmartCampus/blob/feature/FINAL-19-actual-performance/docs/final-exam/contributions/FINAL-03.json) and [schema QA](https://github.com/yerassyl-clou/SmartCampus/blob/feature/FINAL-19-actual-performance/docs/final-exam/quality/SCHEMA_QA.md).
+- **FINAL-04 — freeze API examples and enable offline CI:** [official task page](https://app.clickup.com/t/z8q7hby8dk).
+- **FINAL-06 — localized shell, auth and guest demo:** [task record](https://github.com/yerassyl-clou/SmartCampus/blob/feature/FINAL-19-actual-performance/docs/final-exam/tasks/FINAL-06.md), [contribution record](https://github.com/yerassyl-clou/SmartCampus/blob/feature/FINAL-19-actual-performance/docs/final-exam/contributions/FINAL-06.json) and [UI shell QA](https://github.com/yerassyl-clou/SmartCampus/blob/feature/FINAL-19-actual-performance/docs/final-exam/quality/UX_SHELL_QA.md).
+- **FINAL-07 — bounded upload and document ingestion:** [task record](https://github.com/yerassyl-clou/SmartCampus/blob/feature/FINAL-19-actual-performance/docs/final-exam/tasks/FINAL-07.md), [contribution record](https://github.com/yerassyl-clou/SmartCampus/blob/feature/FINAL-19-actual-performance/docs/final-exam/contributions/FINAL-07.json) and [ingestion QA](https://github.com/yerassyl-clou/SmartCampus/blob/feature/FINAL-19-actual-performance/docs/final-exam/quality/INGESTION_QA.md).
+- **FINAL-08 — serverless API and personal workspace CRUD:** [official task page](https://app.clickup.com/t/z8q7hby8dq).
+- **FINAL-09 — retrieval, usage ledgers and safe deletion:** [official task page](https://app.clickup.com/t/z8q7hby8dr).
+- **FINAL-11 — grounded conversations and deadline suggestions:** [official task page](https://app.clickup.com/t/z8q7hby8du).
+- **FINAL-13 — isolated cloud candidate and rollback:** [official task page](https://app.clickup.com/t/z8q7hby8dw), [task-board evidence record](https://github.com/yerassyl-clou/SmartCampus/blob/feature/FINAL-19-actual-performance/docs/final-exam/management/TASK_BOARD_EVIDENCE.md) and [normalized task-count observations](https://github.com/yerassyl-clou/SmartCampus/blob/feature/FINAL-19-actual-performance/docs/final-exam/monitoring/BURNUP.csv). The cited raw 11/14 Dec JSON snapshots are not present in this branch.
+- **FINAL-14 — qualify the integrated candidate and document technical risks:** [official task page](https://app.clickup.com/t/z8q7hby8dx).
+- **FINAL-15 — business case, backlog, resource plan and risks:** [official task page](https://app.clickup.com/t/z8q7hby8dy). Acceptance remains pending.
+- **FINAL-18 — dashboard metrics and pilot evidence:** [task record](https://github.com/yerassyl-clou/SmartCampus/blob/feature/FINAL-19-actual-performance/docs/final-exam/tasks/FINAL-18.md), [handoff](https://github.com/yerassyl-clou/SmartCampus/blob/feature/FINAL-19-actual-performance/docs/final-exam/handoffs/FINAL-18.md) and [contribution record](https://github.com/yerassyl-clou/SmartCampus/blob/feature/FINAL-19-actual-performance/docs/final-exam/contributions/FINAL-18.json).
+- **FINAL-19 — close actual performance, finances and contributions:** [task record](https://github.com/yerassyl-clou/SmartCampus/blob/feature/FINAL-19-actual-performance/docs/final-exam/tasks/FINAL-19.md), [handoff](https://github.com/yerassyl-clou/SmartCampus/blob/feature/FINAL-19-actual-performance/docs/final-exam/handoffs/FINAL-19.md), [actuals and variance ledger](https://github.com/yerassyl-clou/SmartCampus/blob/feature/FINAL-19-actual-performance/docs/final-exam/finance/ACTUALS.md), [team contribution record](https://github.com/yerassyl-clou/SmartCampus/blob/feature/FINAL-19-actual-performance/docs/final-exam/contributions/TEAM_CONTRIBUTION.md), [event timeline](https://github.com/yerassyl-clou/SmartCampus/blob/feature/FINAL-19-actual-performance/docs/final-exam/monitoring/EVENT_TIMELINE.md), [daily performance data](https://github.com/yerassyl-clou/SmartCampus/blob/feature/FINAL-19-actual-performance/docs/final-exam/monitoring/DAILY_PERFORMANCE.csv), [burnup data](https://github.com/yerassyl-clou/SmartCampus/blob/feature/FINAL-19-actual-performance/docs/final-exam/monitoring/BURNUP.csv), [retrospective](https://github.com/yerassyl-clou/SmartCampus/blob/feature/FINAL-19-actual-performance/docs/final-exam/monitoring/RETROSPECTIVE.md) and [open evidence request](https://github.com/yerassyl-clou/SmartCampus/blob/feature/FINAL-19-actual-performance/docs/final-exam/evidence/FINAL-19/EV-FINAL-19-02.md).
+- **FINAL-20 — offline backup demo and technical defense evidence:** [official task page](https://app.clickup.com/t/z8q7hby8e3).

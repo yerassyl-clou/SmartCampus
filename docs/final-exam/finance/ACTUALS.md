@@ -54,9 +54,9 @@ department-months`; this is not a calendar month.
 
 | Scope | Planned effort | Supported actual effort | Variance / treatment |
 |---|---|---|---|
-| FINAL-19 task estimate | 140 active owner minutes, including an 85-minute human-touch subset; 95 agent-only processing minutes; 15-minute rework reserve. These categories are estimates and are not additive measures of human labor. | Unknown | Actual time not captured; variance unknown |
-| FINAL-19 remaining-effort note, 8 Dec | 4–7 owner hours including review/rework; capacity unconfirmed | Unknown | Estimate only; no inference from elapsed time or tool runs |
-| Earlier resource-plan draft, 8 Dec | 33 + 30 + 23 + 22 + 6 shared = 114 planned hours | Unknown | Draft, not confirmed as accepted FINAL-15 baseline and not a timesheet |
+| FINAL-19 — actual performance, finances and contributions: task estimate | 140 active owner minutes, including an 85-minute human-touch subset; 95 agent-only processing minutes; 15-minute rework reserve. These categories are estimates and are not additive measures of human labor. | Unknown | Actual time not captured; variance unknown |
+| FINAL-19 — actual performance, finances and contributions: remaining-effort note, 8 Dec | 4–7 owner hours including review/rework; capacity unconfirmed | Unknown | Estimate only; no inference from elapsed time or tool runs |
+| Earlier resource-plan draft, 8 Dec | 33 + 30 + 23 + 22 + 6 shared = 114 planned hours | Unknown | Draft, not confirmed as accepted FINAL-15 — business case, backlog, resource plan and risks baseline and not a timesheet |
 | SIS 8–9 historical delivery | 8 development story points accepted cumulatively by 4 Nov 12:42 interim checkpoint | Actual human hours unknown | Story points are not labor hours |
 | SIS 6–7 historical planning | 13 planned story points; provisional capacity 16 SP | Actual completion/effort not evidenced here | Separate period from SIS 8–9; do not combine SP or treat capacity as delivery |
 

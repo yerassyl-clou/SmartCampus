@@ -1,7 +1,7 @@
 # Team Contribution and Confirmation Record
 
 **Evidence cut:** 18 December 2026, Asia/Almaty
-**Scope:** File 08 and FINAL-19 transfer input. This record does not assign
+**Scope:** File 08 and FINAL-19 — close actual performance, finances and contributions transfer input. This record does not assign
 percentages or certify hours.
 
 ## Method
@@ -19,10 +19,10 @@ available.
 
 | Owner | Role / work supported by dated records | Actual human time | Owner confirmation / share | Cost evidence |
 |---|---|---|---|---|
-| Yerassyl Babayev | Coordination, delivery contracts, integration/release evidence and offline metrics checks. Sources: FINAL-01 records; `management/CONTRIBUTION_AND_COST_EVIDENCE.md` dated 14 Dec; FINAL-18 dated record. | Unknown; task records contain null actual minutes. | Owner/peer confirmation for contribution statement and hours not present in the evidence supplied to this packet. | Coordinator's scoped Vercel query returned `costs_not_found`; Supabase invoice unavailable. No project-wide actual derived. |
-| Danaya Aliyeva | Design, trilingual shell, course/deadline UI, guarded chat and pilot/FINAL-09 artifacts. Source: `contributions/DANAYA-2026-12-14.md`, which says human minutes and her own statement remain unconfirmed. | Unknown. | Awaiting Danaya's explicit confirmation; technical work is supported by cited revision records, not an accepted share. | Her addendum says no attributable Codex, hosting or inference charges supplied; shared costs still require central reconciliation. |
-| Gleb Yurtayev | Schema, upload/ingestion, quotas, forecasts and current FINAL-19 report. Sources: `contributions/FINAL-03.json`, `FINAL-07.json` and the FINAL-19 packet. | Unknown for historical project work. This report-preparation session is not an historical timesheet. | Own statement / independent review remains pending. | Actual cash/quota usage unknown; shared cost is not allocated individually. |
-| Ratislav Ovchinnikov | API contracts, workspace/chat behavior, local tests and backup demo. Sources: `FINAL-04`, `FINAL-08`, `FINAL-11`, `FINAL-14`, `FINAL-20` contribution records and scoped local QA reports. | Unknown; cited task records report null actual minutes. | Awaiting Ratislav's explicit confirmation and any human time evidence. | No individually attributable project cost evidence supplied; shared cost reconciliation remains unknown. |
+| Yerassyl Babayev | Coordination, delivery contracts, integration/release evidence and offline metrics checks. Sources: FINAL-01 — publish V2 delivery contracts and baseline records; `finance/ACTUALS.md` dated 14 Dec; FINAL-18 — dashboard metrics and pilot evidence dated record. | Unknown; task records contain null actual minutes. | Owner/peer confirmation for contribution statement and hours not present in the evidence supplied to this packet. | Coordinator's scoped Vercel query returned `costs_not_found`; Supabase invoice unavailable. No project-wide actual derived. |
+| Danaya Aliyeva | Design, trilingual shell, course/deadline UI, guarded chat and FINAL-09 — retrieval, usage-ledger and safe-deletion artifacts. Source: `contributions/DANAYA-2026-12-14.md`, which says human minutes and her own statement remain unconfirmed. | Unknown. | Awaiting Danaya's explicit confirmation; technical work is supported by cited revision records, not an accepted share. | Her addendum says no attributable Codex, hosting or inference charges supplied; shared costs still require central reconciliation. |
+| Gleb Yurtayev | FINAL-03 — PostgreSQL schema and ownership, FINAL-07 — bounded upload and ingestion, quotas, forecasts and current FINAL-19 — actual performance, finances and contributions report. Sources: FINAL-03 — schema/ownership and FINAL-07 — ingestion contribution records, plus the FINAL-19 — actuals and finance packet. | Unknown for historical project work. This report-preparation session is not an historical timesheet. | Own statement / independent review remains pending. | Actual cash/quota usage unknown; shared cost is not allocated individually. |
+| Ratislav Ovchinnikov | API contracts, workspace/chat behavior, local tests and backup demo. Sources: FINAL-04 — API examples/offline CI, FINAL-08 — serverless API/workspace CRUD, FINAL-11 — grounded conversations/deadline suggestions, FINAL-14 — candidate qualification/technical risks and FINAL-20 — backup demo/technical defense contribution records and scoped local QA reports. | Unknown; cited task records report null actual minutes. | Awaiting Ratislav's explicit confirmation and any human time evidence. | No individually attributable project cost evidence supplied; shared cost reconciliation remains unknown. |
 
 ## Open confirmations and evidence requests
 
@@ -33,7 +33,7 @@ available.
 - No supported basis exists to rank relative contribution or normalize
   shares. Do not use commit counts, PRs, estimates, task points, AI-agent
   runtime or assigned work as proxies for percentages.
-- An owner-specific confirmation request was posted on FINAL-19 in ClickUp
+- An owner-specific confirmation request was posted on FINAL-19 — close actual performance, finances and contributions in ClickUp
   under comment `1100310000326452` on 18 Dec 2026. Requested period: FINAL
   work through the 18 Dec 2026 evidence cut. Each owner is asked to confirm
   or correct the attributed statement and provide dated human minutes with
