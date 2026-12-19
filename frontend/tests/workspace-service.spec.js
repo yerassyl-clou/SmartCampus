@@ -12,7 +12,7 @@ test('thread identity and source chunk are preserved', async () => {
   await expect(client.getSource(course)).rejects.toThrow()
 })
 
-test('stale notice blocks courses until server confirms acceptance', async ({page}) => {
+test.beforeEach(async ({page}) => {
   await page.setViewportSize({width:360,height:740})
   await page.addInitScript(() => {
     localStorage.setItem('sb-127-auth-token', JSON.stringify({
@@ -20,6 +20,9 @@ test('stale notice blocks courses until server confirms acceptance', async ({pag
       expires_at:Math.floor(Date.now()/1000)+3600, user:{id:'test'},
     }))
   })
+})
+
+test('stale notice blocks courses until server confirms acceptance', async ({page}) => {
   let accepted = false
   const requests = []
   await page.route('**/api/v2/**', async route => {
@@ -51,4 +54,51 @@ test('stale notice blocks courses until server confirms acceptance', async ({pag
   await page.goto('/app/admin')
   await expect(page.getByText('Access denied')).toBeVisible()
   expect(requests.some(path=>path.includes('/admin'))).toBe(false)
+})
+
+test('course reader keeps the exact verified citation across pane and locale changes', async ({page}) => {
+  const citation = {
+    document_id:'00000000-0000-4000-8000-000000000003',
+    chunk_id:'00000000-0000-4000-8000-000000000004',
+    page_or_section:'Section 3', quote:'Final assignment',
+  }
+  await page.route('**/api/v2/**', async route => {
+    const url = new URL(route.request().url())
+    const path = url.pathname
+    const reply = data => route.fulfill({json:{request_id:'test',data}})
+    const rows = (...items) => reply({items,next_cursor:null})
+    if (path.endsWith('/session')) return reply({
+      verified:true, allowed_mode:'workspace', role:'student',
+      current_notice_version:'v1', notice_version:'v1', consent_state:'accepted',
+    })
+    if (path.endsWith('/courses/'+course)) return reply({id:course,name:'Physics'})
+    if (path.endsWith('/threads')) return rows({id:thread,course_id:course})
+    if (path.endsWith('/messages')) return rows({
+      id:'00000000-0000-4000-8000-000000000005',text:'Read section three.',
+      kind:'grounded',role:'assistant',locale:'en',citations:[citation],
+    })
+    if (path.endsWith('/source')) {
+      expect(url.searchParams.get('chunk_id')).toBe(citation.chunk_id)
+      return reply(citation)
+    }
+    return rows()
+  })
+  await page.goto('/app/courses/'+course+'/chats/'+thread)
+  await expect(page.getByRole('heading',{name:'Physics'})).toBeVisible()
+  await page.getByRole('button',{name:'Documents',exact:true}).click()
+  await expect(page.locator('#work-documents')).toBeVisible()
+  await page.getByRole('button',{name:'Chat',exact:true}).click()
+  const open = page.getByRole('button',{name:'Open source'})
+  await open.click()
+  await expect(page.getByRole('dialog')).toContainText(citation.quote)
+  await page.keyboard.press('Escape')
+  await expect(open).toBeFocused()
+  for (const width of [320,375,841,1440]) {
+    await page.setViewportSize({width,height:850})
+    for (const locale of ['en','kk','ru']) {
+      await page.locator('header select').selectOption(locale)
+      await expect(page.getByText('Read section three.')).toBeVisible()
+      expect(await page.evaluate(()=>document.documentElement.scrollWidth)).toBe(width)
+    }
+  }
 })

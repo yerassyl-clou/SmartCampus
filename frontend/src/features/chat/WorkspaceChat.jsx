@@ -154,7 +154,7 @@ function VerifiedSource({ client, citation, t, onDenied }) {
 
   return <>
     <Action onClick={open}>{t('chatOpenSource')}</Action>
-    <dialog ref={dialog} className="sc-dialog" aria-label={t('source')} onClose={() => {
+    <dialog ref={dialog} className="sc-dialog sc-reader" aria-label={t('source')} onClose={() => {
       controller.current?.abort()
       trigger.current?.focus()
     }}>
@@ -172,7 +172,7 @@ function VerifiedSource({ client, citation, t, onDenied }) {
 
 const providerErrors = new Set(['provider_unavailable', 'provider_timeout', 'provider_rate_limit'])
 
-export function ThreadChat({ client, route, locale, t, signOut }) {
+export function ThreadChat({ embedded, client, route, locale, t, signOut }) {
   const courseId = route.params.courseId.toLowerCase()
   const threadId = route.params.threadId.toLowerCase()
   const [messages, setMessages] = useState(null)
@@ -303,10 +303,10 @@ export function ThreadChat({ client, route, locale, t, signOut }) {
 
   return <div className="sc-workspace-chat">
 
-    <div className="sc-heading">
+    {embedded ? <h2>{t('chat')}</h2> : <div className="sc-heading">
       <div><a href={courseHref(courseId)}>{t('backCourse')}</a><h1>{t('chat')}</h1></div>
       <Action onClick={signOut}>{t('logout')}</Action>
-    </div>
+    </div>}
     <Card aria-busy={refreshing || undefined}>
       {problem && <p role="alert" className="sc-error">{t(problem)}</p>}
       {!messages && !problem && <p role="status">{t('authChecking')}</p>}
@@ -316,7 +316,7 @@ export function ThreadChat({ client, route, locale, t, signOut }) {
       }}>{t('retry')}</Action>}
       {messages && <>
         {messages.length ? <ol className="sc-chat-transcript" role="list" aria-label={t('chatTranscript')}>
-          {messages.map(message => <li key={message.id}>
+          {messages.map(message => <li key={message.id} data-role={message.role}>
             <strong>{t(message.role === 'user' ? 'chatYou' : 'chatAssistant')}</strong>
             <p lang={message.locale}>{message.text}</p>
             {message.citations?.map(citation => <VerifiedSource key={citation.chunk_id}

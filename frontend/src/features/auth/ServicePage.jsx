@@ -50,8 +50,10 @@ export default function ServicePage({ session, authConfig, route, t, locale, sig
   if (!consentGranted) return <Consent {...{session,t,signOut,recheck}}/>
   if (route.id === 'admin') return source ? <AdminReport {...{source,t,locale,signOut}}/> :
     <Card><h1>{t('admin')}</h1><p role="alert">{t('analyticsUnavailable')}</p><Action onClick={signOut}>{t('logout')}</Action></Card>
-  if (route.id === 'thread') return <ThreadChat client={chat} {...{route,locale,t,signOut}}/>
-  return <ServiceWorkspace {...{client,route,locale,signOut}} translate={t} inspectDocuments
+  const thread = route.id === 'thread'
+  const workspaceRoute = thread ? {id:'course',params:{id:route.params.courseId}} : route
+  return <ServiceWorkspace route={workspaceRoute} {...{client,locale,signOut}}
+    conversation={thread && <ThreadChat embedded client={chat} {...{route,locale,t,signOut}}/>} translate={t} inspectDocuments
     documentProps={{authConfig,accessToken,call,noticeVersion,consentGranted}}
     courseContent={course => <CourseChat client={chat} courseId={course.id} t={t}/>}/>
 }

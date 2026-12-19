@@ -1,5 +1,6 @@
 import React, { useState } from 'react'
-import { Action, Card, SourceDialog } from '../../app/components.jsx'
+import { Glyph } from '../../app/Glyph.jsx'
+import { Action, Card, ExampleAnswer, SourceDialog } from '../../app/components.jsx'
 import { authConfig } from '../auth/WorkspaceAuth.jsx'
 import {
   formatDemoDate, readSyntheticCourse, replaySyntheticAnswer, researchBriefPrompt, sampleCourseSlug,
@@ -30,12 +31,15 @@ export function DemoHome({ locale, t }) {
       <div><h1>{t('courses')}</h1><p className="sc-muted">{t('guestIntro')}</p></div>
       <Action href="/signin">{t(authConfig ? 'google' : 'uiHold')}</Action>
     </div>
-    <div className="sc-two">
-      <Card>
+    <img className="sc-echo" src="/campus.png" alt=""/>
+    <div className="sc-index">
+      <div className="sc-course-row">
+        <span className="sc-book"><Glyph n="book"/></span><div>
         <h2>{course.title[locale]}</h2>
         <p className="sc-muted">{t('syllabus')}</p>
         <Action href={'/demo/course/'+course.slug} primary>{t('openCourse')}</Action>
-      </Card>
+        </div>
+      </div>
       <DeadlineCard course={course} locale={locale} t={t} />
     </div>
     <p className="sc-muted sc-footer">{t('guestReadOnly')}</p>
@@ -79,7 +83,7 @@ export function DemoCourse({ slug, locale, t }) {
         </div>
         <div role="status" className={reply ? 'sc-answer' : 'sc-muted'}>
           {reply ? <>
-            <p>{reply.text}</p>
+            <ExampleAnswer t={t} text={reply.text}/>
             <SourceDialog source={reply.source} label={t('citation')} t={t} />
           </> : <p>{t('replayHint')}</p>}
         </div>

@@ -1,4 +1,5 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react'
+import { Glyph } from '../../app/Glyph.jsx'
 import { Action, Card } from '../../app/components.jsx'
 import { formatDemoDate } from '../demo/syntheticReplay.js'
 import ServiceCourseDocuments from '../documents/ServiceCourseDocuments.jsx'
@@ -53,10 +54,11 @@ export default function ServiceWorkspace(props) {
   return <ServiceWorkspaceView key={scope.version} {...props}/>
 }
 
-function ServiceWorkspaceView({ client, route, locale, translate, signOut, inspectDocuments, documentProps, courseContent }) {
+function ServiceWorkspaceView({ client, route, locale, translate, signOut, inspectDocuments, documentProps, conversation, courseContent }) {
   const t = workspaceTranslator(locale, translate)
   const courseId = route.id === 'course' ? route.params.id.toLowerCase() : null
   const listCourses = route.id === 'courses'
+  const [pane,setPane] = useState('chat')
   const [snapshot, setSnapshot] = useState(null)
   const [attempt, setAttempt] = useState(0)
   const [problem, setProblem] = useState('')
@@ -232,7 +234,7 @@ function ServiceWorkspaceView({ client, route, locale, translate, signOut, inspe
   }
 
   const course = courseId && snapshot?.courses?.[0]
-  const title = course?.name ?? t(problem === 'missingCourse' ? problem : route.id)
+  const title = course?.name ?? t(problem === 'missingCourse' ? problem : courseId ? 'courseDetails' : route.id)
   const deadlines = !listCourses && snapshot
     ? snapshot.items.filter(row => !courseId || row.course_id === courseId).sort((a, b) => a.date.localeCompare(b.date))
     : []
@@ -260,17 +262,29 @@ function ServiceWorkspaceView({ client, route, locale, translate, signOut, inspe
     {!snapshot && problem === 'serviceLoadError' && <Action onClick={() => setAttempt(attempt + 1)}>{t('retry')}</Action>}
     {snapshot && listCourses && <>
       {!snapshot.items.length && <Card><p>{t('emptyCourses')}</p></Card>}
-      <div className="sc-two">
-        {snapshot.items.map(row => <Card key={row.id}>
-          <h2><a href={'/app/courses/' + row.id}>{row.name}</a></h2>
-        </Card>)}
+      <div className="sc-course-list">
+        {snapshot.items.map(row => <div className="sc-course-row" key={row.id}>
+          <h2><a href={'/app/courses/' + row.id}><span className="sc-book"><Glyph n="book"/></span>{row.name}<Glyph n="next"/></a></h2>
+        </div>)}
       </div>
     </>}
+    {course && <div className="sc-tabs sc-actions" role="group" aria-label={t('courseDetails')}>
+      {['documents','chat','deadlines'].map(id=>
+        <Action key={id} aria-pressed={pane===id} aria-controls={'work-'+id}
+          onClick={()=>setPane(id)}>{t(id)}</Action>)}
+    </div>}
+    <div className={course ? 'sc-course-grid' : undefined}>
+    {course && <div id="work-documents" data-active={pane==='documents'}>
     {course && inspectDocuments && <ServiceCourseDocuments {...documentProps} key={course.id} client={client}
       courseId={course.id} locale={locale} t={t} denied={deny} perform={perform} pending={pending}
       openSource={(trigger, source) => setSpec({ title: t('source'), trigger, source })}
       openMutation={openMutation} updateDeadline={updateDeadline} />}
-    {snapshot && !listCourses && <Card className="sc-work-pane" id="deadlines">
+    {conversation && courseContent?.(course)}
+    </div>}
+    {course && <div id="work-chat" data-active={pane==='chat'}>
+      {conversation || courseContent?.(course)}
+    </div>}
+    {snapshot && !listCourses && <div id="work-deadlines" data-active={!course || pane==='deadlines'}><Card className="sc-work-pane" id="deadlines">
       {courseId && <h2>{t('deadlines')}</h2>}
       <Action primary disabled={pending || !snapshot.courses.length} onClick={event => editDeadline(event)}>{t('newDeadline')}</Action>
       {!deadlines.length && !snapshot.next && <p className="sc-work-result sc-muted">{t('emptyDeadlines')}</p>}
@@ -297,9 +311,11 @@ function ServiceWorkspaceView({ client, route, locale, translate, signOut, inspe
           </ul>
         </section>
       })}
-    </Card>}
-    {course && courseContent?.(course)}
-    {snapshot?.next && <Action disabled={pending} onClick={more}>{t('serviceLoadMore')}</Action>}
+    </Card>
+    {snapshot.next && <Action disabled={pending} onClick={more}>{t('serviceLoadMore')}</Action>}
+    </div>}
+    </div>
+    {listCourses && snapshot?.next && <Action disabled={pending} onClick={more}>{t('serviceLoadMore')}</Action>}
     {spec && <WorkspaceDialog spec={spec} dismiss={() => setSpec(null)} t={t} fallbackFocus={heading}/>}
   </div>
 }

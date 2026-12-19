@@ -1,5 +1,6 @@
 import React, { useEffect, useRef, useState } from 'react'
 import { allowedReturn, v2Routes } from '../../app/v2Routes.js'
+import { Glyph } from '../../app/Glyph.jsx'
 import { Action, Card } from '../../app/components.jsx'
 import { authState, readAuthConfig } from './config.js'
 import { callbackError, callbackPath, clearPendingSignIn, rememberSignIn } from './oauth.js'
@@ -215,12 +216,15 @@ export function ProtectedPage({ route, t, locale }) {
     </div>
   </Card>
 
-  return <div ref={privateContent}>
+  return <div ref={privateContent} className={['course','thread'].includes(route.id) ? 'sc-reading' : 'sc-rail'}>
+    <aside>
     <p className="sc-banner">{t('personal')}</p>
     <nav aria-label={t('workspace')} className="sc-actions">
       {['courses','deadlines','settings',...(role==='admin'?['admin']:[])].map(id=>
-        <Action key={id} aria-current={route.id===id?'page':undefined} href={v2Routes[id].path}>{t(headings[id])}</Action>)}
+        <Action key={id} aria-current={route.id===id?'page':undefined} href={v2Routes[id].path}><Glyph n={id==='admin'?'read':id}/>{t(headings[id])}</Action>)}
     </nav>
+    </aside>
+    <div>
     {session.call && ['courses','course','deadlines','thread','admin'].includes(route.id)
       ? <React.Suspense fallback={<p role="status">{t('authChecking')}</p>}>
         <ServicePage {...{session,authConfig,route,t,locale,signOut}} recheck={()=>setAttempt(n=>n+1)}/>
@@ -235,5 +239,6 @@ export function ProtectedPage({ route, t, locale }) {
       {route.id !== 'settings' && <p>{t('contentHold')}</p>}
       <Action onClick={signOut}>{t('logout')}</Action>
     </Card>}
+    </div>
   </div>
 }

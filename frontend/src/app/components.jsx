@@ -11,6 +11,12 @@ export function Card({ children, narrow, className = '', ...props }) {
   return <section className={`sc-card ${narrow ? 'sc-narrow' : ''} ${className}`} {...props}>{children}</section>
 }
 
+export function ExampleAnswer({ t, text }) {
+  const phrase = t('citedDate')
+  const start = text.indexOf(phrase)
+  return <p>{start < 0 ? text : <>{text.slice(0,start)}<mark>{phrase}</mark>{text.slice(start+phrase.length)}</>}</p>
+}
+
 export function SourceDialog({ source, label, t }) {
   const dialog = useRef(null)
   const trigger = useRef(null)
@@ -19,7 +25,7 @@ export function SourceDialog({ source, label, t }) {
       trigger.current = event.currentTarget
       dialog.current.showModal()
     }}>{label}</Action>
-    <dialog className="sc-dialog" ref={dialog} aria-label={t('source')}
+    <dialog className="sc-dialog sc-reader" ref={dialog} aria-label={t('source')}
       onClose={()=>trigger.current?.focus()}>
       <h2>{t('source')}</h2>
       <p>{t('sourceExample')}</p>

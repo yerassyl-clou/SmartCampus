@@ -1,4 +1,6 @@
 export const copy = {
+  panorama:['Folded library beneath the mountains of Almaty','Библиотека у гор Алматы','Алматы тауларындағы кітапхана'],
+  citedDate:['November 30','30 ноября','30 қарашада'],
   notice:['Privacy notice','Уведомление о конфиденциальности','Құпиялық туралы хабарлама'],
   acceptNotice:['Accept and continue','Принять и продолжить','Қабылдау және жалғастыру'],
   declineNotice:['Decline','Отклонить','Бас тарту'],
