@@ -14,8 +14,13 @@ Stop the foreground server with Ctrl-C. The following commands inspect the socke
 
 ```sh
 /opt/homebrew/opt/postgresql@16/bin/psql -X "$(.venv/bin/python tools/closed_stage/stage.py dsn)"
+.venv/bin/python tools/closed_stage/stage.py migrations
 .venv/bin/python tools/closed_stage/stage.py verify
 .venv/bin/python tools/closed_stage/stage.py stop
 ```
 
-Start reuses the private ~/.smartcampus-closed-stage cluster and installs new migrations. Socket trust relies on the private directory permissions. The verify command overwrites stage.dump, restores into a temporary database, compares row counts and aggregate hashes, then drops only that temporary database. Back up objects/ separately for file recovery. Keep the entire directory private.
+Start reuses the private ~/.smartcampus-closed-stage cluster and installs new migrations. Socket trust relies on the private directory permissions. Keep the entire directory private.
+
+The migrations command creates two temporary databases for a clean install and an upgrade from migration 005 with a synthetic owner, course, deadline, thread and message. Both checks retain the original singleton owner constraint. Neither uses the local account override.
+
+Pause writes before running verify. It reads the live database and objects tree, writes a new private backup-*/ directory containing stage.dump and objects/, and restores both to separate temporary locations. It compares table counts and aggregate hashes, every file’s byte length and SHA-256, and each active ready document’s source key, size and digest. It rejects symlinks, special files and unsafe database paths. The command removes the disposable restore locations and prints the retained backup directory name on success. Keep the dump and objects from the same successful run together.

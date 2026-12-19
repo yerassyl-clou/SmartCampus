@@ -1,5 +1,8 @@
 """Disposable loopback workspace. Run with the RC Python environment."""
+from contextlib import contextmanager
 import hashlib
+import stat
+import tempfile
 import os
 from pathlib import Path
 import subprocess
@@ -48,14 +51,87 @@ def start():
             db.execute("INSERT INTO local_install VALUES (%s,%s)", (file.name, digest))
 
 
-def verify():
-    backup = HOME / "stage.dump"
-    replica = "verify_" + uuid.uuid4().hex
-    run("pg_dump", "-Fc", "-f", backup, "smartcampus")
-    run("createdb", replica)
+@contextmanager
+def disposable_database():
+    name = "verify_" + uuid.uuid4().hex
+    run("createdb", name)
     try:
-        run("pg_restore", "--exit-on-error", "-d", replica, backup)
+        yield name
+    finally:
+        run("dropdb", name)
+
+
+def object_manifest(root, destination=None):
+    """Copy and hash regular files. Open each entry relative to its parent without following links."""
+    manifest = {}
+
+    def visit(parent, relative):
+        for name in os.listdir(parent):
+            path = relative / name
+            mode = os.stat(name, dir_fd=parent, follow_symlinks=False).st_mode
+            flags = os.O_RDONLY | os.O_NOFOLLOW
+            if stat.S_ISDIR(mode):
+                if destination:
+                    (destination / path).mkdir()
+                child = os.open(name, flags | os.O_DIRECTORY, dir_fd=parent)
+                try:
+                    visit(child, path)
+                finally:
+                    os.close(child)
+            elif stat.S_ISREG(mode):
+                with os.fdopen(os.open(name, flags | os.O_NONBLOCK, dir_fd=parent), "rb") as stream:
+                    if not stat.S_ISREG(os.fstat(stream.fileno()).st_mode):
+                        raise SystemExit("Unexpected object type")
+                    digest = hashlib.sha256()
+                    size = 0
+                    target = (destination / path).open("xb") if destination else None
+                    try:
+                        while block := stream.read(1024 * 1024):
+                            digest.update(block)
+                            size += len(block)
+                            if target:
+                                target.write(block)
+                    finally:
+                        if target:
+                            target.close()
+                    manifest[path.as_posix()] = (size, digest.hexdigest())
+            else:
+                raise SystemExit("Symlink or special file in private object storage")
+
+    if destination:
+        destination.mkdir()
+    directory = os.open(root, os.O_RDONLY | os.O_NOFOLLOW | os.O_DIRECTORY)
+    try:
+        visit(directory, Path())
+    finally:
+        os.close(directory)
+    return manifest
+
+
+def verify_objects(db, manifest):
+    rows = db.execute("""SELECT source_key,source_bytes,source_sha256 FROM public.documents
+                         WHERE deleted_at IS NULL AND ingestion_status='ready'""").fetchall()
+    for key, size, digest in rows:
+        if not key or chr(92) in key or any(part in ("", ".", "..") for part in key.split("/")):
+            raise SystemExit("Unsafe ready document source key")
+        if manifest.get(key) != (size, digest):
+            raise SystemExit("Ready document missing or inconsistent with restored bytes")
+    return len(rows)
+
+
+def verify():
+    backup = Path(tempfile.mkdtemp(prefix="backup-", dir=HOME))
+    run("pg_dump", "-Fc", "-f", backup / "stage.dump", "smartcampus")
+    original = object_manifest(HOME / "objects", backup / "objects")
+    with disposable_database() as replica, tempfile.TemporaryDirectory(dir=HOME) as scratch:
+        restored = Path(scratch) / "objects"
+        saved = object_manifest(backup / "objects", restored)
+        recovered = object_manifest(restored)
+        if not original == saved == recovered == object_manifest(HOME / "objects"):
+            raise SystemExit("Private object mismatch. Pause writes and rerun.")
+        run("pg_restore", "--exit-on-error", "-d", replica, backup / "stage.dump")
         with psycopg.connect(DSN) as live, psycopg.connect(DSN, dbname=replica) as copy:
+            live.read_only = copy.read_only = True
             tables = live.execute("SELECT schemaname,tablename FROM pg_tables WHERE "
                                   "schemaname NOT IN ('pg_catalog','information_schema')").fetchall()
             for schema, table in tables:
@@ -63,9 +139,49 @@ def verify():
                                         "FROM {} t").format(psycopg.sql.Identifier(schema, table))
                 if live.execute(query).fetchone() != copy.execute(query).fetchone():
                     raise SystemExit(f"Mismatch in {schema}.{table}. Pause writes and rerun.")
-            print(f"Restored and verified {len(tables)} tables")
-    finally:
-        run("dropdb", replica)
+            ready = verify_objects(copy, recovered)
+            print(f"Restored and verified {len(tables)} tables, {len(saved)} files, "
+                  f"{ready} active ready documents. Private backup {backup.name}")
+
+
+def migration_checks():
+    migrations = sorted((ROOT / "database/supabase/migrations").glob("*.sql"))
+    # Roles already belong to the local cluster. Never apply the lab account override here.
+    bootstrap = (HERE / "bootstrap.sql").read_text()
+    bootstrap = bootstrap[bootstrap.index("CREATE SCHEMA auth;"):]
+    for upgrade in (False, True):
+        with disposable_database() as name, psycopg.connect(DSN, dbname=name, autocommit=True) as db:
+            db.execute(bootstrap)
+            for file in migrations:
+                if not file.read_text().strip():
+                    raise SystemExit(f"Empty migration {file.name}")
+                db.execute(file.read_text())
+                if upgrade and file.name == "005_workspace_session_rls.sql":
+                    db.execute("""
+                        INSERT INTO auth.users(id,email,email_confirmed_at)
+                          VALUES (gen_random_uuid(),'prior@example.test',now());
+                        INSERT INTO smartcampus_private.workspace_owner(owner_key,google_email,issuer)
+                          SELECT id,email,'https://staging.supabase.co/auth/v1' FROM auth.users;
+                        INSERT INTO public.courses(owner_key,title) SELECT id,'Existing' FROM auth.users;
+                        INSERT INTO public.deadlines(owner_key,course_id,title,due_on)
+                          SELECT owner_key,id,'Read','2026-12-31' FROM public.courses;
+                        INSERT INTO public.threads(owner_key,course_id,title)
+                          SELECT owner_key,id,'Study' FROM public.courses;
+                        INSERT INTO public.messages(owner_key,thread_id,role,content)
+                          SELECT owner_key,id,'user','Prior question' FROM public.threads;
+                    """)
+            singleton = db.execute("""SELECT pg_get_constraintdef(oid) FROM pg_constraint
+                WHERE conrelid='smartcampus_private.workspace_owner'::regclass AND contype='p'""").fetchone()
+            if singleton != ("PRIMARY KEY (singleton)",):
+                raise SystemExit("Workspace singleton missing")
+            if upgrade and db.execute("""
+                SELECT c.title,d.title,d.due_on::text,m.content
+                FROM smartcampus_private.workspace_owner w JOIN public.courses c USING(owner_key)
+                JOIN public.deadlines d ON d.course_id=c.id JOIN public.threads t ON t.course_id=c.id
+                JOIN public.messages m ON m.thread_id=t.id WHERE w.google_email='prior@example.test'
+            """).fetchall() != [("Existing", "Read", "2026-12-31", "Prior question")]:
+                raise SystemExit("Upgrade lost synthetic data")
+            print("Upgrade" if upgrade else "Clean install", "passed", len(migrations), "migrations")
 
 
 if __name__ == "__main__":
@@ -83,6 +199,8 @@ if __name__ == "__main__":
             run("pg_ctl", "-D", DATA, "-w", "stop")
         case ["dsn"]:
             print(DSN)
+        case ["migrations"]:
+            migration_checks()
         case ["verify"]:
             verify()
         case ["serve"] | ["check"]:
@@ -90,4 +208,4 @@ if __name__ == "__main__":
             from emulator import serve
             serve(DSN, ROOT, test=sys.argv[1] == "check")
         case _:
-            raise SystemExit("stage.py start|stop|dsn|verify|check|serve")
+            raise SystemExit("stage.py start|stop|dsn|migrations|verify|check|serve")
