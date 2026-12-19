@@ -11,6 +11,7 @@ from fastapi.responses import JSONResponse
 from .db import DatabaseUnavailable
 from fastapi.middleware.cors import CORSMiddleware
 
+from .routes.admin_metrics import router as metrics_router
 from .routes.chat import router as chat_router
 from .routes.deadlines import router as deadlines_router
 from .routes.feedback import router as feedback_router
@@ -25,6 +26,7 @@ if not os.getenv("VERCEL"):
     app.include_router(chat_router)
     app.include_router(feedback_router)
 app.include_router(session_router)
+app.include_router(metrics_router)
 
 
 @app.get("/api/health")
