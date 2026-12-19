@@ -137,9 +137,15 @@ def project(rows: list[dict], snapshot: UUID, workspace: UUID, release: str) -> 
     return result
 
 
-def export_csv(rows: list[dict]) -> str:
+ACCOUNT_SCOPE = COMMON + (
+    "effective_from", "effective_until", "coverage_status", "limitation",
+)
+ACCOUNT_FIELDS = ACCOUNT_SCOPE + ("account_id", "document_uploaded", "user_messages")
+
+
+def export_csv(rows: list[dict], fields=FIELDS) -> str:
     stream = StringIO(newline="")
-    writer = csv.DictWriter(stream, fieldnames=FIELDS, lineterminator="\n")
+    writer = csv.DictWriter(stream, fieldnames=fields, lineterminator="\n")
     writer.writeheader()
     for row in rows:
         writer.writerow({k: "null" if v is None else v for k, v in row.items()})

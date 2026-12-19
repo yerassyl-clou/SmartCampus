@@ -11,3 +11,13 @@
 .report-scope dd { margin:4px 0 0 }
 .report-scope div, .report-metrics div { min-width:0; overflow-wrap:anywhere }
 .admin-report .sc-actions { flex-wrap:wrap }
+.report-accounts table { width:100%; table-layout:fixed; border-collapse:collapse; margin-block:16px }
+.report-accounts th, .report-accounts td { text-align:right; padding:12px 6px; overflow-wrap:anywhere; border-bottom:1px solid var(--sc-line) }
+.report-accounts th:first-child { width:48%; text-align:left }
+.report-accounts tbody th { font:normal .85rem ui-monospace, monospace }
+.report-accounts thead { background:var(--sc-bg) }
+.report-accounts .sc-heading { flex-wrap:wrap }
+@media (max-width:560px) {
+  .report-accounts th, .report-accounts td { font-size:.8rem; padding:8px 3px }
+  .report-accounts tbody th { font-size:.75rem }
+}

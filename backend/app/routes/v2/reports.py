@@ -1,15 +1,15 @@
 """Create and replay a single frozen operator report in the workspace service."""
 import json
 import os
-from datetime import timedelta
+from datetime import datetime, timedelta
 from uuid import UUID
 from zoneinfo import ZoneInfo
 
-from fastapi import APIRouter, Depends, HTTPException, Request, Response
+from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response
 
 from ...data import workspace_pg as pg
-from ...data.activity import scope
-from ...data.admin_metrics import export_csv, project
+from ...data.activity import freeze_accounts, scope
+from ...data.admin_metrics import ACCOUNT_FIELDS, ACCOUNT_SCOPE, export_csv, project
 from .workspace import Key, Payload, require_actor, response
 
 router = APIRouter(prefix="/admin/metrics")
@@ -17,7 +17,7 @@ ALMATY = ZoneInfo("Asia/Almaty")
 
 
 class ReportRequest(Payload):
-    """The caller cannot select their cohort, release, role or cutoff."""
+    """Only the server selects the run ID, release, role and cutoff."""
 
 
 def operator(db, actor):
@@ -32,7 +32,7 @@ def operator(db, actor):
     return workspace, release, r["verified_at"]
 
 
-def freeze(db, workspace, release, observed):
+def freeze(db, workspace, release, observed, run_id):
     # Both the SQL report and the additional counters see the same committed operations.
     end = db.execute("SELECT statement_timestamp() AS cutoff").fetchone()["cutoff"]
     day = end.astimezone(ALMATY).replace(hour=0, minute=0, second=0, microsecond=0)
@@ -41,56 +41,40 @@ def freeze(db, workspace, release, observed):
     sid = db.execute("""SELECT public.create_metric_report_snapshot(
         %s,%s,%s,%s,%s,'unavailable',null,null,%s) AS id""",
         (workspace, release, start, end, observed, end)).fetchone()["id"]
-    counts = {}
-    # This proof is supplied by the dedicated local producer only. A hosted
-    # instance without a coverage receipt must not report simulated zeros.
-    if os.getenv("SMARTCAMPUS_CAPTURE_FROM_INSTALL") == "1" and lower < end:
-        counts = db.execute("""
-            SELECT count(*) FILTER (WHERE kind='document_uploaded') AS document_uploaded,
-              count(*) FILTER (WHERE kind='document_ready') AS document_ready,
-              count(*) FILTER (WHERE kind='document_uploaded' AND syllabus) AS syllabus_uploaded,
-              count(*) FILTER (WHERE kind='document_ready' AND syllabus) AS syllabus_ready,
-              count(*) FILTER (WHERE kind='user_messages') AS user_messages,
-              count(*) FILTER (WHERE kind='assistant_messages') AS assistant_messages,
-              count(DISTINCT owner_key) FILTER (WHERE kind='user_messages') AS chat_users,
-              count(DISTINCT owner_key) FILTER (WHERE kind IN ('document_ready','grounded_chat','deadline_saved')
-                AND occurred_at >= %s) AS active_accounts,
-              count(DISTINCT owner_key) FILTER (WHERE kind IN ('document_ready','grounded_chat','deadline_saved'))
-                AS rolling_30_day_mau
-            FROM smartcampus_private.activity_receipts
-            WHERE release_id=%s AND occurred_at>=%s AND occurred_at<%s
-        """, (day, release, lower, end)).fetchone()
-        counts.update(db.execute("""
-            SELECT count(*) AS total_registered,
-              count(*) FILTER (WHERE u.email_confirmed_at >= %s AND u.email_confirmed_at < %s)
-                AS new_registered
-            FROM public.workspace_release_accounts a
-            JOIN auth.users u ON u.id=a.owner_key
-            JOIN public.auth_profiles p ON p.owner_key=a.owner_key
-            WHERE a.workspace_id=%s AND a.verified_at<=%s AND u.email_confirmed_at<=%s
-              AND u.deleted_at IS NULL AND p.account_class='registered' AND NOT p.is_admin
-        """, (lower, end, workspace, end, end)).fetchone())
-        if day == end:
-            counts.pop("active_accounts")
-    db.execute("INSERT INTO smartcampus_private.report_extensions VALUES (%s,%s::jsonb)",
-               (sid, json.dumps(counts)))
+    covered = os.getenv("SMARTCAMPUS_CAPTURE_FROM_INSTALL") == "1" and lower < end
+    counts = freeze_accounts(db, sid, workspace, release, run_id, lower, day, end, covered)
+    if not covered:
+        counts = {"total_registered": counts["total_registered"]}
+    if day == end:
+        counts.pop("active_accounts", None)
+    db.execute("""INSERT INTO smartcampus_private.report_extensions
+                  (snapshot_id,counts,run_id,has_roster) VALUES (%s,%s::jsonb,%s,true)""",
+               (sid, json.dumps(counts), run_id))
     return {"snapshot_id": str(sid)}
 
 
 def replay(db, sid, workspace, release):
     source = db.execute("""
-        SELECT to_jsonb(s) AS item, e.counts FROM public.summarize(%s) s
+        SELECT to_jsonb(s) AS item, e.counts, e.run_id FROM public.summarize(%s) s
         JOIN smartcampus_private.report_extensions e USING(snapshot_id)
-        WHERE s.workspace_id=%s AND s.release_id=%s
-    """, (sid, workspace, release)).fetchall()
+        WHERE s.workspace_id=%s AND s.release_id=%s AND e.has_roster
+          AND (e.run_id IS NULL OR e.run_id=%s)
+    """, (sid, workspace, release, configured_run())).fetchall()
     if not source:
         raise HTTPException(404, "snapshot_missing")
     rows = project([row["item"] for row in source], sid, workspace, release)
     counts = source[0]["counts"]
-    from datetime import datetime
     for row in rows:
+        if source[0]["run_id"] is not None:
+            row.update(classification="synthetic", mode="test")
         key = row["metric"]
         if key not in counts:
+            # Never fall back to the unsegmented legacy SQL population.
+            if key != "daily_active_history":
+                row.update(value=None, denominator=None, coverage_status="unavailable",
+                           coverage_percent=None, coverage_as_of=None, source_version=None,
+                           effective_from=None, effective_until=None,
+                           limitation="No verified activity coverage for this interval")
             continue
         end = datetime.fromisoformat(row["as_of"])
         lower = datetime.fromisoformat(row["window_from"])
@@ -109,12 +93,21 @@ def replay(db, sid, workspace, release):
     return rows
 
 
+def configured_run():
+    return os.getenv("SMARTCAMPUS_TEST_RUN_ID", "").strip() or None
+
+
 @router.post("")
-def create_report(request: Request, key: Key, body: ReportRequest, actor=Depends(require_actor)):
+def create_report(request: Request, key: Key, body: ReportRequest, synthetic: bool = False,
+                  actor=Depends(require_actor)):
     with pg.transaction(actor, repeatable=True) as db:
         workspace, release, observed = operator(db, actor)
-        receipt = pg.mutate(db, request, actor, key, {"release": release},
-                            lambda: freeze(db, workspace, release, observed))
+        run_id = configured_run() if synthetic else None
+        if synthetic and not run_id:
+            raise HTTPException(404, "test_run_unavailable")
+        context = {"release": release, "workspace": str(workspace), "run": run_id}
+        receipt = pg.mutate(db, request, actor, key, context,
+                            lambda: freeze(db, workspace, release, observed, run_id))
         return response(request, replay(db, UUID(receipt["snapshot_id"]), workspace, release))
 
 
@@ -133,3 +126,32 @@ def get_report(request: Request, snapshot_id: UUID, actor=Depends(require_actor)
 def export(snapshot_id: UUID, actor=Depends(require_actor)):
     return Response(export_csv(read(actor, snapshot_id)), media_type="text/csv",
                     headers={"Content-Disposition": 'attachment; filename="metrics.csv"', "Vary":"Authorization"})
+
+
+def account_page(actor, snapshot, page, page_size):
+    with pg.transaction(actor) as db:
+        workspace, release, _ = operator(db, actor)
+        metrics = {row["metric"]: row for row in replay(db, snapshot, workspace, release)}
+        scope_fields = {k: metrics["document_uploaded"][k] for k in ACCOUNT_SCOPE}
+        accounts = db.execute("""
+            SELECT account_id::text, document_uploaded, user_messages
+            FROM smartcampus_private.report_accounts
+            WHERE snapshot_id=%s ORDER BY account_id LIMIT %s OFFSET %s
+        """, (snapshot, page_size, (page - 1) * (page_size or 0))).fetchall()
+        return dict(scope_fields, page=page, page_size=page_size,
+                    total=metrics["total_registered"]["value"], accounts=accounts)
+
+
+@router.get("/accounts")
+def accounts(request: Request, snapshot_id: UUID, page: int = Query(1, ge=1, le=2147483647),
+             page_size: int = Query(25, ge=1, le=100), actor=Depends(require_actor)):
+    return response(request, account_page(actor, snapshot_id, page, page_size))
+
+
+@router.get("/accounts/export")
+def export_accounts(snapshot_id: UUID, actor=Depends(require_actor)):
+    data = account_page(actor, snapshot_id, 1, None)
+    rows = [{key: data[key] for key in ACCOUNT_SCOPE} | row for row in data["accounts"]]
+    return Response(export_csv(rows, ACCOUNT_FIELDS), media_type="text/csv",
+                    headers={"Content-Disposition": 'attachment; filename="accounts.csv"',
+                             "Cache-Control": "private, no-store", "Vary": "Authorization"})
