@@ -98,7 +98,11 @@ def test_chat_roundtrip(monkeypatch, synthetic_chat_cluster):
     assert [item["role"] for item in history] == ["user", "assistant"]
     assert history[-1] == result
     source = f"/documents/{document}/source?chunk_id="
-    assert client.get(source + chunk).json()["data"] == result["citations"][0]
+    full = client.get(source + chunk).json()["data"]
+    assert full["quote"] == "Quiz due 2027-01-10. Week 3"
+    citation = result["citations"][0]
+    assert citation == {**full, "quote": "Quiz due 2027-01-10."}
+    assert citation["quote"] in full["quote"]
     assert client.get(source + str(uuid4())).status_code == 404
     actor = other
     for url in (endpoint, source + chunk, path + "/candidates"):
