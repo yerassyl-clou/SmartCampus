@@ -138,35 +138,57 @@ def owned_deadline(db, actor, ident):
 
 
 def cleanup(request, actor, key, target, ident):
-    from ..routes.v2.files import private_file
     from uuid import uuid4
 
     with transaction(actor) as db:
         def enqueue():
-            if target == "course":
+            target_id = ident
+            if target == "upload":
+                row = db.execute("""
+                    SELECT i.document_id FROM public.upload_intents i
+                    JOIN smartcampus_private.text_uploads t ON t.intent_id=i.id
+                    WHERE i.owner_key=%s AND i.id=%s AND i.status IN ('reserved','uploading','expired')
+                    FOR UPDATE OF i
+                """, (actor, ident)).fetchone()
+                if not row:
+                    raise HTTPException(404, "resource_missing")
+                target_id = row["document_id"]
+            elif target == "course":
                 owned_course(db, actor, ident)
             elif not db.execute("SELECT 1 FROM documents WHERE owner_key=%s AND id=%s "
                                 "AND deleted_at IS NULL", (actor, ident)).fetchone():
                 raise HTTPException(404, "resource_missing")
             job = db.execute("SELECT job_id FROM public.request_cleanup(%s,%s,%s)",
-                             (target, ident, key)).fetchone()
-            return {"job_id": str(job["job_id"])}
-        job_id = mutate(db, request, actor, key, {}, enqueue)["job_id"]
+                             (kind, target_id, key)).fetchone()
+            return {"job_id": str(job["job_id"]), "target_id": str(target_id)}
 
-    # Commit the tombstone before removing bytes. A retry with the same key
+        kind = "document" if target == "upload" else target
+        receipt = mutate(db, request, actor, key, {}, enqueue)
+        job_id = receipt["job_id"]
+        target_id = UUID(receipt.get("target_id", str(ident)))
+
+        # The document tombstone trigger clears all in-flight parts.
+        # Fail closed before committing if any object predates text-only
+        # ingestion or if a staging part unexpectedly survived.
+        if db.execute("""
+            SELECT 1 FROM public.cleanup_job_objects o
+            LEFT JOIN public.upload_intents i ON i.bucket_id=o.bucket_id AND i.object_key=o.object_key
+              AND i.owner_key=%s
+            LEFT JOIN smartcampus_private.text_uploads t ON t.intent_id=i.id
+            WHERE o.job_id=%s AND (t.intent_id IS NULL OR EXISTS (
+                SELECT FROM smartcampus_private.upload_parts p WHERE p.intent_id=t.intent_id))
+        """, (actor, job_id)).fetchone():
+            raise HTTPException(503, "cleanup_pending")
+
+    # Commit the tombstone and discard staging together. A retry with the same key
     # resumes a failed cleanup without bringing private content back online.
     with transaction(actor) as db:
         lease = uuid4()
         db.execute("SET LOCAL ROLE service_role")
         job = db.execute("SELECT * FROM public.claim_cleanup(%s,%s,120)", (job_id, lease)).fetchone()
         if job["state"] != "completed":
-            if str(job["owner_key"]) != actor or job["target_id"] != ident or job["target_type"] != target:
+            if str(job["owner_key"]) != actor or job["target_id"] != target_id or job["target_type"] != kind:
                 raise HTTPException(409, "cleanup_mismatch")
-            for obj in job["objects"]:
-                path = private_file(actor, obj["bucket_id"], obj["object_key"])
-                path.unlink(missing_ok=True)
-                if path.exists():
-                    raise HTTPException(503, "cleanup_pending")
             if not db.execute("SELECT public.verify_cleanup_storage(%s,%s) AS ok",
                               (job_id, lease)).fetchone()["ok"]:
                 raise HTTPException(503, "cleanup_pending")
