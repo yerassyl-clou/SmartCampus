@@ -1,0 +1,11 @@
+# 19 December · Release qualification and test report
+
+**HOLD public release. Local synthetic demonstration available.** Upstream `main` (`5b96728`) now merges `#68` (`c9c5832`), `#69` (`ff76bcb`/`96f682c`, offline-accepted 10,000,000-byte cap), `#70` (`5b96728`, `DATA_OPS_V2 v2.7.0`), and `#74` (`80816c6`, owner-only Google OAuth on protected Preview). Draft `#75` (`30b3db7`) verified private 10,000,000-byte delivery and consent checks only on a separate paused synthetic lab, not in-app browser UI. `FINAL-17` release sign-off and `FINAL-20` defense-device playback/examiner-access gates remain open.
+
+EV-FINAL-14-01 (Historical baseline): Original main `6c328b2` passed 129 backend tests; on the 30 Nov `FINAL-11` fixture revision (`a24ea7cb8d0c234468a0858047fb29c52f15a385`) plus initial `FINAL-14` regression test, 142 backend tests passed with one Starlette deprecation warning.
+
+EV-FINAL-14-02 (Historical frontend baseline): `npm ci` installed 28 packages, `npm run build` passed, and Chromium Playwright passed 85 cases in 20.4 s on `6c328b2`. Separate combined checkpoint runs on `#54`/`#60`/`#62` (`25 service tests`, `104` / `34` scoped Chromium cases) remain non-additive local synthetic observations outside hosted qualification.
+
+EV-FINAL-14-03 (16–19 December stacked remediation): Local stack commits reachable in `#58` are `FINAL-04` (`9df9119`), `FINAL-08` (`c00d314` → `dc5b47f`), and `FINAL-11` (`aff14e6` → `f9d44ae`, adding dated `#70` `DATA_OPS_V2 v2.7.0` JSON/CSV slice verification in `test_v2_admin.py`). Published remote GitHub PR heads currently remain `#55` (`6167dcc`), `#56` (`abb18bf`), and `#57` (`a24ea7c`), so per-PR publication and exact-head CI remain pending. PR `#58` CI [run 49789613919](https://github.com/yerassyl-clou/SmartCampus/actions/runs/49789613919) passed at `137bc7e` (do **not** substitute `#58` CI for `#55`–`#57`). Exact local Python `3.12.16` `pytest` count for the updated `#58` head is recorded in `tasks/FINAL-14.md`.
+
+The 16-case breakdown in `cases.csv` remains **`1 PASS*`, `9 PARTIAL`, `6 BLOCKED`** (unchanged; zero rescoring). `FINAL-14` contributes `test_v2_release.py`, `06-testing-report.pdf`, `07-risk-and-issue-register.pdf`, and editable source `docs/final-exam/submission/sources/build_reports.py` reconciled with `#72` (`4dd1bc0`) canonical risks `RSK-V2-01`…`RSK-V2-08` and `US07`.
