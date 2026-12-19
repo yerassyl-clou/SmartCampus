@@ -110,7 +110,7 @@ def test_frozen_pair(api, midnight):
     for result in (response, export):
         assert result.status_code == 200
         assert result.headers["cache-control"] == "no-store"
-        assert "private" not in result.text and "999" not in result.text
+        assert "private" not in result.text
     assert [name for name, _ in calls] == [
         "create_metric_report_snapshot",
         "summarize",
@@ -119,7 +119,10 @@ def test_frozen_pair(api, midnight):
     assert calls[0][1]["p_cutoff"] == rows[0]["as_of"]
     assert calls[1][1] == calls[2][1] == {"p_snapshot_id": SID}
     data = response.json()["data"]
-    assert list(csv.DictReader(StringIO(export.text))) == [
+    exported = list(csv.DictReader(StringIO(export.text)))
+    # A request UUID can contain 999. Check the excluded demo value in its column.
+    assert all(str(row["value"]) != "999" for row in [*data, *exported])
+    assert exported == [
         {k: "null" if v is None else str(v) for k, v in row.items()} for row in data
     ]
     assert [r["value"] for r in data] == [
