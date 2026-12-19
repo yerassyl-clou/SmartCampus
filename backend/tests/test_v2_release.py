@@ -10,7 +10,10 @@ from backend.tests.test_v2_workspace import workspace, consent, key
 
 def test_release_denies_personal_access_and_serves_authored_demo():
     c=TestClient(app)
-    for path in ("session","courses","deadlines","admin/metrics"):
+    # #74 session_router owns GET/DELETE /api/v2/session (404 when SMARTCAMPUS_WORKSPACE_AUTH is unset).
+    s=c.get("/api/v2/session")
+    assert s.status_code==404 and "no-store" in s.headers["Cache-Control"]
+    for path in ("courses","deadlines","admin/metrics"):
         r=c.get("/api/v2/"+path)
         assert r.status_code==401 and r.headers["Cache-Control"]=="no-store"
     for locale in ("en","ru","kk"):
@@ -24,7 +27,8 @@ def test_release_denies_personal_access_and_serves_authored_demo():
 
 
 def test_release_candidate_enforces_consent_rollover_and_chunk_grounding(workspace):
-    c, _ = workspace
+    # Use workspace_api directly in isolated fixture mode so #74 session_router stays intact on app.
+    c = TestClient(api, base_url="http://testserver/")
     prev = os.environ.get("SMARTCAMPUS_NOTICE_VERSION")
     try:
         os.environ["SMARTCAMPUS_NOTICE_VERSION"] = "v2.0.0"

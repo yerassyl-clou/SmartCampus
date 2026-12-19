@@ -203,7 +203,7 @@ s = [
 s += [
     rich("1. Scope and method", "H1X"),
     P(
-        "This report consolidates release cases T01-T16 from the FINAL-14 casebook (#58) anchored on stacked local backend candidate f9d44ae (merging local FINAL-04 9df9119, FINAL-08 dc5b47f, and FINAL-11 f9d44ae; published remote PR heads remain #55 6167dcc, #56 abb18bf, and #57 a24ea7c pending push). Status reflects the strongest result supported by acceptance criteria, not simply code presence or an isolated fixture test. PASS means the bounded scenario passed in the named local mode. PARTIAL means material hosted or integrated acceptance conditions remain unverified. BLOCKED means no qualifying execution exists for the acceptance path."
+        "This report consolidates release cases T01-T16 from the FINAL-14 casebook (#58) anchored on stacked local backend candidate dd36e06 (merging local #55 364cfb3, #56 3900952, and #57 dd36e06 on top of main 5b96728; prior pushed GitHub heads were #55 9df9119 [no CI run], #56 dc5b47f [CI 50471923705], #57 f9d44ae [CI 50471944409], and #58 c04ea9d [CI 50471076231]). Status reflects the strongest result supported by acceptance criteria, not simply code presence or an isolated fixture test. PASS means the bounded scenario passed in the named local mode. PARTIAL means material hosted or integrated acceptance conditions remain unverified. BLOCKED means no qualifying execution exists for the acceptance path."
     ),
     P(
         "Local backend remediation closed synthetic blockers F04-CONTRACT-01 (v2.1.0 contracts/fixtures matching #54/#60 decoders and FINAL-18 JSON/CSV metrics parity), F13-CONSENT-01 (persisted (owner, notice_version) consent, explicit decline/stale state, and rollover enforcement), and F11-SOURCE-01 (optional chunk_id excerpt resolution under ownership/consent binding while preserving document-level fallback). Upstream main (5b96728) now merges #68 (c9c5832), #69 (ff76bcb / 96f682c), #70 (DATA_OPS_V2 v2.7.0), and #74 (80816c6, owner-only Google OAuth on protected Preview). Draft #75 (30b3db7) verified private 10,000,000-byte delivery and consent checks only on a separate paused synthetic lab, not in-app browser UI. Hosted persistence (F08-STORE-01) and live provider metering (F11-PROVIDER-01) remain fail-closed."
@@ -221,10 +221,16 @@ s += [
                 "30 Nov baseline; predates 16 Dec #55-#58 updates",
             ],
             [
-                "16-19 Dec stacked API & CI",
-                "Local stack: #55 9df9119, #56 dc5b47f, #57 f9d44ae; PR #58 137bc7e CI",
-                "152 backend pytest passed locally (Python 3.12.16) + 19 check_metrics.py; PR #58 CI 49789613919 passed",
-                "Local stack & #58 CI only; NOT exact-head CI for #55/#56/#57 (still remote 6167dcc/abb18bf/a24ea7c)",
+                "Prior pushed CI (19 Dec AM)",
+                "#55 9df9119 (no run); #56 dc5b47f; #57 f9d44ae; #58 c04ea9d",
+                "#56 CI 50471923705, #57 CI 50471944409, #58 CI 50471076231 passed (historical: #55 46461559463 / #58 49789613919)",
+                "#55 9df9119 had no CI run (workflow rename conflict); CI does not render PDFs or qualify hosted",
+            ],
+            [
+                "Updated local stack (19 Dec PM)",
+                "#55 364cfb3, #56 3900952, #57 dd36e06, #58 revised (main 5b96728)",
+                "210 backend pytest passed, 1 opt-in skip, 1 warning (Python 3.12.16) + 19 check_metrics.py passed",
+                "Local verification only; push & exact-head CI pending for #55-#58; hosted DB/Groq held",
             ],
             [
                 "Merged main & draft #75",
@@ -317,7 +323,7 @@ case_rows = [
     [
         "T12 Dates / deadlines",
         "PARTIAL",
-        "Explicit date confirmed once; Week 8 undated (422); non-first-chunk source binding and manual deadline CRUD verified. Hosted provenance open.",
+        "Fresh/local fixture verified explicit date confirmed once, Week 8 undated (422), non-first-chunk source binding, and manual CRUD; legacy deadlines.origin upgrade added at dd36e06 (exact-head CI pending). Hosted provenance open.",
     ],
     [
         "T13 Account deletion",
@@ -357,10 +363,10 @@ s += [
     ),
     rich("5. Reproducibility and provenance", "H1X"),
     P(
-        "Case inventory and plan are maintained in docs/final-exam/quality/cases.csv and TEST_PLAN.md (#58). Tested local stack commits reachable in #58 are #55 (9df9119), #56 (c00d314 -> dc5b47f), and #57 (aff14e6 -> f9d44ae); currently published GitHub PR heads remain #55 (6167dcc), #56 (abb18bf), and #57 (a24ea7c), so per-PR publication and exact-head CI remain pending (do NOT substitute #58 CI 49789613919 on 137bc7e for #55-#57). Both PDFs 06 and 07 are built deterministically with ReportLab (invariant=1) from docs/final-exam/submission/sources/build_reports.py and verified by identical SHA-256 hashes across two consecutive runs."
+        "Case inventory and plan are maintained in docs/final-exam/quality/cases.csv (16 rows x 8 fields, T16 quoted; 1 PASS* / 9 PARTIAL / 6 BLOCKED) and TEST_PLAN.md (#58). Historical CI: #55 6167dcc (46461559463), #58 137bc7e (49789613919). Prior 19 Dec pushed CI: #55 9df9119 (no run: workflow rename conflict), #56 dc5b47f (50471923705), #57 f9d44ae (50471944409), #58 c04ea9d (50471076231). Updated local stack commits pending push & exact-head CI: #55 364cfb3, #56 3900952, #57 dd36e06. Both PDFs build deterministically with ReportLab (invariant=1) from build_reports.py (double-run SHA-256 verified)."
     ),
     P(
-        "Review status: 19 Dec 2026 QA revision prepared by Ratislav Ovchinnikov; per-PR publication/exact-head CI for #55-#57, PR #58 re-review, and Yerassyl formal acceptance remain pending.",
+        "Review status: 19 Dec PM exam-assembly candidate (Ratislav Ovchinnikov); #55-#58 push/exact-head CI, US07 acknowledgment, and hosted/rollback gates remain pending.",
         "SmallX",
     ),
 ]
@@ -517,9 +523,9 @@ issue_rows = [
     ],
     [
         "I-05",
-        "Tested local stack commits inside #58: #55 9df9119 (F04-CONTRACT-01), #56 c00d314/dc5b47f (F13-CONSENT-01 + #70 pin), #57 aff14e6/f9d44ae (F11-SOURCE-01 + #70 slice test). Published GitHub PR heads remain #55 6167dcc, #56 abb18bf, #57 a24ea7c.",
+        "Historical CI: #55 6167dcc (46461559463), #58 137bc7e (49789613919). Prior 19 Dec pushed CI: #55 9df9119 (no run: workflow rename), #56 dc5b47f (50471923705), #57 f9d44ae (50471944409), #58 c04ea9d (50471076231). New local heads: #55 364cfb3, #56 3900952, #57 dd36e06.",
         "V2-US03, US05, US06, US09",
-        "Per-PR push & exact-head CI pending for #55-#57; do NOT substitute #58 CI 49789613919.",
+        "Push #55-#58 and confirm exact-head CI (including #55 workflow fix & #57 legacy deadlines.origin upgrade).",
         "Pending",
     ],
     [
@@ -541,7 +547,7 @@ s += [table(issue_rows, [12 * mm, 60 * mm, 26 * mm, 51 * mm, 15 * mm])]
 s += [
     rich("4. Change register", "H1X"),
     P(
-        "19 Dec 2026 refresh reconciles File 07 with merged #68 (c9c5832), #69 (ff76bcb/96f682c), #70 (5b96728, DATA_OPS_V2 v2.7.0), #74 (80816c6, Preview OAuth), open draft #75 (30b3db7, paused-lab direct service proof only), Yerassyl's open #52, and FINAL-15 #72 (4dd1bc0) canonical risks RSK-V2-01..RSK-V2-08 plus US07 (marked pending Danaya confirmation). Local #58-stack commits (9df9119, dc5b47f, f9d44ae) are separated explicitly from published remote heads (#55 6167dcc, #56 abb18bf, #57 a24ea7c). No new scope was added and no hosted gate was relaxed. Actual human hours and AI/provider spend remain unknown."
+        "19 Dec 2026 PM refresh merges main (5b96728) into the #55-#58 stack (local heads #55 364cfb3, #56 3900952, #57 dd36e06), fixes PR #55 pull-request.yml rename conflict (keeping main PostgreSQL/PostgREST tests + requirements.txt), reconciles API_V2 decline (200)/stale semantics and distinct Week 8 chunk_id, preserves #74 session_router on GET/DELETE /api/v2/session, adds legacy deadlines.origin upgrade (dd36e06), and quotes T16 in cases.csv (16 rows x 8 fields). Historical CI (#55 46461559463, #58 49789613919) and prior 19 Dec CI (#56 50471923705, #57 50471944409, #58 50471076231; no run on #55 9df9119) stay separated from the new local heads pending push. US07 acknowledgment remains pending; actual human hours and spend stay unknown."
     ),
     rich("5. Monitoring and escalation", "H1X"),
     P(
