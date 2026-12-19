@@ -24,7 +24,12 @@ if not os.getenv("VERCEL"):
     app.include_router(deadlines_router)
     app.include_router(chat_router)
     app.include_router(feedback_router)
+from .routes.admin_metrics import router as metrics_router
+from .routes.v2.application import api as workspace_api
+
 app.include_router(session_router)
+app.include_router(metrics_router)
+app.mount("/api/v2", workspace_api)
 
 
 @app.get("/api/health")
