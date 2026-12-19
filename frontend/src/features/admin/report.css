@@ -1,0 +1,13 @@
+.admin-report { margin-top:20px; font-variant-numeric:tabular-nums }
+.admin-report h1 { margin:0 }
+.report-metrics { display:grid; grid-template-columns:repeat(auto-fit,minmax(min(100%,260px),1fr)); gap:14px; margin:22px 0 28px }
+.report-metrics > div { border-radius:12px; padding:18px; background:var(--sc-bg); border:1px solid var(--sc-line) }
+.report-metrics dt { font-weight:650 }
+.report-metrics dd { display:grid; gap:6px; margin:8px 0 0 }
+.report-metrics strong { font-size:38px; line-height:1.2; color:var(--sc-accent); overflow-wrap:anywhere }
+.report-metrics span { color:var(--sc-muted) }
+.report-bars { list-style:none; padding:0 }
+.report-bars li { display:grid; grid-template-columns:auto 1fr auto; align-items:center; gap:8px; margin-block:10px }
+.report-bars span { height:12px; background:var(--sc-accent); border-radius:4px }
+.report-bars small { grid-column:1/-1 }
+.admin-report footer { margin-top:24px; padding-top:16px; border-top:1px solid var(--sc-line) }

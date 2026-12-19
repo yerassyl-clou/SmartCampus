@@ -486,3 +486,97 @@ test.describe('verified chat writes on the normal application routes', () => {
     expect(await readMessages()).toEqual(committed)
   })
 })
+
+const preview = adminPath + '?analytics=synthetic'
+const samplePath = '**/src/features/admin/synthetic.json'
+const sample = JSON.parse(await readFile(new URL('../src/features/admin/synthetic.json', import.meta.url)))
+
+for (const width of [375, 1440]) {
+  test('synthetic admin snapshot and midnight coverage at ' + width, async ({ page, baseURL }, info) => {
+    await page.setViewportSize({ width, height: 920 })
+    const calls = await fixture(page, baseURL, { role:'admin' })
+    await page.addInitScript(() => localStorage.setItem('sc-v2-locale','ru'))
+    await page.goto(preview)
+    const ru = dictionaries.ru
+    await expect(page.getByText(ru.reportSynthetic)).toBeVisible()
+    await expect(page.locator('.report-metrics strong')).toHaveText(['3','2','4'])
+    await expect(page.locator('.admin-report time')).toContainText('10:00:00')
+    await expect(page.getByText(ru.reportNoHistory)).toBeVisible()
+    await expect(page.getByText(ru.reportNoCsv)).toBeVisible()
+    await expect(page.locator('.report-bars, [download]')).toHaveCount(0)
+    expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(width)
+    const normal = info.outputPath('normal-' + width + '.png')
+    await page.screenshot({ fullPage:true, path:normal })
+    await info.attach('normal', { path:normal, contentType:'image/png' })
+    // DATA_OPS_V2 v2.7.0 final_18_sql_reference.midnight
+    const until = '2026-12-08T00:00:00+05:00'
+    await page.route(samplePath, route => route.fulfill({ json:{
+      as_of:'2026-12-07T19:00:00Z', metrics:{
+        active_accounts:{ from:until, until, value:null, coverage_status:'unavailable' },
+        rolling_30_day_mau:{ from:'2026-12-07T23:00:00+05:00', until, value:0, coverage_status:'partial' },
+      },
+    } }))
+    await page.getByRole('button',{name:ru.refresh}).click()
+    await expect(page.locator('.admin-report time')).toContainText('00:00:00')
+    await expect(page.locator('.report-metrics strong')).toHaveText(['0'])
+    await expect(page.getByText(ru.unavailable,{exact:true})).toBeVisible()
+    await expect(page.getByText(ru.reportPartial)).toBeVisible()
+    const midnight = info.outputPath('midnight-' + width + '.png')
+    await page.screenshot({ fullPage:true, path:midnight })
+    await info.attach('midnight', { path:midnight, contentType:'image/png' })
+    await page.getByRole('combobox').selectOption('kk')
+    await expect(page.getByText(dictionaries.kk.reportPartial)).toBeVisible()
+    expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(width)
+    assertOnlyVerification(calls)
+  })
+}
+
+test('synthetic query does not grant a student access', async ({page,baseURL}) => {
+  await fixture(page,baseURL,{role:'student'})
+  let reads = 0
+  await page.route(samplePath, route => { reads++; return route.abort() })
+  await page.goto(preview)
+  await expect(page.getByRole('status')).toHaveText(en.denied)
+  expect(reads).toBe(0)
+})
+
+test('report refresh clears counts on failure, denial and empty response', async ({page,baseURL}) => {
+  await fixture(page,baseURL,{role:'admin'})
+  await page.goto(preview)
+  await expect(page.locator('.report-metrics strong')).toHaveCount(3)
+  let release
+  const wait = new Promise(resolve => { release = resolve })
+  let status = 503
+  await page.route(samplePath, async route => {
+    await wait
+    await route.fulfill({status, body:'null',contentType:'application/json'})
+  })
+  await page.getByRole('button',{name:en.refresh}).click()
+  await expect(page.getByRole('status')).toHaveText(en.loading)
+  await expect(page.locator('.report-metrics')).toHaveCount(0)
+  release()
+  await expect(page.getByRole('alert')).toHaveText(en.reportError)
+  status = 403
+  await page.getByRole('button',{name:en.retry}).click()
+  await expect(page.getByRole('status')).toHaveText(en.denied)
+  status = 200
+  await page.getByRole('button',{name:en.refresh}).click()
+  await expect(page.getByRole('status')).toHaveText(en.reportEmpty)
+  await expect(page.locator('.report-metrics')).toHaveCount(0)
+})
+
+test('only explicit syllabus counters and dated DAU points appear', async ({page,baseURL}) => {
+  await fixture(page,baseURL,{role:'admin'})
+  const count = value => ({value,coverage_status:'complete'})
+  const metrics = {document_ready:count(9)}
+  await page.route(samplePath, route => route.fulfill({json:{...sample,metrics,history:[
+    {date:'2026-12-07',...count(0)}, {...count(17)}, {date:'2026-12-05',...count(2)},
+    {date:'2026-11-31',...count(23)}, {date:'2026-12-06',...count(null)},
+  ]}}))
+  await page.goto(preview)
+  await expect(page.locator('.report-bars b')).toHaveText(['2','0'])
+  await expect(page.locator('.report-metrics dt')).toHaveText([en.document_ready])
+  Object.assign(metrics,{syllabus_uploads:count(5),syllabus_ready:count(4)})
+  await page.getByRole('button',{name:en.refresh}).click()
+  await expect(page.locator('.report-metrics strong')).toHaveText(['9','5','4'])
+})

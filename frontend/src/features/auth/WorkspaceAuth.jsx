@@ -1,6 +1,8 @@
 import React, { useEffect, useMemo, useState } from 'react'
 import { allowedReturn, v2Routes } from '../../app/v2Routes.js'
 import { Action, Card } from '../../app/components.jsx'
+import { AdminReport } from '../admin/AdminReport.jsx'
+import { localReportSource } from '../admin/report.js'
 import { CourseChat, ThreadChat } from '../chat/WorkspaceChat.jsx'
 import { createChatClient } from '../chat/chatClient.js'
 import { allowLocalWorkspaceService, authState, readAuthConfig } from './config.js'
@@ -194,6 +196,8 @@ export function ProtectedPage({ route, t, locale }) {
   const service = ['course', 'thread'].includes(route.id) &&
     allowLocalWorkspaceService(authConfig, import.meta.env, location.origin)
   const {state,role,call} = useEligibility(attempt, service, Boolean(logout))
+  const reportSource = useMemo(() => route.id === 'admin' && role === 'admin' && state === authState.verified
+    ? localReportSource(authConfig) : null, [route.id, role, state])
   const chat = useMemo(() => call && createChatClient(call), [call])
   const signIn = '/signin?next=' + encodeURIComponent(allowedReturn(location.pathname))
   const access = route.access === 'verified-admin' && role !== 'admin' && state === authState.verified
@@ -235,7 +239,8 @@ export function ProtectedPage({ route, t, locale }) {
       {['courses','deadlines','settings',...(role==='admin'?['admin']:[])].map(id=>
         <Action key={id} href={v2Routes[id].path} aria-current={route.id === id ? 'page' : undefined}>{t(headings[id])}</Action>)}
     </nav>
-    {chat && route.id === 'thread' ? <ThreadChat client={chat} route={route} locale={locale} t={t}
+    {reportSource ? <AdminReport source={reportSource} t={t} locale={locale} signOut={signOut} />
+      : chat && route.id === 'thread' ? <ThreadChat client={chat} route={route} locale={locale} t={t}
       signOut={signOut} /> : chat && route.id === 'course' ? <>
       <p className="sc-banner">{t('chatPreview')}</p>
       <div className="sc-heading"><h1>{t('chat')}</h1><Action onClick={signOut}>{t('logout')}</Action></div>

@@ -1,0 +1,25 @@
+{
+  "as_of": "2026-12-08T10:00:00+05:00",
+  "metrics": {
+    "new_registered": {
+      "value": 3,
+      "from": "2026-11-01T00:00:00+05:00",
+      "until": "2026-12-08T10:00:00+05:00",
+      "coverage_status": "observed"
+    },
+    "active_accounts": {
+      "from": "2026-12-08T00:00:00+05:00",
+      "until": "2026-12-08T10:00:00+05:00",
+      "value": 2,
+      "denominator": 6,
+      "coverage_status": "complete"
+    },
+    "rolling_30_day_mau": {
+      "from": "2026-11-09T00:00:00+05:00",
+      "until": "2026-12-08T10:00:00+05:00",
+      "value": 4,
+      "denominator": 6,
+      "coverage_status": "complete"
+    }
+  }
+}
