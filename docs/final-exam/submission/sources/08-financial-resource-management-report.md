@@ -24,10 +24,15 @@ unavailable, so the historical M10 break-even claim remains unverified. A
 
 Source: SRC-03, historical SIS89/SIS1011 forecast pointer in the
 [pinned source register](https://github.com/yerassyl-clou/SmartCampus/blob/825b18c96cdd7645cba590a11bb07b983e5f695a/docs/final-exam/SOURCE_REGISTER.md).
-The permissioned source workbook and monthly schedule were not present in
-the reviewed repository. M1-M12 remain unallocated; annual values are
-recorded once, with one USD 800 startup cost. No labor rate was provided,
-so labor is not converted into a fabricated expense.
+The annual scenario rows and explicit unknown-month rows are byte-identical
+to FINAL-15 PR #72's `finance/FORECAST.csv` at
+[revision `bdbc380e55a3dbc3e39726ea68e5c1d49121b4f9`](https://github.com/yerassyl-clou/SmartCampus/blob/bdbc380e55a3dbc3e39726ea68e5c1d49121b4f9/docs/final-exam/finance/FORECAST.csv)
+(Git blob SHA-1 `6393b965ad223b3c11088ebdfad06446f014d003`). This shared input
+does not imply FINAL-15 acceptance. The permissioned source workbook and
+monthly schedule were not present in the reviewed repository. M1-M12 remain
+unallocated; annual values are recorded once, with one USD 800 startup cost.
+No labor rate was provided, so labor is not converted into a fabricated
+expense.
 
 ## Approved cap, provider actuals and variance
 
@@ -53,16 +58,20 @@ minutes remain unconfirmed in this evidence cut.
 
 {{CHARTS}}
 
-The FINAL chart has exactly two observed board snapshots for the filtered 21
-FINAL tasks; it is not a daily burnup. The SIS89 chart is a different
-historical 8-SP series. No graph joins those units. All points, unknowns and
-cutoff dates are reproducible from
+The FINAL chart has dated observations for the filtered 21 FINAL tasks; it
+is not a daily burnup. The 17/18 Dec counts are reviewer-attested aggregates:
+the permissioned filter/export with each of the 21 task IDs and statuses is
+not attached, so those cuts are not independently re-read raw snapshots.
+Markers are discrete and are not connected or interpolated. The SIS89 chart
+is a different historical 8-SP series; no graph joins those units. All
+points, unknowns and cutoff dates are reproducible from
 `docs/final-exam/monitoring/BURNUP.csv`; daily source events are in
 `DAILY_PERFORMANCE.csv`. The [11 Dec board snapshot](https://github.com/yerassyl-clou/SmartCampus/blob/ff1a6f9244e931282bd78d082758bc3876d87cb6/docs/final-exam/evidence/FINAL-13/board-2026-12-11.json)
 and [14 Dec snapshot](https://github.com/yerassyl-clou/SmartCampus/blob/ff1a6f9244e931282bd78d082758bc3876d87cb6/docs/final-exam/evidence/FINAL-13/board-2026-12-14.json)
-are the only two exact FINAL-scope observations in the reviewed evidence.
-Historical SIS89 points are supported by the
-[sprint review](https://github.com/yerassyl-clou/SmartCampus/blob/90d412440b31710298aa1e2bb22361007c4825cb/docs/SIS89_09_SPRINT_REVIEW.md)
+are the archived exact exports. The [17/18 Dec cutoff aggregates](https://app.clickup.co/t/z8q7hby8e2#comment-1100310000326391)
+are reviewer-confirmed; the missing all-21 filtered export remains an open
+evidence request recorded in `EV-FINAL-19-02.md`. Historical SIS89 points
+are supported by the [pinned sprint review](https://github.com/yerassyl-clou/SmartCampus/blob/96f682c82864184012dab4e3e62f0e0e2e51e89b/docs/SIS89_09_SPRINT_REVIEW.md)
 and its separate CSVs.
 
 ## Four-owner contribution and actuals
@@ -84,24 +93,27 @@ recruitment and paid usage on HOLD until the release owner verifies
 authorization, account-specific quota, billing and privacy controls.
 
 Request the redacted Vercel/Supabase/provider usage and billing evidence for
-an explicit period, each owner's dated time confirmation, current FINAL
-board snapshot, and FINAL-15 accepted forecast revision. Record any later
+an explicit period, each owner's dated time confirmation, permissioned
+17/18 Dec all-21 board exports with filter/time, and FINAL-15's accepted
+forecast revision or scoped coordinator disposition. Record any later
 evidence as a dated appendix; do not rewrite this 18 December cutoff.
 
 ### Slide-ready summary
 
 **On slide:** “USD 0 is the operating cap, not verified spend. Historical
 USD 2,040 is a forecast, not revenue. Actual cash and team hours remain
-unknown; only two FINAL-board snapshots are verified.”
+unknown; the latest FINAL-board aggregates are reviewer-attested, with raw
+task-level exports still pending.”
 
 **Speaker notes:** Separate historical 8-SP SIS89 close from the 21-task
-V2 board and from the 13-SP SIS6-7 planning baseline. Explain why the two
-FINAL snapshots cannot show daily throughput. The $2,040 projection
+V2 board and from the 13-SP SIS6-7 planning baseline. Explain why discrete
+FINAL board observations cannot show daily throughput and that later
+aggregates are reviewer-attested pending their source export. The $2,040 projection
 reconciles once; M10 does not without a monthly schedule. No contribution
 shares are assigned without four owner confirmations and a defensible
 denominator.
 
-**Visual:** Use the two-panel accepted-scope chart generated from
+**Visual:** Use the two-panel FINAL board-status / SIS89 accepted-scope chart generated from
 `BURNUP.csv`; label FINAL tasks and historical SIS89 story points separately.
 Use the finance table with “actual unknown” visible.
 
@@ -109,13 +121,3 @@ Use the finance table with “actual unknown” visible.
 permissioned task evidence, check arithmetic, draft the report and generate
 the chart/PDF. Owner time, costs, interpretations and final acceptance
 remain subject to human confirmation and independent review.
-
-## Editable inputs
-
-- Narrative: this Markdown source.
-- Financial and owner actuals: `docs/final-exam/finance/ACTUALS.md`.
-- Forecast and scope points: `docs/final-exam/finance/FORECAST.csv` and
-  `docs/final-exam/monitoring/BURNUP.csv`.
-- Work events: `docs/final-exam/monitoring/DAILY_PERFORMANCE.csv`.
-- Owner evidence: `docs/final-exam/contributions/TEAM_CONTRIBUTION.md`.
-- Rebuild: `python3 docs/final-exam/submission/sources/build_08.py`.

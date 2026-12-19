@@ -23,15 +23,18 @@ recipient receipt, PR head or merge is claimed.
 
 Prepared [file 08](../submission/08-financial-and-resource-management-report.pdf)
 and its editable narrative, generator and normalized forecast. Added/reconciled
-the FINAL-19 actuals ledger, daily performance, separate accepted-scope series,
+the FINAL-19 actuals ledger, daily performance, separate FINAL board-status series,
 event timeline, retrospective proposals, four-owner evidence matrix, task
 record, handoff, activity and contribution record.
 
 The report keeps the historical financial projection separate from exam
-actuals and from the $0 operating cap. It does not carry a year total into
-monthly rows. It explicitly leaves unsupported months, spending, quota use,
-variance, and human effort unknown. The PDF has a separate panel for FINAL
-task counts and historical SIS89 story points.
+actuals and from the $0 operating cap. Its forecast CSV is byte-identical to
+the current PR #72 source revision, blob
+`6393b965ad223b3c11088ebdfad06446f014d003`; this does not imply FINAL-15
+acceptance. It does not carry a year total into monthly rows. It explicitly
+leaves unsupported months, spending, quota use, variance and human effort
+unknown. The PDF has a separate panel for FINAL task counts and historical
+SIS89 story points.
 
 ### Forecast and break-even reconciliation
 
@@ -56,17 +59,22 @@ unknowns in `finance/FORECAST.csv`; the annual values appear once.
 - Human labor actuals for all four owners are unknown. Estimates, story
   points, agent processing, commits, merge times and calendar spans are not
   treated as human effort.
-- The FINAL 21-task board has two observed snapshots: 3 Done / 18 not Done
-  on 11 Dec and 3 Done / 18 not Done on 14 Dec 13:46. No later exact snapshot
-  or daily transition history was found; do not carry the 14 Dec status
-  forward as an 18 Dec actual.
+- Archived FINAL-only snapshots show 3 Done / 18 not Done on 11 Dec and
+  14 Dec 13:46. The reviewer attests to 5 Done / 16 not Done at 17 Dec
+  10:00, 6 Done / 15 In Progress at 18 Dec 10:00, and 6 Done / 13 In
+  Progress / 2 Review at 18 Dec 19:21:50. These later values are
+  reviewer-attested aggregates; the permissioned filter/export with all
+  21 task IDs/statuses is not attached. See EV-FINAL-19-02. Do not infer
+  task transitions between cutoffs or treat status as effort/grade/adoption.
 - Historical SIS89 is a separate 8-SP scope: 0/8 at 30 Oct EOD, 1/8 at
   2 Nov EOD, 8/8 at 3 Nov EOD and 8/8 at 4 Nov 12:42 interim; 4 Nov EOD is
   unknown. SIS6–7 is a distinct 13-SP planning baseline with provisional
   16-SP capacity and no supported delivered actual here.
-- Timeline contains 14 dated events. The three next-cycle actions in
+- Timeline contains 15 dated events, distinguishing status snapshots, Git
+  merge events and ClickUp closures. The three next-cycle actions in
   `monitoring/RETROSPECTIVE.md` are proposed, with named owners and exit
-  criteria, but remain awaiting team confirmation. No consensus is claimed.
+  criteria, but owners and actions remain unconfirmed. Specific outstanding
+  confirmation/export requests are documented; no consensus is claimed.
 - All four contribution records are supported only as artifact attribution.
   Actual person-hours, project-wide costs, independent confirmations and
   percentage shares remain unknown/not supplied. No share is assigned.
@@ -77,6 +85,7 @@ unknowns in `finance/FORECAST.csv`; the annual values appear once.
 - `docs/final-exam/monitoring/DAILY_PERFORMANCE.csv`, `BURNUP.csv`,
   `PERFORMANCE.md`, `EVENT_TIMELINE.md`, `RETROSPECTIVE.md`
 - `docs/final-exam/contributions/TEAM_CONTRIBUTION.md`
+- `docs/final-exam/evidence/FINAL-19/EV-FINAL-19-02.md`
 - `docs/final-exam/submission/08-financial-and-resource-management-report.pdf`
 - Editable sources: `submission/sources/08-financial-resource-management-report.md`,
   `submission/sources/build_08.py`, and `submission/sources/validate_19.py`
@@ -104,6 +113,9 @@ checks, not a hosted release test. No test-server pass is implied.
 - [Evidence manifest](../evidence/FINAL-19/EV-FINAL-19-01.md): artifact
   checksum, generation mode, commands, expected/observed output, and input
   hashes.
+- [EV-FINAL-19-02](../evidence/FINAL-19/EV-FINAL-19-02.md): exact hash and
+  source pointer for the independent review attestation; the 21-task board
+  export/filter remains outstanding.
 - [Handoff to Danaya for file 09 and FINAL-21](../handoffs/FINAL-19.md):
   owner-prepared review packet; recipient verification and acceptance remain
   pending.
@@ -118,8 +130,10 @@ checks, not a hosted release test. No test-server pass is implied.
 2. No project-wide account receipts/usage and no four-owner time
    confirmations were supplied. Keep cash, quota, labor, variance and
    percentages unknown.
-3. Only two FINAL board snapshots exist in the evidence reviewed. Daily
-   throughput and exact scope changes cannot be reconstructed.
+3. Only 11/14 Dec all-task board exports are attached. Three later
+   aggregates are reviewer-attested, but the permissioned filter/export and
+   task-level statuses remain unavailable; daily throughput and exact scope
+   changes cannot be reconstructed.
 4. No handoff recipient has independently verified this exact revision, and
    no reviewer acceptance has been received. The files are in the local
    worktree, not published in a verified current PR head.
@@ -130,14 +144,16 @@ checks, not a hosted release test. No test-server pass is implied.
 ## Slide-ready English summary
 
 **Slide:** “USD 0 is the operating cap—not verified spend. USD 2,040 is a
-historical forecast—not revenue. Actual cash and team hours remain unknown;
-only two FINAL-board snapshots are verified.”
+historical forecast—not revenue. Actual cash and team hours remain unknown.
+Later FINAL-board aggregates are reviewer-attested; raw task-level exports
+are pending.”
 
 **Speaker notes:** Compare the forecast table with the actuals ledger. The
 annual model reconciles once, while M1–M12 and the claimed M10 crossing
 remain unverified. Read the two chart panels separately: FINAL tasks are
-counts, SIS89 is historical story points. Explain the missing daily
-snapshots, provider receipts and four owner confirmations. The three
+counts, SIS89 is historical story points. The 17/18 Dec counts are
+reviewer-attested, not per-task exports; no daily path is inferred. Explain
+the missing provider receipts and four owner confirmations. The three
 retrospective actions are proposals, not team decisions.
 
 **Visual proof:** The PDF contains an annual scenario/actuals table and a

@@ -24,7 +24,7 @@ available.
 | Gleb Yurtayev | Schema, upload/ingestion, quotas, forecasts and current FINAL-19 report. Sources: `contributions/FINAL-03.json`, `FINAL-07.json` and the FINAL-19 packet. | Unknown for historical project work. This report-preparation session is not an historical timesheet. | Own statement / independent review remains pending. | Actual cash/quota usage unknown; shared cost is not allocated individually. |
 | Ratislav Ovchinnikov | API contracts, workspace/chat behavior, local tests and backup demo. Sources: `FINAL-04`, `FINAL-08`, `FINAL-11`, `FINAL-14`, `FINAL-20` contribution records and scoped local QA reports. | Unknown; cited task records report null actual minutes. | Awaiting Ratislav's explicit confirmation and any human time evidence. | No individually attributable project cost evidence supplied; shared cost reconciliation remains unknown. |
 
-## Data gaps and next action
+## Open confirmations and evidence requests
 
 - Four owners have task artifacts, but **0/4 confirmed actual-human-hour
   totals** and **0/4 accepted percentage shares** in the reviewed record.
@@ -33,9 +33,17 @@ available.
 - No supported basis exists to rank relative contribution or normalize
   shares. Do not use commit counts, PRs, estimates, task points, AI-agent
   runtime or assigned work as proxies for percentages.
-- Send each owner the exact proposed statement, period and evidence
-  inventory. Append late confirmations with their actual confirmation date;
-  do not overwrite this 18 Dec evidence cut.
+- An owner-specific confirmation request was posted on FINAL-19 in ClickUp
+  under comment `1100310000326452` on 18 Dec 2026. Requested period: FINAL
+  work through the 18 Dec 2026 evidence cut. Each owner is asked to confirm
+  or correct the attributed statement and provide dated human minutes with
+  a defined period/evidence, or explicitly state `unknown/not tracked`.
+  Responses are not yet recorded in this evidence cut.
+- The same request asks the proposed owners to confirm/correct retrospective
+  P-01–P-03 and their measurable exits. No consensus or completed meeting is
+  claimed while those responses are outstanding.
+- Append any later confirmation with its actual date and source; do not
+  rewrite the 18 Dec evidence cut or attribute another owner's work.
 
 **Source record:** the coordinator's
 `management/CONTRIBUTION_AND_COST_EVIDENCE.md` (14 Dec 2026) says the 21

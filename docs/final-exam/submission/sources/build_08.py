@@ -182,16 +182,6 @@ class ScopeChart(Flowable):
             canvas.setFont("Helvetica", 6.4)
             for line_number, text in enumerate(label.splitlines()):
                 canvas.drawCentredString(xs[i], bottom - 13 - line_number * 7, text)
-        plotted = [p for p in points if p[1] is not None]
-        if len(plotted) > 1:
-            canvas.setStrokeColor(BLUE)
-            canvas.setLineWidth(1.7)
-            for first, second in zip(plotted, plotted[1:]):
-                x1 = xs[first[0]]
-                x2 = xs[second[0]]
-                y1 = bottom + (top - bottom) * first[1] / max_y
-                y2 = bottom + (top - bottom) * second[1] / max_y
-                canvas.line(x1, y1, x2, y2)
         for index, value, label in points:
             if value is None:
                 canvas.setFillColor(RED)
@@ -212,10 +202,11 @@ class ScopeChart(Flowable):
         width = self.width
         burnup = load_csv(DOCS / "monitoring" / "BURNUP.csv")
         final_rows = [row for row in burnup if row["series_id"] == "FINAL21"]
-        final_labels = [
-            f'{row["cutoff_date_almaty"].split("-")[2]} Dec\nsnapshot'
-            for row in final_rows
-        ]
+        final_labels = []
+        for row in final_rows:
+            day = row["cutoff_date_almaty"].split("-")[2]
+            cutoff = row["cutoff_time_almaty"] or "time n/r"
+            final_labels.append(f"{day} Dec\n{cutoff}")
         final_points = [
             (
                 i,
@@ -228,7 +219,7 @@ class ScopeChart(Flowable):
         self._axes(
             canvas, x, 72 * mm, width, panel_h, final_total,
             [0, final_total // 3, 2 * final_total // 3, final_total],
-            "FINAL exam scope · task items (count, not story points)",
+            "FINAL exam board status · Done tasks (count, not story points)",
             final_labels, final_points, f"scope = {final_total}",
         )
         sis_rows = [
@@ -342,9 +333,11 @@ def build_story(md: str, style_set) -> list:
             story.extend([
                 ScopeChart(),
                 Paragraph(
-                    "The chart connects only the two observed FINAL snapshots; "
-                    "there is no daily V2 series. SIS89 is a separate historical "
-                    "SP series. Final 4 Nov EOD is unknown.",
+                    "Markers are discrete observations; no daily V2 values are "
+                    "interpolated or connected. The 17/18 Dec FINAL aggregates "
+                    "are reviewer-attested pending the permissioned all-task "
+                    "export. SIS89 is a separate historical SP series; final "
+                    "4 Nov EOD is unknown.",
                     style_set["BodyReport"],
                 ),
             ])
@@ -402,8 +395,10 @@ def validate_forecast() -> None:
     rows = load_csv(DOCS / "finance" / "FORECAST.csv")
     months = [row for row in rows if row["scenario"] == "Historical baseline"
               and row["period"].startswith("M")]
-    if len(months) != 12 or any(row["department_months"] for row in months):
-        raise ValueError("Historical monthly allocation must remain 12 explicit unknowns")
+    if len(months) != 12 or [row["period"] for row in months] != [
+        f"M{i}" for i in range(1, 13)
+    ]:
+        raise ValueError("Historical forecast must contain ordered M1-M12 rows")
     annual = {row["scenario"]: row for row in rows if row["period"] == "ANNUAL TOTAL"}
     expected = {
         "Historical baseline": ("5600", "1920", "840", "800", "2040"),
@@ -423,6 +418,72 @@ def validate_forecast() -> None:
         if calculated != int(row["net_usd"]):
             raise ValueError(f"{scenario} arithmetic does not reconcile")
 
+    monthly_fields = (
+        "department_months", "revenue_usd", "fixed_cost_usd",
+        "variable_cost_usd", "startup_cost_usd", "net_usd",
+        "cumulative_net_usd",
+    )
+    blank_series = all(
+        not any(row[field] for field in monthly_fields)
+        and row["classification"] == "historical_monthly_allocation_unverified"
+        and row["source_or_limit"]
+        for row in months
+    )
+    complete_series = all(
+        all(row[field] for field in monthly_fields)
+        and row["classification"] == "historical_forecast_source_backed"
+        and row["source_or_limit"]
+        for row in months
+    )
+    if not (blank_series or complete_series):
+        raise ValueError(
+            "Monthly forecast must be wholly marked unavailable or fully "
+            "source-backed and reconciled"
+        )
+    if complete_series:
+        totals = {
+            field: sum(int(row[field]) for row in months)
+            for field in monthly_fields[:-1]
+        }
+        baseline = annual["Historical baseline"]
+        expected_totals = {
+            "department_months": int(baseline["department_months"]),
+            "revenue_usd": int(baseline["revenue_usd"]),
+            "fixed_cost_usd": int(baseline["fixed_cost_usd"]),
+            "variable_cost_usd": int(baseline["variable_cost_usd"]),
+            "startup_cost_usd": int(baseline["startup_cost_usd"]),
+            "net_usd": int(baseline["net_usd"]),
+        }
+        if totals != expected_totals:
+            raise ValueError(
+                f"Monthly forecast does not reconcile to annual baseline: {totals}"
+            )
+        startup_months = [
+            row for row in months if int(row["startup_cost_usd"]) != 0
+        ]
+        if (
+            len(startup_months) != 1
+            or int(startup_months[0]["startup_cost_usd"])
+            != int(baseline["startup_cost_usd"])
+        ):
+            raise ValueError("The annual startup cost must be charged exactly once")
+        cumulative = 0
+        for month in months:
+            calculated = (
+                int(month["revenue_usd"])
+                - int(month["fixed_cost_usd"])
+                - int(month["variable_cost_usd"])
+                - int(month["startup_cost_usd"])
+            )
+            if calculated != int(month["net_usd"]):
+                raise ValueError(
+                    f"{month['period']} monthly net does not reconcile"
+                )
+            cumulative += calculated
+            if cumulative != int(month["cumulative_net_usd"]):
+                raise ValueError(
+                    f"{month['period']} cumulative net does not reconcile"
+                )
 
 def main() -> None:
     validate_forecast()

@@ -21,6 +21,7 @@
   ],
   "estimated_owner_minutes": "240-420 (4-7 hour task estimate; capacity unconfirmed)",
   "actual_human_minutes": null,
+  "actual_human_minutes_evidence": null,
   "method": "AI-assisted evidence reconciliation, forecast arithmetic validation, report generation and documentation. No time tracker or contemporaneous owner timesheet was supplied; the estimate and elapsed calendar time are not actual effort.",
   "date": "2026-12-18",
   "ai_tools": [
@@ -30,5 +31,6 @@
   "speaker_notes": "Show the finance report's annual scenario table and two-panel accepted-scope chart. Distinguish forecast from actual, explain that the 16-department-month threshold is an annual volume threshold rather than M10, and keep FINAL task counts separate from SIS89 story points. No individual contribution share is assigned without comparable owner confirmation.",
   "approved_visuals": [],
   "confirmed_by": null,
-  "confirmed_at": null
+  "confirmed_at": null,
+  "confirmation_evidence": null
 }

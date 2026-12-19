@@ -1,67 +1,54 @@
 # FINAL-19 handoffs
 
 **Owner:** Gleb Yurtayev · **Evidence cutoff:** 18 December 2026,
-Asia/Almaty · **State:** Ready for independent review; not accepted.
+Asia/Almaty · **Packet state:** Prepared for independent review; recipient
+checks and acceptance remain pending.
 
-## H-FINAL-19-09 · File 09 input to Danaya
+Contract: user-provided FINAL-19 task contract and
+`docs/final-exam/ARTIFACT_SCHEMAS.md`. No semantic contract version was
+supplied. All paths below are relative to `docs/final-exam/` unless rooted
+from the repository.
+
+## H-FINAL-19-09 · Dated series and retrospective input to Danaya
 
 | Field | Record |
 |---|---|
 | From / to | Gleb Yurtayev → Danaya Aliyeva |
-| State | Ready for recipient check; not sent/accepted in ClickUp or PR |
-| Contract/version | User-provided FINAL-19 task contract plus `docs/final-exam/ARTIFACT_SCHEMAS.md`; no semantic contract version was supplied. Packet version: owner draft v1. |
-| Artifact | `docs/final-exam/submission/08-financial-and-resource-management-report.pdf` |
-| SHA-256 | `00f28b3843d3c012ad2ddd3a6fc99e0b670839c9c4c12d342b7d1a3135f51a14` |
-| Editable source | `submission/sources/08-financial-resource-management-report.md`; generator `submission/sources/build_08.py`; input rows `finance/FORECAST.csv`, `finance/ACTUALS.md`, `monitoring/BURNUP.csv`, `monitoring/DAILY_PERFORMANCE.csv` |
-| Related material | `monitoring/PERFORMANCE.md`, `monitoring/EVENT_TIMELINE.md`, `monitoring/RETROSPECTIVE.md`, `contributions/TEAM_CONTRIBUTION.md`, `evidence/FINAL-19/EV-FINAL-19-01.md` |
-| Producer revision | Local worktree baseline HEAD `96f682c82864184012dab4e3e62f0e0e2e51e89b`; files are uncommitted. No exact PR #43 head/producer SHA was verified. |
-| Deadline | Historical acceptance deadline 2026-12-02 12:45 Asia/Almaty has elapsed. The current recipient-check due time was not supplied. |
-| Next operation | Danaya independently verifies row counts, source classifications, chart units, conclusions and output shape before reusing in file 09. Record exact consumer SHA and acceptance/limitations; do not cite this envelope as recipient approval. |
-| Recovery | If FINAL-15 or owner confirmations remain missing, keep projection labeled historical, values unknown, actions proposed, and file 09 status `awaiting recipient check`. Append later evidence with its own date. |
-
-### Data envelope for file 09
-
-- **FINAL task series:** 21-task denominator; 11 Dec and 14 Dec 13:46
-  snapshots each show 3 Done / 18 not Done. The 14 Dec status breakdown is
-  14 In Progress and 4 To Do. No later exact snapshot is available.
-- **Historical SIS89 series:** 8 development SP; accepted 0/8 at 30 Oct EOD,
-  1/8 at 2 Nov EOD, 8/8 at 3 Nov EOD, 8/8 at 4 Nov 12:42 interim; 4 Nov EOD
-  unknown. This is not the FINAL task count.
-- **SIS6–7:** 13 planned SP; provisional 16-SP capacity; delivered actual
-  unknown. Do not mix with SIS89 or FINAL task points.
-- **Files/units:** `BURNUP.csv` names the series, dates, units, scope,
-  accepted count, remaining count, classification, source and notes.
-  `DAILY_PERFORMANCE.csv` has 15 source-linked dated records, with owner
-  minutes blank/unknown. `EVENT_TIMELINE.md` has 14 dated events.
-- **Retrospective:** P-01 to P-03 include proposed owner(s), measurable
-  exit criteria and pending confirmation. They are not agreed actions.
-- **Effort/cash:** exam cap USD 0 is not observed spend; cash, provider
-  quota, actual human minutes, variance and contribution shares are
-  unknown. No arithmetic uses synthetic data as actuals.
+| Recipient task | [FINAL-16 · File 09](https://app.clickup.co/t/z8q7hby8dz) |
+| State | Prepared; ClickUp delivery and recipient acknowledgment are pending |
+| Intended use | File 09 dated performance, board-status series, source caveats, financial/effort unknowns and proposed next-cycle actions |
+| Data subset | `monitoring/BURNUP.csv`; `monitoring/DAILY_PERFORMANCE.csv`; `monitoring/PERFORMANCE.md`; `monitoring/EVENT_TIMELINE.md`; `monitoring/RETROSPECTIVE.md`; `contributions/TEAM_CONTRIBUTION.md`; `evidence/FINAL-19/EV-FINAL-19-02.md` |
+| Producer branch / PR | `feature/FINAL-19-actual-performance` / [PR #73](https://github.com/yerassyl-clou/SmartCampus/pull/73). The exact published head will be recorded in the PR and ClickUp delivery receipt after push; it is not self-referenced in this commit. |
+| Evidence mode | Archived 11/14 Dec board snapshots plus reviewer-attested 17/18 Dec aggregates; local CSV/PDF consistency checks. No raw 17/18 Dec all-21 task export is attached. |
+| Key checksums | `BURNUP.csv` SHA-256 `bc937ac29eab9b57f9f044082906199e306f78acb4de7acf10968bcb73ed63e9`; `DAILY_PERFORMANCE.csv` SHA-256 `f3815f2fd45e6192fb6258bf330e72f7e085c06396a5528ba54a2fd7d20459d7`; `EV-FINAL-19-02.md` SHA-256 `bdf2415ac7b802b1a49ac7abb4e62dd4b88a4585c2cc63087a8448002975404e` |
+| Data caveats | FINAL board Done counts are status observations, not accepted PR revisions, labor, grade or adoption. 17/18 Dec values are reviewer-attested and await permissioned filtered exports containing all 21 IDs/statuses, filter, exact cutoff and hash. No daily values are interpolated. SIS89 is a separate historical story-point series. Actual cash, quota and owner minutes remain unknown. Retrospective owners/actions are proposals pending team confirmation. |
+| Historical deadline / next actor | FINAL-16's historical 18 Dec 19:00 Almaty refresh deadline elapsed. Danaya independently verifies revision, shape, chart units, source caveats and readiness; record a dated acknowledgment or requested change. No new recipient-check due time was supplied. |
+| Recovery | If exports or owner confirmations remain unavailable, retain reviewer-attested classification, unknown fields and unconfirmed actions; do not infer missing task-level statuses or effort. |
 
 ## H-FINAL-19-21 · File 08 and evidence package to Yerassyl
 
 | Field | Record |
 |---|---|
 | From / to | Gleb Yurtayev → Yerassyl Babayev |
-| State | Ready for independent review; recipient decision pending |
-| Contract/version | FINAL-19 task contract and artifact schemas; owner draft v1 |
-| Artifact / checksum | File 08 PDF SHA-256 `00f28b3843d3c012ad2ddd3a6fc99e0b670839c9c4c12d342b7d1a3135f51a14`; editable sources and normalized inputs listed above |
-| Intended use | FINAL-21 integration of finance, performance, actuals, limitations and owner evidence; do not mark accepted or complete without independent verification |
-| Deadline | Historical 2026-12-02 12:45 Asia/Almaty; elapsed. Current receiving date not specified. |
-| Next operation | Verify FINAL-15 dependency, source hashes and evidence mode; review the PDF and files; document accepted revision or requested changes and the actual board disposition. |
-| Recovery | If owner confirmations/receipts are unavailable, retain null/unknown. Do not substitute planned hours, $0 cap, the 14 Dec snapshot or coordinator-only usage for project actuals. |
+| Recipient task | [FINAL-21 · integration](https://app.clickup.co/t/z8q7hby8e4) |
+| State | Prepared; ClickUp delivery and recipient acknowledgment are pending |
+| Artifact | `submission/08-financial-and-resource-management-report.pdf` |
+| PDF SHA-256 | `c55a32041e430e72819fc5ae0bd5aa8c5110b1065d83e412cbb3c56eab6d1269` |
+| Editable source / validation | `submission/sources/08-financial-resource-management-report.md`; `submission/sources/build_08.py`; `submission/sources/validate_19.py` |
+| Forecast baseline | Exact file match to PR #72 commit `bdbc380e55a3dbc3e39726ea68e5c1d49121b4f9`, Git blob SHA-1 `6393b965ad223b3c11088ebdfad06446f014d003`; M1–M12/M10 remain unverified and FINAL-15 remains changes requested. |
+| Evidence mode | Local offline build/read-back and static data checks; 3-page PDF; 10 embedded source annotations; no hosted, billing-provider or user test. Six distinct public GitHub URLs returned HTTP 200. The ClickUp reviewer comment was read through authenticated workspace tooling; direct unauthenticated URL checking was unavailable. |
+| Supporting files | `finance/FORECAST.csv`; `finance/ACTUALS.md`; all monitoring files listed in H-FINAL-19-09; `contributions/TEAM_CONTRIBUTION.md`; `contributions/FINAL-19.json`; `evidence/FINAL-19/EV-FINAL-19-01.md`; `evidence/FINAL-19/EV-FINAL-19-02.md` |
+| Producer branch / PR | `feature/FINAL-19-actual-performance` / [PR #73](https://github.com/yerassyl-clou/SmartCampus/pull/73). Exact published head will be recorded in the PR and ClickUp delivery receipt after push; no merge is claimed. |
+| Historical deadline / next actor | The original 2 Dec 12:45 Almaty deadline and updated 18 Dec delivery window elapsed. Yerassyl independently verifies the exact branch revision, shared forecast hash, PDF source pointers, finance limits and requested handoffs; record a dated acceptance or change request. |
+| Recovery | Keep the $0 cap separate from unknown actual charges. Preserve the annual projection but do not claim FINAL-15 acceptance or monthly break-even. Keep costs, quota, hours, variance and contributions unknown without evidence. |
 
-## Verification and release limits
+## Packet verification and unresolved receipts
 
-The PDF was generated locally from its editable Markdown and normalized CSV.
-The source report, build command and deterministic checks are in
-`submission/sources/`. Exact PDF and input hashes, expected/observed results
-and local evidence mode are in
-`evidence/FINAL-19/EV-FINAL-19-01.md`.
+The local build and document checks are recorded in
+`evidence/FINAL-19/EV-FINAL-19-01.md`. The reviewer source and its exact
+body hash are recorded in `evidence/FINAL-19/EV-FINAL-19-02.md`. This
+envelope is not recipient sign-off. The exact branch head, ClickUp delivery
+comment IDs, recipient acknowledgments and reviewer decision will be added
+as dated receipts after publication; none is claimed before it occurs.
 
-The worktree is not a published PR revision. The reviewed PR #43 source head
-in the task record (`90d412440b31710298aa1e2bb22361007c4825cb`) differs from
-the current local baseline; this packet must not be presented as if merged
-there. The FINAL-15 acceptance gate, team responses, both consumer checks
-and the formal reviewer decision remain outstanding.
+Public release and recruitment remain **HOLD**.
