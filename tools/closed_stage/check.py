@@ -1,0 +1,32 @@
+"""Test PKCE exchange, revocation, and both SQL-backed session roles in process."""
+from hashlib import sha256
+from secrets import token_urlsafe
+from urllib.parse import urlparse, parse_qs
+
+from fastapi.testclient import TestClient
+
+from emulator import LOCAL, CALLBACK, b64
+
+
+def check(app):
+    with TestClient(app, base_url=LOCAL) as browser:
+        for account, role in [("operator", "admin"), ("student", "student")]:
+            verifier = token_urlsafe(48)
+            params = dict(provider="google", redirect_to=CALLBACK+"?sb_flow_id="+"a"*32,
+                          code_challenge=b64(sha256(verifier.encode()).digest()), code_challenge_method="s256")
+            assert browser.get("/auth/v1/authorize", params=params).status_code == 200
+            redirect = browser.get("/auth/v1/authorize", params=dict(params, account=account), follow_redirects=False)
+            code = parse_qs(urlparse(redirect.headers["location"]).query)["code"][0]
+            path = "/auth/v1/token?grant_type=pkce"
+            body = dict(auth_code=code, code_verifier=verifier)
+            token = browser.post(path, json=body).json()["access_token"]
+            assert browser.post(path, json=body).status_code == 400
+            headers = {"Authorization": "Bearer " + token}
+            path = "/api/v2/session"
+            result = browser.get(path, headers=headers)
+            assert result.status_code == 200, result.text
+            assert result.json()["data"]["role"] == role
+            assert browser.get(path, headers={"Authorization": "Bearer " + token + "x"}).status_code == 401
+            assert browser.delete(path, headers=headers).status_code == 204
+            assert browser.get(path, headers=headers).status_code == 401
+            print(account, "PKCE, session and revocation verified")
