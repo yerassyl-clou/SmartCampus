@@ -23,5 +23,5 @@
 .sc-shell .sc-work-result { margin-top: 12px }
 .sc-source-drawer { position: fixed; inset: 0 0 0 auto; margin: 0; height: 100dvh; max-height: 100dvh; border-radius: 18px 0 0 18px }
 @media (max-width: 600px) {
-  .sc-source-drawer { inset: auto 0 0; width: 100%; height: auto; max-height: 85dvh; border-radius: 18px 18px 0 0 }
+  .sc-source-drawer { inset: auto 0 0; width: 100%; max-width: 100%; height: auto; max-height: 85dvh; border-radius: 18px 18px 0 0 }
 }

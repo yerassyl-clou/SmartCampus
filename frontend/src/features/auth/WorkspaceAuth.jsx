@@ -223,6 +223,7 @@ export function ProtectedPage({ route, t, locale }) {
     <nav aria-label={t('workspace')} className="sc-actions">
       {['courses','deadlines','settings',...(role==='admin'?['admin']:[])].map(id=>
         <Action key={id} aria-current={route.id===id?'page':undefined} href={v2Routes[id].path}><Glyph n={id==='admin'?'read':id}/>{t(headings[id])}</Action>)}
+      <Action href="/privacy">{t('privacy')}</Action>
     </nav>
     </aside>
     <div>

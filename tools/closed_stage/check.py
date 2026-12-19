@@ -32,7 +32,7 @@ def check(app):
             receipt = {"refresh_token": tokens["refresh_token"]}
             rotated = browser.post(refresh, json=receipt)
             assert rotated.status_code == 200
-            assert browser.post(refresh, json=receipt).status_code == 400
+            assert browser.post(refresh, json=receipt).status_code == 401
             assert browser.get(path, headers=headers).status_code == 401
             headers = {"Authorization": "Bearer " + rotated.json()["access_token"]}
             assert browser.get(path, headers=headers).json()["data"]["role"] == role

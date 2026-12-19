@@ -71,6 +71,7 @@ export default function Shell({ pathname, callback }) {
     document.documentElement.dataset.scTheme = theme
     writePreference('sc-v2-theme',theme)
   },[theme])
+  const privateRoute = route.access.startsWith('verified-')
   const nav = [
     {href:'/demo',key:'demo',active:route.access==='synthetic'},
     {href:'/signin',key:'signin',active:['signIn','callback'].includes(route.id)},
@@ -94,10 +95,10 @@ export default function Shell({ pathname, callback }) {
           <Action aria-pressed={theme==='dark'} aria-label={t('theme')+' · '+t(theme)}
             onClick={()=>setTheme(theme==='light'?'dark':'light')}><Glyph n={theme==='light'?'moon':'sun'}/></Action>
         </div>
-        <nav aria-label={t('navigation')} className="sc-nav">
+        {!privateRoute && <nav aria-label={t('navigation')} className="sc-nav">
           {nav.map(item=><a href={item.href} key={item.key}
             aria-current={item.active?'page':undefined}>{t(item.key)}</a>)}
-        </nav>
+        </nav>}
       </div>
     </header>
     <main id="sc-main" ref={main} tabIndex="-1">
