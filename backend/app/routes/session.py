@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import base64
+from contextvars import ContextVar
+from starlette.concurrency import run_in_threadpool
 import json
 import os
 import re
@@ -110,8 +112,11 @@ def supabase_error_code(response: httpx.Response) -> str | None:
     return None
 
 
-@router.get("")
-async def get_session(authorization: Annotated[str | None, Header()] = None) -> JSONResponse:
+# Scoped to this ASGI request. Set only after both GoTrue and the access RPC succeed.
+verified_claims = ContextVar("verified_claims", default=None)
+
+
+async def verified_user(authorization: str | None) -> tuple[str, dict]:
     origin, publishable_key = auth_settings()
     token, subject = session_credentials(authorization, origin + "/auth/v1")
     try:
@@ -141,16 +146,25 @@ async def get_session(authorization: Annotated[str | None, Header()] = None) -> 
     if access != "active":
         raise unavailable()
 
+    payload = token.split(".")[1]
+    verified_claims.set(json.loads(base64.urlsafe_b64decode(payload + "=" * (-len(payload) % 4))))
+    return subject, user
+
+
+@router.get("")
+async def get_session(authorization: Annotated[str | None, Header()] = None) -> JSONResponse:
+    subject, user = await verified_user(authorization)
     email = user.get("email")
     if not isinstance(email, str) or not email:
         raise unavailable()
     metadata = user.get("user_metadata")
     name = metadata.get("full_name") if isinstance(metadata, dict) else None
-    return JSONResponse(
-        {"data": {"verified": True, "allowed_mode": "workspace", "role": "owner",
-                  "email": email, "display_name": name.strip()[:120] if isinstance(name, str) else ""}},
-        headers=PRIVATE_HEADERS,
-    )
+    data = {"verified": True, "allowed_mode": "workspace", "role": "owner",
+            "email": email, "display_name": name.strip()[:120] if isinstance(name, str) else ""}
+    if os.getenv("SMARTCAMPUS_WORKSPACE_SERVICE") == "1":
+        from ..data.workspace_pg import session_info
+        data.update(await run_in_threadpool(session_info, subject))
+    return JSONResponse({"data": data}, headers=PRIVATE_HEADERS)
 
 
 @router.delete("", status_code=204)

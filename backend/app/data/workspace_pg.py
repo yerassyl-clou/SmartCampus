@@ -39,12 +39,18 @@ def transaction(actor, consent=True):
     dsn = os.getenv("SMARTCAMPUS_DATABASE_URL", "").strip()
     if not dsn:
         raise HTTPException(503, "storage_unavailable")
+    from ..routes.session import verified_claims
     sub = str(UUID(str(actor)))
+    claims = verified_claims.get()
+    if not claims or claims.get("sub") != sub:
+        raise HTTPException(401, "session_required")
     try:
         with psycopg.connect(dsn, row_factory=dict_row, connect_timeout=5) as db:
             db.execute("SELECT set_config('request.jwt.claim.sub', %s, true), "
                        "set_config('request.jwt.claims', %s, true)",
-                       (sub, json.dumps({"sub": sub, "role": "authenticated"})))
+                       (sub, json.dumps(claims)))
+            if db.execute("SELECT public.workspace_session_access() AS access").fetchone()["access"] != "active":
+                raise HTTPException(403, "workspace_denied")
             # The profile lock serializes mutations and quota checks per owner.
             row = profile(db, sub)
             if consent and row["consent_version"] != row["current_version"]:
@@ -119,31 +125,6 @@ def owned_deadline(db, actor, ident):
 
 
 def delete_course(db, actor, ident, key):
-    # Mirror the owner-scoped SQL lifecycle and enqueue object cleanup. The
-    # single-owner Google RPC cannot authenticate a v2 multi-user session.
     owned_course(db, actor, ident)
-    args = (actor, ident)
-    db.execute("""UPDATE public.product_events SET activity_id=NULL, activity_course_id=NULL
-                  WHERE owner_key=%s AND activity_course_id=%s""", args)
-    db.execute("""UPDATE public.messages m SET deleted_at=now() FROM public.threads t
-                  WHERE t.owner_key=%s AND t.course_id=%s AND m.owner_key=t.owner_key
-                  AND m.thread_id=t.id AND m.deleted_at IS NULL""", args)
-    db.execute("""UPDATE public.document_chunks ch SET deleted_at=now() FROM public.documents d
-                  WHERE d.owner_key=%s AND d.course_id=%s AND ch.owner_key=d.owner_key
-                  AND ch.document_id=d.id AND ch.deleted_at IS NULL""", args)
-    for table in ("threads", "deadlines", "documents"):
-        db.execute(f"UPDATE public.{table} SET deleted_at=now() "
-                   "WHERE owner_key=%s AND course_id=%s AND deleted_at IS NULL", args)
-    db.execute("UPDATE public.courses SET deleted_at=now() WHERE owner_key=%s AND id=%s", args)
-    job = db.execute("""
-        INSERT INTO public.cleanup_jobs(owner_key,operation_id,target_type,target_id)
-        VALUES (%s,%s,'course',%s) RETURNING id
-    """, (actor, key, ident)).fetchone()
-    db.execute("""
-        INSERT INTO public.cleanup_job_objects(job_id,bucket_id,object_key)
-        SELECT %s,source_bucket,source_key FROM public.documents
-        WHERE owner_key=%s AND course_id=%s AND source_key IS NOT NULL
-        UNION SELECT %s,bucket_id,object_key FROM public.upload_intents
-        WHERE owner_key=%s AND course_id=%s
-    """, (job["id"], *args, job["id"], *args))
+    db.execute("SELECT * FROM public.request_cleanup('course',%s,%s)", (ident, key))
     return {"status": "deleted"}
