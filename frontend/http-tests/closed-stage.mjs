@@ -1,4 +1,5 @@
 /** Run from the repository root with a fresh closed_stage instance. No network mocks. */
+import { writeFileSync } from 'node:fs'
 import { chromium } from 'playwright'
 import assert from 'node:assert/strict'
 import { execFileSync } from 'node:child_process'
@@ -110,6 +111,7 @@ try {
   const path=await course(student,label)
   const pdf=await upload(student,{name:'Brief.pdf',mimeType:'application/pdf',buffer:syllabusPdf(10_000_000)},true)
   const doc=await upload(student,{name:'Fieldwork.docx',mimeType:'application/vnd.openxmlformats-officedocument.wordprocessingml.document',buffer:lab('docx')},false)
+  if(process.env.STAGE_EVIDENCE) await student.screenshot({path:process.env.STAGE_EVIDENCE+'/uploads.png',fullPage:true})
   const candidate=student.locator('#documents .sc-work-result li').filter({hasText:'Orchid'})
   const inspect=student.waitForResponse(r=>r.url().includes('/'+doc+'/source?chunk_id='))
   await candidate.locator('button').first().click()
@@ -152,6 +154,7 @@ try {
   const otherHeaders=auth(mobile.reply)
   await controls(other,'Open source').click()
   await other.getByRole('dialog').getByText(/Project proposal is due/).waitFor()
+  assert.equal(await other.getByRole('dialog').locator('mark').innerText(),mobile.answer.citations[0].quote)
   await fits(other)
   if(process.env.STAGE_EVIDENCE)await other.screenshot({path:process.env.STAGE_EVIDENCE+'/mobile-source.png'})
   await other.keyboard.press('Escape')
@@ -234,6 +237,15 @@ try {
   await csvParity(operator,'Download accounts CSV',expected.map(row=>({...scope,...row})))
   await fits(operator)
   if(process.env.STAGE_EVIDENCE)await operator.screenshot({path:process.env.STAGE_EVIDENCE+'/report.png',fullPage:true})
+  const retention=JSON.parse(lab('evidence').toString())
+  assert.equal(retention.ready,3)
+  console.log('Storage',retention)
+  if(process.env.STAGE_EVIDENCE){
+    writeFileSync(process.env.STAGE_EVIDENCE+'/slice.json',JSON.stringify({retention,scope,accounts,rows,real},null,2))
+    await operator.setViewportSize({width:1360,height:960})
+    await operator.screenshot({path:process.env.STAGE_EVIDENCE+'/operator.png',fullPage:true})
+    await operator.setViewportSize({width:375,height:900})
+  }
   const before=lab('count').toString()
   assert.deepEqual(await replayPost(operator,result),rows)
   assert.equal(lab('count').toString(),before)
