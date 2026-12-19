@@ -14,6 +14,6 @@ Show the linked evidence and identify its synthetic/offline environment before p
 
 ## Outstanding verification
 
-`F13-CONSENT-01` is ready for PR `#56` CI and `FINAL-13` browser verification with Danaya's notice UI. `F08-STORE-01` remains blocked on Gleb's accepted `FINAL-03` schema and Yerassyl's `FINAL-05` hosted Supabase configuration.
+`F13-CONSENT-01` is implemented at `c00d314` (local head pending push to PR `#56`; remote head currently `abb18bf`). Verified upstream pins on `main` (`5b96728`): `#68` (`c9c5832`), `#69` (`ff76bcb`/`96f682c`), `#70` (`DATA_OPS_V2 v2.7.0`), and `#74` (`80816c6`). Draft `#75` (`30b3db7`) private download contract is held pending approval/merge. `F08-STORE-01` remains open (`503 storage_unavailable`) until durable CRUD, restart persistence, two-account isolation, and approved in-app download are wired and verified against an authorized `FINAL-05` environment.
 
-Codex (30 Nov baseline) and Antigravity (16 Dec `F13-CONSENT-01` remediation) assisted with implementation, checks, and evidence preparation. Human effort and independent confirmation remain unknown.
+Codex (30 Nov baseline) and Antigravity (16 Dec `F13-CONSENT-01` remediation; 19 Dec upstream pin reconciliation) assisted with implementation, checks, and evidence preparation. Human effort and independent confirmation remain unknown.
