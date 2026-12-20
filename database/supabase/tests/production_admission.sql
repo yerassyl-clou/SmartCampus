@@ -48,6 +48,13 @@ begin
   assert not has_any_column_privilege('authenticated','public.courses','UPDATE');
   assert not has_column_privilege('authenticated','public.auth_profiles','display_name','SELECT');
   assert not has_function_privilege('anon','public.workspace_session_access()','EXECUTE');
+  assert not exists (
+    select from pg_proc p join pg_namespace n on n.oid=p.pronamespace
+    where n.nspname='public' and p.proname in
+      ('append_event','record_metric_coverage','record_upload_processing_attempt','create_document_upload_intent')
+      and (has_function_privilege('anon',p.oid,'EXECUTE')
+           or has_function_privilege('authenticated',p.oid,'EXECUTE'))
+  );
   assert has_function_privilege('smartcampus_workspace_api','public.request_cleanup(text,uuid,uuid)','EXECUTE');
   assert not has_function_privilege('smartcampus_workspace_api','smartcampus_private.reserve_signup(uuid,uuid)','EXECUTE');
   perform pg_temp.login('student');

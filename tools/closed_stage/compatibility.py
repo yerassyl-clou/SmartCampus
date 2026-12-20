@@ -114,6 +114,14 @@ def rehearse_admission(db):
         db.execute(path.read_text())
     operations = MIGRATIONS.parent / "operations"
     db.execute((operations / "preview_api.sql").read_text())
+    # Reproduce the hosted platform's explicit browser grants. Revoking
+    # privileges from PUBLIC alone does not remove grants made to named roles.
+    db.execute("""GRANT EXECUTE ON FUNCTION
+        public.append_event(uuid,text,uuid,text,text,text,text,uuid),
+        public.record_metric_coverage(text,text,text,timestamptz,timestamptz,text,numeric,text,text,timestamptz),
+        public.record_upload_processing_attempt(),
+        public.create_document_upload_intent(uuid,uuid,uuid,text,text,bigint)
+        TO anon, authenticated""")
     sql = (operations / "production_admission.sql").read_text()
     session = "https://productionlab0000001.supabase.co/auth/v1"
     preview = "https://previewfixture000001.supabase.co/auth/v1"

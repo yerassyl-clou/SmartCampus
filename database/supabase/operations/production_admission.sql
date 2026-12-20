@@ -236,6 +236,11 @@ revoke all on public.auth_profiles, public.courses, public.documents, public.doc
   public.deadlines, public.threads, public.messages from public, anon, authenticated;
 grant select(owner_key) on public.auth_profiles to authenticated;
 revoke execute on function
+  -- Supabase default privileges can also expose new overloads to the Data API.
+  -- These service-only and trigger functions have no browser callers.
+  public.append_event(uuid,text,uuid,text,text,text,text,uuid),
+  public.record_metric_coverage(text,text,text,timestamptz,timestamptz,text,numeric,text,text,timestamptz),
+  public.record_upload_processing_attempt(),
   public.accept_current_user_consent(text), public.create_owned_course(text),
   public.create_owned_document(uuid,text), public.delete_owned_document(uuid),
   public.delete_owned_course(uuid), public.delete_owned_deadline(uuid),
