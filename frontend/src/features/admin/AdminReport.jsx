@@ -169,15 +169,16 @@ export function AdminReport({ source, t, locale }) {
     <div className="sc-heading">
       <h1>{t('admin')}</h1>
       <div className="sc-actions">
-        <Action aria-pressed={synthetic} onClick={() => setSynthetic(!synthetic)}>{label(synthetic ? 'realReport' : 'syntheticRun')}</Action>
+        <Action onClick={() => setSynthetic(!synthetic)}>{label(synthetic ? 'realReport' : 'syntheticRun')}</Action>
         {report ? <Export key={report.snapshot_id} source={source} id={report.snapshot_id} label={label}/>
           : result.state==='loading' && <Action primary disabled>{label('download')}</Action>}
-        <Action disabled={result.state === 'loading'} onClick={() => {
-          history.replaceState({...history.state, scReport:null}, '')
-          refresh(n => n+1)
-        }}>
-          {label(result.state==='reportError'?'retry':'newSnapshot')}
-        </Action>
+        {result.state === 'reportError' &&
+          <Action onClick={() => refresh(n => n+1)}>{label('retry')}</Action>}
+        {(result.state !== 'reportError' || history.state?.scReport?.synthetic === synthetic) &&
+          <Action disabled={result.state === 'loading'} onClick={() => {
+            history.replaceState({...history.state, scReport:null}, '')
+            refresh(n => n+1)
+          }}>{label('newSnapshot')}</Action>}
       </div>
     </div>
     {report ? <>

@@ -147,21 +147,16 @@ function VerifiedSource({ client, citation, t, onDenied, number, multiple }) {
   const [result, setResult] = useState(null)
   const [trigger, setTrigger] = useState(null)
   const controller = useRef(null)
-  const scroll = useRef(0)
   useEffect(() => () => controller.current?.abort(), [])
 
   function close() {
     controller.current?.abort()
-    const list = trigger.closest('ol')
+    // The non-modal reader leaves the transcript scrollable. Keep its current position.
     setTrigger(null)
-    requestAnimationFrame(()=>{ if (list?.isConnected) list.scrollTop = scroll.current })
   }
 
   async function open(event) {
-    if (!trigger) {
-      scroll.current = event.currentTarget.closest('ol').scrollTop
-      setTrigger(event.currentTarget)
-    }
+    if (!trigger) setTrigger(event.currentTarget)
     controller.current?.abort()
     const scope = new AbortController()
     controller.current = scope
@@ -478,7 +473,7 @@ export function ThreadChat({ embedded, client, route, locale, t, signOut, draftR
           <label className="sc-sr" htmlFor="sc-chat-question">{t('chatQuestion')}</label>
           <textarea ref={questionField} id="sc-chat-question" rows="2" placeholder={t('askCourse')} value={question}
             onKeyDown={event=>{
-              if (event.key==='Enter' && !event.shiftKey && !event.nativeEvent.isComposing &&
+              if (event.key==='Enter' && !event.shiftKey && !event.nativeEvent.isComposing && event.keyCode !== 229 &&
                   matchMedia('(pointer:fine)').matches && !composerLocked && question.trim()) {
                 event.preventDefault()
                 event.currentTarget.form.requestSubmit()

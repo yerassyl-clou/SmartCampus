@@ -126,7 +126,7 @@ body:has(dialog:modal) { overflow:hidden }
 .sc-paper .sc-action { margin-top:18px }
 @media(min-width:1120px) {
   .sc-study:has(.sc-reader[open]:not(:modal)) { padding-right:calc(var(--reader) + 16px); max-width:none }
-  .sc-reader[open]:not(:modal) { position:fixed; inset:var(--bar) 0 0 auto; width:var(--reader); margin:0; height:calc(100dvh - var(--bar)); max-height:none; border-width:0 0 0 1px; border-radius:0; z-index:3; animation:reader-in var(--sc-panel) var(--sc-ease) }
+  .sc-reader[open]:not(:modal) { position:fixed; overflow-y:auto; inset:var(--bar) 0 0 auto; width:var(--reader); margin:0; height:calc(100dvh - var(--bar)); max-height:none; border-width:0 0 0 1px; border-radius:0; z-index:3; animation:reader-in var(--sc-panel) var(--sc-ease) }
 }
 
 @media(max-width:960px) {

@@ -224,6 +224,9 @@ function ServiceWorkspaceView({ client, route, locale, translate, inspectDocumen
 
   function updateDeadline(data) {
     const row = deadlineRow(data)
+    // An edit receipt can confirm a status change whose response was lost.
+    toggleKey.current.delete(row.id + ':' + row.completed)
+    setFailedToggle(failure => failure?.id === row.id && failure.completed === row.completed ? null : failure)
     setSnapshot(previous => ({ ...previous, items: replaceRow(previous.items, row) }))
   }
 
@@ -250,25 +253,24 @@ function ServiceWorkspaceView({ client, route, locale, translate, inspectDocumen
       }, 'invalidDeadline', 'removed')
   }
 
-  async function toggleDeadline(row) {
+  async function toggleDeadline(row, completed = !row.completed) {
     if (running.current || revoked.current) return
     setFailedToggle(null)
     setChanging(row.id)
-    const intent = row.id + ':' + !row.completed
+    const intent = row.id + ':' + completed
     if (!toggleKey.current.has(intent)) toggleKey.current.set(intent, crypto.randomUUID())
     await perform(async signal => {
-      const response = await client.updateDeadline(row.id, { completed: !row.completed }, {
+      const response = await client.updateDeadline(row.id, { completed }, {
         signal, idempotencyKey: toggleKey.current.get(intent),
       })
       signal.throwIfAborted()
       const saved = deadlineRow(response.data)
-      if (saved.id !== row.id || saved.course_id !== row.course_id || saved.completed === row.completed) {
+      if (saved.id !== row.id || saved.course_id !== row.course_id || saved.completed !== completed) {
         throw new Error('Unexpected deadline receipt')
       }
       updateDeadline(saved)
-      toggleKey.current.delete(intent)
       setNotice('saved')
-    }, error => setFailedToggle({ id:row.id, reason:saveProblem(error, 'invalidDeadline') }))
+    }, error => setFailedToggle({ id:row.id, completed, reason:saveProblem(error, 'invalidDeadline') }))
     setChanging(null)
     requestAnimationFrame(() => {
       if (document.activeElement === document.body) {
@@ -365,9 +367,9 @@ function ServiceWorkspaceView({ client, route, locale, translate, inspectDocumen
                 </Action>
                 <div><strong dir="auto">{row.title}</strong>
                   {changing === row.id && <span className="sc-sr" role="status">{t('savingDeadline')}</span>}
-                  {failedToggle?.id === row.id && <div className="sc-toggle-error" role="alert">
+                  {failedToggle?.id === row.id && failedToggle.completed !== row.completed && <div className="sc-toggle-error" role="alert">
                     {t(failedToggle.reason)}
-                    <Action disabled={pending} onClick={() => toggleDeadline(row)}>{t('retry')}</Action>
+                    <Action disabled={pending} onClick={() => toggleDeadline(row, failedToggle.completed)}>{t('retry')}</Action>
                   </div>}
                   <div className="sc-details">
                     {!courseId && <a href={'/app/courses/'+row.course_id}>{coursesById.get(row.course_id) ?? t('courseDetails')}</a>}
