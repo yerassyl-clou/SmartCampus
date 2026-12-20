@@ -9,7 +9,8 @@ const api = 'https://smartcampus-backend-example-yerassyl-clous-projects.vercel.
 function config(overrides = {}) {
   const env = {
     VERCEL_ENV: 'preview', VITE_RELEASE_MODE: 'workspace', VITE_APP_MODE: 'workspace',
-    VITE_SUPABASE_URL: 'https://example.supabase.co', WORKSPACE_API_ORIGIN: api,
+    VITE_SUPABASE_URL: 'https://' + 's'.repeat(20) + '.supabase.co', WORKSPACE_API_ORIGIN: api,
+    SMARTCAMPUS_PREVIEW_SUPABASE_REF: 's'.repeat(20),
     VITE_SMARTCAMPUS_WORKSPACE_SERVICE: '1', SMARTCAMPUS_DATABASE_URL: 'server-only',
     ...overrides,
   }
@@ -87,4 +88,14 @@ test('production fails closed on incomplete flags, branch, tenant or origin mism
     { WORKSPACE_API_ORIGIN: api.replace('example', 'git-main') },
     { WORKSPACE_API_ORIGIN: production.WORKSPACE_API_ORIGIN + '.invalid' },
   ]) assert.throws(() => config({...production, ...overrides}), /Invalid/)
+})
+
+test('Preview refuses production and missing tenant pins before building', () => {
+  for (const override of [
+    { SMARTCAMPUS_PREVIEW_SUPABASE_REF: undefined },
+    { VITE_SUPABASE_URL: production.VITE_SUPABASE_URL },
+    { SMARTCAMPUS_PRODUCTION_WORKSPACE: '1' },
+    { SMARTCAMPUS_PRODUCTION_SUPABASE_REF: production.SMARTCAMPUS_PRODUCTION_SUPABASE_REF },
+    { ...production, VERCEL_ENV: 'preview' },
+  ]) assert.throws(() => config(override), /Invalid Preview tenant/)
 })

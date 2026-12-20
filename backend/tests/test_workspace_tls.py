@@ -28,7 +28,10 @@ def test_pooler_ca_is_bundled_and_valid():
 def test_preview_uses_verified_pooler_and_sanitizes_failures(monkeypatch, caplog):
     monkeypatch.setenv("VERCEL", "1")
     monkeypatch.setenv("VERCEL_ENV", "preview")
-    monkeypatch.setenv("SMARTCAMPUS_DATABASE_URL", DSN)
+    monkeypatch.setenv("SMARTCAMPUS_PREVIEW_SUPABASE_REF", "s" * 20)
+    monkeypatch.setenv("SMARTCAMPUS_SUPABASE_URL", "https://" + "s" * 20 + ".supabase.co")
+    dsn = DSN + " user=fixture." + "s" * 20
+    monkeypatch.setenv("SMARTCAMPUS_DATABASE_URL", dsn)
     calls = []
 
     def fake_connection(dsn, **kw):
@@ -55,16 +58,19 @@ def test_preview_uses_verified_pooler_and_sanitizes_failures(monkeypatch, caplog
 
 def test_missing_ca_and_unexpected_targets_cannot_fall_back(monkeypatch, tmp_path):
     monkeypatch.setenv("VERCEL_ENV", "preview")
+    monkeypatch.setenv("SMARTCAMPUS_PREVIEW_SUPABASE_REF", "s" * 20)
+    monkeypatch.setenv("SMARTCAMPUS_SUPABASE_URL", "https://" + "s" * 20 + ".supabase.co")
+    dsn = DSN + " user=fixture." + "s" * 20
     monkeypatch.setenv("VERCEL", "1")
-    for value in (DSN + " hostaddr=127.0.0.1", "host=/tmp", "host=127.0.0.1",
-                  DSN.replace(POOLER, POOLER + ".invalid"), DSN.replace(POOLER, "example.invalid," + POOLER)):
+    for value in (DSN, dsn.replace("s" * 20, "p" * 20), dsn + " hostaddr=127.0.0.1", "host=/tmp", "host=127.0.0.1",
+                  dsn.replace(POOLER, POOLER + ".invalid"), dsn.replace(POOLER, "example.invalid," + POOLER)):
         with pytest.raises(HTTPException) as error:
             pg.hosted_tls(value)
         assert error.value.status_code == 503
-    assert pg.hosted_tls(DSN.replace("verify-full", "require"))["sslmode"] == "verify-full"
+    assert pg.hosted_tls(dsn.replace("verify-full", "require"))["sslmode"] == "verify-full"
     monkeypatch.setattr(pg, "POOLER_CA", tmp_path / "missing.crt")
     with pytest.raises(HTTPException):
-        pg.hosted_tls(DSN)
+        pg.hosted_tls(dsn)
     monkeypatch.delenv("VERCEL")
     assert pg.hosted_tls("host=/private/tmp/synthetic") == {}
 

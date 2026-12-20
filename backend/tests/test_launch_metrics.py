@@ -87,6 +87,17 @@ def test_frozen_accounts(database, monkeypatch):
                   exp=int(time.time()) + 300, is_anonymous=False, amr=[dict(method="oauth")], iss=issuer)
     db.execute("SELECT set_config('request.jwt.claims',%s,false)", (json.dumps(claims),))
     db.execute("SELECT public.accept_current_user_consent('privacy-v2')")
+    with db.transaction():
+        db.execute("SET LOCAL ROLE smartcampus_workspace_api")
+        reports.pg.require_metrics_scope(db)
+        for key, value in (("SMARTCAMPUS_METRICS_RELEASE_ID", "other"),
+                           ("SMARTCAMPUS_METRICS_WORKSPACE_ID", str(uuid4()))):
+            with monkeypatch.context() as patch:
+                patch.setenv(key, value)
+                with pytest.raises(HTTPException) as error:
+                    reports.pg.require_metrics_scope(db)
+                assert error.value.status_code == 503
+        reports.pg.require_metrics_scope(db)
     args = reports.operator(db, OPERATOR)
     # Existing workspace enrollment predates the launch roster.
     db.execute("DELETE FROM smartcampus_private.launch_participants WHERE owner_key=%s", (real,))

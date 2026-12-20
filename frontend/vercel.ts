@@ -12,6 +12,12 @@ const live = 'https://smartcampus.live'
 const ref = env.SMARTCAMPUS_PRODUCTION_REF || ''
 const project = env.SMARTCAMPUS_PRODUCTION_SUPABASE_REF || ''
 const previewProject = env.SMARTCAMPUS_PREVIEW_SUPABASE_REF || ''
+if (workspace && !production && (
+  !/^[a-z0-9]{20}$/.test(previewProject) || project || env.SMARTCAMPUS_PRODUCTION_WORKSPACE ||
+  auth !== 'https://' + previewProject + '.supabase.co'
+)) {
+  throw new Error('Invalid Preview tenant')
+}
 if (production && (
   !workspace || env.VERCEL !== '1' || env.SMARTCAMPUS_PRODUCTION_WORKSPACE !== '1' ||
   env.VITE_SMARTCAMPUS_WORKSPACE_SERVICE !== '1' ||

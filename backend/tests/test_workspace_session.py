@@ -11,7 +11,7 @@ from app.routes import session
 
 
 PATH = "/api/v2/session"
-ORIGIN = "https://testproject.supabase.co"
+ORIGIN = "https://" + "s" * 20 + ".supabase.co"
 KEY = "sb_publishable_test"
 OWNER = "4b6a9d78-b0ba-45bf-8676-07ea8251cda6"
 
@@ -90,6 +90,7 @@ def test_hosted_workspace_gate(client, supabase, monkeypatch, environment, relea
     requests = supabase()
     monkeypatch.setenv("VERCEL", "1")
     monkeypatch.setenv("VERCEL_ENV", environment)
+    monkeypatch.setenv("SMARTCAMPUS_PREVIEW_SUPABASE_REF", "s" * 20)
     monkeypatch.setenv("SMARTCAMPUS_RELEASE_MODE", release)
     assert client.get(PATH).status_code == status
     assert requests == []
@@ -187,6 +188,8 @@ def production_workspace(monkeypatch, client):
         "SMARTCAMPUS_PRODUCTION_SUPABASE_REF": project, "SMARTCAMPUS_PREVIEW_SUPABASE_REF": "s" * 20,
         "SMARTCAMPUS_RELEASE_MODE": "workspace", "SMARTCAMPUS_WORKSPACE_SERVICE": "1",
         "SMARTCAMPUS_SUPABASE_URL": f"https://{project}.supabase.co",
+        "SMARTCAMPUS_METRICS_WORKSPACE_ID": OWNER, "SMARTCAMPUS_METRICS_RELEASE_ID": "release-1",
+        "SMARTCAMPUS_CAPTURE_FROM_INSTALL": "1",
         "SMARTCAMPUS_DATABASE_URL": f"host=aws-0-test.pooler.supabase.com user=fixture.{project}",
     }
     for key, value in values.items():
@@ -219,6 +222,10 @@ def test_production_rejects_preview_issuer_before_sending_token(client, supabase
     ("SMARTCAMPUS_DATABASE_URL", "host=aws-0-test.pooler.supabase.com user=fixture." + "s" * 20, 503),
     ("SMARTCAMPUS_DATABASE_URL", "", 503),
     ("SMARTCAMPUS_DATABASE_URL", "invalid", 503),
+    ("SMARTCAMPUS_METRICS_RELEASE_ID", " ", 503),
+    ("SMARTCAMPUS_METRICS_WORKSPACE_ID", "broken", 503),
+    ("SMARTCAMPUS_METRICS_WORKSPACE_ID", "00000000-0000-0000-0000-000000000000", 503),
+    ("SMARTCAMPUS_CAPTURE_FROM_INSTALL", "0", 503),
 ])
 def test_production_invalid_config(client, supabase, production_workspace, monkeypatch, key, value, status):
     requests = supabase()
@@ -246,3 +253,25 @@ def test_production_accepts_verified_service_session(client, supabase, productio
         production_workspace + "/auth/v1/user",
         production_workspace + "/rest/v1/rpc/workspace_session_access",
     ]
+
+@pytest.mark.parametrize("inherited", ["all", "issuer", "database", "pin", "flag", "none"])
+def test_preview_cannot_consume_live_config(client, supabase, production_workspace, monkeypatch, inherited):
+    monkeypatch.setenv("VERCEL_ENV", "preview")
+    if inherited != "all":
+        monkeypatch.delenv("SMARTCAMPUS_PRODUCTION_SUPABASE_REF")
+        monkeypatch.delenv("SMARTCAMPUS_PRODUCTION_WORKSPACE")
+        if inherited != "issuer":
+            monkeypatch.setenv("SMARTCAMPUS_SUPABASE_URL", ORIGIN)
+        if inherited != "database":
+            monkeypatch.setenv("SMARTCAMPUS_DATABASE_URL", "host=aws-0-test.pooler.supabase.com user=fixture." + "s" * 20)
+        if inherited == "pin":
+            monkeypatch.delenv("SMARTCAMPUS_PREVIEW_SUPABASE_REF")
+        if inherited == "flag":
+            monkeypatch.setenv("SMARTCAMPUS_PRODUCTION_WORKSPACE", "1")
+    requests = supabase(httpx.Response(401))
+    result = client.get(PATH, headers=bearer())
+    if inherited == "none":
+        assert result.status_code == 401
+        assert [str(r.url) for r in requests] == [ORIGIN + "/auth/v1/user"]
+    else:
+        assert result.status_code == 503 and not requests
