@@ -245,7 +245,9 @@ body:has(dialog:modal) { overflow:hidden }
 [aria-pressed=false] .sc-theme-icon svg:last-child,
 [aria-pressed=true] .sc-theme-icon svg:first-child { opacity:0 }
 .sc-reader:modal { animation:sheet-in var(--sc-panel) var(--sc-ease) }
-.sc-dialog:modal::backdrop { animation:shade-in var(--sc-control) ease-out }
+@media (prefers-reduced-motion:no-preference) {
+  .sc-dialog:modal::backdrop { animation:shade-in var(--sc-control) ease-out }
+}
 .sc-example mark,.sc-answer mark { white-space:nowrap }
 .sc-reader .sc-paper mark {
   background:linear-gradient(var(--sc-highlight),var(--sc-highlight)) left center/100% 100% no-repeat;
@@ -274,5 +276,5 @@ body:has(dialog:modal) { overflow:hidden }
   .sc-preferences .sc-held { font-size:13px; padding-inline:6px; max-width:146px; text-align:center }
 }
 @media (prefers-reduced-motion:reduce) {
-  .sc-shell details::details-content,.sc-shell dialog::backdrop { transition:none; animation:none }
+  .sc-shell details::details-content { transition:none }
 }

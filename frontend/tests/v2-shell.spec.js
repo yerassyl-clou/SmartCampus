@@ -426,3 +426,21 @@ test('one action opens home evidence and the example links its own assignment', 
   await expect(page.locator('time')).toHaveAttribute('datetime','2026-11-30')
   await expect(page.getByRole('button',{name:'Course deadlines'})).toBeFocused()
 })
+
+test('reduced motion disables the source and its backdrop without losing keyboard focus', async ({ page }) => {
+  await page.emulateMedia({ reducedMotion: 'reduce' })
+  await page.goto('/')
+  const source = page.getByRole('button', { name: dictionaries.en.citation })
+  await source.press('Enter')
+  const reader = page.getByRole('dialog')
+  await expect(reader).toBeVisible()
+  await expect(reader.getByRole('button', { name: dictionaries.en.close })).toBeFocused()
+  const motion = await reader.evaluate(node => [
+    getComputedStyle(node).animationName,
+    getComputedStyle(node, '::backdrop').animationName,
+    getComputedStyle(node.querySelector('mark')).animationName,
+  ])
+  expect(motion).toEqual(['none', 'none', 'none'])
+  await page.keyboard.press('Escape')
+  await expect(source).toBeFocused()
+})
