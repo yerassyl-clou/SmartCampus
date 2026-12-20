@@ -54,7 +54,7 @@ export default function ServiceWorkspace(props) {
   return <ServiceWorkspaceView key={scope.version} {...props}/>
 }
 
-function ServiceWorkspaceView({ client, route, locale, translate, inspectDocuments, documentProps, conversation, courseContent }) {
+function ServiceWorkspaceView({ client, route, paneRef, locale, translate, inspectDocuments, documentProps, conversation, courseContent }) {
   const t = workspaceTranslator(locale, translate)
   const courseId = route.id === 'course' ? route.params.id.toLowerCase() : null
   const listCourses = route.id === 'courses'
@@ -62,7 +62,12 @@ function ServiceWorkspaceView({ client, route, locale, translate, inspectDocumen
   const [datesState,setDatesState] = useState('loading')
   const [datesAttempt,retryDates] = useState(0)
   const [materials, setMaterials] = useState(null)
-  const [pane,setPane] = useState('chat')
+  const [pane,selectPane] = useState(() => courseId && paneRef?.current?.courseId === courseId
+    ? paneRef.current.pane : 'chat')
+  function setPane(value) {
+    if (paneRef && courseId) paneRef.current = {courseId, pane:value}
+    selectPane(value)
+  }
   const [snapshot, setSnapshot] = useState(null)
   const [attempt, setAttempt] = useState(0)
   const [problem, setProblem] = useState('')
@@ -299,6 +304,8 @@ function ServiceWorkspaceView({ client, route, locale, translate, inspectDocumen
   const deadlines = !listCourses && snapshot
     ? snapshot.items.filter(row => !courseId || row.course_id === courseId).sort((a, b) => a.date.localeCompare(b.date))
     : []
+  const failedRow = failedToggle && deadlines.find(row =>
+    row.id === failedToggle.id && row.completed !== failedToggle.completed)
   const coursesById = new Map(snapshot?.courses?.map(row => [row.id, row.name]))
 
   return <div className={'sc-workspace' + (courseId ? ' sc-study' : '')}>
@@ -334,6 +341,8 @@ function ServiceWorkspaceView({ client, route, locale, translate, inspectDocumen
         </h2>)}
       </div>
     </>}
+    {course && failedRow && pane !== 'deadlines' &&
+      <p role="alert" className="sc-error"><bdi>{failedRow.title}</bdi> · {t(failedToggle.reason)}</p>}
     {course && <CourseTabs value={pane} change={setPane} prefix="work-" t={t}/>}
     <div className={course ? 'sc-course-grid' : undefined}>
     {course && <div id="work-documents" data-active={pane==='documents'}>
@@ -373,7 +382,7 @@ function ServiceWorkspaceView({ client, route, locale, translate, inspectDocumen
                 </Action>
                 <div><strong dir="auto">{row.title}</strong>
                   {changing === row.id && <span className="sc-sr" role="status">{t('savingDeadline')}</span>}
-                  {failedToggle?.id === row.id && failedToggle.completed !== row.completed && <div className="sc-toggle-error" role="alert">
+                  {failedRow === row && <div className="sc-toggle-error" role="alert">
                     {t(failedToggle.reason)}
                     <Action disabled={pending} onClick={() => toggleDeadline(row, failedToggle.completed)}>{t('retry')}</Action>
                   </div>}

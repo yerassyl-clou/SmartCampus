@@ -200,9 +200,12 @@ function Answer({ message }) {
   if (!message.citations?.length) return message.text
   // Extractive answers wrap a verbatim source. Bracketed numbers belong to its author.
   if (message.citations.some(c => message.text.includes('«' + c.quote + '»'))) return message.text
-  return message.text.split(/(\[\d+\])/).map((part,i)=>{
-    const index = /^\[([1-9]\d?)\]$/.exec(part)?.[1]
-    return index && message.citations[index-1] ? <mark key={i}>{part}</mark> : part
+  // References.mark appends a space and a contiguous group at the end of a fact.
+  return message.text.split(/ ((?:\[[1-9]\d?\])+)(?=$|\n)/).map((part,i)=>{
+    if (i % 2 === 0) return part
+    return <React.Fragment key={i}>{' '}{part.match(/\[\d+\]/g).map((marker,j)=>
+      message.citations[Number(marker.slice(1,-1))-1] ? <mark key={j}>{marker}</mark> : marker
+    )}</React.Fragment>
   })
 }
 

@@ -56,7 +56,7 @@ export default function ServicePage({ session, authConfig, route, t, locale, sig
     <Card><h1>{t('admin')}</h1><p role="alert">{t('analyticsUnavailable')}</p><Action onClick={signOut}>{t('logout')}</Action></Card>
   const thread = route.id === 'thread'
   const workspaceRoute = thread ? {id:'course',params:{id:route.params.courseId}} : route
-  return <ServiceWorkspace route={workspaceRoute} {...{client,locale}}
+  return <ServiceWorkspace route={workspaceRoute} paneRef={session.paneRef} {...{client,locale}}
     conversation={thread && <ThreadChat key={route.params.courseId + '/' + route.params.threadId}
       embedded client={chat} draftRef={session.draftRef} {...{route,locale,t,signOut}}/>} translate={t} inspectDocuments
     documentProps={{accessToken,recheck,consentGranted,noticeVersion}}

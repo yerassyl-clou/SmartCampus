@@ -91,9 +91,13 @@ export function Reader({ t, trigger, close, children, number, modal = false }) {
     const escape = e => {
       if (e.key==='Escape' && !node.matches(':modal')) dismiss.current()
     }
+    let restoreFocus = true
     const outside = e => {
       if (!node.matches(':modal') && !node.contains(e.target) &&
-          e.target.closest('button,a,select,summary')) dismiss.current()
+          e.target.closest('button,a,select,summary')) {
+        restoreFocus = false
+        dismiss.current()
+      }
     }
     place()
     wide.addEventListener('change',place)
@@ -104,7 +108,7 @@ export function Reader({ t, trigger, close, children, number, modal = false }) {
       document.removeEventListener('click',outside,true)
       wide.removeEventListener('change',place)
       node.close()
-      trigger?.focus({preventScroll:true})
+      if (restoreFocus) trigger?.focus({preventScroll:true})
     }
   },[trigger,modal])
   return <dialog ref={ref} className="sc-dialog sc-reader" aria-label={t('source')}

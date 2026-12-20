@@ -90,6 +90,10 @@ test('course reader keeps the exact verified citation across pane and locale cha
   await expect(answer.locator('mark')).toHaveCount(0)
   await page.getByRole('button',{name:'Documents',exact:true}).click()
   await expect(page.locator('#work-documents')).toBeVisible()
+  const rechecked = page.waitForResponse(r=>new URL(r.url()).pathname.endsWith('/session'))
+  await page.evaluate(()=>window.dispatchEvent(new Event('visibilitychange')))
+  await rechecked
+  await expect(page.locator('#work-documents')).toBeVisible()
   await page.getByRole('button',{name:'Chat',exact:true}).click()
   const open = page.getByRole('button',{name:'Open source'})
   await open.click()
@@ -138,7 +142,7 @@ test('processing survives reload, reads status only, and every cited row opens s
     })
     if (path.endsWith('/threads')) return rows({id:thread,course_id:course})
     if (path.endsWith('/messages')) return rows({
-      id:'00000000-0000-4000-8000-000000000006',text:'Practice [1]\nFinal exam [2]',
+      id:'00000000-0000-4000-8000-000000000006',text:'Practice [2] — 25% [1]\nFinal exam [2]',
       kind:'grounded',role:'assistant',locale:'en',citations,
     })
     if (path.endsWith('/source')) {
@@ -169,6 +173,7 @@ test('processing survives reload, reads status only, and every cited row opens s
   await page.locator('button[aria-controls="work-chat"]').click()
   const sources = page.locator('.sc-chat-sources > button')
   await expect(sources).toHaveCount(2)
+  await expect(page.locator('.sc-chat-transcript p mark')).toHaveText(['[1]','[2]'])
   const composer = page.locator('#sc-chat-question')
   await composer.fill('Question about page eight')
   releaseSource()
@@ -336,6 +341,12 @@ test('wide passage rejects mismatches, retries and restores the transcript and d
   await expect(next).toBeInViewport()
   await page.keyboard.press('Escape')
   await expect(next).toBeFocused()
+  await next.click()
+  await expect(reader).toBeVisible()
+  const other = page.locator('button[aria-controls="work-chat"]')
+  await other.click()
+  await expect(reader).toHaveCount(0)
+  await expect(other).toBeFocused()
   await expect(next).toBeInViewport()
   await page.setViewportSize({width:320,height:500})
   await page.locator('.sc-long-title').click()
@@ -452,7 +463,10 @@ test('a failed deadline toggle rolls back, then retries only the intended assign
   await toggle.click()
   await expect(toggle).toBeDisabled()
   await expect(toggle.locator('span')).toHaveAttribute('data-checked','true')
+  await page.getByRole('button',{name:'Chat',exact:true}).click()
   release()
+  await expect(page.getByRole('alert')).toContainText('Field notes')
+  await page.getByRole('button',{name:'Course deadlines'}).click()
   await expect(page.getByRole('alert')).toContainText('could not be confirmed')
   await expect(toggle.locator('span')).toHaveAttribute('data-checked','false')
   await page.getByRole('button',{name:'Retry'}).click()

@@ -147,6 +147,7 @@ function useEligibility(attempt) {
       if (next.state === authState.verified && next.accessToken && next.consentGranted) {
         const sameScope = verified?.role === next.role && verified.noticeVersion === next.noticeVersion
         next.draftRef = sameScope ? verified.draftRef : React.createRef()
+        next.paneRef = sameScope ? verified.paneRef : React.createRef()
         verified = next
       } else {
         verified = undefined
