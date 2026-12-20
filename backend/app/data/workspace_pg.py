@@ -64,7 +64,12 @@ def failure_class(exc):
 
 
 def profile(db, actor):
-    row = db.execute("SELECT * FROM smartcampus_private.api_profile() WHERE auth.uid()=%s", (actor,)).fetchone()
+    # api_profile reads auth.uid() inside its existing restricted definer.
+    # Resolve the signed subject here without namespace access to managed Auth.
+    row = db.execute("""
+        SELECT * FROM smartcampus_private.api_profile()
+        WHERE nullif(current_setting('request.jwt.claim.sub', true),'')::uuid = %s
+    """, (actor,)).fetchone()
     if not row:
         raise HTTPException(403, "workspace_denied")
     if not row["current_version"].strip():
@@ -108,7 +113,16 @@ def transaction(actor, consent=True, *, repeatable=False):
             db.execute("SELECT set_config('request.jwt.claim.sub', %s, true), "
                        "set_config('request.jwt.claims', %s, true)",
                        (sub, json.dumps(claims)))
-            if db.execute("SELECT public.workspace_session_access() AS access").fetchone()["access"] != "active":
+            # PostgREST already checked the invoker RPC as authenticated.
+            # Repeat both checks under API RLS without resolving auth.uid()
+            # directly. Managed Supabase owns the auth schema, not this role.
+            verified = db.execute("""
+                SELECT smartcampus_private.workspace_access_status() AS access
+                FROM public.auth_profiles
+                WHERE owner_key = %s AND owner_key =
+                      nullif(current_setting('request.jwt.claim.sub', true),'')::uuid
+            """, (sub,)).fetchone()
+            if not verified or verified["access"] != "active":
                 raise HTTPException(403, "workspace_denied")
             # The profile lock serializes mutations and quota checks per owner.
             row = profile(db, sub)

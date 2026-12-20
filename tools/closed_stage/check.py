@@ -20,8 +20,10 @@ def check_privileges():
         db.execute("SET LOCAL ROLE smartcampus_workspace_api")
         assert db.execute("""SELECT
             pg_has_role(session_user,'service_role','MEMBER')
-            OR has_table_privilege('auth.users','SELECT')
-            OR has_table_privilege('auth.sessions','SELECT')
+            OR has_schema_privilege('auth','USAGE')
+            OR (SELECT count(*) <> 2 OR bool_or(has_table_privilege(c.oid,'SELECT'))
+                FROM pg_class c JOIN pg_namespace n ON n.oid=c.relnamespace
+                WHERE n.nspname='auth' AND c.relname IN ('users','sessions'))
             OR has_schema_privilege('storage','USAGE')
             OR has_column_privilege('public.auth_profiles','is_admin','UPDATE')
             OR has_column_privilege('smartcampus_private.launch_participants','google_email','SELECT')
