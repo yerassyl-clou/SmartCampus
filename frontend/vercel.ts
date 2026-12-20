@@ -1,24 +1,61 @@
-// Only the dedicated, protected Preview may proxy workspace credentials.
+// Production is a separate build. A Preview bundle stays bound to its branch URL.
 const env = process.env
-const workspace = env.VERCEL_ENV === 'preview' &&
+const production = env.VERCEL_ENV === 'production'
+const workspace = (production || env.VERCEL_ENV === 'preview') &&
   env.VITE_RELEASE_MODE === 'workspace' && env.VITE_APP_MODE === 'workspace'
+// Preserve the OAuth-only Preview unless the service UI is explicitly enabled.
+const apiPath = env.VITE_SMARTCAMPUS_WORKSPACE_SERVICE === '1'
+  ? '/api/v2/:path*' : '/api/v2/session'
 const api = env.WORKSPACE_API_ORIGIN || ''
 const auth = env.VITE_SUPABASE_URL || ''
+const live = 'https://smartcampus.live'
+const ref = env.SMARTCAMPUS_PRODUCTION_REF || ''
+const project = env.SMARTCAMPUS_PRODUCTION_SUPABASE_REF || ''
+const previewProject = env.SMARTCAMPUS_PREVIEW_SUPABASE_REF || ''
+if (workspace && !production && (
+  !/^[a-z0-9]{20}$/.test(previewProject) || project || env.SMARTCAMPUS_PRODUCTION_WORKSPACE ||
+  auth !== 'https://' + previewProject + '.supabase.co'
+)) {
+  throw new Error('Invalid Preview tenant')
+}
+if (production && (
+  !workspace || env.VERCEL !== '1' || env.SMARTCAMPUS_PRODUCTION_WORKSPACE !== '1' ||
+  env.VITE_SMARTCAMPUS_WORKSPACE_SERVICE !== '1' ||
+  !/^[a-zA-Z0-9][a-zA-Z0-9._/-]*$/.test(ref) || env.VERCEL_GIT_COMMIT_REF !== ref ||
+  !/^[a-z0-9]{20}$/.test(project) || !/^[a-z0-9]{20}$/.test(previewProject) ||
+  project === previewProject || auth !== 'https://' + project + '.supabase.co' ||
+  !/^sb_publishable_[A-Za-z0-9_-]+$/.test(env.VITE_SUPABASE_PUBLISHABLE_KEY || '') ||
+  env.VITE_API_BASE_URL !== undefined ||
+  (env.VITE_WORKSPACE_ORIGIN !== undefined && env.VITE_WORKSPACE_ORIGIN !== live) ||
+  // Pin the immutable backend deployment, never a moving git branch alias.
+  !/^https:\/\/smartcampus-backend-[a-z0-9]{9}-yerassyl-clous-projects\.vercel\.app$/.test(api)
+)) {
+  throw new Error('Invalid production workspace configuration')
+}
 if (workspace && (!/^https:\/\/smartcampus-backend-[a-z0-9-]+-yerassyl-clous-projects\.vercel\.app$/.test(api) ||
     !/^https:\/\/[a-z0-9]+\.supabase\.co$/.test(auth) || env.VITE_API_BASE_URL)) {
-  throw new Error('Invalid workspace Preview origins')
+  throw new Error('Invalid workspace origins')
 }
 const connect = workspace ? "connect-src 'self' " + auth : "connect-src 'self'"
 
-const previewConfig = {
+const host = production ? {has: [{type: 'host', value: 'smartcampus.live'}]} : {}
+const deploymentConfig = {
   git: {deploymentEnabled: {main: false}},
-  buildCommand: workspace
-    ? 'test "$VERCEL_ENV" = preview && test -n "$VERCEL_BRANCH_URL" && VITE_WORKSPACE_ORIGIN="https://$VERCEL_BRANCH_URL" npm run build'
-    : 'test "$VERCEL_ENV" = preview && test "$VITE_RELEASE_MODE" = synthetic && npm run build',
+  buildCommand: production
+    ? [
+        'test "$VERCEL_ENV" = production',
+        'test "$SMARTCAMPUS_PRODUCTION_WORKSPACE" = 1',
+        'test -n "$SMARTCAMPUS_PRODUCTION_REF"',
+        'test "$VERCEL_GIT_COMMIT_REF" = "$SMARTCAMPUS_PRODUCTION_REF"',
+        'VITE_WORKSPACE_ORIGIN=' + live + ' npm run build',
+      ].join(' && ')
+    : workspace
+      ? 'test "$VERCEL_ENV" = preview && test -n "$VERCEL_BRANCH_URL" && VITE_WORKSPACE_ORIGIN="https://$VERCEL_BRANCH_URL" npm run build'
+      : 'test "$VERCEL_ENV" = preview && test "$VITE_RELEASE_MODE" = synthetic && npm run build',
   rewrites: [
-    ...(workspace ? [{source: '/api/v2/session', destination: api + '/api/v2/session'}] : []),
+    ...(workspace ? [{source: apiPath, destination: api + apiPath, ...host}] : []),
     ...['/demo/:path*', '/app/:path*', '/auth/callback', '/signin', '/privacy', '/legacy']
-      .map(source => ({source, destination: '/index.html'})),
+      .map(source => ({source, destination: '/index.html', ...host})),
   ],
   headers: [{
     source: '/(.*)',
@@ -33,4 +70,4 @@ const previewConfig = {
   }],
 }
 
-export const config = previewConfig
+export const config = deploymentConfig

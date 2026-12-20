@@ -1,0 +1,331 @@
+"""Course chat and human-reviewed dates for the workspace service."""
+import json
+import os
+import re
+from uuid import UUID, NAMESPACE_URL, uuid5
+
+from fastapi import APIRouter, Depends, HTTPException, Query, Request
+
+from .chat import Question
+from .workspace import Key, page, require_actor, response
+from ...data.activity import record
+from ...data.workspace_pg import mutate, owned_deadline, transaction
+from ...services.chat_v2 import answer, groq_selector, LEAD
+from ...services.deadline_candidates import extract_candidates
+
+router = APIRouter()
+
+
+def required(row):
+    if not row:
+        raise HTTPException(404, "resource_missing")
+    return row
+
+
+def course(db, actor, ident):
+    return required(db.execute("""
+        SELECT id FROM courses WHERE owner_key=%s AND id=%s AND deleted_at IS NULL
+        FOR SHARE""", (actor, ident)).fetchone())
+
+
+def thread(db, actor, ident):
+    return required(db.execute("""
+        SELECT t.id::text, t.course_id::text FROM threads t
+        JOIN courses c ON c.owner_key=t.owner_key AND c.id=t.course_id
+        WHERE t.owner_key=%s AND t.id=%s AND t.deleted_at IS NULL AND c.deleted_at IS NULL
+        FOR SHARE OF c,t""", (actor, ident)).fetchone())
+
+
+@router.post("/courses/{ident}/threads", status_code=201)
+def new_thread(request: Request, ident: UUID, key: Key, actor=Depends(require_actor)):
+    with transaction(actor, consent=True) as db:
+        course(db, actor, ident)
+
+        def save():
+            total = db.execute("""
+                SELECT count(*) AS n FROM threads WHERE owner_key=%s AND deleted_at IS NULL
+                """, (actor,)).fetchone()["n"]
+            if total >= 30:
+                raise HTTPException(429, "thread_limit")
+            return db.execute("""
+                INSERT INTO threads(owner_key,course_id,title) VALUES (%s,%s,'Chat')
+                RETURNING id::text,course_id::text""", (actor, ident)).fetchone()
+
+        return response(request, mutate(db, request, actor, key, {}, save))
+
+
+@router.get("/courses/{ident}/threads")
+def threads(request: Request, ident: UUID, cursor: UUID | None = None,
+            limit: int = Query(20, ge=1, le=50), actor=Depends(require_actor)):
+    with transaction(actor, consent=True) as db:
+        course(db, actor, ident)
+        rows = db.execute("""
+            SELECT t.id::text, t.course_id::text FROM threads t
+            WHERE owner_key=%s AND course_id=%s AND deleted_at IS NULL AND t.id>%s
+            ORDER BY t.id LIMIT %s""", (actor, ident, cursor or UUID(int=0), limit+1))
+        return response(request, page(rows.fetchall(), limit))
+
+
+SOURCES = """
+    SELECT d.course_id::text, d.id::text AS document_id, x.id::text AS chunk_id,
+           x.locator AS page_or_section, x.excerpt AS quote
+    FROM document_chunks x JOIN documents d ON d.owner_key=x.owner_key AND d.id=x.document_id
+    JOIN courses c ON c.owner_key=d.owner_key AND c.id=d.course_id
+    WHERE x.owner_key=%s AND c.deleted_at IS NULL AND x.deleted_at IS NULL
+      AND d.deleted_at IS NULL AND d.ingestion_status='ready'
+"""
+
+
+@router.get("/documents/{ident}/source")
+def source_excerpt(request: Request, ident: UUID, chunk_id: UUID | None = None,
+                   actor=Depends(require_actor)):
+    with transaction(actor, consent=True) as db:
+        row = required(db.execute(SOURCES + """
+            AND d.id=%s AND (%s::uuid IS NULL OR x.id=%s)
+            ORDER BY x.chunk_index LIMIT 1""", (actor, ident, chunk_id, chunk_id)).fetchone())
+        row.pop("course_id")
+        return response(request, row)
+
+
+def messages(db, actor, ident, cursor=0, limit=1, message_id=None):
+    rows = db.execute("""
+        SELECT m.id::text, m.role, m.content AS text, m.locale, m.chat_seq,
+               x.id::text AS chunk_id, x.document_id::text, x.locator, x.excerpt
+        FROM messages m
+        LEFT JOIN message_citations mc ON mc.owner_key=m.owner_key AND mc.message_id=m.id
+        LEFT JOIN documents d ON d.owner_key=mc.owner_key AND d.id=mc.document_id
+             AND d.deleted_at IS NULL AND d.ingestion_status='ready'
+        LEFT JOIN document_chunks x ON x.owner_key=d.owner_key AND x.document_id=d.id
+             AND x.id=mc.chunk_id AND x.deleted_at IS NULL
+        WHERE m.owner_key=%s AND m.thread_id=%s AND m.deleted_at IS NULL
+          AND m.chat_seq>%s AND (%s::uuid IS NULL OR m.id=%s)
+        ORDER BY m.chat_seq LIMIT %s""", (actor, ident, cursor, message_id, message_id, limit+1)).fetchall()
+    items = []
+    for row in rows[:limit]:
+        item = {k: row[k] for k in ("id", "role", "text")}
+        if row["role"] == "assistant":
+            locale = row["locale"] or "en"
+            item.update(locale=locale, kind="insufficient", citations=[])
+            prefix = LEAD[locale] + ": «"
+            if row["text"].startswith(prefix):
+                quote = row["text"][len(prefix):-1]
+                if row["chunk_id"] and quote and quote in row["excerpt"]:
+                    item.update(kind="grounded", citations=[dict(
+                        document_id=row["document_id"], chunk_id=row["chunk_id"],
+                        page_or_section=row["locator"], quote=quote)])
+                else:
+                    item["text"] = "[Source removed]"
+        items.append(item)
+    return {"items": items, "next_cursor": str(rows[limit-1]["chat_seq"]) if len(rows)>limit else None}
+
+
+@router.get("/threads/{ident}/messages")
+def history(request: Request, ident: UUID, cursor: int = Query(0, ge=0),
+            limit: int = Query(20, ge=1, le=50), actor=Depends(require_actor)):
+    with transaction(actor, consent=True) as db:
+        thread(db, actor, ident)
+        return response(request, messages(db, actor, ident, cursor, limit))
+
+
+STOP = set("the is are do does did a an on for to of my in and what when where how who which "
+           "can you me tell about this that please course material materials "
+           "как когда что это где мне по на для из мен не қашан қай".split())
+
+
+def search_query(question):
+    terms = [word for word in re.findall(r"\w{2,}", question) if word.lower() not in STOP]
+    return " ".join(terms) or question
+
+
+GENERIC = set("due deadline deadlines date dates assignment assignments submit submission "
+              "срок сроки сдачи дата задание задания тапсыру мерзімі күні".split())
+
+
+def extract_answer(body, rows, selector=None):
+    terms = set(re.findall(r"\w{2,}", body.question.lower())) - STOP
+    subject = terms - GENERIC
+    best, score = None, 0
+    for row in rows:
+        # Rank the actual excerpt. A deadline word elsewhere in a chunk is
+        # insufficient evidence for a named assignment.
+        for part in re.split(r"(?<=[.!?])\s+|[\r\n]+", row["quote"]):
+            hits = [m for m in re.finditer(r"\w+", part) if m.group().lower() in subject]
+            if not hits:
+                continue
+            raw = part.encode()
+            for hit in hits:
+                offset = max(0, len(part[:hit.start()].encode()) - 160) if len(raw) > 600 else 0
+                quote = raw[offset:offset+600].decode(errors="ignore")
+                words = set(re.findall(r"\w+", quote.lower()))
+                if not subject.issubset(words):
+                    continue
+                matched = len(terms & words)
+                if matched > score:
+                    best, score = dict(row, quote=quote), matched
+                break
+    return answer(body.question, body.locale, [best] if best else [],
+                  selector or (lambda q, locale, sources: sources[0]["chunk_id"]))
+
+
+def admit(db, actor, operation, budget):
+    from psycopg.errors import RaiseException
+
+    try:
+        reservation = db.execute("SELECT * FROM smartcampus_private.reserve_ai(%s,'registered',%s,%s)",
+                                 (operation, actor, budget)).fetchone()
+        if not reservation["created"]:
+            raise HTTPException(409, "operation_conflict")
+        if not db.execute("SELECT smartcampus_private.begin_ai_send(%s) AS ok", (operation,)).fetchone()["ok"]:
+            raise HTTPException(429, "chat_limit")
+    except RaiseException as exc:
+        if exc.diag.message_primary in ("ai_quota_reached", "ai_in_flight_limit_reached"):
+            raise HTTPException(429, "chat_limit") from None
+        raise
+
+
+def settle(db, operation, tokens, outcome):
+    db.execute("SELECT * FROM smartcampus_private.settle_ai(%s,%s,%s,%s)",
+               (operation, tokens or 0, outcome, tokens is None))
+
+
+def select_answer(body, rows, secret):
+    if not secret:
+        return extract_answer(body, rows), 0
+    from openai import OpenAI
+
+    # Zero if no eligible excerpt or the prompt exceeds the input allowance.
+    tokens = 0
+
+    def usage(count):
+        nonlocal tokens
+        tokens = count if type(count) is int and 0 < count <= 100000 else None
+
+    with OpenAI(api_key=secret, base_url="https://api.groq.com/openai/v1",
+                max_retries=0, timeout=8) as client:
+        result = extract_answer(body, rows, groq_selector(client, usage))
+    return result, tokens
+
+
+@router.post("/threads/{ident}/messages")
+def send(request: Request, ident: UUID, body: Question, key: Key, actor=Depends(require_actor)):
+    if not body.question.strip() or "\x00" in body.question:
+        raise HTTPException(422, "invalid_request")
+    mode = os.getenv("SMARTCAMPUS_AI_MODE")
+    secret = os.getenv("GROQ_API_KEY", "").strip() if mode == "groq" else ""
+    if not secret and (mode != "extractive" or os.getenv("VERCEL")):
+        raise HTTPException(503, "provider_unavailable")
+
+    operation = uuid5(NAMESPACE_URL, f"smartcampus/chat/{actor}/{key}")
+    admitted = False
+    with transaction(actor, consent=True) as db:
+        thread(db, actor, ident)
+
+        def start():
+            nonlocal admitted
+            admit(db, actor, operation, 1500 if secret else 1)
+            admitted = True
+            return {"pending": True}
+
+        receipt = mutate(db, request, actor, key, body.model_dump(), start)
+        if not admitted:
+            if "id" not in receipt:
+                raise HTTPException(receipt.get("status", 503), receipt.get("error", "provider_unavailable"))
+            items = messages(db, actor, ident, message_id=receipt["id"])["items"]
+            return response(request, required(items)[0])
+
+    # Commit the dispatch and fingerprint before network I/O. Only the request
+    # that created the receipt can dispatch, even after a process interruption.
+    with transaction(actor, consent=True) as db:
+        course_id = thread(db, actor, ident)["course_id"]
+        rows = db.execute("""
+            SELECT chunk_id::text, document_id::text, locator AS page_or_section, excerpt AS quote
+            FROM public.read_context(%s,%s,4)""", (course_id, search_query(body.question))).fetchall()
+        try:
+            result, tokens = select_answer(body, rows, secret)
+        except Exception as exc:
+            error = exc if isinstance(exc, HTTPException) else HTTPException(503, "provider_unavailable")
+            settle(db, operation, None, "provider_error")
+            receipt = {"status": error.status_code, "error": error.detail}
+        else:
+            settle(db, operation, tokens, "groq" if secret else "local_extractive")
+            for role, content in (("user", body.question), ("assistant", result["text"])):
+                row = db.execute("""
+                    INSERT INTO messages(owner_key,thread_id,role,content,locale)
+                    VALUES (%s,%s,%s,%s,%s) RETURNING id::text""",
+                    (actor, ident, role, content, body.locale)).fetchone()
+            for citation in result["citations"]:
+                db.execute("""
+                    INSERT INTO message_citations(owner_key,message_id,document_id,chunk_id)
+                    VALUES (%s,%s,%s,%s)""",
+                    (actor, row["id"], citation["document_id"], citation["chunk_id"]))
+            record(db, actor, key, "user_messages")
+            record(db, actor, key, "assistant_messages")
+            if result["citations"]:
+                record(db, actor, row["id"], "grounded_chat")
+            receipt = row
+        db.execute("""
+            UPDATE smartcampus_private.workspace_requests SET result=%s::jsonb
+            WHERE owner_key=%s AND operation_id=%s
+        """, (json.dumps(receipt), actor, key))
+        if "id" in receipt:
+            items = messages(db, actor, ident, message_id=receipt["id"])["items"]
+            return response(request, required(items)[0])
+    # Raise after commit so ambiguous dispatches remain fully charged.
+    raise HTTPException(receipt["status"], receipt["error"])
+
+
+def available(db, actor, course_id=None):
+    reviewed = {r["candidate_id"] for r in db.execute(
+        "SELECT candidate_id FROM candidate_decisions WHERE owner_key=%s", (actor,))}
+    rows = db.execute(SOURCES + """
+        AND (%s::uuid IS NULL OR d.course_id=%s)
+        ORDER BY d.id,x.chunk_index FOR SHARE OF c,d,x""", (actor, course_id, course_id))
+    for row in rows:
+        course_id = row.pop("course_id")
+        for index, entry in enumerate(extract_candidates(row["quote"])):
+            ident = uuid5(NAMESPACE_URL, f'{row["chunk_id"]}/{index}/{entry["literal"]}')
+            if ident not in reviewed:
+                yield dict(id=str(ident), course_id=course_id, title=entry["quote"].strip()[:80],
+                           date=entry["date"], literal=entry["literal"], source=row)
+
+
+@router.get("/courses/{ident}/candidates")
+def candidates(request: Request, ident: UUID, actor=Depends(require_actor)):
+    with transaction(actor, consent=True) as db:
+        course(db, actor, ident)
+        return response(request, {"items": list(available(db, actor, ident)), "next_cursor": None})
+
+
+def decide(ident, request, actor, key, confirming):
+    with transaction(actor, consent=True) as db:
+        def save():
+            item = required(next((i for i in available(db, actor) if i["id"] == str(ident)), None))
+            if confirming and not item["date"]:
+                raise HTTPException(422, "explicit_date_required")
+            source = item["source"]
+            required(db.execute("""
+                INSERT INTO candidate_decisions(owner_key,candidate_id,document_id,chunk_id,confirmed)
+                VALUES (%s,%s,%s,%s,%s) ON CONFLICT DO NOTHING RETURNING candidate_id""",
+                (actor, ident, source["document_id"], source["chunk_id"], confirming)).fetchone())
+            if not confirming:
+                return {"status": "rejected"}
+            saved = db.execute("""
+                INSERT INTO deadlines(owner_key,course_id,title,due_on,origin,source_document_id,source_locator)
+                VALUES (%s,%s,%s,%s,'extracted',%s,%s) RETURNING id::text""",
+                (actor, item["course_id"], item["title"], item["date"],
+                 source["document_id"], source["page_or_section"])).fetchone()
+            record(db, actor, saved["id"], "deadline_saved")
+            return saved
+
+        receipt = mutate(db, request, actor, key, {}, save)
+        return response(request, owned_deadline(db, actor, receipt["id"]) if confirming else receipt)
+
+
+@router.post("/candidates/{ident}/confirm", status_code=201)
+def confirm(request: Request, ident: UUID, key: Key, actor=Depends(require_actor)):
+    return decide(ident, request, actor, key, True)
+
+
+@router.post("/candidates/{ident}/reject")
+def reject(request: Request, ident: UUID, key: Key, actor=Depends(require_actor)):
+    return decide(ident, request, actor, key, False)

@@ -1,42 +1,47 @@
 import React, { useEffect, useRef, useState } from 'react'
 import { locales, readPreference, translator, writePreference } from '../i18n/locale.js'
-import { Action, Card } from './components.jsx'
+import { Glyph } from './Glyph.jsx'
+import { Action, Card, ExampleAnswer } from './components.jsx'
 import { matchRoute } from './v2Routes.js'
 import { AuthCallback, ProtectedPage, SignIn, authConfig } from '../features/auth/WorkspaceAuth.jsx'
 import { DemoCourse, DemoHome } from '../features/demo/Demo.jsx'
-import { formatDemoDate, readSyntheticCourse, sampleCourseSlug } from '../features/demo/syntheticReplay.js'
+import { sampleCourseSlug } from '../features/demo/syntheticReplay.js'
 import '../styles/shell.css'
 
-function Landing({ locale, t }) {
-  const date = readSyntheticCourse(sampleCourseSlug).deadlines[0].date
-  return <section className="sc-hero">
-    <div>
-      <p><span className="sc-tag">{t('workspace')}</span></p>
+function Landing({ t }) {
+  return <div className="sc-landing">
+    <section className="sc-intro">
       <h1>{t('headline')}</h1>
-      <p className="sc-intro">{t('intro')}</p>
-      <div className="sc-actions sc-cta">
-        <Action primary href="/demo">{t('demo')}</Action>
-        <Action href="/signin">{t(authConfig ? 'google' : 'uiHold')}</Action>
+      <div>
+        <p>{t('intro')}</p>
+        <div className="sc-actions">
+          {authConfig ? <>
+            <Action primary href="/signin">{t('google')} <Glyph n="next"/></Action>
+            <Action href="/demo">{t('demo')}</Action>
+          </> : <>
+            <Action primary href="/demo">{t('demo')} <Glyph n="next"/></Action>
+            <Action href="/signin">{t('uiHold')}</Action>
+          </>}
+        </div>
       </div>
-      <a href="/privacy">{t('privacy')}</a>
-    </div>
-    <div className="sc-poster">
-      <Card>
-        <p><span className="sc-tag">{t('synthetic')}</span></p>
-        <h2>{t('course')}</h2>
-        <p>{t('question')}</p>
-        <div className="sc-answer"><p>{t('answer')}</p><small>{t('citation')}</small></div>
-      </Card>
-      <Card>
-        <strong>{t('brief')}</strong>
-        <p className="sc-warm"><time dateTime={date}>{formatDemoDate(date,locale)}</time></p>
-      </Card>
-    </div>
-  </section>
+    </section>
+    <img className="sc-panorama" src="/campus.png" alt={t('panorama')}/>
+    <section className="sc-example">
+      <div>
+        <small><Glyph n="book"/> {t('course')} · {t('synthetic')}</small>
+        <h2>{t('question')}</h2>
+      </div>
+      <div>
+        <ExampleAnswer t={t} text={t('answer')}/>
+        <Action href={'/demo/course/'+sampleCourseSlug}><Glyph n="file"/>{t('citation')}</Action>
+      </div>
+    </section>
+    <footer><a href="/privacy">{t('privacy')}</a></footer>
+  </div>
 }
 
 function Page({ route, locale, t, callback }) {
-  if (route.access.startsWith('verified')) return <ProtectedPage route={route} t={t} />
+  if (route.access.startsWith('verified')) return <ProtectedPage locale={locale} route={route} t={t} />
   switch (route.id) {
     case 'landing': return <Landing locale={locale} t={t} />
     case 'signIn': return <SignIn t={t} />
@@ -44,7 +49,7 @@ function Page({ route, locale, t, callback }) {
     case 'demo': return <DemoHome locale={locale} t={t} />
     case 'demoCourse': return <DemoCourse slug={route.params.slug} locale={locale} t={t} />
     case 'privacy': return <Card narrow>
-      <h1>{t('privacy')}</h1><p>{t('privacyText')}</p><p>{t('guestReadOnly')}</p>
+      <h1>{t('privacy')}</h1><p>{t('privacyText')}</p><p>{t('consentInfo')}</p><p>{t('dataControls')}</p><p>{t('guestReadOnly')}</p>
       <Action href="/demo">{t('demo')}</Action>
     </Card>
     default: return <Card narrow>
@@ -71,6 +76,7 @@ export default function Shell({ pathname, callback }) {
     document.documentElement.dataset.scTheme = theme
     writePreference('sc-v2-theme',theme)
   },[theme])
+  const privateRoute = route.access.startsWith('verified-')
   const nav = [
     {href:'/demo',key:'demo',active:route.access==='synthetic'},
     {href:'/signin',key:'signin',active:['signIn','callback'].includes(route.id)},
@@ -92,12 +98,12 @@ export default function Shell({ pathname, callback }) {
             {locales.map(value=><option key={value} value={value}>{value.toUpperCase()}</option>)}
           </select>
           <Action aria-pressed={theme==='dark'} aria-label={t('theme')+' · '+t(theme)}
-            onClick={()=>setTheme(theme==='light'?'dark':'light')}>{t(theme==='light'?'dark':'light')}</Action>
+            onClick={()=>setTheme(theme==='light'?'dark':'light')}><Glyph n={theme==='light'?'moon':'sun'}/></Action>
         </div>
-        <nav aria-label={t('navigation')} className="sc-nav">
+        {!privateRoute && <nav aria-label={t('navigation')} className="sc-nav">
           {nav.map(item=><a href={item.href} key={item.key}
             aria-current={item.active?'page':undefined}>{t(item.key)}</a>)}
-        </nav>
+        </nav>}
       </div>
     </header>
     <main id="sc-main" ref={main} tabIndex="-1">

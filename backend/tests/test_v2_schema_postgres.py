@@ -145,6 +145,21 @@ def check_workspace_session_rls(psql, scalar, owner, outsider, *, uploads_instal
     assert scalar(owner_request + "SELECT count(*) FROM storage.objects WHERE bucket_id = 'smartcampus-documents';") == "1"
     assert scalar(outsider_request + "SELECT count(*) FROM storage.objects WHERE bucket_id = 'smartcampus-documents';") == "0"
 
+    # Even with a permissive policy, only the mediated delivery check may pass.
+    delivery = (ROOT / "database/supabase/migrations/20261218161659_private_document_delivery.sql").read_text()
+    psql(delivery)
+    psql(delivery)
+    visible = "SELECT count(*) FROM storage.objects WHERE bucket_id = 'smartcampus-documents';"
+    permitted = f"SELECT public.can_read_document_upload('smartcampus-documents', '{object_key}');"
+    assert scalar(owner_request + visible) == "0"
+    assert scalar(owner_request + permitted) == "t"
+    assert scalar(outsider_request + permitted) == "f"
+    psql("UPDATE public.consent_policy SET current_version = 'privacy-next' WHERE policy_key = 1;")
+    assert scalar(owner_request + permitted) == "f"
+    psql(owner_request + "SELECT public.accept_current_user_consent('privacy-next');")
+    assert scalar(owner_request + permitted) == "t"
+    assert scalar(owner_request + visible) == "0"
+
     # The protected FINAL-09 paths require both an active #74 session and
     # their original owner/operator permissions. Exercise normal session rotation.
     workspace_id = str(uuid4())
@@ -174,6 +189,7 @@ def check_workspace_session_rls(psql, scalar, owner, outsider, *, uploads_instal
 
     psql(f"DELETE FROM auth.sessions WHERE id = '{owner_session}';")
     assert scalar(owner_request + verify) == "invalid"
+    assert scalar(owner_request + permitted) == "f"
     assert scalar(owner_request + "SELECT count(*) FROM public.courses;") == "0"
     assert scalar(owner_request + "SELECT count(*) FROM public.auth_profiles;") == "0"
     assert scalar(owner_request + "SELECT count(*) FROM storage.objects WHERE bucket_id = 'smartcampus-documents';") == "0"
@@ -333,79 +349,56 @@ def test_v2_schema_on_disposable_postgres():
         assert all(not worker.is_alive() for worker in workers), "concurrent SQL timed out"
         return results
 
-    def wait_for_activity(application_name):
-        deadline = time.monotonic() + 15
-        while time.monotonic() < deadline:
-            if scalar(
-                f"""
-                SELECT count(*) FROM pg_stat_activity
-                WHERE application_name = '{application_name}'
-                  AND state = 'active'
-                  AND query LIKE 'SELECT pg_sleep%';
-                """
-            ) == "1":
-                return
-            time.sleep(0.02)
-        pytest.fail(f"database session {application_name} did not reach its pause")
-
     def run_ordered_race(writer_sql, delete_sql, *, writer_first, writer_error=None):
-        writer_app = f"f03-writer-{uuid4().hex[:8]}"
-        delete_app = f"f03-delete-{uuid4().hex[:8]}"
-        results = {}
+        # Keep the first psql session open. A fixed pg_sleep could finish before
+        # a busy Docker host had even started the second client.
+        first_name = f"f03-holder-{uuid4().hex[:8]}"
+        second_name = f"f03-waiter-{uuid4().hex[:8]}"
+        first_sql, second_sql = ((writer_sql, delete_sql) if writer_first else
+                                 (delete_sql, writer_sql))
+        args = ["docker", "exec", "-i", container, "psql", "-U", "postgres",
+                "-d", "postgres", "-X", "-v", "ON_ERROR_STOP=1", "-At"]
 
-        def run_delete():
-            results["delete"] = psql(
-                f"""
-                SET application_name = '{delete_app}';
-                BEGIN;
-                {delete_sql}
-                SELECT pg_sleep(0.5);
-                COMMIT;
-                """,
-                expect_success=None,
-            )
+        def wait_for_state(condition, session):
+            deadline = time.monotonic() + 15
+            while time.monotonic() < deadline:
+                if session.poll() is not None:
+                    stdout, stderr = session.communicate()
+                    pytest.fail(f"SQL session ended before barrier: {stdout} {stderr}")
+                if scalar(f"SELECT count(*) FROM pg_stat_activity WHERE {condition};") == "1":
+                    return
+                time.sleep(0.02)
+            pytest.fail(f"SQL transaction barrier timed out: {condition}")
 
-        if writer_first:
-            def run_writer():
-                results["writer"] = psql(
-                    f"""
-                    SET application_name = '{writer_app}';
-                    BEGIN;
-                    {writer_sql}
-                    SELECT pg_sleep(0.5);
-                    COMMIT;
-                    """,
-                    expect_success=None,
-                )
+        def connect():
+            return subprocess.Popen(args, text=True, stdin=subprocess.PIPE,
+                                    stdout=subprocess.PIPE, stderr=subprocess.PIPE)
 
-            writer_thread = threading.Thread(target=run_writer)
-            writer_thread.start()
-            wait_for_activity(writer_app)
-            run_delete()
-            writer_thread.join(timeout=10)
-            assert not writer_thread.is_alive(), "writer transaction did not finish"
-            assert results["writer"].returncode == 0, (
-                results["writer"].stdout + results["writer"].stderr
-            )
-        else:
-            delete_thread = threading.Thread(target=run_delete)
-            delete_thread.start()
-            wait_for_activity(delete_app)
-            results["writer"] = psql(writer_sql, expect_success=None)
-            delete_thread.join(timeout=10)
-            assert not delete_thread.is_alive(), "delete transaction did not finish"
-            if writer_error is None:
-                assert results["writer"].returncode == 0, (
-                    results["writer"].stdout + results["writer"].stderr
-                )
-            else:
-                assert writer_error in results["writer"].stderr, (
-                    results["writer"].stdout + results["writer"].stderr
-                )
-
-        assert results["delete"].returncode == 0, (
-            results["delete"].stdout + results["delete"].stderr
-        )
+        with connect() as first, connect() as second:
+            try:
+                first.stdin.write(f"SET application_name = '{first_name}';\nBEGIN;\n"
+                                  f"{first_sql}\nSELECT 1 AS sc_barrier;\n")
+                first.stdin.flush()
+                wait_for_state(f"application_name='{first_name}' AND state='idle in transaction' "
+                               "AND query LIKE 'SELECT 1 AS sc_barrier%'", first)
+                second.stdin.write(f"SET application_name = '{second_name}';\nBEGIN;\n"
+                                   f"{second_sql}\nCOMMIT;\n")
+                second.stdin.flush()
+                wait_for_state(f"application_name='{second_name}' AND EXISTS ("
+                               f"SELECT 1 FROM pg_stat_activity holder WHERE holder.application_name='{first_name}' "
+                               "AND holder.pid=ANY(pg_blocking_pids(pg_stat_activity.pid)))", second)
+                output, error = first.communicate("COMMIT;\n", timeout=15)
+                assert first.returncode == 0, output + error
+                output, error = second.communicate(timeout=15)
+                if writer_first or writer_error is None:
+                    assert second.returncode == 0, output + error
+                else:
+                    assert second.returncode != 0 and writer_error in error, output + error
+            finally:
+                for process in (first, second):
+                    if process.poll() is None:
+                        process.kill()
+                        process.wait(timeout=10)
 
     command(["docker", "network", "create", network])
     command(

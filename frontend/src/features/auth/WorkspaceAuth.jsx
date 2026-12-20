@@ -1,10 +1,17 @@
 import React, { useEffect, useRef, useState } from 'react'
 import { allowedReturn, v2Routes } from '../../app/v2Routes.js'
+import { Glyph } from '../../app/Glyph.jsx'
 import { Action, Card } from '../../app/components.jsx'
 import { authState, readAuthConfig } from './config.js'
 import { callbackError, callbackPath, clearPendingSignIn, rememberSignIn } from './oauth.js'
 
+import { openWorkspaceSession } from './verifiedWorkspace.js'
+const ServicePage = React.lazy(() => import('./ServicePage.jsx'))
+
 export const authConfig = readAuthConfig(import.meta.env)
+
+const useService = import.meta.env.VITE_SMARTCAMPUS_WORKSPACE_SERVICE === '1' &&
+  !!authConfig && (!authConfig.apiOrigin || authConfig.apiOrigin === location.origin)
 
 export function SignIn({ t }) {
   const [state, setState] = useState('')
@@ -35,7 +42,7 @@ export function SignIn({ t }) {
   return <Card narrow>
     <h1>{t('signin')}</h1>
     {authConfig ? <>
-      <p>{t('signIntro')}</p>
+      <p>{t(import.meta.env.VITE_WORKSPACE_ORIGIN === 'https://smartcampus.live' ? 'studentSignIn' : 'signIntro')}</p>
       {state && <p className={state===authState.failed?'sc-error':''} role="status">{t(state)}</p>}
       <div className="sc-actions">
         <Action onClick={start} primary disabled={state===authState.loading}>{t('google')}</Action>
@@ -117,7 +124,20 @@ function useEligibility(attempt) {
       const controller = new AbortController()
       current = controller
       if (active) setResult({state:authState.loading})
-      const next = await verifySession(authConfig,session,controller.signal)
+      const next = useService
+        ? await openWorkspaceSession(authConfig, session, {
+          signal: controller.signal,
+          onAccessDenied(reason) {
+            if (!controller.signal.aborted && active) {
+              controller.abort()
+              if (reason === 'consent_required') void verify(session,verifySession)
+              else setResult({state:authState.denied,hasSession:true})
+            }
+          },
+        }).then(result => ({
+          ...result, hasSession: !!session, accessToken: result.call ? session.access_token : undefined,
+        })).catch(() => ({state:authState.unavailable,hasSession:!!session}))
+        : await verifySession(authConfig,session,controller.signal)
       if (active && !controller.signal.aborted) setResult(next)
     }
     import('./client.js').then(({authClient,verifySession}) => {
@@ -142,10 +162,11 @@ function useEligibility(attempt) {
   return result
 }
 
-export function ProtectedPage({ route, t }) {
+export function ProtectedPage({ route, t, locale }) {
   const [attempt,setAttempt] = useState(0)
   const [logout,setLogout] = useState('')
-  const {state, role, displayName, email, hasSession} = useEligibility(attempt)
+  const session = useEligibility(attempt)
+  const {state, role, displayName, email, hasSession} = session
   const privateContent = useRef(null)
   const signIn = '/signin?next=' + encodeURIComponent(allowedReturn(location.pathname))
   const access = route.access === 'verified-admin' && role !== 'admin' && state === authState.verified
@@ -196,13 +217,21 @@ export function ProtectedPage({ route, t }) {
     </div>
   </Card>
 
-  return <div ref={privateContent}>
+  return <div ref={privateContent} className={['course','thread'].includes(route.id) ? 'sc-reading' : 'sc-rail'}>
+    <aside>
     <p className="sc-banner">{t('personal')}</p>
     <nav aria-label={t('workspace')} className="sc-actions">
       {['courses','deadlines','settings',...(role==='admin'?['admin']:[])].map(id=>
-        <Action key={id} href={v2Routes[id].path}>{t(headings[id])}</Action>)}
+        <Action key={id} aria-current={route.id===id?'page':undefined} href={v2Routes[id].path}><Glyph n={id==='admin'?'read':id}/>{t(headings[id])}</Action>)}
+      <Action href="/privacy">{t('privacy')}</Action>
     </nav>
-    <Card>
+    </aside>
+    <div>
+    {session.call && ['courses','course','deadlines','thread','admin','settings'].includes(route.id)
+      ? <React.Suspense fallback={<p role="status">{t('authChecking')}</p>}>
+        <ServicePage {...{session,authConfig,route,t,locale,signOut}} recheck={()=>setAttempt(n=>n+1)}/>
+      </React.Suspense>
+      : <Card>
       <h1>{t(headings[route.id])}</h1>
       <p role="status">{t('workspaceConnected')}</p>
       {(displayName || email) && <div>
@@ -211,6 +240,7 @@ export function ProtectedPage({ route, t }) {
       </div>}
       {route.id !== 'settings' && <p>{t('contentHold')}</p>}
       <Action onClick={signOut}>{t('logout')}</Action>
-    </Card>
+    </Card>}
+    </div>
   </div>
 }

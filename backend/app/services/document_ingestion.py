@@ -57,14 +57,15 @@ class IngestedDocument:
 
 
 def _chunks_for_unit(locator: str, text: str) -> Iterable[tuple[str, str]]:
-    normalized = " ".join(text.split())
+    # Keep line boundaries so a heading cannot become part of the cited sentence.
+    normalized = "\n".join(" ".join(line.split()) for line in text.splitlines() if line.strip())
     if not normalized:
         return
     start = 0
     while start < len(normalized):
         end = min(start + MAX_CHUNK_CHARACTERS, len(normalized))
         if end < len(normalized):
-            boundary = normalized.rfind(" ", start, end)
+            boundary = max(normalized.rfind(" ", start, end), normalized.rfind("\n", start, end))
             if boundary > start:
                 end = boundary
         excerpt = normalized[start:end].strip()

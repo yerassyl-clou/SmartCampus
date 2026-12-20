@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import base64
+from contextvars import ContextVar
+from starlette.concurrency import run_in_threadpool
 import json
 import os
 import re
@@ -35,12 +37,38 @@ def workspace_denied() -> HTTPException:
 
 
 def auth_settings() -> tuple[str, str]:
-    hosted = bool(os.getenv("VERCEL"))
-    preview_workspace = (
-        os.getenv("VERCEL_ENV") == "preview" and os.getenv("SMARTCAMPUS_RELEASE_MODE") == "workspace"
+    target = os.getenv("VERCEL_ENV")
+    hosted = bool(os.getenv("VERCEL")) or target == "production"
+    ref = os.getenv("SMARTCAMPUS_PRODUCTION_REF", "")
+    production = (
+        target == "production" and os.getenv("VERCEL") == "1"
+        and os.getenv("SMARTCAMPUS_PRODUCTION_WORKSPACE") == "1"
+        and os.getenv("SMARTCAMPUS_WORKSPACE_SERVICE") == "1"
+        and re.fullmatch(r"[a-zA-Z0-9][a-zA-Z0-9._/-]*", ref)
+        and os.getenv("VERCEL_GIT_COMMIT_REF") == ref
     )
-    if os.getenv("SMARTCAMPUS_WORKSPACE_AUTH") != "1" or (hosted and not preview_workspace):
+    enabled = os.getenv("SMARTCAMPUS_RELEASE_MODE") == "workspace" and (target == "preview" or production)
+    if os.getenv("SMARTCAMPUS_WORKSPACE_AUTH") != "1" or (hosted and not enabled):
         raise HTTPException(404, "Workspace authentication is disabled.", PRIVATE_HEADERS)
+    if hosted and target == "preview":
+        preview = os.getenv("SMARTCAMPUS_PREVIEW_SUPABASE_REF", "")
+        if (not re.fullmatch(r"[a-z0-9]{20}", preview)
+                or os.getenv("SMARTCAMPUS_PRODUCTION_SUPABASE_REF")
+                or os.getenv("SMARTCAMPUS_PRODUCTION_WORKSPACE")
+                or os.getenv("SMARTCAMPUS_SUPABASE_URL") != f"https://{preview}.supabase.co"):
+            raise unavailable()
+    if hosted and os.getenv("SMARTCAMPUS_WORKSPACE_SERVICE") == "1":
+        # Reject a mismatched Auth issuer and database tenant before sending a bearer.
+        from ..data.workspace_pg import hosted_tls
+        from ..data.activity import scope
+        hosted_tls(os.getenv("SMARTCAMPUS_DATABASE_URL", ""))
+        try:
+            workspace, release = scope()
+        except (KeyError, ValueError):
+            raise unavailable() from None
+        if (not workspace.int or not release.strip() or release != release.strip()
+                or os.getenv("SMARTCAMPUS_CAPTURE_FROM_INSTALL") != "1"):
+            raise unavailable()
     origin = os.getenv("SMARTCAMPUS_SUPABASE_URL", "").rstrip("/")
     publishable_key = os.getenv("SMARTCAMPUS_SUPABASE_PUBLISHABLE_KEY", "")
     if not re.fullmatch(r"https://[a-z0-9]+\.supabase\.co", origin) or not re.fullmatch(
@@ -110,8 +138,11 @@ def supabase_error_code(response: httpx.Response) -> str | None:
     return None
 
 
-@router.get("")
-async def get_session(authorization: Annotated[str | None, Header()] = None) -> JSONResponse:
+# Scoped to this ASGI request. Set only after both GoTrue and the access RPC succeed.
+verified_claims = ContextVar("verified_claims", default=None)
+
+
+async def verified_user(authorization: str | None) -> tuple[str, dict]:
     origin, publishable_key = auth_settings()
     token, subject = session_credentials(authorization, origin + "/auth/v1")
     try:
@@ -141,16 +172,25 @@ async def get_session(authorization: Annotated[str | None, Header()] = None) -> 
     if access != "active":
         raise unavailable()
 
+    payload = token.split(".")[1]
+    verified_claims.set(json.loads(base64.urlsafe_b64decode(payload + "=" * (-len(payload) % 4))))
+    return subject, user
+
+
+@router.get("")
+async def get_session(authorization: Annotated[str | None, Header()] = None) -> JSONResponse:
+    subject, user = await verified_user(authorization)
     email = user.get("email")
     if not isinstance(email, str) or not email:
         raise unavailable()
     metadata = user.get("user_metadata")
     name = metadata.get("full_name") if isinstance(metadata, dict) else None
-    return JSONResponse(
-        {"data": {"verified": True, "allowed_mode": "workspace", "role": "owner",
-                  "email": email, "display_name": name.strip()[:120] if isinstance(name, str) else ""}},
-        headers=PRIVATE_HEADERS,
-    )
+    data = {"verified": True, "allowed_mode": "workspace", "role": "owner",
+            "email": email, "display_name": name.strip()[:120] if isinstance(name, str) else ""}
+    if os.getenv("SMARTCAMPUS_WORKSPACE_SERVICE") == "1":
+        from ..data.workspace_pg import session_info
+        data.update(await run_in_threadpool(session_info, subject))
+    return JSONResponse({"data": data}, headers=PRIVATE_HEADERS)
 
 
 @router.delete("", status_code=204)

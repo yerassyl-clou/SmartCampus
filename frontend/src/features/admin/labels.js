@@ -1,0 +1,40 @@
+const labels = {
+  cohortNote:['Confirmed student accounts, including those awaiting consent. Operators are excluded.','Подтверждённые аккаунты студентов, включая тех, кто ещё не дал согласия. Операторы исключены.','Келісімін әлі бермегендерді қоса алғанда, расталған студент аккаунттары. Операторлар есепке алынбайды.'],
+  syntheticRun:['Synthetic run','Тестовый запуск','Сынақ іске қосылымы'],
+  realReport:['Registered accounts','Зарегистрированные аккаунты','Тіркелген аккаунттар'],
+  accounts:['Activity by account','Активность по аккаунтам','Аккаунттар бойынша белсенділік'],
+  accountId:['Account ID','ID аккаунта','Аккаунт ID'],
+  previousPage:['Previous','Назад','Артқа'],
+  nextPage:['Next','Далее','Алға'],
+  accountCsv:['Download accounts CSV','Скачать CSV аккаунтов','Аккаунттарды CSV түрінде жүктеу'],
+  noAccounts:['No accounts in this group','В этой группе нет аккаунтов','Бұл топта аккаунт жоқ'],
+  noRun:['No test run configured','Тестовый запуск не настроен','Сынақ іске қосылымы бапталмаған'],
+  'No verified activity coverage for this interval':['No verified activity coverage for this interval','За этот период нет подтверждённых данных об активности','Осы кезең бойынша расталған белсенділік деректері жоқ'],
+  'Observation starts after the requested window opens':['Observation starts after the requested window opens','Наблюдение началось позже начала периода','Бақылау кезең басталғаннан кейін басталды'],
+  'No independently covered daily series':['No verified daily history','Нет подтверждённой истории по дням','Күнделікті тарих расталмаған'],
+  workspace_id:['Workspace','Рабочее пространство','Жұмыс кеңістігі'],
+  release_id:['Release','Релиз','Шығарылым'],
+  classification:['Account group','Группа аккаунтов','Аккаунттар тобы'],
+  mode:['Mode','Режим','Режим'],
+  snapshot_id:['Snapshot ID','ID среза','Есеп ID'],
+  observed_from:['Observed since','Начало наблюдений','Бақылау басталған уақыт'],
+  window:['Report period','Период отчёта','Есеп кезеңі'],
+  download:['Download CSV','Скачать CSV','CSV жүктеп алу'],
+  document_uploaded:['Documents uploaded','Загруженные документы','Жүктелген құжаттар'],
+  syllabus_uploaded:['Syllabuses uploaded','Загруженные силлабусы','Жүктелген силлабустар'],
+  user_messages:['User messages','Сообщения пользователей','Пайдаланушы хабарламалары'],
+  assistant_messages:['Assistant messages','Ответы ассистента','Көмекші жауаптары'],
+  chat_users:['Chat users','Пользователи чата','Чат пайдаланушылары'],
+  daily_active_history:['Daily activity history','История активности по дням','Күнделікті белсенділік тарихы'],
+  source:['Source','Источник','Дереккөз'],
+  coverage:['Coverage','Покрытие','Қамту'],
+  denominator:['Denominator','Знаменатель','Бөлім'],
+  limitation:['Limitation','Ограничение','Шектеу'],
+  complete:['Complete','Полное','Толық'],
+  partial:['Partial','Частичное','Ішінара'],
+}
+
+export function reportLabel(locale, t) {
+  const index = {ru:1, kk:2}[locale] ?? 0
+  return key => labels[key]?.[index] ?? t(key)
+}

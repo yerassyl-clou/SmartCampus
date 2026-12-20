@@ -1,0 +1,1312 @@
+{
+  "version": "2.1.0",
+  "classification": "synthetic design examples",
+  "notice_version": "v2.0.0",
+  "operations": [
+    {
+      "case_ids": ["T16"],
+      "method": "GET",
+      "path": "/api/v2/health",
+      "role": "guest",
+      "headers": {},
+      "request": null,
+      "status": 200,
+      "response_headers": {
+        "Cache-Control": "no-store"
+      },
+      "response": {
+        "data": {
+          "mode": "public-demo",
+          "status": "ok"
+        },
+        "request_id": "00000000-0000-0000-0000-000000000050"
+      }
+    },
+    {
+      "case_ids": ["T16"],
+      "method": "GET",
+      "path": "/api/v2/ready",
+      "role": "guest",
+      "headers": {},
+      "request": null,
+      "status": 200,
+      "response_headers": {
+        "Cache-Control": "no-store"
+      },
+      "response": {
+        "data": {
+          "mode": "public-demo",
+          "status": "demo_only"
+        },
+        "request_id": "00000000-0000-0000-0000-000000000050"
+      }
+    },
+    {
+      "case_ids": ["T02", "T13"],
+      "method": "GET",
+      "path": "/api/v2/session",
+      "role": "student",
+      "headers": {},
+      "request": null,
+      "status": 200,
+      "response_headers": {
+        "Cache-Control": "no-store"
+      },
+      "response": {
+        "data": {
+          "role": "student",
+          "verified": true,
+          "allowed_mode": "workspace",
+          "current_notice_version": "v2.0.0",
+          "notice_version": "v2.0.0",
+          "prefs": {
+            "locale": "en",
+            "theme": "light"
+          }
+        },
+        "request_id": "00000000-0000-0000-0000-000000000050"
+      }
+    },
+    {
+      "case_ids": ["T02", "T13"],
+      "scenario": "verified_actor_without_current_consent",
+      "method": "GET",
+      "path": "/api/v2/session",
+      "role": "student",
+      "headers": {},
+      "request": null,
+      "status": 200,
+      "response_headers": {
+        "Cache-Control": "no-store"
+      },
+      "response": {
+        "data": {
+          "role": "student",
+          "verified": true,
+          "allowed_mode": "workspace",
+          "current_notice_version": "v2.0.0",
+          "notice_version": null,
+          "prefs": {
+            "locale": "en",
+            "theme": "light"
+          }
+        },
+        "request_id": "00000000-0000-0000-0000-000000000050"
+      }
+    },
+    {
+      "case_ids": ["T02", "T13"],
+      "method": "POST",
+      "path": "/api/v2/session/consent",
+      "role": "student",
+      "headers": {
+        "Idempotency-Key": "00000000-0000-0000-0000-000000000067"
+      },
+      "request": {
+        "notice_version": "v2.0.0",
+        "accepted": true
+      },
+      "status": 200,
+      "response_headers": {
+        "Cache-Control": "no-store"
+      },
+      "response": {
+        "data": {
+          "accepted": true
+        },
+        "request_id": "00000000-0000-0000-0000-000000000050"
+      }
+    },
+    {
+      "case_ids": ["T13"],
+      "method": "DELETE",
+      "path": "/api/v2/account",
+      "role": "student",
+      "headers": {
+        "Idempotency-Key": "00000000-0000-0000-0000-000000000068"
+      },
+      "request": {
+        "confirm": true
+      },
+      "status": 202,
+      "response_headers": {
+        "Cache-Control": "no-store"
+      },
+      "response": {
+        "data": {
+          "status": "pending",
+          "receipt_id": "00000000-0000-0000-0000-000000000009"
+        },
+        "request_id": "00000000-0000-0000-0000-000000000050"
+      }
+    },
+    {
+      "case_ids": ["T03", "T04"],
+      "method": "GET",
+      "path": "/api/v2/courses",
+      "role": "student",
+      "headers": {},
+      "request": null,
+      "status": 200,
+      "response_headers": {
+        "Cache-Control": "no-store"
+      },
+      "response": {
+        "data": {
+          "items": [
+            {
+              "id": "00000000-0000-0000-0000-000000000001",
+              "name": "Design Research",
+              "document_count": 1,
+              "created_at": "2026-11-25T09:00:00+05:00"
+            }
+          ],
+          "owned_count": 1,
+          "course_limit": 10,
+          "next_cursor": null
+        },
+        "request_id": "00000000-0000-0000-0000-000000000050"
+      }
+    },
+    {
+      "case_ids": ["T04"],
+      "method": "POST",
+      "path": "/api/v2/courses",
+      "role": "student",
+      "headers": {
+        "Idempotency-Key": "00000000-0000-0000-0000-00000000006a"
+      },
+      "request": {
+        "name": "Design Research"
+      },
+      "status": 201,
+      "response_headers": {
+        "Cache-Control": "no-store"
+      },
+      "response": {
+        "data": {
+          "id": "00000000-0000-0000-0000-000000000001",
+          "name": "Design Research",
+          "document_count": 0,
+          "created_at": "2026-11-25T09:00:00+05:00"
+        },
+        "request_id": "00000000-0000-0000-0000-000000000050"
+      }
+    },
+    {
+      "case_ids": ["T03", "T04"],
+      "method": "GET",
+      "path": "/api/v2/courses/00000000-0000-0000-0000-000000000001",
+      "role": "student",
+      "headers": {},
+      "request": null,
+      "status": 200,
+      "response_headers": {
+        "Cache-Control": "no-store"
+      },
+      "response": {
+        "data": {
+          "id": "00000000-0000-0000-0000-000000000001",
+          "name": "Design Research",
+          "document_count": 1,
+          "created_at": "2026-11-25T09:00:00+05:00"
+        },
+        "request_id": "00000000-0000-0000-0000-000000000050"
+      }
+    },
+    {
+      "case_ids": ["T04"],
+      "method": "PATCH",
+      "path": "/api/v2/courses/00000000-0000-0000-0000-000000000001",
+      "role": "student",
+      "headers": {
+        "Idempotency-Key": "00000000-0000-0000-0000-00000000006c"
+      },
+      "request": {
+        "name": "Methods"
+      },
+      "status": 200,
+      "response_headers": {
+        "Cache-Control": "no-store"
+      },
+      "response": {
+        "data": {
+          "id": "00000000-0000-0000-0000-000000000001",
+          "name": "Methods",
+          "document_count": 1,
+          "created_at": "2026-11-25T09:00:00+05:00"
+        },
+        "request_id": "00000000-0000-0000-0000-000000000050"
+      }
+    },
+    {
+      "case_ids": ["T04", "T08"],
+      "method": "DELETE",
+      "path": "/api/v2/courses/00000000-0000-0000-0000-000000000001",
+      "role": "student",
+      "headers": {
+        "Idempotency-Key": "00000000-0000-0000-0000-00000000006d"
+      },
+      "request": null,
+      "status": 200,
+      "response_headers": {
+        "Cache-Control": "no-store"
+      },
+      "response": {
+        "data": {
+          "status": "deleted"
+        },
+        "request_id": "00000000-0000-0000-0000-000000000050"
+      }
+    },
+    {
+      "case_ids": ["T03", "T05"],
+      "method": "GET",
+      "path": "/api/v2/courses/00000000-0000-0000-0000-000000000001/documents",
+      "role": "student",
+      "headers": {},
+      "request": null,
+      "status": 200,
+      "response_headers": {
+        "Cache-Control": "no-store"
+      },
+      "response": {
+        "data": {
+          "items": [
+            {
+              "id": "00000000-0000-0000-0000-000000000003",
+              "status": "ready"
+            }
+          ],
+          "next_cursor": null
+        },
+        "request_id": "00000000-0000-0000-0000-000000000050"
+      }
+    },
+    {
+      "case_ids": ["T05", "T07"],
+      "method": "POST",
+      "path": "/api/v2/courses/00000000-0000-0000-0000-000000000001/uploads",
+      "role": "student",
+      "headers": {
+        "Idempotency-Key": "00000000-0000-0000-0000-00000000006f"
+      },
+      "request": {
+        "name": "brief.pdf",
+        "mime": "application/pdf",
+        "bytes": 1000
+      },
+      "status": 201,
+      "response_headers": {
+        "Cache-Control": "no-store"
+      },
+      "response": {
+        "data": {
+          "document_id": "00000000-0000-0000-0000-000000000003",
+          "bucket": "course-originals",
+          "object_key": "00000000-0000-0000-0000-00000000000a/00000000-0000-0000-0000-000000000001/00000000-0000-0000-0000-000000000003",
+          "upload_url": "https://storage.example.invalid/upload",
+          "expires_at": "2026-11-30T12:30:00Z",
+          "version": 1
+        },
+        "request_id": "00000000-0000-0000-0000-000000000050"
+      }
+    },
+    {
+      "case_ids": ["T05", "T06", "T07"],
+      "method": "POST",
+      "path": "/api/v2/documents/00000000-0000-0000-0000-000000000003/finalize",
+      "role": "student",
+      "headers": {
+        "Idempotency-Key": "00000000-0000-0000-0000-000000000070"
+      },
+      "request": {
+        "version": 1
+      },
+      "status": 202,
+      "response_headers": {
+        "Cache-Control": "no-store"
+      },
+      "response": {
+        "data": {
+          "status": "processing"
+        },
+        "request_id": "00000000-0000-0000-0000-000000000050"
+      }
+    },
+    {
+      "case_ids": ["T06", "T07"],
+      "method": "POST",
+      "path": "/api/v2/documents/00000000-0000-0000-0000-000000000003/retry",
+      "role": "student",
+      "headers": {
+        "Idempotency-Key": "00000000-0000-0000-0000-000000000071"
+      },
+      "request": {
+        "version": 1
+      },
+      "status": 202,
+      "response_headers": {
+        "Cache-Control": "no-store"
+      },
+      "response": {
+        "data": {
+          "status": "processing"
+        },
+        "request_id": "00000000-0000-0000-0000-000000000050"
+      }
+    },
+    {
+      "case_ids": ["T08"],
+      "method": "DELETE",
+      "path": "/api/v2/documents/00000000-0000-0000-0000-000000000003",
+      "role": "student",
+      "headers": {
+        "Idempotency-Key": "00000000-0000-0000-0000-000000000072"
+      },
+      "request": null,
+      "status": 200,
+      "response_headers": {
+        "Cache-Control": "no-store"
+      },
+      "response": {
+        "data": {
+          "status": "deleted"
+        },
+        "request_id": "00000000-0000-0000-0000-000000000050"
+      }
+    },
+    {
+      "case_ids": ["T03", "T09", "T12"],
+      "method": "GET",
+      "path": "/api/v2/documents/00000000-0000-0000-0000-000000000003/source?chunk_id=00000000-0000-0000-0000-000000000005",
+      "role": "student",
+      "headers": {},
+      "request": null,
+      "status": 200,
+      "response_headers": {
+        "Cache-Control": "no-store"
+      },
+      "response": {
+        "data": {
+          "document_id": "00000000-0000-0000-0000-000000000003",
+          "chunk_id": "00000000-0000-0000-0000-000000000005",
+          "page_or_section": "section 3",
+          "quote": "Research brief — November 30, 2026."
+        },
+        "request_id": "00000000-0000-0000-0000-000000000050"
+      }
+    },
+    {
+      "case_ids": ["T03", "T10"],
+      "method": "GET",
+      "path": "/api/v2/courses/00000000-0000-0000-0000-000000000001/threads",
+      "role": "student",
+      "headers": {},
+      "request": null,
+      "status": 200,
+      "response_headers": {
+        "Cache-Control": "no-store"
+      },
+      "response": {
+        "data": {
+          "items": [
+            {
+              "id": "00000000-0000-0000-0000-000000000004",
+              "course_id": "00000000-0000-0000-0000-000000000001"
+            }
+          ],
+          "next_cursor": null
+        },
+        "request_id": "00000000-0000-0000-0000-000000000050"
+      }
+    },
+    {
+      "case_ids": ["T10"],
+      "method": "POST",
+      "path": "/api/v2/courses/00000000-0000-0000-0000-000000000001/threads",
+      "role": "student",
+      "headers": {
+        "Idempotency-Key": "00000000-0000-0000-0000-000000000075"
+      },
+      "request": {},
+      "status": 201,
+      "response_headers": {
+        "Cache-Control": "no-store"
+      },
+      "response": {
+        "data": {
+          "id": "00000000-0000-0000-0000-000000000004",
+          "course_id": "00000000-0000-0000-0000-000000000001"
+        },
+        "request_id": "00000000-0000-0000-0000-000000000050"
+      }
+    },
+    {
+      "case_ids": ["T03", "T09", "T10"],
+      "method": "GET",
+      "path": "/api/v2/threads/00000000-0000-0000-0000-000000000004/messages",
+      "role": "student",
+      "headers": {},
+      "request": null,
+      "status": 200,
+      "response_headers": {
+        "Cache-Control": "no-store"
+      },
+      "response": {
+        "data": {
+          "items": [
+            {
+              "id": "00000000-0000-0000-0000-00000000000c",
+              "role": "user",
+              "text": "When is the research brief due?"
+            },
+            {
+              "id": "00000000-0000-0000-0000-000000000006",
+              "role": "assistant",
+              "kind": "grounded",
+              "text": "The source says: «Research brief — November 30, 2026.»",
+              "citations": [
+                {
+                  "document_id": "00000000-0000-0000-0000-000000000003",
+                  "chunk_id": "00000000-0000-0000-0000-000000000005",
+                  "page_or_section": "section 3",
+                  "quote": "Research brief — November 30, 2026."
+                }
+              ],
+              "locale": "en"
+            }
+          ],
+          "next_cursor": null
+        },
+        "request_id": "00000000-0000-0000-0000-000000000050"
+      }
+    },
+    {
+      "case_ids": ["T09", "T10", "T11"],
+      "method": "POST",
+      "path": "/api/v2/threads/00000000-0000-0000-0000-000000000004/messages",
+      "role": "student",
+      "headers": {
+        "Idempotency-Key": "00000000-0000-0000-0000-000000000077"
+      },
+      "request": {
+        "question": "When is the research brief due?",
+        "locale": "en"
+      },
+      "status": 200,
+      "response_headers": {
+        "Cache-Control": "no-store"
+      },
+      "response": {
+        "data": {
+          "id": "00000000-0000-0000-0000-000000000006",
+          "role": "assistant",
+          "kind": "grounded",
+          "text": "The source says: «Research brief — November 30, 2026.»",
+          "citations": [
+            {
+              "document_id": "00000000-0000-0000-0000-000000000003",
+              "chunk_id": "00000000-0000-0000-0000-000000000005",
+              "page_or_section": "section 3",
+              "quote": "Research brief — November 30, 2026."
+            }
+          ],
+          "locale": "en"
+        },
+        "request_id": "00000000-0000-0000-0000-000000000050"
+      }
+    },
+    {
+      "case_ids": ["T03", "T12"],
+      "method": "GET",
+      "path": "/api/v2/deadlines",
+      "role": "student",
+      "headers": {},
+      "request": null,
+      "status": 200,
+      "response_headers": {
+        "Cache-Control": "no-store"
+      },
+      "response": {
+        "data": {
+          "items": [
+            {
+              "id": "00000000-0000-0000-0000-000000000002",
+              "course_id": "00000000-0000-0000-0000-000000000001",
+              "title": "Research brief",
+              "date": "2026-11-30",
+              "completed": false,
+              "state": "upcoming",
+              "origin": "manual"
+            }
+          ],
+          "next_cursor": null
+        },
+        "request_id": "00000000-0000-0000-0000-000000000050"
+      }
+    },
+    {
+      "case_ids": ["T12"],
+      "method": "POST",
+      "path": "/api/v2/courses/00000000-0000-0000-0000-000000000001/deadlines",
+      "role": "student",
+      "headers": {
+        "Idempotency-Key": "00000000-0000-0000-0000-000000000079"
+      },
+      "request": {
+        "title": "Research brief",
+        "date": "2026-11-30"
+      },
+      "status": 201,
+      "response_headers": {
+        "Cache-Control": "no-store"
+      },
+      "response": {
+        "data": {
+          "id": "00000000-0000-0000-0000-000000000002",
+          "course_id": "00000000-0000-0000-0000-000000000001",
+          "title": "Research brief",
+          "date": "2026-11-30",
+          "completed": false,
+          "state": "upcoming",
+          "origin": "manual"
+        },
+        "request_id": "00000000-0000-0000-0000-000000000050"
+      }
+    },
+    {
+      "case_ids": ["T12"],
+      "method": "PATCH",
+      "path": "/api/v2/deadlines/00000000-0000-0000-0000-000000000002",
+      "role": "student",
+      "headers": {
+        "Idempotency-Key": "00000000-0000-0000-0000-00000000007a"
+      },
+      "request": {
+        "completed": true
+      },
+      "status": 200,
+      "response_headers": {
+        "Cache-Control": "no-store"
+      },
+      "response": {
+        "data": {
+          "id": "00000000-0000-0000-0000-000000000002",
+          "course_id": "00000000-0000-0000-0000-000000000001",
+          "title": "Research brief",
+          "date": "2026-11-30",
+          "completed": true,
+          "state": "completed",
+          "origin": "manual"
+        },
+        "request_id": "00000000-0000-0000-0000-000000000050"
+      }
+    },
+    {
+      "case_ids": ["T12"],
+      "method": "DELETE",
+      "path": "/api/v2/deadlines/00000000-0000-0000-0000-000000000002",
+      "role": "student",
+      "headers": {
+        "Idempotency-Key": "00000000-0000-0000-0000-00000000007b"
+      },
+      "request": null,
+      "status": 200,
+      "response_headers": {
+        "Cache-Control": "no-store"
+      },
+      "response": {
+        "data": {
+          "status": "deleted"
+        },
+        "request_id": "00000000-0000-0000-0000-000000000050"
+      }
+    },
+    {
+      "case_ids": ["T12"],
+      "method": "GET",
+      "path": "/api/v2/courses/00000000-0000-0000-0000-000000000001/candidates",
+      "role": "student",
+      "headers": {},
+      "request": null,
+      "status": 200,
+      "response_headers": {
+        "Cache-Control": "no-store"
+      },
+      "response": {
+        "data": {
+          "items": [
+            {
+              "id": "00000000-0000-0000-0000-000000000007",
+              "course_id": "00000000-0000-0000-0000-000000000001",
+              "title": "Research brief",
+              "date": "2026-11-30",
+              "literal": "November 30, 2026",
+              "source": {
+                "document_id": "00000000-0000-0000-0000-000000000003",
+                "chunk_id": "00000000-0000-0000-0000-000000000005",
+                "page_or_section": "section 3",
+                "quote": "Research brief — November 30, 2026."
+              }
+            },
+            {
+              "id": "00000000-0000-0000-0000-000000000008",
+              "course_id": "00000000-0000-0000-0000-000000000001",
+              "title": "Discuss Week 8 draft.",
+              "date": null,
+              "literal": "Week 8",
+              "source": {
+                "document_id": "00000000-0000-0000-0000-000000000003",
+                "chunk_id": "00000000-0000-0000-0000-000000000005",
+                "page_or_section": "section 3",
+                "quote": "Discuss Week 8 draft."
+              }
+            }
+          ],
+          "next_cursor": null
+        },
+        "request_id": "00000000-0000-0000-0000-000000000050"
+      }
+    },
+    {
+      "case_ids": ["T12"],
+      "method": "POST",
+      "path": "/api/v2/candidates/00000000-0000-0000-0000-000000000007/confirm",
+      "role": "student",
+      "headers": {
+        "Idempotency-Key": "00000000-0000-0000-0000-00000000007d"
+      },
+      "request": {},
+      "status": 201,
+      "response_headers": {
+        "Cache-Control": "no-store"
+      },
+      "response": {
+        "data": {
+          "id": "00000000-0000-0000-0000-000000000002",
+          "course_id": "00000000-0000-0000-0000-000000000001",
+          "title": "Research brief",
+          "date": "2026-11-30",
+          "completed": false,
+          "state": "upcoming",
+          "origin": "document"
+        },
+        "request_id": "00000000-0000-0000-0000-000000000050"
+      }
+    },
+    {
+      "case_ids": ["T12"],
+      "method": "POST",
+      "path": "/api/v2/candidates/00000000-0000-0000-0000-000000000007/reject",
+      "role": "student",
+      "headers": {
+        "Idempotency-Key": "00000000-0000-0000-0000-00000000007e"
+      },
+      "request": {},
+      "status": 200,
+      "response_headers": {
+        "Cache-Control": "no-store"
+      },
+      "response": {
+        "data": {
+          "status": "rejected"
+        },
+        "request_id": "00000000-0000-0000-0000-000000000050"
+      }
+    },
+    {
+      "case_ids": ["T01"],
+      "method": "GET",
+      "path": "/api/v2/demo",
+      "role": "guest",
+      "headers": {},
+      "request": null,
+      "status": 200,
+      "response_headers": {
+        "Cache-Control": "no-store"
+      },
+      "response": {
+        "data": {
+          "mode": "demo_example",
+          "course_slug": "design-research"
+        },
+        "request_id": "00000000-0000-0000-0000-000000000050"
+      }
+    },
+    {
+      "case_ids": ["T01"],
+      "method": "POST",
+      "path": "/api/v2/demo/chat",
+      "role": "guest",
+      "headers": {
+        "Idempotency-Key": "00000000-0000-0000-0000-000000000080"
+      },
+      "request": {
+        "slug": "research-brief-due",
+        "locale": "en"
+      },
+      "status": 200,
+      "response_headers": {
+        "Cache-Control": "no-store"
+      },
+      "response": {
+        "data": {
+          "id": "00000000-0000-0000-0000-000000000006",
+          "kind": "grounded",
+          "text": "Research brief — November 30, 2026.",
+          "citations": [
+            {
+              "document_id": "00000000-0000-0000-0000-000000000003",
+              "chunk_id": "00000000-0000-0000-0000-000000000005",
+              "page_or_section": "section 3",
+              "quote": "Research brief — November 30, 2026."
+            }
+          ],
+          "locale": "en",
+          "mode": "demo_example"
+        },
+        "request_id": "00000000-0000-0000-0000-000000000050"
+      }
+    },
+    {
+      "case_ids": ["T15"],
+      "scenario": "observed_synthetic_snapshot",
+      "method": "GET",
+      "path": "/api/v2/admin/metrics?from=2026-12-08T00:00:00%2B05:00&to=2026-12-08T10:00:00%2B05:00&release_id=fixture-release-a",
+      "role": "admin",
+      "headers": {},
+      "request": null,
+      "status": 200,
+      "response_headers": {
+        "Cache-Control": "no-store"
+      },
+      "response": {
+        "data": {
+          "meta": {
+            "snapshot_id": "fixture-18-a",
+            "as_of": "2026-12-08T10:00:00+05:00",
+            "release_id": "fixture-release-a",
+            "timezone": "Asia/Almaty",
+            "observed_from": "2026-11-01T00:00:00+05:00",
+            "classification": "synthetic-offline",
+            "source_version": "final-18-check-v1"
+          },
+          "metrics": [
+            {
+              "metric": "dau",
+              "from": "2026-12-08T00:00:00+05:00",
+              "until": "2026-12-08T10:00:00+05:00",
+              "value": 2,
+              "denominator": 6,
+              "availability": "observed",
+              "limitation": ""
+            },
+            {
+              "metric": "mau_30d",
+              "from": "2026-11-09T00:00:00+05:00",
+              "until": "2026-12-08T10:00:00+05:00",
+              "value": 4,
+              "denominator": 6,
+              "availability": "observed",
+              "limitation": ""
+            },
+            {
+              "metric": "eligible_active",
+              "from": "2026-11-01T00:00:00+05:00",
+              "until": "2026-12-08T10:00:00+05:00",
+              "value": 5,
+              "denominator": 6,
+              "availability": "observed",
+              "limitation": ""
+            }
+          ]
+        },
+        "request_id": "00000000-0000-0000-0000-000000000050"
+      }
+    },
+    {
+      "case_ids": ["T15"],
+      "scenario": "observed_synthetic_snapshot_csv",
+      "method": "GET",
+      "path": "/api/v2/admin/metrics/export?from=2026-12-08T00:00:00%2B05:00&to=2026-12-08T10:00:00%2B05:00&release_id=fixture-release-a",
+      "role": "admin",
+      "headers": {},
+      "request": null,
+      "status": 200,
+      "response_headers": {
+        "Cache-Control": "no-store"
+      },
+      "response": "snapshot_id,as_of,release_id,timezone,observed_from,classification,source_version,metric,from,until,value,denominator,availability,limitation\nfixture-18-a,2026-12-08T10:00:00+05:00,fixture-release-a,Asia/Almaty,2026-11-01T00:00:00+05:00,synthetic-offline,final-18-check-v1,dau,2026-12-08T00:00:00+05:00,2026-12-08T10:00:00+05:00,2,6,observed,\nfixture-18-a,2026-12-08T10:00:00+05:00,fixture-release-a,Asia/Almaty,2026-11-01T00:00:00+05:00,synthetic-offline,final-18-check-v1,mau_30d,2026-11-09T00:00:00+05:00,2026-12-08T10:00:00+05:00,4,6,observed,\nfixture-18-a,2026-12-08T10:00:00+05:00,fixture-release-a,Asia/Almaty,2026-11-01T00:00:00+05:00,synthetic-offline,final-18-check-v1,eligible_active,2026-11-01T00:00:00+05:00,2026-12-08T10:00:00+05:00,5,6,observed,\n",
+      "content_type": "text/csv"
+    },
+    {
+      "case_ids": ["T15"],
+      "scenario": "unavailable_activity_source_null_handling",
+      "method": "GET",
+      "path": "/api/v2/admin/metrics?from=2026-12-08T00:00:00%2B05:00&to=2026-12-08T10:00:00%2B05:00&release_id=fixture-release-held",
+      "role": "admin",
+      "headers": {},
+      "request": null,
+      "status": 200,
+      "response_headers": {
+        "Cache-Control": "no-store"
+      },
+      "response": {
+        "data": {
+          "meta": {
+            "snapshot_id": "fixture-18-unavailable",
+            "as_of": "2026-12-08T10:00:00+05:00",
+            "release_id": "fixture-release-held",
+            "timezone": "Asia/Almaty",
+            "observed_from": "2026-11-01T00:00:00+05:00",
+            "classification": "synthetic-offline",
+            "source_version": "final-18-check-v1"
+          },
+          "metrics": [
+            {
+              "metric": "dau",
+              "from": "2026-12-08T00:00:00+05:00",
+              "until": "2026-12-08T10:00:00+05:00",
+              "value": null,
+              "denominator": null,
+              "availability": "unavailable",
+              "limitation": "activity source unavailable"
+            },
+            {
+              "metric": "mau_30d",
+              "from": "2026-11-09T00:00:00+05:00",
+              "until": "2026-12-08T10:00:00+05:00",
+              "value": null,
+              "denominator": null,
+              "availability": "unavailable",
+              "limitation": "activity source unavailable"
+            },
+            {
+              "metric": "eligible_active",
+              "from": "2026-11-01T00:00:00+05:00",
+              "until": "2026-12-08T10:00:00+05:00",
+              "value": null,
+              "denominator": null,
+              "availability": "unavailable",
+              "limitation": "activity source unavailable"
+            }
+          ]
+        },
+        "request_id": "00000000-0000-0000-0000-000000000050"
+      }
+    },
+    {
+      "case_ids": ["T15"],
+      "scenario": "unavailable_activity_source_csv",
+      "method": "GET",
+      "path": "/api/v2/admin/metrics/export?from=2026-12-08T00:00:00%2B05:00&to=2026-12-08T10:00:00%2B05:00&release_id=fixture-release-held",
+      "role": "admin",
+      "headers": {},
+      "request": null,
+      "status": 200,
+      "response_headers": {
+        "Cache-Control": "no-store"
+      },
+      "response": "snapshot_id,as_of,release_id,timezone,observed_from,classification,source_version,metric,from,until,value,denominator,availability,limitation\nfixture-18-unavailable,2026-12-08T10:00:00+05:00,fixture-release-held,Asia/Almaty,2026-11-01T00:00:00+05:00,synthetic-offline,final-18-check-v1,dau,2026-12-08T00:00:00+05:00,2026-12-08T10:00:00+05:00,,,unavailable,activity source unavailable\nfixture-18-unavailable,2026-12-08T10:00:00+05:00,fixture-release-held,Asia/Almaty,2026-11-01T00:00:00+05:00,synthetic-offline,final-18-check-v1,mau_30d,2026-11-09T00:00:00+05:00,2026-12-08T10:00:00+05:00,,,unavailable,activity source unavailable\nfixture-18-unavailable,2026-12-08T10:00:00+05:00,fixture-release-held,Asia/Almaty,2026-11-01T00:00:00+05:00,synthetic-offline,final-18-check-v1,eligible_active,2026-11-01T00:00:00+05:00,2026-12-08T10:00:00+05:00,,,unavailable,activity source unavailable\n",
+      "content_type": "text/csv"
+    }
+  ],
+  "negative_operations": [
+    {
+      "case_ids": ["T02", "T03", "T16"],
+      "scenario": "missing_or_expired_bearer",
+      "method": "GET",
+      "path": "/api/v2/session",
+      "role": "guest",
+      "headers": {},
+      "request": null,
+      "status": 401,
+      "response_headers": {
+        "Cache-Control": "no-store"
+      },
+      "response": {
+        "error": {
+          "code": "session_required",
+          "message_key": "errors.session_required"
+        },
+        "request_id": "00000000-0000-0000-0000-000000000051"
+      }
+    },
+    {
+      "case_ids": ["T02", "T13"],
+      "scenario": "missing_or_stale_notice_consent",
+      "method": "GET",
+      "path": "/api/v2/courses",
+      "role": "student",
+      "headers": {},
+      "request": null,
+      "status": 403,
+      "response_headers": {
+        "Cache-Control": "no-store"
+      },
+      "response": {
+        "error": {
+          "code": "consent_required",
+          "message_key": "errors.consent_required"
+        },
+        "request_id": "00000000-0000-0000-0000-000000000052"
+      }
+    },
+    {
+      "case_ids": ["T15"],
+      "scenario": "non_admin_denied_metrics_json_and_csv",
+      "method": "GET",
+      "path": "/api/v2/admin/metrics",
+      "role": "student",
+      "headers": {},
+      "request": null,
+      "status": 403,
+      "response_headers": {
+        "Cache-Control": "no-store"
+      },
+      "response": {
+        "error": {
+          "code": "admin_required",
+          "message_key": "errors.admin_required"
+        },
+        "request_id": "00000000-0000-0000-0000-000000000053"
+      }
+    },
+    {
+      "case_ids": ["T03", "T08", "T09"],
+      "scenario": "cross_owner_or_missing_course_document_chunk_thread",
+      "method": "GET",
+      "path": "/api/v2/documents/00000000-0000-0000-0000-000000000003/source?chunk_id=00000000-0000-0000-0000-000000000099",
+      "role": "student",
+      "headers": {},
+      "request": null,
+      "status": 404,
+      "response_headers": {
+        "Cache-Control": "no-store"
+      },
+      "response": {
+        "error": {
+          "code": "resource_missing",
+          "message_key": "errors.resource_missing"
+        },
+        "request_id": "00000000-0000-0000-0000-000000000054"
+      }
+    },
+    {
+      "case_ids": ["T04", "T10", "T11"],
+      "scenario": "reused_idempotency_key_with_different_payload",
+      "method": "POST",
+      "path": "/api/v2/courses",
+      "role": "student",
+      "headers": {
+        "Idempotency-Key": "00000000-0000-0000-0000-00000000006a"
+      },
+      "request": {
+        "name": "Chemistry"
+      },
+      "status": 409,
+      "response_headers": {
+        "Cache-Control": "no-store"
+      },
+      "response": {
+        "error": {
+          "code": "idempotency_conflict",
+          "message_key": "errors.idempotency_conflict"
+        },
+        "request_id": "00000000-0000-0000-0000-000000000055"
+      }
+    },
+    {
+      "case_ids": ["T11"],
+      "scenario": "concurrent_in_flight_chat_send",
+      "method": "POST",
+      "path": "/api/v2/threads/00000000-0000-0000-0000-000000000004/messages",
+      "role": "student",
+      "headers": {
+        "Idempotency-Key": "00000000-0000-0000-0000-000000000077"
+      },
+      "request": {
+        "question": "When is the research brief due?",
+        "locale": "en"
+      },
+      "status": 409,
+      "response_headers": {
+        "Cache-Control": "no-store"
+      },
+      "response": {
+        "error": {
+          "code": "send_pending",
+          "message_key": "errors.send_pending"
+        },
+        "request_id": "00000000-0000-0000-0000-000000000056"
+      }
+    },
+    {
+      "case_ids": ["T05", "T16"],
+      "scenario": "control_body_exceeds_64_kib",
+      "method": "POST",
+      "path": "/api/v2/courses",
+      "role": "student",
+      "headers": {
+        "Idempotency-Key": "00000000-0000-0000-0000-000000000081"
+      },
+      "request": "<65537 bytes>",
+      "status": 413,
+      "response_headers": {
+        "Cache-Control": "no-store"
+      },
+      "response": {
+        "error": {
+          "code": "body_too_large",
+          "message_key": "errors.body_too_large"
+        },
+        "request_id": "00000000-0000-0000-0000-000000000057"
+      }
+    },
+    {
+      "case_ids": ["T05", "T06"],
+      "scenario": "upload_exceeds_10000000_byte_cap",
+      "method": "POST",
+      "path": "/api/v2/courses/00000000-0000-0000-0000-000000000001/uploads",
+      "role": "student",
+      "headers": {
+        "Idempotency-Key": "00000000-0000-0000-0000-000000000082"
+      },
+      "request": {
+        "name": "oversized.pdf",
+        "mime": "application/pdf",
+        "bytes": 10000001
+      },
+      "status": 413,
+      "response_headers": {
+        "Cache-Control": "no-store"
+      },
+      "response": {
+        "error": {
+          "code": "upload_size_limit_exceeded",
+          "message_key": "errors.upload_size_limit_exceeded"
+        },
+        "request_id": "00000000-0000-0000-0000-000000000058"
+      }
+    },
+    {
+      "case_ids": ["T16"],
+      "scenario": "non_json_control_payload",
+      "method": "POST",
+      "path": "/api/v2/courses",
+      "role": "student",
+      "headers": {
+        "Content-Type": "text/plain",
+        "Idempotency-Key": "00000000-0000-0000-0000-000000000083"
+      },
+      "request": "Design Research",
+      "status": 415,
+      "response_headers": {
+        "Cache-Control": "no-store"
+      },
+      "response": {
+        "error": {
+          "code": "json_required",
+          "message_key": "errors.json_required"
+        },
+        "request_id": "00000000-0000-0000-0000-000000000059"
+      }
+    },
+    {
+      "case_ids": ["T02", "T13"],
+      "scenario": "stale_or_declined_consent_submission",
+      "method": "POST",
+      "path": "/api/v2/session/consent",
+      "role": "student",
+      "headers": {
+        "Idempotency-Key": "00000000-0000-0000-0000-000000000084"
+      },
+      "request": {
+        "notice_version": "v1.9.0",
+        "accepted": true
+      },
+      "status": 422,
+      "response_headers": {
+        "Cache-Control": "no-store"
+      },
+      "response": {
+        "error": {
+          "code": "consent_invalid",
+          "message_key": "errors.consent_invalid"
+        },
+        "request_id": "00000000-0000-0000-0000-00000000005a"
+      }
+    },
+    {
+      "case_ids": ["T12"],
+      "scenario": "confirm_relative_week_candidate_without_explicit_date",
+      "method": "POST",
+      "path": "/api/v2/candidates/00000000-0000-0000-0000-000000000008/confirm",
+      "role": "student",
+      "headers": {
+        "Idempotency-Key": "00000000-0000-0000-0000-000000000085"
+      },
+      "request": {},
+      "status": 422,
+      "response_headers": {
+        "Cache-Control": "no-store"
+      },
+      "response": {
+        "error": {
+          "code": "explicit_date_required",
+          "message_key": "errors.explicit_date_required"
+        },
+        "request_id": "00000000-0000-0000-0000-00000000005b"
+      }
+    },
+    {
+      "case_ids": ["T04", "T06", "T12"],
+      "scenario": "invalid_request_validation",
+      "method": "POST",
+      "path": "/api/v2/courses",
+      "role": "student",
+      "headers": {
+        "Idempotency-Key": "00000000-0000-0000-0000-000000000086"
+      },
+      "request": {
+        "name": "   "
+      },
+      "status": 422,
+      "response_headers": {
+        "Cache-Control": "no-store"
+      },
+      "response": {
+        "error": {
+          "code": "invalid_request",
+          "message_key": "errors.invalid_request"
+        },
+        "request_id": "00000000-0000-0000-0000-00000000005c"
+      }
+    },
+    {
+      "case_ids": ["T04"],
+      "scenario": "ten_course_owner_cap_reached",
+      "method": "POST",
+      "path": "/api/v2/courses",
+      "role": "student",
+      "headers": {
+        "Idempotency-Key": "00000000-0000-0000-0000-000000000087"
+      },
+      "request": {
+        "name": "Eleventh Course"
+      },
+      "status": 429,
+      "response_headers": {
+        "Cache-Control": "no-store"
+      },
+      "response": {
+        "error": {
+          "code": "course_limit",
+          "message_key": "errors.course_limit"
+        },
+        "request_id": "00000000-0000-0000-0000-00000000005d"
+      }
+    },
+    {
+      "case_ids": ["T10"],
+      "scenario": "thirty_thread_owner_cap_reached",
+      "method": "POST",
+      "path": "/api/v2/courses/00000000-0000-0000-0000-000000000001/threads",
+      "role": "student",
+      "headers": {
+        "Idempotency-Key": "00000000-0000-0000-0000-000000000088"
+      },
+      "request": {},
+      "status": 429,
+      "response_headers": {
+        "Cache-Control": "no-store"
+      },
+      "response": {
+        "error": {
+          "code": "thread_limit",
+          "message_key": "errors.thread_limit"
+        },
+        "request_id": "00000000-0000-0000-0000-00000000005e"
+      }
+    },
+    {
+      "case_ids": ["T01", "T11"],
+      "scenario": "quota_or_provider_rate_limit",
+      "method": "POST",
+      "path": "/api/v2/threads/00000000-0000-0000-0000-000000000004/messages",
+      "role": "student",
+      "headers": {
+        "Idempotency-Key": "00000000-0000-0000-0000-000000000089"
+      },
+      "request": {
+        "question": "When is the research brief due?",
+        "locale": "en"
+      },
+      "status": 429,
+      "response_headers": {
+        "Cache-Control": "no-store"
+      },
+      "response": {
+        "error": {
+          "code": "provider_rate_limit",
+          "message_key": "errors.provider_rate_limit",
+          "retry_after_seconds": 30
+        },
+        "request_id": "00000000-0000-0000-0000-00000000005f"
+      }
+    },
+    {
+      "case_ids": ["T11", "T16"],
+      "scenario": "provider_timeout_terminal_for_idempotency_key",
+      "method": "POST",
+      "path": "/api/v2/threads/00000000-0000-0000-0000-000000000004/messages",
+      "role": "student",
+      "headers": {
+        "Idempotency-Key": "00000000-0000-0000-0000-00000000008a"
+      },
+      "request": {
+        "question": "When is the research brief due?",
+        "locale": "en"
+      },
+      "status": 503,
+      "response_headers": {
+        "Cache-Control": "no-store"
+      },
+      "response": {
+        "error": {
+          "code": "provider_timeout",
+          "message_key": "errors.provider_timeout"
+        },
+        "request_id": "00000000-0000-0000-0000-000000000060"
+      }
+    },
+    {
+      "case_ids": ["T03", "T16"],
+      "scenario": "fail_closed_storage_unavailable",
+      "method": "GET",
+      "path": "/api/v2/session",
+      "role": "student",
+      "headers": {},
+      "request": null,
+      "status": 503,
+      "response_headers": {
+        "Cache-Control": "no-store"
+      },
+      "response": {
+        "error": {
+          "code": "storage_unavailable",
+          "message_key": "errors.storage_unavailable"
+        },
+        "request_id": "00000000-0000-0000-0000-000000000061"
+      }
+    }
+  ],
+  "error_example": {
+    "error": {
+      "code": "consent_required",
+      "message_key": "errors.consent_required"
+    },
+    "request_id": "00000000-0000-0000-0000-000000000050"
+  }
+}
