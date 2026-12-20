@@ -37,21 +37,21 @@ test('rejects mixed scope, duplicate metrics, invalid counts and reversed interv
     rows[1][field] += 'other'
     assert.throws(() => normalizeReport(rows), /scope/)
   }
-  const [first] = payload.data
-  assert.throws(() => normalizeReport([first, first]))
-  assert.throws(() => normalizeReport([{...first, value:-1}]))
-  assert.throws(() => normalizeReport([{...first, effective_until:first.window_from}]))
+  const [first, ...rest] = payload.data
+  assert.throws(() => normalizeReport([...payload.data, first]), /metric/)
+  assert.throws(() => normalizeReport([{...first, value:-1}, ...rest]), /aggregate/)
+  assert.throws(() => normalizeReport([{...first, effective_until:first.window_from}, ...rest]), /interval/)
 })
 
 test('new metric labels, zero and unavailable coverage', () => {
   const keys = ['document_uploaded','document_ready','syllabus_uploaded','syllabus_ready',
     'user_messages','assistant_messages','chat_users','daily_active_history']
-  const rows = keys.map(metric => ({...payload.data[0], metric, value:0}))
-  Object.assign(rows.at(-1), {coverage_status:'unavailable', limitation:'Missing history'})
+  const rows = structuredClone(payload.data)
   const {metrics} = normalizeReport(rows)
-  assert.equal(metrics[0].value, 0)
-  assert.equal(metrics.at(-1).value, null)
-  assert.equal(metrics.at(-1).limitation, 'Missing history')
+  assert.equal(metrics.find(row => row.metric === 'new_registered').value, 0)
+  const history = metrics.find(row => row.metric === 'daily_active_history')
+  assert.equal(history.value, null)
+  assert.ok(history.limitation)
   for (const key of keys) {
     const translations = ['en','ru','kk'].map(locale => reportLabel(locale, () => 'shared')(key))
     assert.ok(translations.every(Boolean))
@@ -77,4 +77,62 @@ test('retry after a lost response reuses the report key only until a successful 
   await source.read()
   assert.equal(keys[0], keys[1])
   assert.notEqual(keys[1], keys[2])
+})
+
+test('every metric is required once, regardless of order or observed value', () => {
+  assert.equal(normalizeReport([]), null)
+  for (const missing of payload.data) {
+    assert.throws(() => normalizeReport(payload.data.filter(row => row !== missing)), /Incomplete/)
+  }
+  const reversed = [...payload.data].reverse()
+  assert.deepEqual(normalizeReport(reversed).metrics, reversed)
+  assert.throws(() => normalizeReport(reversed, true), /scope/)
+  for (const [classification, mode] of [['registered','test'], ['synthetic','live']]) {
+    const rows = reversed.map(row => ({ ...row, classification, mode }))
+    for (const synthetic of [false,true]) assert.throws(() => normalizeReport(rows, synthetic), /scope/)
+  }
+})
+
+test('missing evidence cannot be a measured zero and partial evidence needs a reason', () => {
+  const withChange = (metric, patch) => normalizeReport(payload.data.map(row =>
+    row.metric === metric ? { ...row, ...patch } : row))
+  for (const patch of [{value:0}, {value:1}, {limitation:' '}, {coverage_percent:0}]) {
+    assert.throws(() => withChange('user_messages', patch), /coverage/)
+  }
+  assert.throws(() => withChange('new_registered', {value:null}), /coverage/)
+  const partial = {coverage_status:'partial', coverage_percent:null, limitation:'Limited observation'}
+  assert.equal(withChange('new_registered', partial).metrics[1].value, 0)
+  for (const key of ['coverage_as_of','source_version','limitation']) {
+    assert.throws(() => withChange('new_registered', {...partial, [key]:null}), /coverage/)
+  }
+  const missing = {value:null, coverage_status:'unavailable', coverage_percent:null, limitation:'No evidence'}
+  const row = withChange('new_registered', missing).metrics[1]
+  assert.equal(row.value, null)
+  assert.equal(row.denominator, 6)
+})
+
+test('window bounds include the stock instant and preserve historical null bounds', () => {
+  const rows = structuredClone(payload.data)
+  const [stock, registration, daily] = rows
+  const check = () => normalizeReport(rows)
+  stock.effective_from = '2026-12-08T05:00:00Z'
+  assert.deepEqual(check().metrics, rows)
+  stock.effective_from = stock.effective_until = null
+  assert.deepEqual(check().metrics, rows)
+  for (const patch of [
+    {effective_from:'2026-10-31T23:59:59.999999+05:00'},
+    {effective_until:'2026-12-08T09:59:59.999999+05:00'},
+    {coverage_as_of:'2026-12-08T10:00:00.000001+05:00'},
+    {effective_from:registration.effective_until}, {effective_from:null},
+    {effective_from:'2026-11-31T00:00:00+05:00'},
+  ]) {
+    Object.assign(registration, patch)
+    assert.throws(check)
+    Object.assign(registration, payload.data[1])
+  }
+  Object.assign(daily, {effective_from:daily.effective_until, value:null, coverage_status:'unavailable',
+    coverage_percent:null, limitation:'Day just started'})
+  assert.deepEqual(check().metrics, rows)
+  for (const row of rows) row.observed_from = '2026-11-01T00:00:00.000001+05:00'
+  assert.throws(check, /interval/)
 })

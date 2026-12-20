@@ -37,12 +37,38 @@ def workspace_denied() -> HTTPException:
 
 
 def auth_settings() -> tuple[str, str]:
-    hosted = bool(os.getenv("VERCEL"))
-    preview_workspace = (
-        os.getenv("VERCEL_ENV") == "preview" and os.getenv("SMARTCAMPUS_RELEASE_MODE") == "workspace"
+    target = os.getenv("VERCEL_ENV")
+    hosted = bool(os.getenv("VERCEL")) or target == "production"
+    ref = os.getenv("SMARTCAMPUS_PRODUCTION_REF", "")
+    production = (
+        target == "production" and os.getenv("VERCEL") == "1"
+        and os.getenv("SMARTCAMPUS_PRODUCTION_WORKSPACE") == "1"
+        and os.getenv("SMARTCAMPUS_WORKSPACE_SERVICE") == "1"
+        and re.fullmatch(r"[a-zA-Z0-9][a-zA-Z0-9._/-]*", ref)
+        and os.getenv("VERCEL_GIT_COMMIT_REF") == ref
     )
-    if os.getenv("SMARTCAMPUS_WORKSPACE_AUTH") != "1" or (hosted and not preview_workspace):
+    enabled = os.getenv("SMARTCAMPUS_RELEASE_MODE") == "workspace" and (target == "preview" or production)
+    if os.getenv("SMARTCAMPUS_WORKSPACE_AUTH") != "1" or (hosted and not enabled):
         raise HTTPException(404, "Workspace authentication is disabled.", PRIVATE_HEADERS)
+    if hosted and target == "preview":
+        preview = os.getenv("SMARTCAMPUS_PREVIEW_SUPABASE_REF", "")
+        if (not re.fullmatch(r"[a-z0-9]{20}", preview)
+                or os.getenv("SMARTCAMPUS_PRODUCTION_SUPABASE_REF")
+                or os.getenv("SMARTCAMPUS_PRODUCTION_WORKSPACE")
+                or os.getenv("SMARTCAMPUS_SUPABASE_URL") != f"https://{preview}.supabase.co"):
+            raise unavailable()
+    if hosted and os.getenv("SMARTCAMPUS_WORKSPACE_SERVICE") == "1":
+        # Reject a mismatched Auth issuer and database tenant before sending a bearer.
+        from ..data.workspace_pg import hosted_tls
+        from ..data.activity import scope
+        hosted_tls(os.getenv("SMARTCAMPUS_DATABASE_URL", ""))
+        try:
+            workspace, release = scope()
+        except (KeyError, ValueError):
+            raise unavailable() from None
+        if (not workspace.int or not release.strip() or release != release.strip()
+                or os.getenv("SMARTCAMPUS_CAPTURE_FROM_INSTALL") != "1"):
+            raise unavailable()
     origin = os.getenv("SMARTCAMPUS_SUPABASE_URL", "").rstrip("/")
     publishable_key = os.getenv("SMARTCAMPUS_SUPABASE_PUBLISHABLE_KEY", "")
     if not re.fullmatch(r"https://[a-z0-9]+\.supabase\.co", origin) or not re.fullmatch(

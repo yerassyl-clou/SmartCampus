@@ -90,7 +90,10 @@ export async function openWorkspaceSession(config, session, { signal: lifetime, 
   if (eligibility.state !== authState.verified) return eligibility
 
   async function call(method, path, { body, idempotencyKey, signal, raw } = {}) {
-    const requestSignal = AbortSignal.any([lifetime, signal, AbortSignal.timeout(15000)].filter(Boolean))
+    // Parsing and model selection include multiple transactions. Keep the
+    // browser deadline beyond the function limit for these idempotent writes.
+    const longWrite = method === 'POST' && /\/(?:messages|finalize|retry)$/.test(path)
+    const requestSignal = AbortSignal.any([lifetime, signal, AbortSignal.timeout(longWrite ? 35000 : 15000)].filter(Boolean))
     requestSignal.throwIfAborted()
     requireOwnedPath(method, path)
     const key = method === 'GET' ? undefined : requireWorkspaceUuid(idempotencyKey)

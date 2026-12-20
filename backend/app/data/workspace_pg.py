@@ -16,16 +16,34 @@ from fastapi import HTTPException
 POOLER_CA = Path(__file__).resolve().with_name("supabase-root-2021.crt")
 
 
-def preview_tls(dsn):
+def hosted_tls(dsn):
     """Keep socket-only local fixtures independent of the hosted trust store."""
-    if os.getenv("VERCEL_ENV") != "preview" or not os.getenv("VERCEL"):
+    if not os.getenv("VERCEL") and os.getenv("VERCEL_ENV") != "production":
         return {}
+    from psycopg import ProgrammingError
     from psycopg.conninfo import conninfo_to_dict
 
-    params = conninfo_to_dict(dsn)
+    try:
+        params = conninfo_to_dict(dsn)
+    except ProgrammingError:
+        raise HTTPException(503, "storage_unavailable") from None
+    # Supavisor routes by login.<project-ref>. A trusted shared pooler
+    # certificate alone cannot establish which tenant receives the request.
+    preview = os.getenv("SMARTCAMPUS_PREVIEW_SUPABASE_REF", "")
+    live = os.getenv("SMARTCAMPUS_PRODUCTION_SUPABASE_REF", "")
+    production = os.getenv("VERCEL_ENV") == "production"
+    project = live if production else preview
+    if (not re.fullmatch(r"[a-z0-9]{20}", preview)
+            or (production and not re.fullmatch(r"[a-z0-9]{20}", live))
+            or (not production and (live or os.getenv("VERCEL_ENV") != "preview"))
+            or live == preview
+            or os.getenv("SMARTCAMPUS_SUPABASE_URL") != f"https://{project}.supabase.co"
+            or not re.fullmatch(r"[a-zA-Z0-9_-]+[.]" + project, params.get("user", ""))):
+        raise HTTPException(503, "storage_unavailable")
     host = params.get("host", "")
     if (not re.fullmatch(r"[a-z0-9-]+\.pooler\.supabase\.com", host)
-            or params.get("hostaddr") or params.get("service") or not POOLER_CA.is_file()):
+            or params.get("hostaddr") or params.get("service") or os.getenv("PGHOSTADDR")
+            or os.getenv("PGSERVICE") or not POOLER_CA.is_file()):
         raise HTTPException(503, "storage_unavailable")
     # Keyword parameters override libpq URL defaults, including sslrootcert=system.
     return {"sslmode": "verify-full", "sslrootcert": str(POOLER_CA), "gssencmode": "disable"}
@@ -54,6 +72,18 @@ def profile(db, actor):
     return row
 
 
+def require_metrics_scope(db):
+    # A scope mismatch would drop the operation from all receipts.
+    # This policy is visible only after the user has consented.
+    from .activity import scope
+    if not db.execute("""
+        SELECT 1 FROM public.workspace_release_registry
+        WHERE workspace_id=%s AND release_id=%s
+          AND release_id=public.current_verified_producer_release()
+    """, scope()).fetchone():
+        raise HTTPException(503, "metrics_unavailable")
+
+
 @contextmanager
 def transaction(actor, consent=True, *, repeatable=False):
     import psycopg
@@ -69,7 +99,7 @@ def transaction(actor, consent=True, *, repeatable=False):
         raise HTTPException(401, "session_required")
     try:
         with psycopg.connect(dsn, row_factory=dict_row, connect_timeout=5, prepare_threshold=None,
-                             **preview_tls(dsn)) as db:
+                             **hosted_tls(dsn)) as db:
             if repeatable:
                 db.execute("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ")
             db.execute("SET LOCAL ROLE smartcampus_workspace_api")
@@ -84,6 +114,8 @@ def transaction(actor, consent=True, *, repeatable=False):
             row = profile(db, sub)
             if consent and row["consent_version"] != row["current_version"]:
                 raise HTTPException(403, "consent_required")
+            if consent and os.getenv("VERCEL"):
+                require_metrics_scope(db)
             yield db
     except psycopg.Error as exc:
         # Keep SQL, constraint details, data and credentials out of API errors.

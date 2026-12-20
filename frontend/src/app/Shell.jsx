@@ -15,8 +15,13 @@ function Landing({ t }) {
       <div>
         <p>{t('intro')}</p>
         <div className="sc-actions">
-          <Action primary href="/demo">{t('demo')} <Glyph n="next"/></Action>
-          <Action href="/signin">{t(authConfig ? 'google' : 'uiHold')}</Action>
+          {authConfig ? <>
+            <Action primary href="/signin">{t('google')} <Glyph n="next"/></Action>
+            <Action href="/demo">{t('demo')}</Action>
+          </> : <>
+            <Action primary href="/demo">{t('demo')} <Glyph n="next"/></Action>
+            <Action href="/signin">{t('uiHold')}</Action>
+          </>}
         </div>
       </div>
     </section>
