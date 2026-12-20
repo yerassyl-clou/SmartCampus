@@ -14,9 +14,10 @@ const labels = {
   failed:['Could not read the document. Delete it and upload a readable file.','Не удалось прочитать документ. Удалите его и загрузите читаемый файл.','Құжатты оқу мүмкін болмады. Оны жойып, оқылатын файлды жүктеңіз.'],
   processing:['Recognizing text','Распознаём','Мәтін танылуда'],
   waitProcessing:['Another file is being processed. Retry shortly.','Другой файл ещё обрабатывается. Повторите чуть позже.','Басқа файл әлі өңделуде. Кейінірек қайталаңыз.'],
-  uploadPolicy:['Up to 15 uploads per person per day, subject to 40 processing attempts shared by everyone.','До 15 загрузок на человека в сутки. На всех доступно 40 попыток обработки, поэтому 15 не гарантированы.','Күніне бір адамға 15 жүктеуге дейін. Барлығына ортақ 40 өңдеу әрекеті бар, сондықтан 15 жүктеуге кепілдік жоқ.'],
+  uploadPolicy:['Up to 15 uploads per person each day. Everyone shares up to 150 processing attempts, depending on available CPU.','До 15 загрузок на человека в сутки. На всех до 150 обработок в сутки, пока хватает вычислительных ресурсов.','Бір адамға күніне 15 жүктеуге дейін. Есептеу ресурстары жеткілікті болса, барлығына күніне 150 өңдеу әрекетіне дейін.'],
+  cpuLimit:['Processing capacity is temporarily exhausted. Try later.','Сейчас не хватает ресурсов для обработки. Попробуйте позже.','Өңдеу ресурстары уақытша таусылды. Кейінірек қайталаңыз.'],
   personalLimit:['You used all 15 uploads. Resets at midnight in Almaty.','Вы использовали все 15 загрузок. Сброс в 00:00 по Алматы.','15 жүктеуді пайдаландыңыз. Алматы уақытымен 00:00-де жаңарады.'],
-  sharedLimit:['All 40 shared processing attempts have been used today.','Общий лимит в 40 обработок на сегодня исчерпан.','Бүгінгі ортақ 40 өңдеу әрекеті таусылды.'],
+  sharedLimit:['All 150 shared processing attempts have been used today.','Общий лимит в 150 обработок на сегодня исчерпан.','Бүгінгі ортақ 150 өңдеу әрекеті таусылды.'],
   storageLimit:['Your 40 MB allowance has no room for another 10 MB reservation.','В ваших 40 МБ нет места для резерва ещё 10 МБ.','40 МБ көлемінде тағы 10 МБ резервке орын жоқ.'],
   capacityLimit:['Shared storage is full. Try again later.','Общее хранилище заполнено. Попробуйте позже.','Ортақ қойма толы. Кейінірек қайталаңыз.'],
   uploadLimit:['Upload or processing quota reached.','Исчерпан лимит загрузок или обработки.','Жүктеу немесе өңдеу шегіне жеттіңіз.'],
@@ -73,12 +74,12 @@ export default function ServiceUpload({client,courseId,accessToken,t,perform,pen
       if (receipt.status === 'ready') setStatus('uploaded')
       refresh()
     }, error => {
-      const known = {upload_daily_limit:'personalLimit', processing_daily_limit:'sharedLimit',
+      const known = {processing_cpu_limit:'cpuLimit', upload_daily_limit:'personalLimit', processing_daily_limit:'sharedLimit',
         upload_storage_limit:'storageLimit', upload_capacity_limit:'capacityLimit', quota_reached:'uploadLimit', processing_in_progress:'waitProcessing', expired:'expiredUpload', 'invalid-input':'invalidType', document_limit:'documentLimit',
         duplicate_document:'duplicate', duplicate:'duplicate', consent_required:'reloadNotice'}
       const reason = error.status === 403 ? 'reloadNotice' :
         Object.hasOwn(known,error.code) ? known[error.code] : null
-      if ((reason && !['waitProcessing','uploadLimit','sharedLimit'].includes(reason)) || error.status === 422) transfer.current = null
+      if ((reason && !['waitProcessing','uploadLimit','sharedLimit','cpuLimit'].includes(reason)) || error.status === 422) transfer.current = null
       if (error.status === 403) {
         location.reload()
         return

@@ -1,6 +1,8 @@
 """Text-only ingestion. Only unlogged PostgreSQL parts hold in-flight bytes."""
 from hashlib import sha256
 import json
+import math
+import time
 from typing import Literal
 from uuid import UUID, uuid4
 
@@ -163,9 +165,35 @@ async def upload(ident: UUID, request: Request, actor=Depends(require_actor)):
     return await run_in_threadpool(tus, actor, ident, data, request.headers.get("upload-offset"))
 
 
+def cpu_sample():
+    # Process-wide usage deliberately overcounts overlapping work. Include
+    # the isolated PDF subprocess after subprocess.run has waited for it.
+    try:
+        import resource
+        child = resource.getrusage(resource.RUSAGE_CHILDREN)
+        return time.process_time(), child.ru_utime + child.ru_stime, time.monotonic()
+    except (ImportError, AttributeError, OSError, ValueError):
+        return None
+
+
+def processing_ms(start, pdf):
+    end = cpu_sample()
+    if start is None or end is None:
+        return None  # Keep the full hold on missing telemetry.
+    parent, children, elapsed = (b-a for a, b in zip(start, end))
+    if min(parent, children, elapsed) < 0:
+        return None
+    # Some serverless runtimes do not expose child CPU. Wall time then
+    # covers the single-threaded PDF decoder, including its OCR pass.
+    if pdf and children == 0:
+        children = elapsed
+    return math.ceil(1000 * (parent + children))
+
+
 def process_upload(actor, ident, upload, lease, filename, mime, data, expected):
     # FastAPI runs this in a worker thread after the response. ContextVars
     # carry the verified actor. No DB connection is held while parsing.
+    start = cpu_sample()
     try:
         if expected and sha256(data).hexdigest() != expected:
             raise IngestionError("upload_hash_mismatch")
@@ -182,6 +210,8 @@ def process_upload(actor, ident, upload, lease, filename, mime, data, expected):
             if (current["id"] != upload or current["status"] != "processing"
                     or current["lease_token"] != lease):
                 return
+            db.execute("SELECT smartcampus_private.settle_processing_cpu(%s,%s,%s)",
+                       (upload, lease, processing_ms(start, mime == "application/pdf")))
             if result is None:
                 db.execute("SELECT smartcampus_private.fail_document_upload(%s,%s,%s)",
                            (upload, lease, code))

@@ -142,6 +142,7 @@ def transaction(actor, consent=True, *, repeatable=False):
             raise HTTPException(404, "resource_missing") from None
         upload_codes = {
             "upload_daily_quota_reached": "upload_daily_limit",
+            "processing_cpu_quota_reached": "processing_cpu_limit",
             "global_processing_quota_reached": "processing_daily_limit",
             "user_storage_quota_reached": "upload_storage_limit",
             "global_storage_quota_reached": "upload_capacity_limit",
