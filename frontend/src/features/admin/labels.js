@@ -7,6 +7,7 @@ const labels = {
   files:['Files','Файлы','Файлдар'],
   messages:['Messages','Сообщения','Хабарламалар'],
   missingAccount:['Unavailable account','Аккаунт недоступен','Аккаунт қолжетімсіз'],
+  newSnapshot:['New snapshot','Новый срез','Жаңа есеп'],
   refreshNames:['Refresh names','Обновить имена','Есімдерді жаңарту'],
   nameTiming:['Names are current when viewed; metrics are as of the snapshot date.',
     'Имена актуальны на момент просмотра; показатели — на дату среза',

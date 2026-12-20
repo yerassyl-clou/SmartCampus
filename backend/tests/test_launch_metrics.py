@@ -120,6 +120,9 @@ def test_frozen_accounts(database, monkeypatch):
     def snapshot(run):
         return UUID(reports.freeze(db, *args, run)["snapshot_id"])
 
+    db.execute("""INSERT INTO auth.identities SELECT id,'google',
+                  jsonb_build_object('email',email,'email_verified',true,'sub',id::text,'name','Former')
+                  FROM auth.users WHERE id=%s""", (real,))
     live = reports.account_page(OPERATOR, snapshot(None), 1, 25)
     assert live["accounts"] == [dict(account_id=str(real), document_uploaded=0, user_messages=1, display_name=None)]
     assert {row["metric"]: row["value"] for row in reports.replay(

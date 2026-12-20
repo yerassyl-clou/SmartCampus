@@ -122,7 +122,9 @@ function Accounts({ report, source, label }) {
 
 export function AdminReport({ source, t, locale, signOut }) {
   const label = reportLabel(locale, t)
-  const [synthetic, setSynthetic] = useState(false)
+  // Only the opaque snapshot reference survives reload/session revalidation.
+  // The server rechecks access and returns current names on every page request.
+  const [synthetic, setSynthetic] = useState(() => history.state?.scReport?.synthetic === true)
   const [attempt, refresh] = useState(0)
   const [result, setResult] = useState({ state:'loading' })
   useEffect(() => {
@@ -131,7 +133,12 @@ export function AdminReport({ source, t, locale, signOut }) {
     async function load() {
       setResult({ state:'loading' })
       try {
-        const report = await source.read(signal, synthetic)
+        const previous = history.state?.scReport
+        const id = previous?.synthetic === synthetic ? previous.id : undefined
+        const report = await source.read(signal, synthetic, id)
+        if (report && !signal.aborted && !id) {
+          history.replaceState({...history.state, scReport:{id:report.snapshot_id, synthetic}}, '')
+        }
         if (!signal.aborted) setResult(report ? { report, source, synthetic } : { state:'reportEmpty' })
       } catch (error) {
         if (!signal.aborted) setResult({ state:[401,403].includes(error?.status) ? 'denied' : synthetic && error?.status === 404 ? 'noRun' : 'reportError' })
@@ -148,8 +155,11 @@ export function AdminReport({ source, t, locale, signOut }) {
       <div className="sc-actions">
         <Action onClick={() => setSynthetic(!synthetic)}>{label(synthetic ? 'realReport' : 'syntheticRun')}</Action>
         {report && <Export key={report.snapshot_id} source={source} id={report.snapshot_id} label={label}/>}
-        <Action disabled={result.state === 'loading'} onClick={() => refresh(n => n+1)}>
-          {t(result.state === 'reportError' ? 'retry' : 'refresh')}
+        <Action disabled={result.state === 'loading'} onClick={() => {
+          history.replaceState({...history.state, scReport:null}, '')
+          refresh(n => n+1)
+        }}>
+          {label('newSnapshot')}
         </Action>
         <Action onClick={signOut}>{t('logout')}</Action>
       </div>
