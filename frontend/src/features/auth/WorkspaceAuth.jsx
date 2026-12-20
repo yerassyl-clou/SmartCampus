@@ -223,7 +223,7 @@ export function ProtectedPage({ route, t, locale }) {
     </div>
   </Card>
 
-  const compact = {admin:'reportLink', deadlines:'datesLink', settings:'preferencesLink'}
+  const compact = {admin:'reportLink', settings:'preferencesLink'}
   const active = ['course','thread'].includes(route.id) ? 'courses' : route.id
   const workspace = session.call && session.consentGranted
   return <div ref={privateContent} className="sc-rail">

@@ -109,7 +109,7 @@ for (const width of [1440,375]) {
       if (width===375) {
         await page.getByRole('button',{name:'Documents',exact:true}).click()
         await expect(page.getByRole('button',{name:'Source excerpt'})).toBeVisible()
-        await page.getByRole('button',{name:'Deadlines',exact:true}).click()
+        await page.getByRole('button',{name:'Course deadlines',exact:true}).click()
         await expect(page.locator('time')).toHaveAttribute('datetime','2026-11-30')
         await page.getByRole('button',{name:'Chat',exact:true}).click()
       }
@@ -409,5 +409,5 @@ test('one action opens home evidence and the example links its own assignment', 
   await source.click()
   await page.getByRole('button',{name:dictionaries.en.showDeadline}).click()
   await expect(page.locator('time')).toHaveAttribute('datetime','2026-11-30')
-  await expect(page.getByRole('button',{name:'Deadlines'})).toBeFocused()
+  await expect(page.getByRole('button',{name:'Course deadlines'})).toBeFocused()
 })

@@ -75,10 +75,19 @@ export default function Shell({ pathname, callback }) {
   const privateRoute = route.access.startsWith('verified-')
   const showSignIn = !privateRoute && !['signIn','callback'].includes(route.id)
   useEffect(() => {
-    const fit = () => document.documentElement.style.setProperty('--viewport', (window.visualViewport?.height ?? innerHeight)+'px')
+    const root = document.documentElement
+    const fit = () => {
+      const viewport = window.visualViewport
+      const height = viewport?.scale === 1 ? viewport.height : innerHeight
+      root.style.setProperty('--viewport', height + 'px')
+      root.toggleAttribute('data-short', height <= 480)
+    }
     fit()
     window.visualViewport?.addEventListener('resize',fit)
-    return () => window.visualViewport?.removeEventListener('resize',fit)
+    return () => {
+      window.visualViewport?.removeEventListener('resize',fit)
+      root.removeAttribute('data-short')
+    }
   },[])
   return <div className="sc-shell" data-route={route.id} data-private={privateRoute}>
     <a href="#sc-main" className="sc-skip" onClick={event=>{
@@ -95,7 +104,7 @@ export default function Shell({ pathname, callback }) {
             {locales.map(value=><option key={value} value={value}>{value.toUpperCase()}</option>)}
           </select>
           <Action aria-pressed={theme==='dark'} aria-label={t('theme')+' · '+t(theme)}
-            onClick={()=>setTheme(theme==='light'?'dark':'light')}><Glyph n={theme==='light'?'moon':'sun'}/></Action>
+            onClick={()=>setTheme(theme==='light'?'dark':'light')}><span className="sc-theme-icon" aria-hidden="true"><Glyph n="moon"/><Glyph n="sun"/></span></Action>
           {showSignIn && <Action href="/signin" className={authConfig?'sc-sign':'sc-sign sc-held'} title={authConfig?undefined:t('held')}>{t(authConfig?'signin':'signInInfo')}</Action>}
         </div>
       </div>

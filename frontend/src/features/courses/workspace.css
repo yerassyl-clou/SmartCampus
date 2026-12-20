@@ -36,7 +36,12 @@
 #deadlines .sc-complete { background:transparent; border:0; padding:0 }
 .sc-complete span { border-radius:50%; width:23px; height:23px; border:1.5px solid var(--sc-edge) }
 .sc-complete:hover span { border-color:var(--sc-accent) }
-.sc-complete span:has(svg) { background:var(--sc-accent); color:var(--sc-on-accent); border-color:transparent }
+.sc-complete span { transition:background-color var(--sc-fast),border-color var(--sc-fast); display:grid; place-items:center }
+.sc-complete svg { opacity:0; transform:scale(.65); transition:opacity var(--sc-fast),transform var(--sc-control) var(--sc-ease) }
+.sc-complete span[data-checked=true] svg { opacity:1; transform:none }
+.sc-complete span[data-changing=true] { outline:1px dashed var(--sc-accent); outline-offset:4px }
+.sc-toggle-error { display:flex; flex-wrap:wrap; align-items:center; font-size:14px; gap:10px }
+.sc-complete span[data-checked=true] { background:var(--sc-accent); color:var(--sc-on-accent); border-color:transparent }
 .sc-notice { position:fixed; z-index:5; bottom:14px; left:50%; transform:translateX(-50%); padding:10px 16px;
   background:var(--sc-nav); color:var(--sc-nav-text); border-radius:12px; pointer-events:none }
 @media(max-width:650px) {

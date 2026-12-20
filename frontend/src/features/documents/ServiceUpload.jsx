@@ -65,6 +65,7 @@ export default function ServiceUpload({client,courseId,accessToken,t,perform,pen
     if (!file || pending) return
     transfer.current ??= createTransfer({client,file,courseId,syllabus,accessToken})
     setProblem('')
+    setStatus('')
     setProgress(0)
     perform(async signal => {
       const receipt = await transfer.current(AbortSignal.any([signal, AbortSignal.timeout(120000)]), setProgress)
@@ -111,8 +112,13 @@ export default function ServiceUpload({client,courseId,accessToken,t,perform,pen
     {file && <Action primary disabled={pending} onClick={upload}>{t(problem && file ? 'retry' : 'uploadFile')}</Action>}
     {file && !pending && <Action onClick={cancel}>{t('cancel')}</Action>}
     {progress !== null && file && <div role="status">
-      <progress aria-label={t('uploadFile')} value={progress} max={file.size}/>
-      {progress === file.size ? t('processing') : Math.floor(progress/file.size*100)+'%'}
+      {progress === file.size ? <>
+        <progress aria-label={t('processing')}/>
+        {t('processing')}
+      </> : <>
+        <progress aria-label={t('uploadFile')} value={progress} max={file.size}/>
+        {Math.floor(progress/file.size*100)}%
+      </>}
     </div>}
     {status && <p role="status">{t(status)}</p>}
   </div>

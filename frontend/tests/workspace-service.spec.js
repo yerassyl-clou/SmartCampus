@@ -235,7 +235,7 @@ test('a same-day neighbor is never mutated, and course management returns focus'
   await expect(page.getByRole('dialog').getByRole('textbox')).toHaveValue('Research')
   await page.keyboard.press('Escape')
   await expect(actions).toBeFocused()
-  await page.getByRole('button',{name:'Deadlines',exact:true}).click()
+  await page.getByRole('button',{name:'Course deadlines',exact:true}).click()
   await page.getByRole('button',{name:/Mark complete.*Fieldwork/}).click()
   await expect(page.getByRole('button',{name:/Reopen deadline.*Fieldwork/})).toBeFocused()
   await expect(page.getByRole('button',{name:/Mark complete.*Interviews/})).toBeVisible()
@@ -349,11 +349,118 @@ test('a deadline outage cannot hide the chat and retry leaves the draft intact',
   await page.goto('/app/courses/'+course+'/chats/'+thread)
   const field = page.getByRole('textbox')
   await field.fill('Keep this question')
-  await page.getByRole('button',{name:'Deadlines',exact:true}).click()
+  await page.getByRole('button',{name:'Course deadlines',exact:true}).click()
   await expect(page.getByRole('alert')).toContainText('Could not load deadlines')
   await page.getByRole('button',{name:'Retry'}).click()
-  await expect(page.getByText('No confirmed deadlines yet.')).toBeVisible()
+  await expect(page.getByText('No confirmed deadlines for this course yet.')).toBeVisible()
   await page.getByRole('button',{name:'Chat',exact:true}).click()
   await expect(field).toHaveValue('Keep this question')
   expect(attempts).toBe(2)
+})
+
+test('a failed deadline toggle rolls back, then retries only the intended assignment', async ({page}) => {
+  const task = { id:thread, course_id:course, title:'Field notes', date:'2027-01-15',
+    state:'upcoming', completed:false, origin:'manual' }
+  const attempts = []
+  let release
+  const wait = new Promise(resolve => { release = resolve })
+  await page.route('**/api/v2/**', async route => {
+    const req = route.request()
+    const path = new URL(req.url()).pathname
+    const reply = data => route.fulfill({json:{request_id:'test',data}})
+    if (path.endsWith('/session')) return reply(acceptedSession)
+    if (path.endsWith('/courses/'+course)) return reply({id:course,name:'Research'})
+    if (req.method()==='PATCH') {
+      expect(path).toBe('/api/v2/deadlines/'+thread)
+      attempts.push(req.headers()['idempotency-key'])
+      if (attempts.length===1) {
+        await wait
+        return route.fulfill({status:503,json:{error:{code:'unavailable'}}})
+      }
+      return reply({...task,completed:true,state:'completed'})
+    }
+    return reply({items:path.endsWith('/deadlines')?[task]:[],next_cursor:null})
+  })
+  await page.goto('/app/courses/'+course)
+  await expect(page.getByRole('link',{name:'All deadlines'})).toBeVisible()
+  await page.getByRole('button',{name:'Course deadlines'}).click()
+  const toggle = page.locator('#service-deadline-'+thread)
+  await toggle.click()
+  await expect(toggle).toBeDisabled()
+  await expect(toggle.locator('span')).toHaveAttribute('data-checked','true')
+  release()
+  await expect(page.getByRole('alert')).toContainText('could not be confirmed')
+  await expect(toggle.locator('span')).toHaveAttribute('data-checked','false')
+  await page.getByRole('button',{name:'Retry'}).click()
+  await expect(toggle).toHaveAttribute('aria-label', /Reopen deadline/)
+  await expect(page.getByRole('alert')).toHaveCount(0)
+  expect(attempts).toHaveLength(2)
+  expect(attempts[0]).toBeTruthy()
+  expect(attempts[1]).toBe(attempts[0])
+})
+
+test('usage has distinct unavailable and near-limit states without blocking the draft', async ({page}) => {
+  let available = false
+  await page.route('**/api/v2/**', route => {
+    const path = new URL(route.request().url()).pathname
+    const reply = data => route.fulfill({json:{request_id:'test',data}})
+    if (path.endsWith('/session')) return reply(acceptedSession)
+    if (path.endsWith('/courses/'+course)) return reply({id:course,name:'Statistics'})
+    if (path.endsWith('/usage')) return available
+      ? reply({daily_limit:17,used:15,server_time:'2026-12-20T04:00:00Z',resets_at:'2026-12-20T19:00:00Z'})
+      : route.fulfill({status:503,json:{error:{code:'unavailable'}}})
+    return reply({items:path.endsWith('/threads')?[{id:thread,course_id:course}]:[],next_cursor:null})
+  })
+  await page.goto('/app/courses/'+course+'/chats/'+thread)
+  const usage = page.locator('.sc-usage')
+  await expect(usage).toContainText('AI usage unavailable')
+  await expect(usage).not.toContainText('0/')
+  await page.getByRole('textbox').fill('Keep this question')
+  available = true
+  await usage.getByRole('button').click()
+  await expect(usage).toContainText('15/17')
+  await expect(usage).toContainText('Nearly at the limit')
+  await expect(usage.locator('small')).toBeHidden()
+  await usage.locator('summary').press('Enter')
+  await expect(usage.locator('small')).toContainText('midnight in Almaty')
+  await expect(page.getByRole('textbox')).toHaveValue('Keep this question')
+  await expect(page.getByRole('button',{name:'Send'})).toBeEnabled()
+})
+
+test('a delayed answer respects the current reading position and a single submit', async ({page}) => {
+  await page.setViewportSize({width:1280,height:720})
+  const messages = Array.from({length:40}, (_,i) => ({id:crypto.randomUUID(),role:'user',text:'Question '+i}))
+  let writes = 0
+  let release
+  const wait = new Promise(resolve => { release = resolve })
+  await page.route('**/api/v2/**', async route => {
+    const request = route.request()
+    const path = new URL(request.url()).pathname
+    const reply = data => route.fulfill({json:{request_id:'test',data}})
+    if (path.endsWith('/session')) return reply(acceptedSession)
+    if (path.endsWith('/courses/'+course)) return reply({id:course,name:'Physics'})
+    if (request.method()==='POST') {
+      writes++
+      await wait
+      messages.push({id:crypto.randomUUID(),role:'assistant',text:'A new answer',kind:'insufficient',citations:[],locale:'en'})
+      return reply(messages.at(-1))
+    }
+    if (path.endsWith('/usage')) return reply({daily_limit:10,used:writes,server_time:'2026-12-20T04:00:00Z',resets_at:'2026-12-20T19:00:00Z'})
+    return reply({items:path.endsWith('/threads')?[{id:thread,course_id:course}]:path.endsWith('/messages')?messages:[],next_cursor:null})
+  })
+  await page.goto('/app/courses/'+course+'/chats/'+thread)
+  const list = page.locator('.sc-chat-transcript')
+  await expect(list.locator('li').last()).toBeInViewport()
+  await page.getByRole('textbox').fill('Next question')
+  await page.getByRole('textbox').press('Enter')
+  await page.getByRole('textbox').press('Enter')
+  await expect(page.getByText('Sending…')).toBeVisible()
+  await list.focus()
+  await page.keyboard.press('Home')
+  await expect.poll(()=>list.evaluate(node=>node.scrollTop)).toBe(0)
+  release()
+  await expect(list).toContainText('A new answer')
+  await expect(page.locator('.sc-usage')).toContainText('1/10')
+  await expect.poll(()=>list.evaluate(node=>node.scrollTop)).toBe(0)
+  expect(writes).toBe(1)
 })

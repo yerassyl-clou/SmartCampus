@@ -1,6 +1,6 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react'
 import { Glyph } from '../../app/Glyph.jsx'
-import { Action, Card, CourseTabs, MoreActions } from '../../app/components.jsx'
+import { Action, Card, CourseTabs, Loading, MoreActions } from '../../app/components.jsx'
 import { formatDemoDate } from '../demo/syntheticReplay.js'
 import ServiceCourseDocuments from '../documents/ServiceCourseDocuments.jsx'
 import WorkspaceDialog from './WorkspaceDialog.jsx'
@@ -74,6 +74,8 @@ function ServiceWorkspaceView({ client, route, locale, translate, inspectDocumen
   const running = useRef(false)
   const revoked = useRef(false)
   const toggleKey = useRef(new Map())
+  const [changing, setChanging] = useState(null)
+  const [failedToggle, setFailedToggle] = useState(null)
   const mutations = useRef(new Map())
 
   const recheck = useRef()
@@ -249,6 +251,9 @@ function ServiceWorkspaceView({ client, route, locale, translate, inspectDocumen
   }
 
   async function toggleDeadline(row) {
+    if (running.current || revoked.current) return
+    setFailedToggle(null)
+    setChanging(row.id)
     const intent = row.id + ':' + !row.completed
     if (!toggleKey.current.has(intent)) toggleKey.current.set(intent, crypto.randomUUID())
     await perform(async signal => {
@@ -256,11 +261,20 @@ function ServiceWorkspaceView({ client, route, locale, translate, inspectDocumen
         signal, idempotencyKey: toggleKey.current.get(intent),
       })
       signal.throwIfAborted()
-      updateDeadline(response.data)
+      const saved = deadlineRow(response.data)
+      if (saved.id !== row.id || saved.course_id !== row.course_id || saved.completed === row.completed) {
+        throw new Error('Unexpected deadline receipt')
+      }
+      updateDeadline(saved)
       toggleKey.current.delete(intent)
       setNotice('saved')
-      requestAnimationFrame(() => document.getElementById('service-deadline-' + row.id)?.focus())
-    }, error => setProblem(saveProblem(error, 'invalidDeadline')))
+    }, error => setFailedToggle({ id:row.id, reason:saveProblem(error, 'invalidDeadline') }))
+    setChanging(null)
+    requestAnimationFrame(() => {
+      if (document.activeElement === document.body) {
+        document.getElementById('service-deadline-' + row.id)?.focus()
+      }
+    })
   }
 
   const course = courseId && snapshot?.courses?.[0]
@@ -301,7 +315,7 @@ function ServiceWorkspaceView({ client, route, locale, translate, inspectDocumen
     {problem==='missingCourse' && <Action href="/app/courses">{t('backCourses')}</Action>}
     {problem && problem!=='missingCourse' && <p role="alert" className="sc-error">{t(problem)}</p>}
     {notice && <p className="sc-notice" role="status"><Glyph n="check"/> {t(notice)}</p>}
-    {!snapshot && !problem && <p role="status">{t('loading')}</p>}
+    {!snapshot && !problem && <Loading>{t('loading')}</Loading>}
     {!snapshot && problem==='serviceLoadError' && <Action onClick={()=>setAttempt(attempt+1)}>{t('retry')}</Action>}
     {snapshot && listCourses && <>
       <img className="sc-echo" src="/campus.png" alt=""/>
@@ -336,7 +350,7 @@ function ServiceWorkspaceView({ client, route, locale, translate, inspectDocumen
         : <Card className="sc-work-pane" id="deadlines">
         {course && <Action primary disabled={pending} onClick={event=>editDeadline(event)}><Glyph n="plus"/>{t('newDeadline')}</Action>}
         {!snapshot.courses.length && <Action href="/app/courses">{t('newCourse')}</Action>}
-        {!deadlines.length && !snapshot.next && <p className="sc-work-result sc-muted">{t('emptyDeadlines')}</p>}
+        {!deadlines.length && !snapshot.next && <p className="sc-work-result sc-muted">{t(courseId ? 'emptyCourseDates' : 'emptyDeadlines')}</p>}
         {Object.entries(deadlineGroups).map(([state,label])=>{
           const rows = deadlines.filter(row=>row.state===state)
           return rows.length > 0 && <section key={state} className="sc-work-result" data-state={state}>
@@ -345,10 +359,16 @@ function ServiceWorkspaceView({ client, route, locale, translate, inspectDocumen
               {rows.map(row=><li key={row.id}>
                 <Action className="sc-complete" id={'service-deadline-'+row.id} disabled={pending}
                   aria-label={t(row.completed?'reopen':'complete')+' — '+row.title}
-                  title={t(row.completed?'reopen':'complete')} onClick={()=>toggleDeadline(row)}>
-                  <span>{row.completed && <Glyph n="check"/>}</span>
+                  title={t(row.completed?'reopen':'complete')} aria-busy={changing === row.id} onClick={()=>toggleDeadline(row)}>
+                  <span data-checked={changing === row.id ? !row.completed : row.completed}
+                    data-changing={changing === row.id}><Glyph n="check"/></span>
                 </Action>
                 <div><strong dir="auto">{row.title}</strong>
+                  {changing === row.id && <span className="sc-sr" role="status">{t('savingDeadline')}</span>}
+                  {failedToggle?.id === row.id && <div className="sc-toggle-error" role="alert">
+                    {t(failedToggle.reason)}
+                    <Action disabled={pending} onClick={() => toggleDeadline(row)}>{t('retry')}</Action>
+                  </div>}
                   <div className="sc-details">
                     {!courseId && <a href={'/app/courses/'+row.course_id}>{coursesById.get(row.course_id) ?? t('courseDetails')}</a>}
                     <span>{t(row.origin==='document'?'extracted':'manual')}</span>

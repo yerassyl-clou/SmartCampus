@@ -1,6 +1,6 @@
 import React, { useEffect, useState } from 'react'
 import ServiceUpload, {documentTranslator} from './ServiceUpload.jsx'
-import { Action, Card } from '../../app/components.jsx'
+import { Action, Card, Loading } from '../../app/components.jsx'
 import { requireWorkspaceUuid } from '../auth/verifiedWorkspace.js'
 import { formatDemoDate } from '../demo/syntheticReplay.js'
 
@@ -125,14 +125,14 @@ export default function ServiceCourseDocuments({
         refresh={()=>{setSnapshot(null); setAttempt(n=>n+1)}}/>
       : <a href={location.pathname}>{t('reloadNotice')}</a>}
     {problem && <p role="alert" className="sc-error">{t(problem)}</p>}
-    {!snapshot && !problem && <p role="status">{t('loading')}</p>}
+    {!snapshot && !problem && <Loading>{t('loading')}</Loading>}
     {problem === 'serviceDocumentsError' && <Action onClick={() => setAttempt(value => value + 1)}>{t('retry')}</Action>}
     {snapshot && <>
       {snapshot.documents.length === 0 && <p>{t('emptyDocs')}</p>}
       <ul className="sc-work-list">
         {snapshot.documents.map(row => <li key={row.id}>
           <strong dir="auto">{row.title}</strong>
-          <span className="sc-document-state" role="status">{t(['uploaded','uploading'].includes(row.status)?'processing':row.status)}</span>
+          <span key={row.status} className="sc-document-state" role="status">{t(['uploaded','uploading'].includes(row.status)?'processing':row.status)}</span>
           <div className="sc-actions">
             {row.status === 'ready' && <>
               <Action disabled={pending} onClick={event => showSource(event, row.id)}>{t('source')}</Action>

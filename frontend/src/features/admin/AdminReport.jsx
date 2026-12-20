@@ -1,5 +1,5 @@
 import React, { useEffect, useRef, useState } from 'react'
-import { Action, Card } from '../../app/components.jsx'
+import { Action, Card, Loading } from '../../app/components.jsx'
 import { reportLabel } from './labels.js'
 import './report.css'
 
@@ -182,7 +182,7 @@ export function AdminReport({ source, t, locale }) {
     </div>
     {report ? <>
       <Snapshot {...{ report, label, locale, source }} />
-    </> :
+    </> : result.state === 'loading' ? <Loading>{label('loading')}</Loading> :
       <p role={result.state === 'reportError' ? 'alert' : 'status'}>{label(result.state || 'loading')}</p>}
   </Card>
 }

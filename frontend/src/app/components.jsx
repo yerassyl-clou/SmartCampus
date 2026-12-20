@@ -1,4 +1,4 @@
-import React, { useEffect, useRef, useState } from 'react'
+import React, { useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { Glyph } from './Glyph.jsx'
 
 export function Action({ href, primary, children, className = '', ...props }) {
@@ -13,10 +13,31 @@ export function Card({ children, narrow, className = '', ...props }) {
 }
 
 export function CourseTabs({ value, change, t, prefix }) {
-  return <div className="sc-tabs" role="group" aria-label={t('courseDetails')}>
+  const tabs = useRef(null)
+  useLayoutEffect(() => {
+    const row = tabs.current
+    const active = row.querySelector('[aria-pressed=true]')
+    const align = () => {
+      row.style.setProperty('--tab-left', active.offsetLeft + 'px')
+      row.style.setProperty('--tab-width', active.offsetWidth + 'px')
+    }
+    align()
+    const observer = new ResizeObserver(align)
+    observer.observe(row)
+    for (const button of row.children) observer.observe(button)
+    return () => observer.disconnect()
+  }, [value, t])
+  return <div className="sc-tabs" ref={tabs} role="group" aria-label={t('courseDetails')}>
     {['chat','documents','deadlines'].map(id=>
       <Action key={id} aria-pressed={value===id} aria-controls={prefix+id}
-        onClick={()=>change(id)}><Glyph n={id==='documents'?'file':id}/>{t(id)}</Action>)}
+        onClick={()=>change(id)}><Glyph n={id==='documents'?'file':id}/>{t(id==='deadlines'?'courseDates':id)}</Action>)}
+  </div>
+}
+
+// Delay the visual placeholder only. Assistive technology gets immediate feedback.
+export function Loading({ children }) {
+  return <div className="sc-loading" role="status">
+    {children}<span aria-hidden="true"/>
   </div>
 }
 

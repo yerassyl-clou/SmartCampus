@@ -50,6 +50,7 @@ export default function Profile({ session, t }) {
       <input id="display-name" dir="auto" autoComplete="off" disabled={pending} value={value}
         aria-describedby={failed ? "name-info name-error" : "name-info"} aria-invalid={status === 'nameInvalid'}
         onChange={event => { setDraft(event.target.value); setStatus('') }}/>
+      {failed && <p id="name-error" role="alert">{t(status)}</p>}
       <p id="name-info" className="sc-muted">{t('nameInfo')}</p>
       <div className="sc-actions">
         <Action className="sc-save" type="submit" primary disabled={pending || value === name}
@@ -59,7 +60,9 @@ export default function Profile({ session, t }) {
         </Action>
         {draft!==null && <Action disabled={pending} onClick={() => { setDraft(null); setStatus('') }}>{t('cancel')}</Action>}
       </div>
-      {status && <p id="name-error" className={failed ? 'sc-error' : status==='nameReset' ? '' : 'sc-sr'} role={failed ? 'alert' : 'status'}>{t(status)}</p>}
+      <span className={status==='nameReset' ? '' : 'sc-sr'} role="status" aria-live="polite">
+        {!failed && status && t(status)}
+      </span>
       {session.nameSource === 'manual' &&
         <Action disabled={pending} onClick={() => save(null)}>{t('resetName')}</Action>}
     </form>

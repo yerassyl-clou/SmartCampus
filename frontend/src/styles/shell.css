@@ -4,9 +4,10 @@
   --sc-accent:#006652; --sc-on-accent:#fff; --sc-tint:#e2f2ec;
   --sc-line:#d6e1dc; --sc-edge:#758d85; --sc-nav:#103f36; --sc-nav-text:#fff;
   --sc-warm:#894319; --sc-danger:#a42638; --sc-highlight:#e2f48a; --sc-paper:#f5f8ec;
-  --sc-focus:#06795f; --sc-fast:140ms; --sc-gap:clamp(16px,2.3vw,36px);
+  --sc-focus:#06795f; --sc-fast:110ms; --sc-control:170ms; --sc-panel:230ms;
+  --sc-ease:cubic-bezier(.2,.7,.2,1); --sc-gap:clamp(16px,2.3vw,36px);
   --sc-title:clamp(27px,2.55vw,40px); --sc-body:16px; --sc-note:14px;
-  --bar:76px; --rail:224px; --reader:min(33vw,530px); --viewport:100dvh;
+  --bar:76px; --rail:188px; --reader:min(33vw,530px); --viewport:100dvh;
 }
 :root[data-sc-theme=dark] {
   color-scheme: dark;
@@ -81,15 +82,17 @@ body { margin:0; background:var(--sc-surface); color:var(--sc-ink); font:var(--s
 
 /* A single sheet from the sample course sits over the library steps. */
 [data-route=landing] #sc-main { display:grid; align-items:center }
-.sc-landing { display:grid; grid-template-columns: .84fr 1.16fr; align-items:center; gap:7%; padding-block:clamp(8px,2vh,40px) }
+.sc-landing { display:grid; grid-template-columns:minmax(0, .9fr) minmax(0, 1.1fr); align-items:center; gap:6%; padding-block:clamp(8px,2vh,40px) }
 .sc-intro { padding-bottom:4% }
-.sc-intro h1 { font-size:clamp(46px,5.1vw,88px); line-height:1.025; font-weight:650; letter-spacing:-.045em; color:var(--sc-nav); margin:0 0 26px }
-:lang(ru) .sc-intro h1,:lang(kk) .sc-intro h1 { font-size:clamp(40px,4.55vw,74px) }
+.sc-intro h1 { font-size:clamp(36px,3.65vw,62px); line-height:1.085; font-weight:590; letter-spacing:-.037em; overflow-wrap:normal; color:var(--sc-nav); margin:0 0 26px }
+
 .sc-intro p { max-width:39ch; font-size:clamp(18px,1.4vw,22px); line-height:1.48; color:var(--sc-muted); margin-bottom:32px }
 .sc-intro .sc-primary { min-height:56px; font-size:17px; padding-inline:24px; border-radius:13px }
-.sc-scene { position:relative; display:flex; align-items:end; min-height:clamp(550px,73vh,780px); padding:clamp(255px,32vh,360px) 6% 5% 0 }
+.sc-scene { position:relative; display:flex; align-items:end; min-height:clamp(480px,72vh,760px); padding:clamp(188px,27vh,340px) 6% 5% 0 }
 .sc-panorama { position:absolute; inset:0; width:100%; height:100%; object-fit:cover; object-position:66% center; border-radius:24px }
-.sc-example { z-index:1; width:min(94%,510px); margin-left:-7%; padding:clamp(23px,2.1vw,36px); background:var(--sc-surface); box-shadow:0 9px 36px #042d261c,0 1px 4px #07281d1f; border-radius:16px }
+.sc-example { z-index:1; width:min(94%,510px); margin-left:-7%; padding:clamp(23px,2.1vw,36px); filter:drop-shadow(0 4px 9px #042d2617); position:relative; border-radius:14px 0 14px 14px; background:linear-gradient(225deg,transparent 20px,var(--sc-surface) 20px); padding-right:clamp(32px,3vw,44px) }
+.sc-example::before { content:''; position:absolute; inset:0 0 auto auto; width:29px; height:29px;
+  background:linear-gradient(45deg,var(--sc-tint) 49%,transparent 50%); border-bottom-left-radius:5px }
 .sc-example small,.sc-question small { display:flex; align-items:center; gap:9px; margin-bottom:12px }
 .sc-example h2 { font-size:clamp(22px,1.8vw,29px); text-wrap:pretty }
 .sc-example p,.sc-answer p { font-size:clamp(16px,1.16vw,19px) }
@@ -104,9 +107,9 @@ body { margin:0; background:var(--sc-surface); color:var(--sc-ink); font:var(--s
 .sc-demo .sc-card { max-width:680px; margin:clamp(24px,5vh,66px) auto; font-size:18px }
 .sc-question { margin-bottom:28px; padding:24px; background:var(--sc-bg); border-radius:16px }
 .sc-answer p { margin-top:8px }
-.sc-tabs { display:flex; align-items:stretch; gap:clamp(6px,1.8vw,32px); border-bottom:1px solid var(--sc-line); margin-bottom:var(--sc-gap) }
+.sc-tabs { position:relative; display:flex; align-items:stretch; gap:clamp(6px,1.8vw,32px); border-bottom:1px solid var(--sc-line); margin-bottom:var(--sc-gap) }
 .sc-tabs .sc-action { flex:0 1 auto; min-width:0; border:none; border-radius:0; border-bottom:3px solid transparent; color:var(--sc-muted); padding:10px 4px; background:none }
-.sc-tabs .sc-action[aria-pressed=true] { border-bottom-color:var(--sc-accent); color:var(--sc-accent) }
+.sc-tabs .sc-action[aria-pressed=true] { color:var(--sc-accent) }
 .sc-course-grid > [data-active=false] { display:none }
 .sc-dialog { width:min(480px,calc(100% - 24px)); max-height:90dvh; padding:26px; border:1px solid var(--sc-line);
   border-radius:18px; background:var(--sc-surface); color:var(--sc-ink); overflow-wrap:anywhere; overscroll-behavior:contain }
@@ -122,9 +125,9 @@ body:has(dialog:modal) { overflow:hidden }
 .sc-paper .sc-action { margin-top:18px }
 @media(min-width:1120px) {
   .sc-study:has(.sc-reader[open]:not(:modal)) { padding-right:calc(var(--reader) + 16px); max-width:none }
-  .sc-reader[open]:not(:modal) { position:fixed; inset:var(--bar) 0 0 auto; width:var(--reader); margin:0; height:calc(100dvh - var(--bar)); max-height:none; border-width:0 0 0 1px; border-radius:0; z-index:3; animation:unfold var(--sc-fast) ease-out }
+  .sc-reader[open]:not(:modal) { position:fixed; inset:var(--bar) 0 0 auto; width:var(--reader); margin:0; height:calc(100dvh - var(--bar)); max-height:none; border-width:0 0 0 1px; border-radius:0; z-index:3; animation:reader-in var(--sc-panel) var(--sc-ease) }
 }
-@keyframes unfold { from {clip-path:inset(0 0 0 12%)} to {clip-path:inset(0)} }
+
 @media(max-width:960px) {
   .sc-bar,#sc-main,.sc-footer { width:92% }
   .sc-landing { gap:5% }
@@ -136,12 +139,12 @@ body:has(dialog:modal) { overflow:hidden }
   .sc-landing,.sc-index { display:block }
   .sc-landing { max-width:540px; margin:auto }
   .sc-intro { padding:0; margin-bottom:24px }
-  .sc-intro h1,:lang(kk) .sc-intro h1,:lang(ru) .sc-intro h1 { font-size:clamp(35px,10.5vw,52px); margin-bottom:14px; line-height:1.055 }
+  .sc-intro h1 { font-size:clamp(29px,8.7vw,45px); margin-bottom:14px; line-height:1.11 }
   .sc-intro p { font-size:17px; margin-bottom:18px }
   .sc-intro .sc-primary { min-height:50px; font-size:16px; padding:10px 18px }
   .sc-scene { display:block; min-height:0; padding:0 }
-  .sc-panorama { position:static; display:block; height:clamp(180px,54vw,270px); border-radius:16px }
-  .sc-example { position:relative; width:92%; margin:-46px auto 0; padding:20px }
+  .sc-panorama { position:static; display:block; height:clamp(170px,50vw,265px); object-position:68% 55%; border-radius:16px }
+  .sc-example { position:relative; width:92%; margin:-36px auto 0; padding:18px 20px }
   .sc-example h2 { font-size:21px; margin-bottom:10px }
   .sc-example p { font-size:16px; line-height:1.45 }
   .sc-index { margin:20px 0 }
@@ -169,15 +172,15 @@ body:has(dialog:modal) { overflow:hidden }
 /* Verified routes share a single navigation column and one reading region. */
 [data-private=true] :is(.sc-bar,#sc-main) { width:min(100%,1680px); padding-inline:var(--sc-gap) }
 [data-private=true] #sc-main { padding-block:0 }
-.sc-rail:not([hidden]) { display:grid; grid-template-columns:var(--rail) minmax(0,1fr); gap:clamp(30px,4.2vw,84px); min-height:calc(var(--viewport) - var(--bar)) }
-.sc-rail aside { border-right:1px solid var(--sc-line); padding-right:20px }
+.sc-rail:not([hidden]) { display:grid; grid-template-columns:var(--rail) minmax(0,1fr); gap:clamp(20px,2.5vw,44px); min-height:calc(var(--viewport) - var(--bar)) }
+.sc-rail aside { border-right:1px solid var(--sc-line); padding-right:12px }
 .sc-rail nav { display:flex; flex-direction:column; gap:6px; position:sticky; top:0; padding-block:var(--sc-gap) }
-.sc-rail nav :is(a.sc-action,.sc-identity,.sc-privacy-link) { display:flex; align-items:center; text-decoration:none; justify-content:flex-start; gap:14px; font-size:16px; padding:13px 16px; color:var(--sc-muted); border:none; border-radius:10px; font-weight:540; line-height:1.4; min-height:46px }
+.sc-rail nav :is(a.sc-action,.sc-identity,.sc-privacy-link) { display:flex; align-items:center; text-decoration:none; justify-content:flex-start; gap:10px; font-size:15px; padding:11px 10px; color:var(--sc-muted); border:none; border-radius:10px; font-weight:540; line-height:1.4; min-height:46px }
 .sc-rail nav a:hover { background:var(--sc-tint); color:var(--sc-ink) }
 .sc-rail nav a[aria-current] { background:var(--sc-nav); color:var(--sc-nav-text) }
 .sc-rail nav .sc-identity { margin-top:24px; align-items:flex-start }
 .sc-identity strong { display:block; font-size:14px; margin-top:4px; font-weight:500 }
-.sc-rail nav .sc-privacy-link { margin-top:22px; font-size:14px; border-top:1px solid var(--sc-line); border-radius:0 }
+.sc-rail nav a.sc-privacy-link { margin-top:22px; padding-inline:5px; font-size:13px; border-top:1px solid var(--sc-line); border-radius:0 }
 .sc-content { padding-block:var(--sc-gap); width:100%; max-width:1120px; margin-inline:auto }
 .sc-settings,.sc-profile { max-width:660px }
 .sc-profile-summary { display:flex; align-items:center; gap:18px; padding:18px 0 26px }
@@ -189,16 +192,18 @@ body:has(dialog:modal) { overflow:hidden }
 .sc-profile label { display:block; font-weight:600; margin-bottom:8px }
 .sc-profile input { width:100%; margin-bottom:10px }
 .sc-profile form > p { margin-block:10px 18px }
+.sc-profile form > #name-error { margin:0 0 10px; font-size:15px }
+.sc-profile input[aria-invalid=true] { border-color:var(--sc-danger) }
 .sc-profile .sc-action:last-child:not(.sc-actions *) { margin-top:18px }
-.sc-shell .sc-save { min-width:148px; min-height:46px }
-.sc-shell .sc-save[data-saved=true] { opacity:1; animation:saved 280ms ease-out }
-@keyframes saved { 50% { transform:scale(1.035) } }
-@media(max-width:1050px) { :root { --rail:195px } }
+.sc-shell .sc-save { width:min(100%,160px); min-height:46px; font-variant-numeric:tabular-nums }
+.sc-shell .sc-save[data-saved=true] { opacity:1; animation:saved var(--sc-panel) var(--sc-ease) }
+@keyframes saved { 50% { transform:scale(1.022) } }
+@media(max-width:1050px) { :root { --rail:174px } }
 @media(max-width:900px) {
   .sc-rail:not([hidden]) { display:block }
   .sc-rail aside { border:none; padding:0 }
   .sc-rail nav { display:grid; grid-auto-columns:minmax(0,1fr); grid-auto-flow:column; gap:2px; padding:8px 0; border-bottom:1px solid var(--sc-line) }
-  .sc-rail nav :is(a.sc-action,.sc-identity) { display:flex; flex-direction:column; padding:6px 1px; gap:3px; align-items:center; justify-content:center; font-size:12px; line-height:1.2; text-align:center; margin:0; width:100%; border-radius:8px }
+  .sc-rail nav :is(a.sc-action,.sc-identity) { display:flex; flex-direction:column; overflow-wrap:normal; min-width:44px; padding:6px 1px; gap:3px; align-items:center; justify-content:center; font-size:12px; line-height:1.2; text-align:center; margin:0; width:100%; border-radius:8px }
   .sc-rail nav a.sc-privacy-link,.sc-identity strong { display:none }
   .sc-content { padding-block:16px }
   .sc-profile-summary { gap:12px }
@@ -211,12 +216,14 @@ body:has(dialog:modal) { overflow:hidden }
 @media(max-width:900px) {
   .sc-rail .sc-full { display:none }
   .sc-rail .sc-compact { display:inline }
-  .sc-rail nav { grid-auto-columns:auto }
+  .sc-rail nav { grid-template-columns:repeat(4,minmax(min-content,1fr)) }
+  .sc-rail nav:has(a[href="/app/admin"]) { grid-template-columns:repeat(5,minmax(min-content,1fr)) }
+  .sc-rail nav:not(:has(.sc-identity)) { grid-template-columns:none; grid-auto-columns:minmax(min-content,1fr) }
 }
 @media(max-width:380px) {
   .sc-rail nav :is(a.sc-action,.sc-identity) { font-size:11px }
 }
-@media(max-width:425px) {
+@media(max-width:520px) {
   .sc-bar:has(.sc-held) .sc-brand span { display:none }
 }
 .sc-pending { padding:var(--sc-gap); color:var(--sc-muted) }
@@ -224,3 +231,47 @@ body:has(dialog:modal) { overflow:hidden }
   background-image:linear-gradient(45deg,transparent 50%,currentColor 50%),linear-gradient(135deg,currentColor 50%,transparent 50%);
   background-position:right 8px center,right 4px center; background-size:4px 4px; background-repeat:no-repeat }
 .sc-preferences select:hover { background-color:var(--sc-tint) }
+
+/* Use native scrolling and keep interactive content available throughout reveals. */
+.sc-tabs::after {
+  content:''; position:absolute; bottom:0; left:0; height:3px; border-radius:2px;
+  width:var(--tab-width); transform:translateX(var(--tab-left)); background:var(--sc-accent);
+  transition:transform var(--sc-control) var(--sc-ease),width var(--sc-control) var(--sc-ease)
+}
+.sc-preferences .sc-action[aria-pressed] { width:44px }
+.sc-theme-icon { display:grid }
+.sc-theme-icon svg { grid-area:1 / 1; transition:opacity var(--sc-fast) }
+[aria-pressed=false] .sc-theme-icon svg:last-child,
+[aria-pressed=true] .sc-theme-icon svg:first-child { opacity:0 }
+.sc-reader:modal { animation:sheet-in var(--sc-panel) var(--sc-ease) }
+.sc-dialog:modal::backdrop { animation:shade-in var(--sc-control) ease-out }
+.sc-example mark,.sc-answer mark { white-space:nowrap }
+.sc-reader .sc-paper mark {
+  background:linear-gradient(var(--sc-highlight),var(--sc-highlight)) left center/100% 100% no-repeat;
+  animation:highlight-in var(--sc-panel) var(--sc-ease)
+}
+.sc-save[data-saved=true] svg,.sc-upload progress,.sc-document-state { animation:appear var(--sc-fast) ease-out }
+.sc-shell .sc-loading { font-size:var(--sc-note); color:var(--sc-muted); padding-block:12px; min-height:126px }
+.sc-loading span { display:block; border-radius:4px; width:min(92%,630px); height:12px; margin-top:20px;
+  background:var(--sc-tint); box-shadow:0 28px var(--sc-tint); animation:appear var(--sc-fast) 320ms backwards }
+@keyframes appear { from { opacity:0 } }
+@keyframes shade-in { from { background:#081e1c00 } }
+@keyframes reader-in { from { transform:translateX(24px) } }
+@keyframes sheet-in { from { transform:translateY(22px) } }
+@keyframes highlight-in { from { background-size:0% 100% } }
+@supports (interpolate-size:allow-keywords) {
+  .sc-shell details::details-content {
+    interpolate-size:allow-keywords; block-size:0; overflow:clip;
+    transition:block-size var(--sc-control) var(--sc-ease),content-visibility var(--sc-control) allow-discrete
+  }
+  .sc-shell details[open]::details-content { block-size:auto }
+}
+@media(max-width:360px) {
+  .sc-rail nav :is(a.sc-action,.sc-identity) { padding-inline:0 }
+  .sc-tabs { gap:4px }
+  .sc-tabs .sc-action { font-size:12px }
+  .sc-preferences .sc-held { font-size:13px; padding-inline:6px; max-width:146px; text-align:center }
+}
+@media (prefers-reduced-motion:reduce) {
+  .sc-shell details::details-content,.sc-shell dialog::backdrop { transition:none; animation:none }
+}

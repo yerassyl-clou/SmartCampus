@@ -1,6 +1,6 @@
 import React, { useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { Glyph } from '../../app/Glyph.jsx'
-import { Action, Card, Reader } from '../../app/components.jsx'
+import { Action, Card, Loading, Reader } from '../../app/components.jsx'
 import { v2Routes } from '../../app/v2Routes.js'
 import { messageRow, sourceRow, threadRow } from './chatClient.js'
 import './workspace-chat.css'
@@ -210,7 +210,8 @@ function Answer({ message }) {
 }
 
 function Usage({ client, t, sending }) {
-  const [usage, setUsage] = useState(null)
+  const [usage, setUsage] = useState(undefined)
+  const [attempt, retry] = useState(0)
   useEffect(() => {
     if (sending) return
     let timer
@@ -236,11 +237,25 @@ function Usage({ client, t, sending }) {
       read?.abort()
       window.removeEventListener('focus', refresh)
     }
-  }, [client, sending])
+  }, [client, sending, attempt])
+  const exhausted = usage && usage.used >= usage.limit
+  const near = usage && !exhausted && usage.used >= .8 * usage.limit
   return <div className="sc-usage" aria-live="polite">
-    {usage ? t('chatUsage').replace('{used}', usage.used).replace('{limit}', usage.limit)
-      : t('chatUsageUnknown')}
-    {usage && <div><small>{t(usage.used >= usage.limit ? 'chatExhausted' : 'chatReset')}</small></div>}
+    {usage ? <details>
+      <summary>
+        {t('chatUsage').replace('{used}', usage.used).replace('{limit}', usage.limit)}
+        {near && <strong className="sc-warm">{t('chatNearLimit')}</strong>}
+      </summary>
+      <small>{t('chatReset')}</small>
+    </details> : usage === undefined ? t('chatUsagePending') : <>
+      {t('chatUsageUnknown')}
+      <Action className="sc-link" disabled={sending} onClick={() => {
+        setUsage(undefined)
+        retry(n => n+1)
+      }}>{t('chatUsageRetry')}</Action>
+    </>}
+    {exhausted && <small className="sc-warm">{t('chatExhausted')}</small>}
+    {sending && <span role="status">{t('chatSending')}</span>}
   </div>
 }
 
@@ -262,13 +277,43 @@ export function ThreadChat({ embedded, client, route, locale, t, signOut }) {
   const intent = useRef(null)
   const acknowledgement = useRef(null)
 
-  useLayoutEffect(()=>{
+  // Follow replies only while the student is reading the end. A tab hidden
+  // with display:none has no scroll geometry and must not reset the anchor.
+  const follow = useRef(true)
+  const questionField = useRef(null)
+  useEffect(() => {
+    const viewport = window.visualViewport
+    function revealComposer() {
+      const field = questionField.current
+      if (field && document.activeElement === field && viewport?.scale === 1 && viewport.height <= 480) {
+        field.closest('.sc-thread').scrollIntoView({block:'end'})
+      }
+    }
+    viewport?.addEventListener('resize', revealComposer)
+    return () => viewport?.removeEventListener('resize', revealComposer)
+  }, [])
+  const opened = useRef(false)
+  useLayoutEffect(() => {
     const list = transcript.current
     if (!messages) return
-    if (list) list.scrollTop = list.scrollHeight
-    // In short landscape the course header can scroll above the reading area.
-    if (matchMedia('(max-height:480px)').matches) {
+    if (!opened.current && matchMedia('(max-height:480px)').matches) {
       document.querySelector('.sc-thread')?.scrollIntoView({block:'end'})
+    }
+    opened.current = true
+    if (!list) return
+    const align = () => {
+      if (list.clientHeight && follow.current) list.scrollTop = list.scrollHeight
+    }
+    const track = () => {
+      if (list.clientHeight) follow.current = list.scrollHeight - list.clientHeight - list.scrollTop < 16
+    }
+    align()
+    const size = new ResizeObserver(align)
+    size.observe(list)
+    list.addEventListener('scroll', track)
+    return () => {
+      list.removeEventListener('scroll', track)
+      size.disconnect()
     }
   }, [messages])
 
@@ -401,7 +446,7 @@ export function ThreadChat({ embedded, client, route, locale, t, signOut }) {
     </div>}
     <Card aria-busy={refreshing || undefined}>
       {!messages && problem && <p role="alert" className="sc-error">{t(problem)}</p>}
-      {!messages && !problem && <p role="status">{t('authChecking')}</p>}
+      {!messages && !problem && <Loading>{t('loading')}</Loading>}
       {historyUnavailable && <Action onClick={() => {
         if (acknowledgement.current) refreshHistory()
         else setAttempt(value => value + 1)
@@ -412,17 +457,17 @@ export function ThreadChat({ embedded, client, route, locale, t, signOut }) {
             <strong>{t(message.role === 'user' ? 'chatYou' : 'chatAssistant')}</strong>
             <p lang={message.locale} dir="auto"><Answer message={message}/></p>
             {!!message.citations?.length && <div className="sc-chat-sources" role="group" aria-label={t('chatOpenSource')}>
-              {message.citations.map((citation, index) => <VerifiedSource key={citation.chunk_id}
+              {message.citations.map((citation, index) => <VerifiedSource key={citation.chunk_id + ':' + index}
                 client={client} citation={citation} t={t} number={index+1} multiple={message.citations.length > 1}
                 onDenied={() => deny('denied')} />)}
             </div>}
           </li>)}
-        </ol> : <p>{t('chatEmpty')}</p>}
-        <div className="sc-dock">
+        </ol> : <p className="sc-chat-empty">{t('chatEmpty')}</p>}
+        <div className="sc-dock" data-sending={sending}>
         {problem && <p role="alert" className="sc-error">{t(problem)}</p>}
         <form className="sc-chat-composer" onSubmit={send}>
           <label className="sc-sr" htmlFor="sc-chat-question">{t('chatQuestion')}</label>
-          <textarea id="sc-chat-question" rows="2" placeholder={t('askCourse')} value={question}
+          <textarea ref={questionField} id="sc-chat-question" rows="2" placeholder={t('askCourse')} value={question}
             onKeyDown={event=>{
               if (event.key==='Enter' && !event.shiftKey && !event.nativeEvent.isComposing &&
                   matchMedia('(pointer:fine)').matches && !composerLocked && question.trim()) {
@@ -436,7 +481,6 @@ export function ThreadChat({ embedded, client, route, locale, t, signOut }) {
             <Glyph n={retrying?'replay':'send'}/>{retrying && t('retry')}
           </Action>
         </form>
-        {sending && <span role="status">{t('chatSending')}</span>}
         <Usage client={client} t={t} sending={sending}/>
         </div>
       </>}
