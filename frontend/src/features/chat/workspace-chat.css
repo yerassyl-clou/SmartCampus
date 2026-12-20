@@ -35,3 +35,14 @@
   font: inherit;
   resize: vertical;
 }
+
+.sc-chat-sources {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.sc-chat-sources .sc-action,
+.sc-chat-transcript p {
+  overflow-wrap: anywhere;
+}

@@ -14,22 +14,29 @@ function resource(path, accessToken) {
 export function createTransfer({ client, file, courseId, syllabus, accessToken }) {
   const idempotencyKey = crypto.randomUUID()
   let upload
+  let sha256
   let id
   let intent
   const cancelKey = crypto.randomUUID()
   async function run(signal, onProgress) {
     if (!upload) {
-      const { data } = await client.reserveUpload(courseId, file, { idempotencyKey, syllabus, signal })
+      if (!sha256) {
+        const digest = await crypto.subtle.digest('SHA-256', await file.arrayBuffer())
+        sha256 = Array.from(new Uint8Array(digest), b => b.toString(16).padStart(2, '0')).join('')
+      }
+      signal.throwIfAborted()
+      const { data } = await client.reserveUpload(courseId, file, { idempotencyKey, syllabus, sha256, signal })
       signal.throwIfAborted()
       id = requireWorkspaceUuid(data.document_id)
       intent = requireWorkspaceUuid(data.intent_id)
+      if (['processing', 'ready', 'failed'].includes(data.status)) return { id, status: data.status }
       if (data.status !== 'reserved') throw new TypeError('Unexpected reservation status')
       upload = createReservedUpload({
         client, file, reservation: data, resource: resource('uploads/' + intent, accessToken),
       })
     }
     const { data } = await upload.run({ signal, onProgress })
-    if (data?.id !== id || !['ready', 'failed'].includes(data.status)) throw new TypeError('Unexpected receipt')
+    if (data?.id !== id || !['ready', 'failed', 'processing'].includes(data.status)) throw new TypeError('Unexpected receipt')
     return data
   }
   run.cancel = async signal => {

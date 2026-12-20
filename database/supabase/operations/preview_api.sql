@@ -54,7 +54,7 @@ grant select,insert(owner_key,title),update(title) on public.courses to smartcam
 grant select,update(is_syllabus) on public.documents to smartcampus_workspace_api;
 grant select,insert(owner_key,course_id,title,due_on,origin,source_document_id,source_locator),
   update(title,due_on,status,completed_at,deleted_at) on public.deadlines to smartcampus_workspace_api;
-grant select,insert(owner_key,thread_id,role,content,locale) on public.messages to smartcampus_workspace_api;
+grant select,insert(owner_key,thread_id,role,content,locale,answer_kind,citation_count) on public.messages to smartcampus_workspace_api;
 grant select,insert on public.message_citations,public.candidate_decisions to smartcampus_workspace_api;
 grant select,insert(owner_key,course_id,title),update(title) on public.threads to smartcampus_workspace_api;
 grant select,update(locator) on public.document_chunks to smartcampus_workspace_api;
@@ -87,6 +87,7 @@ create policy api_receipt on smartcampus_private.workspace_requests to smartcamp
   using (owner_key=auth.uid() and smartcampus_private.workspace_access_status()='active')
   with check (owner_key=auth.uid() and smartcampus_private.workspace_access_status()='active');
 
+grant execute on function smartcampus_private.consume_upload_parts(uuid,uuid) to smartcampus_workspace_api;
 grant select,insert on smartcampus_private.text_uploads,smartcampus_private.upload_parts to smartcampus_workspace_api;
 create policy api_text on smartcampus_private.text_uploads to smartcampus_workspace_api
   using (exists (select from public.upload_intents i where i.id=intent_id and i.owner_key=auth.uid()));

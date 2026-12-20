@@ -2,6 +2,11 @@
 
 from __future__ import annotations
 
+import json
+import os
+from pathlib import Path
+import subprocess
+import sys
 from dataclasses import dataclass
 from hashlib import sha256
 from io import BytesIO
@@ -13,12 +18,11 @@ from docx import Document
 from docx.opc.exceptions import PackageNotFoundError
 from docx.oxml.table import CT_Tbl
 from docx.oxml.text.paragraph import CT_P
-from pypdf import PdfReader
-from pypdf.errors import PdfReadError
 from lxml.etree import XMLSyntaxError
 from docx.table import Table
 from docx.text.paragraph import Paragraph
 
+from .pdf_worker import MAX_PAGES as MAX_PDF_PAGES, MAX_CHARACTERS as MAX_DOCUMENT_CHARACTERS
 from ..data.repository import RepositoryError
 from ..data.upload_repository import (
     MAX_CHUNK_CHARACTERS,
@@ -31,8 +35,7 @@ from ..data.upload_repository import (
     validate_upload_request,
 )
 
-MAX_PDF_PAGES = 500
-MAX_DOCUMENT_CHARACTERS = 1_000_000
+PDF_TIMEOUT = 82
 MAX_DOCX_ARCHIVE_ENTRIES = 2_000
 MAX_DOCX_UNCOMPRESSED_BYTES = 40_000_000
 MAX_DOCX_COMPRESSION_RATIO = 100
@@ -65,7 +68,9 @@ def _chunks_for_unit(locator: str, text: str) -> Iterable[tuple[str, str]]:
     while start < len(normalized):
         end = min(start + MAX_CHUNK_CHARACTERS, len(normalized))
         if end < len(normalized):
-            boundary = max(normalized.rfind(" ", start, end), normalized.rfind("\n", start, end))
+            boundary = normalized.rfind("\n", start, end)
+            if boundary <= start:
+                boundary = normalized.rfind(" ", start, end)
             if boundary > start:
                 end = boundary
         excerpt = normalized[start:end].strip()
@@ -109,27 +114,34 @@ def _validate_docx_archive(data: bytes) -> None:
 def _extract_pdf(data: bytes) -> Tuple[int, list[tuple[str, str]]]:
     if not data.startswith(b"%PDF-"):
         raise IngestionError("malformed_document")
+    worker = Path(__file__).resolve().with_name("pdf_worker.py")
+    # The decoder never needs credentials, a database connection or a copy
+    # of the file on disk. Pass only the runtime's installed package paths.
+    env = {
+        "PYTHONPATH": os.pathsep.join(p for p in sys.path if os.path.isabs(p)),
+        "OMP_THREAD_LIMIT": "1", "OPENBLAS_NUM_THREADS": "1",
+    }
+    if os.name == "nt":
+        env["SYSTEMROOT"] = os.environ["SYSTEMROOT"]
     try:
-        reader = PdfReader(BytesIO(data), strict=True)
-        if reader.is_encrypted:
-            raise IngestionError("encrypted_document")
-        page_count = len(reader.pages)
-        if page_count > MAX_PDF_PAGES:
+        child = subprocess.run(
+            [sys.executable, "-B", str(worker)], env=env, input=data,
+            stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, timeout=PDF_TIMEOUT,
+            check=True,
+        )
+        result = json.loads(child.stdout)
+    except subprocess.TimeoutExpired:
+        raise IngestionError("document_processing_timeout") from None
+    except (subprocess.CalledProcessError, OSError, ValueError):
+        raise IngestionError("document_processing_failed") from None
+    if isinstance(result, str):
+        raise IngestionError(result)
+    page_count, units = result
+    chunks = []
+    for locator, text in units:
+        chunks.extend(_chunks_for_unit(locator, text))
+        if len(chunks) > MAX_INGESTION_CHUNKS:
             raise IngestionError("document_too_complex")
-        chunks: list[tuple[str, str]] = []
-        total_characters = 0
-        for page_number, page in enumerate(reader.pages, start=1):
-            text = page.extract_text() or ""
-            total_characters += len(text)
-            if total_characters > MAX_DOCUMENT_CHARACTERS:
-                raise IngestionError("document_too_complex")
-            chunks.extend(_chunks_for_unit(f"page:{page_number}", text))
-            if len(chunks) > MAX_INGESTION_CHUNKS:
-                raise IngestionError("document_too_complex")
-    except IngestionError:
-        raise
-    except (PdfReadError, ValueError, TypeError, KeyError, IndexError) as error:
-        raise IngestionError("malformed_document") from error
     return page_count, chunks
 
 
@@ -155,15 +167,28 @@ def _extract_docx(data: bytes) -> list[tuple[str, str]]:
             elif isinstance(element, CT_Tbl):
                 table_number += 1
                 table = Table(element, document)
-                body_units += sum(len(row.cells) for row in table.rows)
                 for row_number, row in enumerate(table.rows, start=1):
-                    for cell_number, cell in enumerate(row.cells, start=1):
+                    # Keep each value next to its label. Word exposes the same
+                    # underlying cell repeatedly for a horizontal merge.
+                    values = []
+                    seen = set()
+                    for cell in row.cells:
+                        body_units += 1
+                        if body_units > MAX_DOCX_PARAGRAPHS:
+                            raise IngestionError("document_too_complex")
+                        if cell._tc in seen:
+                            continue
+                        seen.add(cell._tc)
                         text = cell.text
-                        locator = f"table:{table_number},row:{row_number},cell:{cell_number}"
                         total_characters += len(text)
                         if total_characters > MAX_DOCUMENT_CHARACTERS:
                             raise IngestionError("document_too_complex")
-                        chunks.extend(_chunks_for_unit(locator, text))
+                        values.append(" ".join(text.split()))
+                    if any(values):
+                        locator = f"table:{table_number},row:{row_number}"
+                        if len(values) == 1:
+                            locator += ",cell:1"
+                        chunks.extend(_chunks_for_unit(locator, " | ".join(values)))
             if body_units > MAX_DOCX_PARAGRAPHS or len(chunks) > MAX_INGESTION_CHUNKS:
                 raise IngestionError("document_too_complex")
         if body_units > MAX_DOCX_PARAGRAPHS:

@@ -34,8 +34,8 @@ export function messageRow(row) {
   if (typeof row.text !== 'string' || !row.text.trim()) throw new ChatApiError()
   if (row.role === 'user') return { id, role: row.role, text: row.text }
   if (row.role !== 'assistant' || !locales.has(row.locale) || !Array.isArray(row.citations) ||
-      !((row.kind === 'grounded' && row.citations.length) ||
-        (row.kind === 'insufficient' && row.citations.length === 0))) throw new ChatApiError()
+      !((row.kind === 'grounded' && row.citations.length && row.citations.length <= 32) ||
+        (['insufficient', 'processing', 'failed'].includes(row.kind) && row.citations.length === 0))) throw new ChatApiError()
   return { id, role: row.role, text: row.text, locale: row.locale, citations: row.citations.map(sourceRow) }
 }
 

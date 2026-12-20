@@ -278,3 +278,111 @@ def test_ingestion_rpc_fixtures_match_migration_signatures_and_errors():
         assert fixture["sql_return_type"].lower() in normalized_migration
         for error in fixture["errors"]:
             assert f"message = '{error['message']}'".lower() in normalized_migration
+
+
+def test_recovers_only_flat_repeated_info_and_preserves_original_digest():
+    from backend.app.services.pdf_worker import normalize_trailer
+
+    pdf = make_pdf("Synthetic chapter")
+    duplicate = pdf.replace(b"/Root 1 0 R", b"/Root 1 0 R\r/Info 4 0 R\r/Info 4 0 R")
+    cleaned = normalize_trailer(duplicate)
+    assert len(cleaned) == len(duplicate) and cleaned.count(b"/Info") == 1
+    assert cleaned[:cleaned.index(b"trailer")] == duplicate[:duplicate.index(b"trailer")]
+    result = ingest_document(duplicate, "synthetic.pdf", PDF_TYPE)
+    assert result.sha256 == sha256(duplicate).hexdigest()
+    assert result.chunks == (("page:1", "Synthetic chapter"),)
+
+    for bad in (duplicate.replace(b"/Root", b"/Root 2 0 R /Root"),
+                duplicate.replace(b"/Info 4", b"/Info 99", 1),
+                duplicate.replace(b"/Info 4", b"/Encrypt 4", 1),
+                duplicate.replace(b"/Info 4 0 R", b"/Info (bad)", 1)):
+        assert normalize_trailer(bad) == bad
+    with pytest.raises(IngestionError, match="malformed_document"):
+        ingest_document(duplicate.replace(b"/Root", b"/Root 2 0 R /Root"), "bad.pdf", PDF_TYPE)
+
+
+def scanned_table():
+    from PIL import Image, ImageDraw, ImageFont
+
+    sheet = Image.new("RGB", (1200, 1500), "white")
+    pen = ImageDraw.Draw(sheet)
+    font = ImageFont.load_default(size=34)
+    pen.text((130, 190), "Course assessment", font=font, fill="black")
+    for y in (300, 396, 492, 588):
+        pen.line((110, y, 1090, y), fill="black", width=3)
+    for x in (110, 740, 1090):
+        pen.line((x, 300, x, 588), fill="black", width=3)
+    for i, (label, value) in enumerate([("Practice", "25%"), ("Final exam", "75%"), ("Total", "100%")]):
+        pen.text((140, 324 + i * 96), label, font=font, fill="black")
+        pen.text((830, 324 + i * 96), value, font=font, fill="black")
+    output = BytesIO()
+    sheet.save(output, "PDF", resolution=144)
+    return output.getvalue()
+
+
+def test_mixed_pdf_uses_ocr_only_on_scanned_pages_and_keeps_table_values():
+    from pypdf import PdfReader
+
+    writer = PdfWriter()
+    for pdf in (make_pdf("First chapter"), scanned_table(), make_pdf("Closing chapter")):
+        writer.add_page(PdfReader(BytesIO(pdf)).pages[0])
+    output = BytesIO()
+    writer.write(output)
+    result = ingest_document(output.getvalue(), "mixed.pdf", PDF_TYPE)
+    assert result.page_count == 3
+    assert result.chunks[0] == ("page:1", "First chapter")
+    assert result.chunks[-1] == ("page:3", "Closing chapter")
+    rows = [text for loc, text in result.chunks if loc.startswith("page:2,row:")]
+    assert any("Practice" in row and "25%" in row for row in rows)
+    assert any("Final exam" in row and "75%" in row for row in rows)
+
+
+def test_scan_with_searchable_header_still_reads_rows():
+    from pypdf import PdfReader
+
+    writer = PdfWriter()
+    page = writer.add_page(PdfReader(BytesIO(scanned_table())).pages[0])
+    page.merge_page(PdfReader(BytesIO(make_pdf("Page 1 of 3"))).pages[0])
+    output = BytesIO()
+    writer.write(output)
+    result = ingest_document(output.getvalue(), "header.pdf", PDF_TYPE)
+    assert any("Page 1 of 3" in text for _, text in result.chunks)
+    assert any(loc.startswith("page:1,row:") and "75%" in text for loc, text in result.chunks)
+
+
+def test_scan_budget_stops_without_partial_ready():
+    from backend.app.services.pdf_worker import MAX_SCANS
+
+    pdf = PdfWriter()
+    for _ in range(MAX_SCANS + 1):
+        pdf.add_blank_page(width=300, height=400)
+    output = BytesIO()
+    pdf.write(output)
+    with pytest.raises(IngestionError, match="document_too_complex"):
+        ingest_document(output.getvalue(), "blank.pdf", PDF_TYPE)
+
+
+def test_docx_rows_stay_together_including_merged_cells():
+    doc = Document()
+    table = doc.add_table(rows=1, cols=3)
+    table.cell(0, 0).merge(table.cell(0, 1)).text = "Lab work"
+    table.cell(0, 2).text = "32 %"
+    out = BytesIO()
+    doc.save(out)
+    result = ingest_document(out.getvalue(), "outline.docx", DOCX_TYPE)
+    assert result.chunks == (("table:1,row:1", "Lab work | 32 %"),)
+
+
+def test_decoder_timeout_is_safe_and_never_inherits_secrets(monkeypatch):
+    import subprocess
+
+    def timeout(args, **kwargs):
+        assert "GROQ_API_KEY" not in kwargs["env"]
+        assert "SMARTCAMPUS_DATABASE_URL" not in kwargs["env"]
+        assert 0 < kwargs["timeout"] < 120
+        raise subprocess.TimeoutExpired(args, 1)
+
+    monkeypatch.setenv("GROQ_API_KEY", "synthetic")
+    monkeypatch.setattr(subprocess, "run", timeout)
+    with pytest.raises(IngestionError, match="document_processing_timeout"):
+        ingest_document(make_pdf(), "source.pdf", PDF_TYPE)
