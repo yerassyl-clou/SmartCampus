@@ -162,7 +162,8 @@ def test_abandoned_worker_expires_without_restarting_or_resurrecting_deleted_con
     assert db.execute("SELECT count(*) FROM smartcampus_private.upload_parts").fetchone() == (0,)
 
 
-def test_chat_keeps_ranked_citations_across_pagination_replay_and_deletion(lab, monkeypatch):
+@pytest.mark.parametrize("delete_target", ["document", "course"])
+def test_chat_keeps_ranked_citations_across_pagination_replay_and_deletion(lab, monkeypatch, delete_target):
     from io import BytesIO
     from docx import Document
     from backend.app.routes.v2 import pg_chat
@@ -215,6 +216,27 @@ def test_chat_keeps_ranked_citations_across_pagination_replay_and_deletion(lab, 
         assert citation["quote"] in source["quote"] and citation["page_or_section"] == source["page_or_section"]
     assert db.execute("SELECT count(*) FROM message_citations").fetchone() == (4,)
     chunk = result["citations"][0]["chunk_id"]
+    if delete_target == "course":
+        from backend.app.routes.v2 import workspace
+
+        other = workspace.pg_create_course(workspace.Course(name="Keep"), req, uuid4(), actor)["data"]["id"]
+        delete = SimpleNamespace(method="DELETE", url=SimpleNamespace(path=f"/courses/{course}"), state=req.state)
+        operation = uuid4()
+        for _ in range(2):
+            assert workspace.pg_delete_course(course, delete, operation, actor)["data"] == {"status": "deleted"}
+        assert db.execute("SELECT id FROM courses").fetchall() == [(UUID(other),)]
+        for table in ("messages", "threads", "message_citations", "document_chunks", "documents",
+                      "upload_intents", "smartcampus_private.upload_parts"):
+            assert db.execute(f"SELECT count(*) FROM {table}").fetchone() == (0,), table
+        assert db.execute("SELECT state FROM cleanup_jobs").fetchall() == [("completed",)]
+        assert db.execute("SELECT owner_key, terminal_status FROM upload_admission_receipts").fetchall() == [
+            (UUID(actor), "removed")]
+        assert db.execute("SELECT count(*) FROM upload_processing_attempts").fetchone() == (1,)
+        assert db.execute("SELECT count(*) FROM ai_usage_ledger").fetchone() == (2,)
+        with pytest.raises(HTTPException) as missing:
+            pg_chat.source_excerpt(req, doc, UUID(chunk), actor)
+        assert missing.value.status_code == 404
+        return
     db.execute("UPDATE document_chunks SET locator='elsewhere' WHERE id=%s", (chunk,))
     assert send(key)["text"] == "[Source removed]"
     files.delete(doc, req, uuid4(), actor)
