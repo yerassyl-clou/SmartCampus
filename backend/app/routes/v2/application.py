@@ -1,4 +1,5 @@
 import os
+import re
 from uuid import uuid4
 
 from fastapi import FastAPI, Request
@@ -61,7 +62,11 @@ async def validation_error(request, exc):
 
 @api.get("/health")
 def health(request: Request):
-    return response(request,{"status":"ok","mode":"workspace" if service else "public-demo"})
+    data = {"status": "ok", "mode": "workspace" if service else "public-demo"}
+    revision = os.getenv("VERCEL_GIT_COMMIT_SHA", "")
+    if re.fullmatch("[0-9a-f]{40}", revision):
+        data["revision"] = revision
+    return response(request, data)
 
 
 @api.get("/ready")

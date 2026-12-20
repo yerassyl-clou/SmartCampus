@@ -102,3 +102,64 @@ test('course reader keeps the exact verified citation across pane and locale cha
     }
   }
 })
+
+test('processing survives reload, reads status only, and every cited row opens separately', async ({page}) => {
+  const document_id = '00000000-0000-4000-8000-000000000003'
+  const citations = ['Practice | 25%', 'Final exam | 75%'].map((quote,index) => ({
+    document_id, quote, chunk_id:'00000000-0000-4000-8000-00000000000' + (index + 4),
+    page_or_section:'page:8,row:' + (index + 1),
+  }))
+  const writes = []
+  const opened = []
+  let ready = false
+  await page.route('**/api/v2/**', async route => {
+    const req = route.request()
+    const url = new URL(req.url())
+    const path = url.pathname
+    if (req.method() !== 'GET') writes.push(path)
+    const reply = data => route.fulfill({json:{request_id:'test',data}})
+    const rows = (...items) => reply({items,next_cursor:null})
+    if (path.endsWith('/session')) return reply({
+      verified:true, allowed_mode:'workspace', role:'student',
+      current_notice_version:'v1', notice_version:'v1', consent_state:'accepted',
+    })
+    if (path.endsWith('/courses/'+course)) return reply({id:course,name:'Art workshop'})
+    if (path.endsWith('/documents')) return rows({
+      id:document_id,title:'outline.pdf',version:1,status:ready?'ready':'processing',
+    })
+    if (path.endsWith('/threads')) return rows({id:thread,course_id:course})
+    if (path.endsWith('/messages')) return rows({
+      id:'00000000-0000-4000-8000-000000000006',text:'Practice [1]\nFinal exam [2]',
+      kind:'grounded',role:'assistant',locale:'en',citations,
+    })
+    if (path.endsWith('/source')) {
+      const id = url.searchParams.get('chunk_id')
+      opened.push(id)
+      return reply(citations.find(c => c.chunk_id === id))
+    }
+    return rows()
+  })
+  await page.goto('/app/courses/'+course+'/chats/'+thread)
+  for (let i=0; i<2; i++) {
+    const documents = page.locator('button[aria-controls="work-documents"]')
+    await documents.click()
+    await page.locator('header select').selectOption('ru')
+    await expect(page.locator('.sc-document-state')).toHaveText('Распознаём')
+    if (!i) await page.reload()
+  }
+  ready = true
+  await expect(page.locator('.sc-document-state')).toHaveText('Готово', {timeout:7500})
+  await page.locator('button[aria-controls="work-chat"]').click()
+  const sources = page.locator('.sc-chat-sources > button')
+  await expect(sources).toHaveCount(2)
+  for (const [index, citation] of citations.entries()) {
+    await expect(sources.nth(index)).toContainText('[' + (index + 1) + '] Стр. 8')
+    await sources.nth(index).click()
+    await expect(page.getByRole('dialog').locator('mark')).toHaveText(citation.quote)
+    await page.keyboard.press('Escape')
+    await expect(sources.nth(index)).toBeFocused()
+  }
+  expect(opened).toEqual(citations.map(c => c.chunk_id))
+  expect(writes).toEqual([])
+  expect(await page.evaluate(()=>document.documentElement.scrollWidth)).toBe(360)
+})

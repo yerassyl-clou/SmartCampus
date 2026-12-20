@@ -176,6 +176,14 @@ def serve(dsn, root, test=False):
     def guard(event, args):
         if event == "socket.connect" and args[1] != str(home / ".s.PGSQL.55497"):
             raise PermissionError("Stage network disabled")
+        # The sole child is the production offline decoder. It accepts stdin,
+        # installs its own no-network/no-children hook and has no credentials.
+        if event == "subprocess.Popen":
+            worker = str(root / "backend/app/services/pdf_worker.py")
+            runtime = {"PYTHONPATH": os.pathsep.join(p for p in sys.path if os.path.isabs(p)),
+                       "OMP_THREAD_LIMIT": "1", "OPENBLAS_NUM_THREADS": "1"}
+            if args == (sys.executable, [sys.executable, "-B", worker], None, runtime):
+                return
         if event in ("subprocess.Popen", "os.system", "os.posix_spawn", "socket.getaddrinfo"):
             raise PermissionError("Stage external commands and DNS disabled")
 

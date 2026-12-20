@@ -1,4 +1,6 @@
 """Course chat and human-reviewed dates for the workspace service."""
+from hashlib import sha256
+from itertools import groupby
 import json
 import os
 import re
@@ -12,6 +14,7 @@ from ...data.activity import record
 from ...data.workspace_pg import mutate, owned_deadline, transaction
 from ...services.chat_v2 import answer, groq_selector, LEAD
 from ...services.deadline_candidates import extract_candidates
+from ...services.syllabus_answers import plan, state_answer, structured_answer
 
 router = APIRouter()
 
@@ -87,36 +90,91 @@ def source_excerpt(request: Request, ident: UUID, chunk_id: UUID | None = None,
         return response(request, row)
 
 
+def digest(locator, text):
+    return sha256((locator + "\0" + text).encode()).hexdigest()
+
+
+def restore_message(rows):
+    row = rows[0]
+    item = {k: row[k] for k in ("id", "role", "text")}
+    if row["role"] != "assistant":
+        return item
+    locale = row["locale"] or "en"
+    item.update(locale=locale, kind=row["answer_kind"] or "insufficient", citations=[])
+    prefix = LEAD[locale] + ": «"
+    legacy = row["answer_kind"] is None and row["text"].startswith(prefix)
+    if not legacy and item["kind"] != "grounded":
+        return item
+
+    expected = 1 if legacy else row["citation_count"]
+    citations = []
+    for ordinal, source in enumerate(rows, 1):
+        if not source["chunk_id"]:
+            break
+        if legacy:
+            quote = row["text"][len(prefix):-1]
+        else:
+            if ordinal != source["ordinal"]:
+                break
+            quote = source["excerpt"][source["quote_start"]:source["quote_end"]]
+            if digest(source["locator"], quote) != source["quote_hash"]:
+                break
+        if not quote or quote not in source["excerpt"]:
+            break
+        citations.append(dict(document_id=source["document_id"], chunk_id=source["chunk_id"],
+                              page_or_section=source["locator"], quote=quote))
+    if not expected or len(citations) != expected or len(rows) != expected:
+        item.update(kind="insufficient", text="[Source removed]")
+    else:
+        item.update(kind="grounded", citations=citations)
+    return item
+
+
 def messages(db, actor, ident, cursor=0, limit=1, message_id=None):
+    # Paginate turns before joining citations. A multi-row answer is one
+    # message and cannot straddle a page boundary.
     rows = db.execute("""
-        SELECT m.id::text, m.role, m.content AS text, m.locale, m.chat_seq,
-               x.id::text AS chunk_id, x.document_id::text, x.locator, x.excerpt
-        FROM messages m
+        WITH selected AS (
+          SELECT m.* FROM messages m
+          WHERE m.owner_key=%s AND m.thread_id=%s AND m.deleted_at IS NULL
+            AND m.chat_seq>%s AND (%s::uuid IS NULL OR m.id=%s)
+          ORDER BY m.chat_seq LIMIT %s
+        )
+        SELECT m.id::text,m.role,m.content AS text,m.locale,m.chat_seq,m.answer_kind,m.citation_count,
+               mc.ordinal,mc.quote_start,mc.quote_end,mc.quote_hash,
+               x.id::text AS chunk_id,x.document_id::text,x.locator,x.excerpt
+        FROM selected m
         LEFT JOIN message_citations mc ON mc.owner_key=m.owner_key AND mc.message_id=m.id
         LEFT JOIN documents d ON d.owner_key=mc.owner_key AND d.id=mc.document_id
              AND d.deleted_at IS NULL AND d.ingestion_status='ready'
         LEFT JOIN document_chunks x ON x.owner_key=d.owner_key AND x.document_id=d.id
              AND x.id=mc.chunk_id AND x.deleted_at IS NULL
-        WHERE m.owner_key=%s AND m.thread_id=%s AND m.deleted_at IS NULL
-          AND m.chat_seq>%s AND (%s::uuid IS NULL OR m.id=%s)
-        ORDER BY m.chat_seq LIMIT %s""", (actor, ident, cursor, message_id, message_id, limit+1)).fetchall()
-    items = []
-    for row in rows[:limit]:
-        item = {k: row[k] for k in ("id", "role", "text")}
-        if row["role"] == "assistant":
-            locale = row["locale"] or "en"
-            item.update(locale=locale, kind="insufficient", citations=[])
-            prefix = LEAD[locale] + ": «"
-            if row["text"].startswith(prefix):
-                quote = row["text"][len(prefix):-1]
-                if row["chunk_id"] and quote and quote in row["excerpt"]:
-                    item.update(kind="grounded", citations=[dict(
-                        document_id=row["document_id"], chunk_id=row["chunk_id"],
-                        page_or_section=row["locator"], quote=quote)])
-                else:
-                    item["text"] = "[Source removed]"
-        items.append(item)
-    return {"items": items, "next_cursor": str(rows[limit-1]["chat_seq"]) if len(rows)>limit else None}
+        ORDER BY m.chat_seq,mc.ordinal""", (actor, ident, cursor, message_id, message_id, limit+1))
+    groups = [(seq, list(group)) for seq, group in groupby(rows, lambda item: item["chat_seq"])]
+    items = [restore_message(group) for _, group in groups[:limit]]
+    return {"items": items, "next_cursor": str(groups[limit-1][0]) if len(groups)>limit else None}
+
+
+def save_turn(db, actor, ident, body, result, sources):
+    db.execute("""
+        INSERT INTO messages(owner_key,thread_id,role,content,locale)
+        VALUES (%s,%s,'user',%s,%s)""", (actor, ident, body.question, body.locale))
+    row = db.execute("""
+        INSERT INTO messages(owner_key,thread_id,role,content,locale,answer_kind,citation_count)
+        VALUES (%s,%s,'assistant',%s,%s,%s,%s) RETURNING id::text""",
+        (actor, ident, result["text"], result["locale"], result["kind"], len(result["citations"]))).fetchone()
+    authorized = {source["chunk_id"]: source for source in sources}
+    for ordinal, citation in enumerate(result["citations"], 1):
+        source = authorized[citation["chunk_id"]]
+        quote = citation["quote"]
+        start = source["quote"].index(quote)
+        db.execute("""
+            INSERT INTO message_citations(owner_key,message_id,document_id,chunk_id,
+                                          ordinal,quote_start,quote_end,quote_hash)
+            VALUES (%s,%s,%s,%s,%s,%s,%s,%s)""", (
+            actor, row["id"], source["document_id"], source["chunk_id"], ordinal,
+            start, start + len(quote), digest(source["page_or_section"], quote)))
+    return row
 
 
 @router.get("/threads/{ident}/messages")
@@ -212,7 +270,12 @@ def send(request: Request, ident: UUID, body: Question, key: Key, actor=Depends(
         raise HTTPException(422, "invalid_request")
     mode = os.getenv("SMARTCAMPUS_AI_MODE")
     secret = os.getenv("GROQ_API_KEY", "").strip() if mode == "groq" else ""
-    if not secret and (mode != "extractive" or os.getenv("VERCEL")):
+    request_plan = plan(body.question, body.locale)
+    # Structured answers run on authorized rows on this server. Count each
+    # question against the same ledger without disclosing contacts externally.
+    if request_plan.fields:
+        secret = ""
+    elif not secret and (mode != "extractive" or os.getenv("VERCEL")):
         raise HTTPException(503, "provider_unavailable")
 
     operation = uuid5(NAMESPACE_URL, f"smartcampus/chat/{actor}/{key}")
@@ -237,27 +300,35 @@ def send(request: Request, ident: UUID, body: Question, key: Key, actor=Depends(
     # that created the receipt can dispatch, even after a process interruption.
     with transaction(actor, consent=True) as db:
         course_id = thread(db, actor, ident)["course_id"]
-        rows = db.execute("""
-            SELECT chunk_id::text, document_id::text, locator AS page_or_section, excerpt AS quote
-            FROM public.read_context(%s,%s,4)""", (course_id, search_query(body.question))).fetchall()
+        db.execute("SELECT smartcampus_private.api_sweep()")
+        states = {r["ingestion_status"] for r in db.execute("""
+            SELECT ingestion_status FROM documents
+            WHERE owner_key=%s AND course_id=%s AND deleted_at IS NULL""", (actor, course_id))}
+        result = state_answer(states, request_plan.locale)
+        rows, tokens = [], 0
+        if not result and request_plan.fields:
+            # At most five live documents, 500 bounded chunks each. Preserve
+            # adjacency for legacy cells. Do not use a whole-question AND
+            # search, which discards independent sections and translations.
+            rows = db.execute(SOURCES + """
+                AND d.course_id=%s ORDER BY d.is_syllabus DESC,d.created_at DESC,d.id,x.chunk_index
+                LIMIT 2500 FOR SHARE OF c,d,x""", (actor, course_id)).fetchall()
+        elif not result:
+            rows = db.execute("""
+                SELECT chunk_id::text, document_id::text, locator AS page_or_section, excerpt AS quote
+                FROM public.read_context(%s,%s,4)""", (course_id, search_query(body.question))).fetchall()
         try:
-            result, tokens = select_answer(body, rows, secret)
+            if not result and request_plan.fields:
+                result = structured_answer(request_plan, rows, states)
+            elif not result:
+                result, tokens = select_answer(body, rows, secret)
         except Exception as exc:
             error = exc if isinstance(exc, HTTPException) else HTTPException(503, "provider_unavailable")
             settle(db, operation, None, "provider_error")
             receipt = {"status": error.status_code, "error": error.detail}
         else:
             settle(db, operation, tokens, "groq" if secret else "local_extractive")
-            for role, content in (("user", body.question), ("assistant", result["text"])):
-                row = db.execute("""
-                    INSERT INTO messages(owner_key,thread_id,role,content,locale)
-                    VALUES (%s,%s,%s,%s,%s) RETURNING id::text""",
-                    (actor, ident, role, content, body.locale)).fetchone()
-            for citation in result["citations"]:
-                db.execute("""
-                    INSERT INTO message_citations(owner_key,message_id,document_id,chunk_id)
-                    VALUES (%s,%s,%s,%s)""",
-                    (actor, row["id"], citation["document_id"], citation["chunk_id"]))
+            row = save_turn(db, actor, ident, body, result, rows)
             record(db, actor, key, "user_messages")
             record(db, actor, key, "assistant_messages")
             if result["citations"]:
