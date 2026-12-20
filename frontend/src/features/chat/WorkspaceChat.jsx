@@ -182,7 +182,42 @@ function VerifiedSource({ client, citation, t, onDenied, number }) {
   </>
 }
 
-const providerErrors = new Set(['provider_unavailable', 'provider_timeout', 'provider_rate_limit'])
+function Usage({ client, t, sending }) {
+  const [usage, setUsage] = useState(null)
+  useEffect(() => {
+    if (sending) return
+    let timer
+    let read
+    async function refresh() {
+      clearTimeout(timer)
+      read?.abort()
+      read = new AbortController()
+      const { signal } = read
+      try {
+        const next = await client.chatUsage({ signal })
+        if (signal.aborted) return
+        setUsage(next)
+        timer = setTimeout(refresh, next.resetIn + 100)
+      } catch {
+        if (!signal.aborted) setUsage(null)
+      }
+    }
+    refresh()
+    window.addEventListener('focus', refresh)
+    return () => {
+      clearTimeout(timer)
+      read?.abort()
+      window.removeEventListener('focus', refresh)
+    }
+  }, [client, sending])
+  return <div className="sc-muted" aria-live="polite">
+    {usage ? t('chatUsage').replace('{used}', usage.used).replace('{limit}', usage.limit)
+      : t('chatUsageUnknown')}
+    {usage && <div><small>{t(usage.used >= usage.limit ? 'chatExhausted' : 'chatReset')}</small></div>}
+  </div>
+}
+
+const providerErrors = new Set(['provider_unavailable', 'provider_timeout', 'provider_rate_limit', 'provider_invalid_response'])
 
 export function ThreadChat({ embedded, client, route, locale, t, signOut }) {
   const courseId = route.params.courseId.toLowerCase()
@@ -289,7 +324,8 @@ export function ThreadChat({ embedded, client, route, locale, t, signOut }) {
       operation.running = false
       intent.current = uncertain ? operation : null
       setRetrying(uncertain)
-      setProblem(provider ? 'chatProviderUnavailable' : uncertain ? 'chatRetryPending' :
+      setProblem(error.code === 'chat_rate_limit' ? 'chatSlow' :
+        error.code === 'chat_limit' ? 'chatAiLimit' : provider ? 'chatProviderUnavailable' : uncertain ? 'chatRetryPending' :
         error.status === 429 ? 'chatLimit' : 'chatSendFailed')
       return
     } finally {
@@ -338,6 +374,7 @@ export function ThreadChat({ embedded, client, route, locale, t, signOut }) {
             </div>}
           </li>)}
         </ol> : <p>{t('chatEmpty')}</p>}
+        <Usage client={client} t={t} sending={sending} />
         <form className="sc-chat-composer" onSubmit={send}>
           <label htmlFor="sc-chat-question">{t('chatQuestion')}</label>
           <textarea id="sc-chat-question" rows="3" value={question}

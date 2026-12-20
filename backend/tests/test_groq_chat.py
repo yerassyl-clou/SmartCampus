@@ -20,7 +20,7 @@ def test_no_implicit_provider(monkeypatch):
     for mode in ("", "groq", "extractive"):
         monkeypatch.setenv("SMARTCAMPUS_AI_MODE", mode)
         with pytest.raises(HTTPException) as error:
-            pg_chat.send(None, uuid4(), pg_chat.Question(question="Quiz?"), uuid4(), "fixture")
+            pg_chat.select_answer(pg_chat.Question(question="Quiz?"), [{"chunk_id":"1","quote":"Quiz."}], "", None)
         assert error.value.status_code == 503
 
 
@@ -85,5 +85,46 @@ def test_groq_dispatch(monkeypatch, synthetic_chat_cluster):
         assert len(calls) == 2
         with psycopg.connect(dsn) as db:
             assert db.execute("SELECT charged_tokens FROM ai_usage_ledger WHERE state='settled'").fetchall() == [(117,)]
+        def usage():
+            data = pg_chat.chat_usage(request, actor)["data"]
+            assert data["daily_limit"] == 6
+            assert data["resets_at"].timestamp() % 86400 == 19 * 3600  # UTC
+            return data["used"]
+
+        assert usage() == 2
+        with psycopg.connect(dsn, autocommit=True) as db:
+            # An old skipped selection, a local answer and a real call.
+            for outcome, tokens in [("groq", 0), ("local_extractive", 0), ("groq", 121)]:
+                db.execute("""INSERT INTO ai_usage_ledger(operation_id,actor_class,subject_key,
+                    almaty_day,reserved_tokens,state,send_started_at,charged_tokens,outcome_code)
+                    VALUES (%s,'registered',%s,(now() at time zone 'Asia/Almaty')::date,
+                            1500,'settled',now()-interval '5 minutes',%s,%s)""",
+                           (uuid4(), actor, tokens, outcome))
+            assert usage() == 3
+            for _ in range(2):
+                db.execute("""INSERT INTO ai_usage_ledger(operation_id,actor_class,subject_key,
+                    almaty_day,reserved_tokens,state,send_started_at)
+                    VALUES (%s,'registered',%s,(now() at time zone 'Asia/Almaty')::date,
+                            1500,'sending',now()-interval '5 minutes')""", (uuid4(), uuid4()))
+            for expected in (4, 5, 6):
+                # Advance only the test cluster's rolling windows.
+                db.execute("DELETE FROM smartcampus_private.chat_window")
+                db.execute("UPDATE ai_usage_ledger SET send_started_at=now()-interval '5 minutes'")
+                pg_chat.send(request, thread, question, uuid4(), actor)
+                assert usage() == expected
+            assert db.execute("""SELECT count(*) FROM ai_usage_ledger WHERE state='uncertain'
+                              AND charged_tokens=1500 AND outcome_code='dispatch_interrupted'""").fetchone() == (2,)
+            denied = uuid4()
+            for _ in range(2):
+                with pytest.raises(HTTPException, match="chat_limit"):
+                    pg_chat.send(request, thread, question, denied, actor)
+            assert len(calls) == 5
+            for i in range(9):
+                if i % 4 == 0:
+                    db.execute("DELETE FROM smartcampus_private.chat_window")
+                local = pg_chat.Question(question=f"Cafeteria {i}?")
+                assert pg_chat.send(request, thread, local, uuid4(), actor)["data"]["kind"] == "insufficient"
+            assert usage() == 6 and len(calls) == 5
+            assert db.execute("SELECT count(*) FROM ai_usage_ledger").fetchone() == (10,)
     finally:
         verified_claims.reset(token)

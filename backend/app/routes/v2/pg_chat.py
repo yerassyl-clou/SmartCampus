@@ -246,9 +246,13 @@ def settle(db, operation, tokens, outcome):
                (operation, tokens or 0, outcome, tokens is None))
 
 
-def select_answer(body, rows, secret):
+def select_answer(body, rows, secret, before_send):
     if not secret:
-        return extract_answer(body, rows), 0
+        if os.getenv("SMARTCAMPUS_AI_MODE") == "extractive" and not os.getenv("VERCEL"):
+            return extract_answer(body, rows), 0
+        def unavailable(*args):
+            raise HTTPException(503, "provider_unavailable")
+        return extract_answer(body, rows, unavailable), 0
     from openai import OpenAI
 
     # Zero if no eligible excerpt or the prompt exceeds the input allowance.
@@ -260,46 +264,72 @@ def select_answer(body, rows, secret):
 
     with OpenAI(api_key=secret, base_url="https://api.groq.com/openai/v1",
                 max_retries=0, timeout=8) as client:
-        result = extract_answer(body, rows, groq_selector(client, usage))
+        result = extract_answer(body, rows, groq_selector(client, usage, before_send))
     return result, tokens
+
+
+@router.get("/chat/usage")
+def chat_usage(request: Request, actor=Depends(require_actor)):
+    with transaction(actor) as db:
+        return response(request, required(db.execute(
+            "SELECT * FROM smartcampus_private.chat_usage()").fetchone()))
+
+
+def finish(db, request, actor, ident, key, body, result, rows, error=None):
+    if error:
+        receipt = {"status": error.status_code, "error": error.detail}
+    else:
+        receipt = save_turn(db, actor, ident, body, result, rows)
+        record(db, actor, key, "user_messages")
+        record(db, actor, key, "assistant_messages")
+        if result["citations"]:
+            record(db, actor, receipt["id"], "grounded_chat")
+    db.execute("""
+        UPDATE smartcampus_private.workspace_requests SET result=%s::jsonb
+        WHERE owner_key=%s AND operation_id=%s
+    """, (json.dumps(receipt), actor, key))
+    if not error:
+        items = messages(db, actor, ident, message_id=receipt["id"])["items"]
+        return response(request, required(items)[0])
 
 
 @router.post("/threads/{ident}/messages")
 def send(request: Request, ident: UUID, body: Question, key: Key, actor=Depends(require_actor)):
     if not body.question.strip() or "\x00" in body.question:
         raise HTTPException(422, "invalid_request")
-    mode = os.getenv("SMARTCAMPUS_AI_MODE")
-    secret = os.getenv("GROQ_API_KEY", "").strip() if mode == "groq" else ""
-    request_plan = plan(body.question, body.locale)
-    # Structured answers run on authorized rows on this server. Count each
-    # question against the same ledger without disclosing contacts externally.
-    if request_plan.fields:
-        secret = ""
-    elif not secret and (mode != "extractive" or os.getenv("VERCEL")):
-        raise HTTPException(503, "provider_unavailable")
-
     operation = uuid5(NAMESPACE_URL, f"smartcampus/chat/{actor}/{key}")
-    admitted = False
-    with transaction(actor, consent=True) as db:
+    started = False
+    with transaction(actor) as db:
         thread(db, actor, ident)
 
         def start():
-            nonlocal admitted
-            admit(db, actor, operation, 1500 if secret else 1)
-            admitted = True
+            nonlocal started
+            started = db.execute("SELECT smartcampus_private.start_chat() AS ok").fetchone()["ok"]
+            if not started:
+                raise HTTPException(429, "chat_rate_limit")
             return {"pending": True}
 
         receipt = mutate(db, request, actor, key, body.model_dump(), start)
-        if not admitted:
+        if not started:
             if "id" not in receipt:
-                raise HTTPException(receipt.get("status", 503), receipt.get("error", "provider_unavailable"))
+                raise HTTPException(receipt.get("status", 409), receipt.get("error", "send_pending"))
             items = messages(db, actor, ident, message_id=receipt["id"])["items"]
             return response(request, required(items)[0])
 
-    # Commit the dispatch and fingerprint before network I/O. Only the request
-    # that created the receipt can dispatch, even after a process interruption.
-    with transaction(actor, consent=True) as db:
+    request_plan = plan(body.question, body.locale)
+    dispatched = False
+    error = None
+    result = None
+    with transaction(actor) as db:
         course_id = thread(db, actor, ident)["course_id"]
+        # Bound expensive searches independently from provider concurrency.
+        slot = db.execute("""SELECT pg_try_advisory_xact_lock(73119,1)
+                              OR pg_try_advisory_xact_lock(73119,2) AS ok""").fetchone()
+        if not slot["ok"]:
+            error = HTTPException(429, "chat_rate_limit")
+            finish(db, request, actor, ident, key, body, None, [], error)
+            db.commit()
+            raise error
         db.execute("SELECT smartcampus_private.api_sweep()")
         states = {r["ingestion_status"] for r in db.execute("""
             SELECT ingestion_status FROM documents
@@ -317,32 +347,50 @@ def send(request: Request, ident: UUID, body: Question, key: Key, actor=Depends(
             rows = db.execute("""
                 SELECT chunk_id::text, document_id::text, locator AS page_or_section, excerpt AS quote
                 FROM public.read_context(%s,%s,4)""", (course_id, search_query(body.question))).fetchall()
+
+        def before_send():
+            nonlocal dispatched
+            # Roll back a denied reservation without losing the request receipt.
+            with db.transaction():
+                admit(db, actor, operation, 1500)
+            # No I/O until the fingerprint and sending state are durable.
+            # This ends the role/claims scope. Never query this connection again.
+            db.commit()
+            dispatched = True
+
         try:
             if not result and request_plan.fields:
                 result = structured_answer(request_plan, rows, states)
             elif not result:
-                result, tokens = select_answer(body, rows, secret)
+                secret = (os.getenv("GROQ_API_KEY", "").strip()
+                          if os.getenv("SMARTCAMPUS_AI_MODE") == "groq" else "")
+                result, tokens = select_answer(body, rows, secret, before_send)
         except Exception as exc:
             error = exc if isinstance(exc, HTTPException) else HTTPException(503, "provider_unavailable")
-            settle(db, operation, None, "provider_error")
-            receipt = {"status": error.status_code, "error": error.detail}
-        else:
-            settle(db, operation, tokens, "groq" if secret else "local_extractive")
-            row = save_turn(db, actor, ident, body, result, rows)
-            record(db, actor, key, "user_messages")
-            record(db, actor, key, "assistant_messages")
-            if result["citations"]:
-                record(db, actor, row["id"], "grounded_chat")
-            receipt = row
-        db.execute("""
-            UPDATE smartcampus_private.workspace_requests SET result=%s::jsonb
-            WHERE owner_key=%s AND operation_id=%s
-        """, (json.dumps(receipt), actor, key))
-        if "id" in receipt:
-            items = messages(db, actor, ident, message_id=receipt["id"])["items"]
-            return response(request, required(items)[0])
-    # Raise after commit so ambiguous dispatches remain fully charged.
-    raise HTTPException(receipt["status"], receipt["error"])
+        if not dispatched:
+            reply = finish(db, request, actor, ident, key, body, result, rows, error)
+
+    if dispatched:
+        # Re-authorize after network I/O. A deleted source must not reappear.
+        with transaction(actor) as db:
+            settle(db, operation, None if error else tokens, "provider_error" if error else "groq")
+            if not error:
+                try:
+                    thread(db, actor, ident)
+                    for citation in result["citations"]:
+                        live = required(db.execute(SOURCES + """
+                            AND d.course_id=%s AND x.id=%s FOR SHARE OF c,d,x""",
+                            (actor, course_id, citation["chunk_id"])).fetchone())
+                        if (citation["quote"] not in live["quote"] or
+                                citation["page_or_section"] != live["page_or_section"]):
+                            raise HTTPException(404, "resource_missing")
+                        rows = [live]
+                except HTTPException as exc:
+                    error = exc
+            reply = finish(db, request, actor, ident, key, body, result, rows, error)
+    if error:
+        raise error
+    return reply
 
 
 def available(db, actor, course_id=None):

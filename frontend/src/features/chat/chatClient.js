@@ -56,6 +56,15 @@ function pageQuery({ cursor, limit }) {
 export function createChatClient(call) {
   if (typeof call !== 'function') throw new TypeError('A verified workspace call is required')
   return {
+    async chatUsage({ signal } = {}) {
+      const { data } = await call('GET', '/chat/usage', { signal })
+      const resetIn = Date.parse(data?.resets_at) - Date.parse(data?.server_time)
+      if (!Number.isInteger(data?.used) || data.used < 0 || !Number.isInteger(data.daily_limit) ||
+          data.daily_limit < 1 || !Number.isFinite(resetIn) || resetIn <= 0 || resetIn > 86400000) {
+        throw new ChatApiError()
+      }
+      return { used: data.used, limit: data.daily_limit, resetIn }
+    },
     async listThreads(courseId, options = {}) {
       return call('GET', '/courses/' + requireUuid(courseId) + '/threads' + pageQuery(options), { signal: options.signal })
     },
