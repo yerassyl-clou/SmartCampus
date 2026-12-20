@@ -45,10 +45,15 @@ export default function ServiceCourseDocuments({
     const controller = new AbortController()
     const { signal } = controller
     setProblem('')
+    let timer
+    let interval = 1600
+    function failed(error) {
+      if (!signal.aborted && !denied(error)) setProblem('serviceDocumentsError')
+    }
     async function load() {
-      const [docsPage, candidatesPage] = await Promise.all([
-        client.listDocuments(courseId, { signal }), client.listCandidates(courseId, { signal }),
-      ])
+      // Poll only the read endpoint. A reload must never replay an upload
+      // or start another recognition task.
+      const docsPage = await client.listDocuments(courseId, { signal })
       const documents = rows(docsPage, row => {
         if (!row?.title?.trim() || !Number.isSafeInteger(row.version) || row.version < 1 ||
             !['reserved','processing','ready','failed','uploading','uploaded'].includes(row.status)) {
@@ -56,14 +61,23 @@ export default function ServiceCourseDocuments({
         }
         return {id:requireWorkspaceUuid(row.id),title:row.title,status:row.status}
       })
+      if (signal.aborted) return
+      if (documents.some(row => row.status === 'processing')) {
+        setSnapshot(previous => ({ documents, candidates: previous?.candidates ?? [] }))
+        timer = setTimeout(() => load().catch(failed), interval)
+        interval = Math.min(interval + 600, 4500)
+        return
+      }
+      const candidatesPage = await client.listCandidates(courseId, { signal })
       const documentIds = new Set(documents.map(row => row.id))
       const candidates = rows(candidatesPage, row => parseCandidate(row, courseId, documentIds))
       if (!signal.aborted) setSnapshot({ documents, candidates })
     }
-    load().catch(error => {
-      if (!signal.aborted && !denied(error)) setProblem('serviceDocumentsError')
-    })
-    return () => controller.abort()
+    load().catch(failed)
+    return () => {
+      clearTimeout(timer)
+      controller.abort()
+    }
   }, [client, courseId, attempt, denied])
 
   async function showSource(event, documentId, original) {
@@ -111,13 +125,13 @@ export default function ServiceCourseDocuments({
       : <a href={location.pathname}>{t('reloadNotice')}</a>}
     {problem && <p role="alert" className="sc-error">{t(problem)}</p>}
     {!snapshot && !problem && <p role="status">{t('loading')}</p>}
-    {!snapshot && problem && <Action onClick={() => setAttempt(value => value + 1)}>{t('retry')}</Action>}
+    {problem === 'serviceDocumentsError' && <Action onClick={() => setAttempt(value => value + 1)}>{t('retry')}</Action>}
     {snapshot && <>
       {snapshot.documents.length === 0 && <p>{t('emptyDocs')}</p>}
       <ul className="sc-work-list">
         {snapshot.documents.map(row => <li key={row.id}>
           <strong dir="auto">{row.title}</strong>
-          <span className="sc-document-state">{t(['uploaded','uploading'].includes(row.status)?'processing':row.status)}</span>
+          <span className="sc-document-state" role="status">{t(['uploaded','uploading'].includes(row.status)?'processing':row.status)}</span>
           <div className="sc-actions">
             {row.status === 'ready' && <>
               <Action disabled={pending} onClick={event => showSource(event, row.id)}>{t('source')}</Action>

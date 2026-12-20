@@ -126,7 +126,14 @@ function CourseChatView({ client, courseId, t }) {
   </Card>
 }
 
-function VerifiedSource({ client, citation, t, onDenied }) {
+function sourceLabel(locator, t) {
+  return locator.split(',').map(part => {
+    const match = /^(page|table|row|cell|paragraph):(\d+)$/.exec(part)
+    return match ? t('locator_' + match[1]) + ' ' + match[2] : part
+  }).join(' · ')
+}
+
+function VerifiedSource({ client, citation, t, onDenied, number }) {
   const [result, setResult] = useState(null)
   const dialog = useRef(null)
   const trigger = useRef(null)
@@ -154,7 +161,9 @@ function VerifiedSource({ client, citation, t, onDenied }) {
   }
 
   return <>
-    <Action onClick={open}>{t('chatOpenSource')}</Action>
+    <Action onClick={open}>{number
+      ? '[' + number + '] ' + sourceLabel(citation.page_or_section, t)
+      : t('chatOpenSource')}</Action>
     <dialog ref={dialog} className="sc-dialog sc-reader" aria-label={t('source')} onClose={() => {
       controller.current?.abort()
       trigger.current?.focus()
@@ -322,8 +331,11 @@ export function ThreadChat({ embedded, client, route, locale, t, signOut }) {
           {messages.map(message => <li key={message.id} data-role={message.role}>
             <strong>{t(message.role === 'user' ? 'chatYou' : 'chatAssistant')}</strong>
             <p lang={message.locale}>{message.text}</p>
-            {message.citations?.map(citation => <VerifiedSource key={citation.chunk_id}
-              client={client} citation={citation} t={t} onDenied={() => deny('denied')} />)}
+            {!!message.citations?.length && <div className="sc-chat-sources" role="group" aria-label={t('chatOpenSource')}>
+              {message.citations.map((citation, index) => <VerifiedSource key={citation.chunk_id}
+                client={client} citation={citation} t={t} number={message.citations.length > 1 ? index + 1 : null}
+                onDenied={() => deny('denied')} />)}
+            </div>}
           </li>)}
         </ol> : <p>{t('chatEmpty')}</p>}
         <form className="sc-chat-composer" onSubmit={send}>

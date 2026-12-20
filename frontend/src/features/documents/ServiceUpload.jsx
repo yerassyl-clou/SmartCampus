@@ -12,7 +12,9 @@ const labels = {
     'После обработки сохраняются текст и сведения о файле. Оригинал удаляется.',
     'Өңдеуден кейін мәтін мен файл туралы мәліметтер сақталады. Түпнұсқа жойылады.'],
   failed:['Could not read the document. Delete it and upload a readable file.','Не удалось прочитать документ. Удалите его и загрузите читаемый файл.','Құжатты оқу мүмкін болмады. Оны жойып, оқылатын файлды жүктеңіз.'],
-  processing:['Processing','Обработка','Өңделуде'],
+  processing:['Recognizing text','Распознаём','Мәтін танылуда'],
+  waitProcessing:['Another file is being processed. Retry shortly.','Другой файл ещё обрабатывается. Повторите чуть позже.','Басқа файл әлі өңделуде. Кейінірек қайталаңыз.'],
+  uploadLimit:['Upload or processing quota reached.','Исчерпан лимит загрузок или обработки.','Жүктеу немесе өңдеу шегіне жеттіңіз.'],
   reserved:['Awaiting upload','Ожидание загрузки','Жүктеуді күтуде'],
   reloadNotice:['Review the current privacy notice','Открыть действующее уведомление','Қолданыстағы хабарламаны қарау'],
   uploaded:['Document ready','Документ готов','Құжат дайын'],
@@ -66,11 +68,11 @@ export default function ServiceUpload({client,courseId,accessToken,t,perform,pen
       if (receipt.status === 'ready') setStatus('uploaded')
       refresh()
     }, error => {
-      const known = {expired:'expiredUpload', 'invalid-input':'invalidType', document_limit:'documentLimit',
+      const known = {quota_reached:'uploadLimit', processing_in_progress:'waitProcessing', expired:'expiredUpload', 'invalid-input':'invalidType', document_limit:'documentLimit',
         duplicate_document:'duplicate', duplicate:'duplicate', consent_required:'reloadNotice'}
       const reason = error.status === 403 ? 'reloadNotice' :
         Object.hasOwn(known,error.code) ? known[error.code] : null
-      if (reason || error.status === 422) transfer.current = null
+      if ((reason && !['waitProcessing','uploadLimit'].includes(reason)) || error.status === 422) transfer.current = null
       if (error.status === 403) {
         location.reload()
         return

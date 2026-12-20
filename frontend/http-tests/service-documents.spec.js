@@ -1,4 +1,5 @@
 import { test, expect } from '@playwright/test'
+import { createHash } from 'node:crypto'
 
 test('a lost PATCH receipt resumes the original file, then verifies the exact candidate, removes binary access and deletes', async ({page}) => {
   const course = crypto.randomUUID()
@@ -36,7 +37,10 @@ test('a lost PATCH receipt resumes the original file, then verifies the exact ca
     if (path.endsWith('/candidates')) return rows(ready?[candidate]:[])
     if (path.endsWith('/uploads')) {
       methods.push('reserve')
-      expect(request.postDataJSON()).toEqual({name:row.title,bytes:bytes.length,mime:'application/pdf',syllabus:true})
+      expect(request.postDataJSON()).toEqual({
+        name:row.title,bytes:bytes.length,mime:'application/pdf',syllabus:true,
+        sha256:createHash('sha256').update(bytes).digest('hex'),
+      })
       return reply({document_id:documentId,intent_id:intent,version:1,status:'reserved'})
     }
     if (path.endsWith('/uploads/'+intent)) {

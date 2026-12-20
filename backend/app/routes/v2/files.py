@@ -1,9 +1,10 @@
 """Text-only ingestion. Only unlogged PostgreSQL parts hold in-flight bytes."""
+from hashlib import sha256
 import json
 from typing import Literal
 from uuid import UUID, uuid4
 
-from fastapi import APIRouter, Depends, HTTPException, Request, Response
+from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, Request, Response
 from fastapi.responses import JSONResponse
 from pydantic import Field, StrictBool
 from starlette.concurrency import run_in_threadpool
@@ -25,6 +26,7 @@ class Reservation(Payload):
     mime: str
     bytes: int = Field(strict=True, ge=1, le=10_000_000)
     syllabus: StrictBool = False
+    sha256: str | None = Field(None, pattern=r"^[0-9a-f]{64}$")
 
 
 class Version(Payload):
@@ -35,7 +37,7 @@ def intent(db, actor, ident, column="id"):
     assert column in ("id", "document_id")
     db.execute("SELECT smartcampus_private.api_sweep()")
     row = db.execute(f"""
-        SELECT i.*,d.is_syllabus,i.expires_at <= clock_timestamp() AS expired FROM public.upload_intents i
+        SELECT i.*,d.is_syllabus,t.expected_sha256,i.expires_at <= clock_timestamp() AS expired FROM public.upload_intents i
         JOIN smartcampus_private.text_uploads t ON t.intent_id=i.id
         JOIN public.documents d ON d.owner_key=i.owner_key AND d.id=i.document_id
         JOIN public.courses c ON c.owner_key=d.owner_key AND c.id=d.course_id
@@ -86,7 +88,26 @@ def reserve(ident: UUID, body: Reservation, request: Request, key: Key, actor=De
         db.execute("SELECT smartcampus_private.api_sweep()")
 
         def save():
-            if pg.owned_course(db, actor, ident)["document_count"] >= 5:
+            course = pg.owned_course(db, actor, ident)
+            if body.sha256:
+                # The profile lock serializes admission. Never use a digest
+                # outside its owner and course, even for a duplicate check.
+                prior = db.execute("""
+                    SELECT i.document_id::text,i.id::text AS intent_id,1 AS version,
+                           CASE WHEN i.status='uploading' THEN 'reserved' ELSE i.status END AS status
+                    FROM public.upload_intents i
+                    JOIN smartcampus_private.text_uploads t ON t.intent_id=i.id
+                    JOIN public.documents d ON d.id=i.document_id AND d.owner_key=i.owner_key
+                    WHERE i.owner_key=%s AND i.course_id=%s AND d.deleted_at IS NULL
+                      AND i.media_type=%s AND i.reserved_bytes=%s AND i.original_filename=%s
+                      AND coalesce(i.sha256,t.expected_sha256)=%s
+                      AND (i.status IN ('ready','processing') OR
+                           (i.status IN ('reserved','uploading') AND i.expires_at>clock_timestamp()))
+                    ORDER BY i.created_at DESC LIMIT 1
+                """, (actor, ident, mime, body.bytes, body.name, body.sha256)).fetchone()
+                if prior:
+                    return prior
+            if course["document_count"] >= 5:
                 raise HTTPException(429, "document_limit")
             doc = db.execute("SELECT public.create_owned_document(%s,%s) AS id",
                              (ident, body.name)).fetchone()["id"]
@@ -94,9 +115,10 @@ def reserve(ident: UUID, body: Reservation, request: Request, key: Key, actor=De
                        (body.syllabus, doc, actor))
             row = db.execute("SELECT * FROM public.create_document_upload_intent(%s,%s,%s,%s,%s,%s)",
                              (ident, doc, key, body.name, mime, body.bytes)).fetchone()
-            db.execute("INSERT INTO smartcampus_private.text_uploads(intent_id) VALUES (%s)", (row["intent_id"],))
+            db.execute("INSERT INTO smartcampus_private.text_uploads(intent_id,expected_sha256) VALUES (%s,%s)",
+                       (row["intent_id"], body.sha256))
             return dict(document_id=str(doc), intent_id=str(row["intent_id"]), version=1, status="reserved")
-        return response(request, pg.mutate(db, request, actor, key, body.model_dump(), save))
+        return response(request, pg.mutate(db, request, actor, key, body.model_dump(exclude_none=True), save))
 
 
 def tus(actor, ident, patch, expected):
@@ -139,45 +161,76 @@ async def upload(ident: UUID, request: Request, actor=Depends(require_actor)):
     return await run_in_threadpool(tus, actor, ident, data, request.headers.get("upload-offset"))
 
 
+def process_upload(actor, ident, upload, lease, filename, mime, data, expected):
+    # FastAPI runs this in a worker thread after the response. ContextVars
+    # carry the verified actor. No DB connection is held while parsing.
+    try:
+        if expected and sha256(data).hexdigest() != expected:
+            raise IngestionError("upload_hash_mismatch")
+        result = ingest_document(data, filename, mime)
+    except IngestionError as error:
+        code = error.code
+        result = None
+    except Exception:
+        code = "document_processing_failed"
+        result = None
+    try:
+        with pg.transaction(actor, consent=True) as db:
+            current = intent(db, actor, ident, "document_id")
+            if (current["id"] != upload or current["status"] != "processing"
+                    or current["lease_token"] != lease):
+                return
+            if result is None:
+                db.execute("SELECT smartcampus_private.fail_document_upload(%s,%s,%s)",
+                           (upload, lease, code))
+                return
+            chunks = [{"locator": loc, "excerpt": text} for loc, text in result.chunks]
+            db.execute("SELECT smartcampus_private.complete_document_upload(%s,%s,%s,%s,%s,%s,%s::jsonb)",
+                       (upload, lease, result.actual_bytes, result.sha256, result.file_format,
+                        result.page_count, json.dumps(chunks)))
+            record(db, actor, ident, "document_ready", current["is_syllabus"])
+    except HTTPException:
+        # A delete, revoked consent, expired session or lost lease must win.
+        # The sweep also closes abandoned leases after a database outage.
+        return
+
+
 @router.post("/documents/{ident}/finalize")
-def finalize(ident: UUID, body: Version, request: Request, key: Key, actor=Depends(require_actor)):
+def finalize(ident: UUID, body: Version, request: Request, key: Key,
+             background: BackgroundTasks, actor=Depends(require_actor)):
+    work = None
     with pg.transaction(actor) as db:
         row = intent(db, actor, ident, "document_id")
-        if row["status"] not in ("ready", "failed") and (row["expired"] or row["status"] == "expired"):
+        if row["status"] not in ("ready", "failed", "processing") and (
+                row["expired"] or row["status"] == "expired"):
             return expired()
 
         def save():
-            if row["status"] in ("ready", "failed"):
-                return {"id": str(ident), "status": row["status"]}
+            nonlocal work
+            if row["status"] in ("ready", "failed", "processing"):
+                return {"id": str(ident)}
             if received(db, row["id"]) != row["reserved_bytes"]:
                 raise HTTPException(409, "upload_incomplete")
             lease = uuid4()
-            db.execute("SELECT smartcampus_private.claim_document_upload(%s,%s,%s,120)", (row["id"], actor, lease))
-            # Sequential index scan in bounded batches, including for tiny PATCHes.
-            data = bytearray()
-            with db.cursor(name="upload_parts") as parts:
-                parts.execute("""
-                    SELECT payload FROM smartcampus_private.upload_parts WHERE intent_id=%s
-                    ORDER BY start_byte
-                """, (row["id"],))
-                for part in parts:
-                    data.extend(part["payload"])
-            try:
-                if len(data) != row["reserved_bytes"]:
-                    raise IngestionError("upload_size_reservation_mismatch")
-                result = ingest_document(bytes(data), row["original_filename"], row["media_type"])
-            except Exception as error:
-                # A parser failure must commit the failed state and purge bytes.
-                code = error.code if isinstance(error, IngestionError) else "document_processing_failed"
-                db.execute("SELECT smartcampus_private.fail_document_upload(%s,%s,%s)", (row["id"], lease, code))
-                return {"id": str(ident), "status": "failed", "error_code": code}
-            chunks = [{"locator": loc, "excerpt": text} for loc, text in result.chunks]
-            db.execute("SELECT smartcampus_private.complete_document_upload(%s,%s,%s,%s,%s,%s,%s::jsonb)",
-                       (row["id"], lease, result.actual_bytes, result.sha256, result.file_format,
-                        result.page_count, json.dumps(chunks)))
-            record(db, actor, ident, "document_ready", row["is_syllabus"])
-            return {"id": str(ident), "status": "ready"}
-        return response(request, pg.mutate(db, request, actor, key, body.model_dump(), save))
+            db.execute("SELECT smartcampus_private.claim_document_upload(%s,%s,%s,120)",
+                       (row["id"], actor, lease))
+            data = db.execute("""
+                SELECT smartcampus_private.consume_upload_parts(%s,%s) AS payload
+                """, (row["id"], lease), binary=True).fetchone()["payload"]
+            if not data or len(data) != row["reserved_bytes"]:
+                raise HTTPException(409, "upload_size_reservation_mismatch")
+            work = (actor, ident, row["id"], lease, row["original_filename"], row["media_type"],
+                    data, row["expected_sha256"])
+            return {"id": str(ident)}
+
+        pg.mutate(db, request, actor, key, body.model_dump(), save)
+        # A replay always reads live state, even with a different request key.
+        receipt = {"id": str(ident), "status": "processing" if work else row["status"]}
+        if receipt["status"] == "failed":
+            receipt["error_code"] = row["error_code"]
+    if work:
+        background.add_task(process_upload, *work)
+    return response(request, receipt)
 
 
 @transfer.delete("/uploads/{ident}")

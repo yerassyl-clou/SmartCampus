@@ -19,7 +19,18 @@ DSN = f"host={POOLER} port=6543 dbname=postgres sslmode=verify-full sslrootcert=
 def test_pooler_ca_is_bundled_and_valid():
     config = Path(__file__).resolve().parents[1] / "vercel.json"
     path = json.loads(config.read_text())["functions"]["app/main.py"]["includeFiles"]
-    assert (config.parent / path).resolve() == pg.POOLER_CA
+    assert path.startswith("app/{") and path.endswith("}")
+    patterns = path[len("app/{"):-1].split(",")
+    files = {file.resolve() for pattern in patterns for file in (config.parent / "app").glob(pattern)}
+    assert pg.POOLER_CA in files
+    services = config.parent / "app" / "services"
+    assert {services / name for name in ("pdf_worker.py", "scan_ocr.py")} <= files
+    for language, sha in [
+        ("eng", "7d4322bd2a7749724879683fc3912cb542f19906c83bcc1a52132556427170b2"),
+        ("rus", "e16e5e036cce1d9ec2b00063cf8b54472625b9e14d893a169e2b0dedeb4df225"),
+    ]:
+        model = services / "tessdata" / f"{language}.traineddata"
+        assert model in files and hashlib.sha256(model.read_bytes()).hexdigest() == sha
     ca = ssl.create_default_context(cafile=str(pg.POOLER_CA)).get_ca_certs(binary_form=True)
     assert len(ca) == 1
     assert hashlib.sha256(ca[0]).hexdigest() == "807025ad50d4ed219d2c9c7d299c004f824eb00cf7f65afef607d07b72e6cafa"

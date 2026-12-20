@@ -142,6 +142,9 @@ def transaction(actor, consent=True, *, repeatable=False):
             raise HTTPException(404, "resource_missing") from None
         if exc.sqlstate == "P0001" and "quota" in (exc.diag.message_primary or ""):
             raise HTTPException(429, "quota_reached") from None
+        if exc.sqlstate == "P0001" and exc.diag.message_primary in (
+                "global_processing_in_progress", "user_processing_in_progress"):
+            raise HTTPException(409, "processing_in_progress") from None
         if exc.sqlstate in ("23505", "55P03"):
             raise HTTPException(409, "operation_conflict") from None
         raise HTTPException(503, "storage_unavailable") from None

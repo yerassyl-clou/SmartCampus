@@ -1,0 +1,138 @@
+"""Bilingual, extractive answers for course rules and assessment tables."""
+from dataclasses import dataclass
+from itertools import groupby
+import re
+
+from .chat_v2 import EMPTY
+from .grading import grades
+from .syllabus_evidence import References, contacts, passages, policy
+
+# Identify independent requests. An instructor mentioned as the recipient
+# of a phone/email question does not itself request the person's name.
+INTENTS = {
+    "duration": r"(?:сколько (?:времени|минут|часов)|длит|продолжительност|время на|how long|duration).{0,55}(?:экзам|финал|exam)|(?:экзам|exam).{0,40}(?:длит|минут|duration|how long)",
+    "late": r"опоздан|опозда[тюе]|позж[еа]|просроч|после (?:срока|дедлайна)|не успе|сдать в срок|late (?:work|submi|assign)|submit.{0,25}late|miss.{0,15}deadline",
+    "plagiarism": r"плагиат|списыва|списал|plagiari[sz]",
+    "absence": r"пропус(?:т|к)|не (?:ходить|посещать)|неявк|absen[ct]|miss.{0,12}(?:class|lesson)",
+    "grading": r"распредел\w*.{0,30}(?:балл|процент|оцен)|балл\w*.{0,26}(?:распредел|дают|получ|набрать|состо|начисл)|по баллам|разбивк\w*.{0,20}(?:балл|процент)|(?:оценива|оцениван|оценк)|(?:вес|дол[яи])\b.{0,30}(?:работ|экзам|задан|аттест)|сколько (?:балл|процент)|как (?:счит|вычисл|формир|рассчит|начисл).{0,30}(?:итог|результат|балл)|grading|(?:final|overall) (?:grade|score)|grade (?:breakdown|weight)|(?:points|grades?).{0,15}distribut|assessment (?:criteria|weight|breakdown)",
+    "instructor": r"\bкто\b.{0,55}(?:вед[её]т|препод|лектор|чита|проводит|учит|учитель|обуча)|(?:как зовут|имя|фамили|фио|назови)\b.{0,35}(?:препод|лектор|профессор|учител)|(?:препод\w*|лектор\w*).{0,24}(?:зовут|фио)|who (?:is |are )?.{0,35}(?:teach|instructor|professor|lecturer|runs)|instructor.s? name",
+    "contact": r"контакт|связ[ьаи]|написать|писать|связат|почт|емейл|имейл|мейл|e-?mail|reach (?:him|her|the)|contact",
+    "phone": r"телефон|позвони|звонить|мобильн|номер\w*\s+(?:преподавател|препода|лектора)|phone|call (?:him|her|the)",
+}
+PATTERNS = {key: re.compile(pattern, re.I) for key, pattern in INTENTS.items()}
+CALCULATION = re.compile(r"итог|финальн\w*\s+оцен|складыва|формул|вы[сч]|счита|аттестац|calculat|final grade", re.I)
+OTHER = re.compile(r"стипенди|стоимост|сколько стоит|цена |парковк|столов|адрес (?:дома|прожив)|tuition|parking|cafeteria", re.I)
+MISSING = {
+    "grading": ("распределение баллов", "grade breakdown"),
+    "instructor": ("имя преподавателя", "instructor name"),
+    "contact": ("контакт преподавателя", "instructor contact"),
+    "phone": ("номер телефона", "phone number"),
+    "duration": ("длительность экзамена", "exam duration"),
+    "absence": ("правило о пропусках", "absence policy"),
+    "late": ("правило о просрочке", "late work policy"),
+    "plagiarism": ("последствия плагиата", "plagiarism policy"),
+    "other": ("ответ на остальную часть вопроса", "the rest of the answer"),
+}
+STATE_TEXT = {
+    "processing": {
+        "ru": "Файл ещё обрабатывается. Дождитесь статуса «Готово».",
+        "en": "The file is still being processed. Wait until it is ready.",
+        "kk": "Файл әлі өңделуде. «Дайын» күйін күтіңіз.",
+    },
+    "failed": {
+        "ru": "Не удалось прочитать файл. Проверьте его на странице курса.",
+        "en": "The file could not be read. Check it on the course page.",
+        "kk": "Файлды оқу мүмкін болмады. Курс бетінен тексеріңіз.",
+    },
+}
+
+
+@dataclass(frozen=True)
+class Plan:
+    fields: tuple[str, ...]
+    locale: str
+    calculation: bool
+
+
+def plan(question, locale):
+    fields = []
+    extra = False
+    for clause in re.split(r"[?;!\n]+", question):
+        if not clause.strip():
+            continue
+        selected = [key for key, regex in PATTERNS.items() if regex.search(clause)]
+        if "grading" in selected and any(k in selected for k in ("absence", "plagiarism", "late")):
+            if not re.search(r"распредел|итогов|формул|breakdown|grading|final grade", clause, re.I):
+                selected.remove("grading")
+        if not selected and re.fullmatch(r"(?i)\s*(?:препод\w*|лектор|instructor|professor)\s*", clause):
+            selected = ["instructor"]
+        if not selected and len(clause.split()) > 1 and not re.fullmatch(
+                r"(?i)\s*(?:привет|добрый день|спасибо|подскажите|пожалуйста)[ ,]*", clause):
+            extra = True
+        fields.extend(selected)
+    if fields and (extra or OTHER.search(question)):
+        fields.append("other")
+    if re.search(r"[А-Яа-яЁё]{2}", question) and not re.search("[ӘәҒғҚқҢңӨөҰұҮүҺһІі]", question):
+        locale = "ru"
+    return Plan(tuple(dict.fromkeys(fields)), locale, bool(CALCULATION.search(question)))
+
+
+def state_answer(states, locale):
+    if "ready" in states:
+        return None
+    kind = "processing" if {"pending", "processing"} & states else "failed" if "failed" in states else None
+    if kind:
+        return dict(kind=kind, text=STATE_TEXT[kind][locale], citations=[], locale=locale)
+    return None
+
+
+def structured_answer(request, rows, states):
+    locale = request.locale
+    ru = locale == "ru"
+    refs = References(rows)
+    found = {}
+    incomplete = False
+    # Keep grade totals, individual people and table cells within one
+    # authorized document. A second document may supply a missing field.
+    for _, source in groupby(rows, lambda row: row["document_id"]):
+        blocks = list(passages(source))
+        if "grading" in request.fields and not found.get("grading"):
+            found["grading"], complete = grades(blocks, ru, calculation=request.calculation)
+            incomplete = bool(found["grading"]) and not complete
+        if {"instructor", "contact", "phone"}.intersection(request.fields):
+            for key, values in zip(("instructor", "contact", "phone"), contacts(blocks)):
+                if values and key not in found:
+                    found[key] = values
+        for key in ("late", "duration", "plagiarism", "absence"):
+            if key in request.fields and key not in found:
+                fact = policy(blocks, key, ru)
+                if fact:
+                    found[key] = [fact]
+    output = []
+    missing = []
+    for field in request.fields:
+        facts = found.get(field, [])
+        if not facts:
+            missing.append(MISSING[field][0 if ru else 1])
+            continue
+        for fact in facts:
+            marked = refs.mark(fact)
+            if marked:
+                if field == "instructor":
+                    marked = ("Преподаватель — " if ru else "Instructor — ") + marked
+                if field == "contact":
+                    marked = ("Почта — " if ru else "Email — ") + marked
+                output.append(marked)
+    if incomplete:
+        output.append("Полной разбивки по видам работ в источнике нет." if ru else
+                      "I could not verify a full breakdown by activity.")
+    if missing:
+        if {"pending", "processing"} & states:
+            output.append(STATE_TEXT["processing"][locale])
+        elif "failed" in states:
+            output.append(STATE_TEXT["failed"][locale])
+        if rows:
+            output.append(("В доступных источниках не удалось найти " if ru else
+                           "I could not verify ") + ", ".join(missing) + ".")
+    return dict(kind="grounded" if refs.items else "insufficient", locale=locale,
+                text="\n".join(output) or EMPTY[locale], citations=refs.items)

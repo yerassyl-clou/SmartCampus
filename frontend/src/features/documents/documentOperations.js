@@ -21,13 +21,14 @@ export function documentOperations({ call, uuid, pagination, invalidInput }) {
     async listDocuments(courseId, options = {}) {
       return call('GET', coursePath(courseId) + '/documents' + pagination(options), { signal: options.signal })
     },
-    async reserveUpload(courseId, file, { idempotencyKey, signal, syllabus = false } = {}) {
+    async reserveUpload(courseId, file, { idempotencyKey, signal, syllabus = false, sha256 } = {}) {
       const name = file?.name
       const suffix = typeof name === 'string' && /\.(pdf|docx)$/i.exec(name)?.[1].toLowerCase()
       if (typeof syllabus !== 'boolean' || !suffix || !Number.isSafeInteger(file.size) || file.size < 1 || file.size > maxFileBytes ||
           (file.type && file.type !== mimeTypes[suffix])) throw invalidInput()
+      if (sha256 !== undefined && !/^[a-f0-9]{64}$/.test(sha256)) throw invalidInput()
       return call('POST', coursePath(courseId) + '/uploads', {
-        idempotencyKey, signal, body: { name, mime: mimeTypes[suffix], bytes: file.size, syllabus },
+        idempotencyKey, signal, body: { name, mime: mimeTypes[suffix], bytes: file.size, syllabus, sha256 },
       })
     },
     async finalizeDocument(id, version, options) {

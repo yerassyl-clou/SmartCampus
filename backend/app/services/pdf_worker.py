@@ -1,0 +1,157 @@
+"""One-shot PDF decoder. Only stdin and stdout carry document data.
+
+Run in its own process because PDFium is not thread-safe. The parent enforces
+a wall-clock deadline, even if a native decoder cannot be interrupted.
+"""
+import json
+import math
+import re
+import sys
+from contextlib import ExitStack, closing
+from io import BytesIO
+
+MAX_PAGES = 500
+MAX_CHARACTERS = 1_000_000
+MAX_SCANS = 16
+MAX_PIXELS = 6_000_000
+MAX_SIDE = 4096
+SCALE = 3  # 216 dpi for ordinary pages
+
+
+class Rejected(Exception):
+    pass
+
+
+def normalize_trailer(data):
+    # Some scanners emit a sequence of indirect /Info references, including
+    # stale metadata. Never repair objects, cross references, /Root, /Encrypt
+    # or incremental updates. Only accept this flat final trailer grammar.
+    offset = data.rfind(b"trailer", -4096)
+    if offset < 0:
+        return data
+    trailer = data[offset:]
+    match = re.fullmatch(
+        rb"trailer\s*<<\s*/Size\s+(\d{1,9})\s*/Root\s+(\d{1,9})\s+\d{1,5}\s+R"
+        rb"(?:\s*/Info\s+\d{1,9}\s+\d{1,5}\s+R){2,32}\s*>>\s*"
+        rb"startxref\s+(\d{1,9})\s+%%EOF\s*", trailer)
+    if not match:
+        return data
+    size, root, xref = map(int, match.groups())
+    if not 0 < xref < offset or not data.startswith(b"xref", xref):
+        return data
+    info = list(re.finditer(rb"/Info\s+(\d+)\s+\d+\s+R", trailer))
+    if any(not 0 < int(m[1]) < size or int(m[1]) == root for m in info):
+        return data
+    # Keep the final reference and preserve all byte offsets. The parent
+    # always hashes the original input, never this in-memory view.
+    start, end = info[0].start(), info[-1].start()
+    return data[:offset + start] + b" " * (end - start) + trailer[end:]
+
+
+def render(page):
+    width, height = page.get_size()
+    if not all(math.isfinite(n) and 0 < n <= 14_400 for n in (width, height)):
+        raise Rejected("document_too_complex")
+    scale = min(SCALE, (MAX_SIDE - 1) / max(width, height),
+                math.sqrt((MAX_PIXELS - 2 * MAX_SIDE) / (width * height)))
+    if min(width, height) * scale < 24:
+        raise Rejected("document_too_complex")
+    with closing(page.render(scale=scale, grayscale=True)) as bitmap:
+        return bitmap.to_pil().copy()
+
+
+def native_units(page, text, locator):
+    # PDFium reassembles columns that some producers encode one word at a
+    # time. Keep the strict reader's text if a crop box hides any large part.
+    with closing(page.get_textpage()) as layer:
+        layout = layer.get_text_bounded()
+    length = len("".join(text.split()))
+    if length and length * .97 <= len("".join(layout.split())) <= length * 1.05:
+        text = layout
+    text = re.sub(r"(@[\w-]+)[ \t]*\r?\n([a-zA-Z-]+\.[a-zA-Z]{2,})\b", r"\1\2", text)
+    block = []
+    for index, line in enumerate(text.splitlines(), 1):
+        if re.search(r"\s\d+(?:[.,]\d+)?\s*%\s*$", line) and len(line) < 160:
+            if block:
+                yield locator, "\n".join(block)
+                block = []
+            yield f"{locator},row:{index}", line
+        else:
+            block.append(line)
+    if block:
+        yield locator, "\n".join(block)
+
+
+def decode(data):
+    from pypdf import PdfReader
+    import pypdfium2 as pdfium
+
+    data = normalize_trailer(data)
+    reader = PdfReader(BytesIO(data), strict=True)
+    if reader.is_encrypted:
+        raise Rejected("encrypted_document")
+    count = len(reader.pages)
+    if count > MAX_PAGES:
+        raise Rejected("document_too_complex")
+    if not count:
+        return 0, []
+    units = []
+    scans = characters = 0
+    recognizer = None
+    with ExitStack() as stack:
+        pdf = stack.enter_context(closing(pdfium.PdfDocument(data)))
+        if len(pdf) != count:
+            raise Rejected("malformed_document")
+        for n, source in enumerate(reader.pages, 1):
+            locator = f"page:{n}"
+            native = source.extract_text() or ""
+            if len(native) > MAX_CHARACTERS - characters:
+                raise Rejected("document_too_complex")
+            with closing(pdf[n - 1]) as page:
+                if native.strip() and not re.fullmatch(r"\s*\d{1,4}\s*", native):
+                    parts = native_units(page, native, locator)
+                else:
+                    scans += 1
+                    if scans > MAX_SCANS:
+                        raise Rejected("document_too_complex")
+                    if recognizer is None:
+                        from scan_ocr import Recognizer
+                        recognizer = Recognizer(stack)
+                    parts = recognizer.read(render(page), locator)
+                for address, value in parts:
+                    characters += len(value)
+                    if characters > MAX_CHARACTERS:
+                        raise Rejected("document_too_complex")
+                    units.append((address, value.replace("\0", "")))
+    return count, units
+
+
+def offline(event, args):
+    if event.startswith(("socket.", "subprocess.")) or event in ("os.system", "os.posix_spawn", "os.exec"):
+        raise PermissionError("offline PDF decoder")
+
+
+def limit_process():
+    if sys.platform != "win32":
+        import resource
+        resource.setrlimit(resource.RLIMIT_CORE, (0, 0))
+        resource.setrlimit(resource.RLIMIT_CPU, (75, 76))
+        if sys.platform == "linux":
+            cap = 960 * 1024 * 1024
+            resource.setrlimit(resource.RLIMIT_AS, (cap, cap))
+
+
+if __name__ == "__main__":
+    limit_process()
+    sys.addaudithook(offline)
+    try:
+        result = decode(sys.stdin.buffer.read(10_000_001))
+    except Rejected as exc:
+        result = str(exc)
+    except (MemoryError, OverflowError, RecursionError):
+        result = "document_too_complex"
+    except (ImportError, OSError, RuntimeError):
+        result = "document_processing_failed"
+    except Exception:
+        result = "malformed_document"
+    sys.stdout.buffer.write(json.dumps(result, ensure_ascii=False).encode("utf-8"))
