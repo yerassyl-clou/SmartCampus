@@ -1,7 +1,7 @@
 .sc-workspace-chat { max-width:850px; margin:auto }
 .sc-workspace-chat .sc-list li { padding:0; display:block }
 .sc-workspace-chat .sc-list a { padding:14px 6px; gap:14px; font-weight:580 }
-.sc-chat-transcript { list-style:none; padding:6px 6px 10px; overflow:auto; scrollbar-gutter:stable; min-height:0; flex:0 1 auto; margin-bottom:0 }
+.sc-chat-transcript { list-style:none; padding:6px 6px 10px; overflow:auto; scrollbar-gutter:stable; min-height:8rem; flex:0 1 auto; margin-bottom:0 }
 .sc-chat-transcript li { padding-block:18px }
 .sc-chat-transcript li[data-role=user] { padding:15px 20px; background:var(--sc-bg); border-radius:15px 15px 3px 15px; width:fit-content; max-width:90%; margin-left:auto }
 .sc-chat-transcript strong { display:block; font-size:14px; color:var(--sc-accent) }

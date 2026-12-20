@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react'
+import React, { useEffect, useLayoutEffect, useRef, useState } from 'react'
 import ServiceUpload, {documentTranslator} from './ServiceUpload.jsx'
 import { Action, Card, Loading } from '../../app/components.jsx'
 import { requireWorkspaceUuid } from '../auth/verifiedWorkspace.js'
@@ -34,7 +34,7 @@ function parseCandidate(row, courseId, documentIds) {
 }
 
 export default function ServiceCourseDocuments({
-  client, courseId, locale, t:translate, accessToken, consentGranted, denied, perform, openSource, openMutation, updateDeadline, documentRemoved, pending, onCount,
+  active, client, courseId, locale, t:translate, accessToken, consentGranted, denied, perform, openSource, openMutation, updateDeadline, documentRemoved, pending, onCount,
 }) {
   const t = documentTranslator(locale, translate)
   const [snapshot, setSnapshot] = useState(null)
@@ -81,10 +81,22 @@ export default function ServiceCourseDocuments({
     }
   }, [client, courseId, attempt, denied, onCount])
 
+  // Leave uploads and polling mounted, but cancel a reader opened from a pane we left.
+  const reader = useRef(null)
+  useLayoutEffect(() => {
+    if (!active) return
+    const view = new AbortController()
+    reader.current = view
+    return () => view.abort()
+  }, [active])
+
   async function showSource(event, documentId, original) {
+    const view = reader.current
+    if (!view || view.signal.aborted) return
     const trigger = event.currentTarget
     setProblem('')
-    await perform(async signal => {
+    await perform(async scope => {
+      const signal = AbortSignal.any([scope, view.signal])
       const { data } = await client.getDocumentSource(documentId, { signal, chunkId:original?.chunk_id })
       const source = excerpt(data)
       if (source.document_id !== documentId ||
@@ -93,7 +105,7 @@ export default function ServiceCourseDocuments({
       }
       signal.throwIfAborted()
       openSource(trigger, { locator: source.page_or_section, excerpt: source.quote })
-    }, () => setProblem('sourceGone'))
+    }, () => { if (!view.signal.aborted) setProblem('sourceGone') })
   }
 
   function remove(event,row) {

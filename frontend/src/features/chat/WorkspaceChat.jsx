@@ -198,6 +198,8 @@ function VerifiedSource({ client, citation, t, onDenied, number, multiple }) {
 // A paraphrase without offsets stays intact. Never match on a shared date.
 function Answer({ message }) {
   if (!message.citations?.length) return message.text
+  // Extractive answers wrap a verbatim source. Bracketed numbers belong to its author.
+  if (message.citations.some(c => message.text.includes('«' + c.quote + '»'))) return message.text
   return message.text.split(/(\[\d+\])/).map((part,i)=>{
     const index = /^\[([1-9]\d?)\]$/.exec(part)?.[1]
     return index && message.citations[index-1] ? <mark key={i}>{part}</mark> : part
@@ -476,7 +478,7 @@ export function ThreadChat({ embedded, client, route, locale, t, signOut, draftR
               if (event.key==='Enter' && !event.shiftKey && !event.nativeEvent.isComposing && event.keyCode !== 229 &&
                   matchMedia('(pointer:fine)').matches && !composerLocked && question.trim()) {
                 event.preventDefault()
-                event.currentTarget.form.requestSubmit()
+                if (!event.repeat) event.currentTarget.form.requestSubmit()
               }
             }}
             readOnly={composerLocked || retrying} onChange={event => editQuestion(event.target.value)} />
