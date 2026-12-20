@@ -57,7 +57,8 @@ export default function ServicePage({ session, authConfig, route, t, locale, sig
   const thread = route.id === 'thread'
   const workspaceRoute = thread ? {id:'course',params:{id:route.params.courseId}} : route
   return <ServiceWorkspace route={workspaceRoute} {...{client,locale}}
-    conversation={thread && <ThreadChat key={route.params.courseId + '/' + route.params.threadId} embedded client={chat} {...{route,locale,t,signOut}}/>} translate={t} inspectDocuments
+    conversation={thread && <ThreadChat key={route.params.courseId + '/' + route.params.threadId}
+      embedded client={chat} draftRef={session.draftRef} {...{route,locale,t,signOut}}/>} translate={t} inspectDocuments
     documentProps={{accessToken,recheck,consentGranted,noticeVersion}}
     courseContent={(course, options) => <CourseChat client={chat} courseId={course.id} t={t} {...options}/>}/>
 }

@@ -261,7 +261,7 @@ function Usage({ client, t, sending }) {
 
 const providerErrors = new Set(['provider_unavailable', 'provider_timeout', 'provider_rate_limit', 'provider_invalid_response'])
 
-export function ThreadChat({ embedded, client, route, locale, t, signOut }) {
+export function ThreadChat({ embedded, client, route, locale, t, signOut, draftRef }) {
   const courseId = route.params.courseId.toLowerCase()
   const threadId = route.params.threadId.toLowerCase()
   const [history, setHistory] = useState([])
@@ -269,7 +269,14 @@ export function ThreadChat({ embedded, client, route, locale, t, signOut }) {
   const [messages, setMessages] = useState(null)
   const [problem, setProblem] = useState('')
   const [attempt, setAttempt] = useState(0)
-  const [question, setQuestion] = useState('')
+  const [question, setQuestion] = useState(() => {
+    const draft = draftRef?.current
+    return draft?.threadId === threadId && draft.courseId === courseId ? draft.text : ''
+  })
+  function editQuestion(text) {
+    if (draftRef) draftRef.current = text ? {courseId, threadId, text} : null
+    setQuestion(text)
+  }
   const [sending, setSending] = useState(false)
   const [retrying, setRetrying] = useState(false)
   const [refreshing, setRefreshing] = useState(false)
@@ -347,7 +354,7 @@ export function ThreadChat({ embedded, client, route, locale, t, signOut }) {
     intent.current = null
     acknowledgement.current = null
     setMessages(null)
-    setQuestion('')
+    editQuestion('')
     setSending(false)
     setRetrying(false)
     setRefreshing(false)
@@ -392,6 +399,8 @@ export function ThreadChat({ embedded, client, route, locale, t, signOut }) {
     }
     intent.current = operation
     operation.running = true
+    // Submitted text belongs to the idempotent send, never a fresh draft.
+    if (draftRef) draftRef.current = null
     const { signal } = controller.current
     setSending(true)
     setProblem('')
@@ -428,7 +437,7 @@ export function ThreadChat({ embedded, client, route, locale, t, signOut }) {
     }
     acknowledgement.current = { assistantId, refreshing: false }
     intent.current = null
-    setQuestion('')
+    editQuestion('')
     setRetrying(false)
     await refreshHistory()
   }
@@ -475,7 +484,7 @@ export function ThreadChat({ embedded, client, route, locale, t, signOut }) {
                 event.currentTarget.form.requestSubmit()
               }
             }}
-            readOnly={composerLocked || retrying} onChange={event => setQuestion(event.target.value)} />
+            readOnly={composerLocked || retrying} onChange={event => editQuestion(event.target.value)} />
           <Action type="submit" primary disabled={composerLocked || !question.trim()}
             aria-label={t(retrying ? 'retry' : 'send')}>
             <Glyph n={retrying?'replay':'send'}/>{retrying && t('retry')}
