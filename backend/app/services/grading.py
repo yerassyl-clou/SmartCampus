@@ -18,12 +18,24 @@ EACH = re.compile(
     r"\(\s*(?:on\s+)?\d{1,2}(?:\s*th|st|nd|rd|[\"”']{1,2})?\s+and\s+"
     r"\d{1,2}(?:\s*th|st|nd|rd|[\"”']{1,2})?\s+weeks?\))"
     rf".{{0,380}}?\beach\s+attestation\s+(?:is|worth|carries)\s+({NUMBER})\s+points?", re.I | re.S)
+# "Worth" must predicate the exam itself. A separate maximum can follow
+# one exam description, never another grade, activity or sentence.
 EXAM = re.compile(
-    rf"\bfinal exam(?:ination)?\b.{{0,220}}?(?:maximum\s+number\s+of\s+points\s+is|worth)\s+({NUMBER})\b",
-    re.I | re.S)
+    r"\bfinal exam(?:ination)?\b(?:"
+    rf"\s+(?:(?:is|will be)\s+)?worth\s+({NUMBER})\s+points?\b|"
+    r"(?:(?!\b(?:worth|mid[ -]?term|assignment|quiz|participation|project|test|points?|exam)\b)"
+    r"[^.!?;%]){0,180}[.:]?\s*maximum\s+number\s+of\s+points\s+is\s+"
+    rf"({NUMBER})(?=\s*(?:[.,;)](?!\d)|$)))", re.I)
 PRIOR = re.compile(rf"out of ({NUMBER}) cumulative prior (?:to )?(?:the )?final exam(?:ination)?", re.I)
-EXAM_TOTAL = re.compile(rf"final exam(?:ination)?[^\n]{{0,135}}?\s+out of ({NUMBER})\b", re.I)
+# A score may appear in a grade-band rule instead of a weight table.
+# Do not borrow a denominator from a different assessment.
+EXAM_TOTAL = re.compile(
+    r"\bfinal exam(?:ination)?\b(?:\s+is)?(?:\s+(?:graded|marked|scored)|"
+    r"(?P<band>,\s*[A-F][+-]?\s+grade\s+is\s+awarded\.\s*(?:in case of|for)\s+"
+    rf"{NUMBER}\s*[–—-]\s*{NUMBER}\s+points?))?\s+out of (?P<value>{NUMBER})"
+    r"(?(band)(?=\s*(?:[.,;)](?!\d)|$))|\s+(?:points?|marks?)\b)", re.I)
 MIDTERM = re.compile(rf"mid[\s-]?term assessment\s*\(({NUMBER}) points? maximum\)", re.I)
+FINAL_LABEL = re.compile(r"final exam(?:ination)?(?:\s*:\s*(?:project|essay))?", re.I)
 
 
 def numeric(s):
@@ -43,7 +55,10 @@ def category(name, ru):
         "in class activity": "Активность на занятиях", "participation": "Участие",
         "quiz": "Квиз", "quizzes": "Квизы", "midterm endterm": "Midterm/Endterm",
         "final exam": "Итоговый экзамен", "final examination": "Итоговый экзамен",
+        "final exam: project": "Итоговый экзамен (проект)",
         "final examination: project": "Итоговый экзамен (проект)",
+        "final exam: essay": "Итоговый экзамен (эссе)",
+        "final examination: essay": "Итоговый экзамен (эссе)",
         "midterm project defense": "Защита проекта Midterm",
         "endterm project defense": "Защита проекта Endterm",
         "mid term test": "Тест Midterm", "end term test": "Тест Endterm",
@@ -56,10 +71,22 @@ def category(name, ru):
     return labels.get(normalized, name)
 
 
-def _vertical(rows, ru):
+def _section(row):
+    return row.locator.split(",row:")[0]
+
+
+def _vertical(rows, ru, *, final_only=False):
     pending = []
     context = None
+    section = None
     for index, row in enumerate(rows):
+        current = _section(row)
+        if current != section:
+            pending = []
+            # Word places a table title in the preceding paragraph.
+            if not (section and section.startswith("paragraph:") and current.startswith("table:")):
+                context = None
+            section = current
         match = PERCENT_CONTEXT.search(row.text)
         if match:
             context = index, row.excerpt(*match.span())
@@ -76,22 +103,60 @@ def _vertical(rows, ru):
             continue
         if (2 <= len(pending) <= 14 and sum(numeric(item[2]) for item in pending) == numeric(value)
                 and any(CATEGORY.search(item[1]) for item in pending)):
-            if unit == "%" or any(item[3] == "%" for item in pending):
-                if numeric(value) != 100:
-                    pending = []
-                    continue
-                suffix, extra = "%", ()
-            elif not unit and context and index - context[0] <= len(pending) + 6:
-                suffix, extra = "%", (context[1],)
-            else:
-                suffix, extra = (" балл." if ru else " points"), ()
-            return [Fact(f"{category(label, ru)} — {value}{suffix}", (evidence,) + extra)
-                    for evidence, label, value, _ in pending]
+            # Do not convert points to percentages just because they sum
+            # to 100. A bare cell needs a cited unit from this same table.
+            heading = context[1] if context and index - context[0] <= len(pending) + 6 else None
+            units = {"percent" if u == "%" else "points" for u in [unit, *(item[3] for item in pending)] if u}
+            if heading:
+                units.add("percent")
+            basis = row if unit else heading
+            if (len(units) != 1 or ("percent" in units and numeric(value) != 100)
+                    or (not basis and not all(item[3] for item in pending))):
+                pending = []
+                continue
+            suffix = "%" if "percent" in units else " балл." if ru else " points"
+            facts = [Fact(f"{category(label, ru)} — {value}{suffix}",
+                          (evidence,) if explicit else (evidence, basis))
+                     for evidence, label, value, explicit in pending
+                     if not final_only or FINAL_LABEL.fullmatch(label)]
+            if facts:
+                return facts
         pending = []
+    # Some tables omit the total row. Only accept a complete contiguous
+    # run of explicitly percentage-labelled assessment rows in that case.
+    for run in _percentages(rows):
+        if (2 <= len(run) <= 14 and sum(numeric(item[2]) for item in run) == 100
+                and all(CATEGORY.search(item[1]) for item in run)):
+            facts = [Fact(f"{category(name, ru)} — {value}%", (source,)) for source, name, value in run
+                     if not final_only or FINAL_LABEL.fullmatch(name)]
+            if facts:
+                return facts
     return []
 
 
-def _columns(rows, ru):
+def _percentages(rows):
+    group = []
+    section = None
+    for row in rows:
+        current = _section(row)
+        if current != section and group:
+            yield group
+            group = []
+        section = current
+        pair = WEIGHT.fullmatch(row.text)
+        if TOTAL.search(row.text):
+            # An explicit but inconsistent total is not a missing total.
+            group = []
+        elif pair and pair[3] == "%":
+            group.append((row, pair[1], pair[2]))
+        elif group:
+            yield group
+            group = []
+    if group:
+        yield group
+
+
+def _columns(rows, ru, *, final_only=False):
     for index, row in enumerate(rows):
         cells = [v.strip() for v in row.text.split("|")]
         if not 4 <= len(cells) <= 10 or not re.search(r"\btotal\b", cells[0], re.I):
@@ -101,26 +166,32 @@ def _columns(rows, ru):
         values = [s.rstrip("% ") for s in cells[1:]]
         if numeric(values[-1]) != 100 or sum(map(numeric, values[:-1])) != 100:
             continue
-        for heading in reversed(rows[max(0, index - 10):index]):
+        for start in range(index - 1, max(-1, index - 11), -1):
+            heading = rows[start]
+            if _section(heading) != _section(row):
+                break
             labels = [v.strip() for v in heading.text.split("|")]
             if (len(labels) != len(cells) or not TOTAL.search(labels[-1]) or
                     not all(labels[1:-1]) or not any(CATEGORY.search(c) for c in labels[1:-1])):
                 continue
             facts = []
             for col, (label, value) in enumerate(zip(labels[1:-1], values[:-1]), 1):
+                if final_only and not FINAL_LABEL.fullmatch(label):
+                    continue
                 if re.search(r"\d.+valuation", label, re.I):
                     number = re.search(r"\d+", label)[0]
                     label = ("Оценивание " if ru else "Evaluation ") + number
                 evidence = [heading, row]
                 if re.search("exam", label, re.I):
-                    for detail in rows[max(0, index-6):index]:
+                    for detail in rows[start + 1:index]:
                         parts = detail.text.split("|")
                         if len(parts) == len(cells) and re.search(r"\bessay\b", parts[col], re.I):
                             evidence.append(detail)
                             label = "Экзамен (эссе)" if ru else "Final exam (essay)"
                             break
                 facts.append(Fact(f"{category(label, ru)} — {value}%", tuple(evidence)))
-            return facts
+            if facts:
+                return facts
     return []
 
 
@@ -133,7 +204,7 @@ def _calculation(blocks, ru):
         for part in blocks[index:index + 3]:
             exam = EXAM.search(part.text, each.end() if part is row else 0)
             if exam:
-                a, b = each[1], exam[1]
+                a, b = each[1], exam[1] or exam[2]
                 total = numeric(a) * 2 + numeric(b)
                 label = "Две аттестации и экзамен" if ru else "Two attestations and the exam"
                 units = "баллов" if ru else "points"
@@ -153,7 +224,8 @@ def _partial(blocks, ru):
             found = pattern.search(part.text)
             if found:
                 units = "баллов" if ru else "points"
-                facts.append(Fact(f"{label} — до {found[1]} {units}.", (part.excerpt(*found.span()),)))
+                value = found["value"] if pattern is EXAM_TOTAL else found[1]
+                facts.append(Fact(f"{label} — до {value} {units}.", (part.excerpt(*found.span()),)))
                 break
     return facts
 
@@ -169,17 +241,31 @@ def grades(blocks, ru, *, calculation):
 
 def exam_weight(blocks, ru, midterm=False):
     """An explicitly labelled exam row is useful even without a total."""
-    kind = r"mid[ -]?term" if midterm else "final"
-    label = re.compile(rf"^{kind}\s+exam(?:ination)?\b", re.I)
-    for row in lines(blocks):
+    kind = r"mid[ -]?term\s+exam(?:ination)?" if midterm else FINAL_LABEL.pattern
+    label = re.compile(rf"({kind})(?:\s+(?:is )?worth)?", re.I)
+    rows = list(lines(blocks))
+    for row in rows:
         match = WEIGHT.fullmatch(row.text)
-        if not match or not label.search(match[1]) or not match[3]:
+        if not match or not match[3]:
             continue
-        if not re.fullmatch(r"(?:\s*(?:is )?worth)?\s*", label.sub("", match[1]), re.I):
+        name_match = label.fullmatch(match[1])
+        if not name_match:
             continue
         if match[3] == "%" and numeric(match[2]) > 100:
             continue
         suffix = "%" if match[3] == "%" else " балл." if ru else " points"
-        name = "Промежуточный экзамен" if ru and midterm else category(label.search(match[1])[0], ru)
+        name = "Промежуточный экзамен" if ru and midterm else category(name_match[1], ru)
         return [Fact(f"{name} — {match[2]}{suffix}", (row,))]
+    if not midterm:
+        # A validated percentage heading or a transposed table can also
+        # establish the weight without a percent sign in the exam cell.
+        facts = _vertical(rows, ru, final_only=True) or _columns(rows, ru, final_only=True)
+        if facts:
+            return facts
+        for block in blocks:
+            maximum = EXAM_TOTAL.search(block.text)
+            if maximum:
+                name = "Итоговый экзамен" if ru else "Final exam"
+                units = "балл." if ru else "points"
+                return [Fact(f"{name} — {maximum['value']} {units}", (block.excerpt(*maximum.span()),))]
     return []
