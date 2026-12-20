@@ -46,7 +46,8 @@ body { margin:0; background:var(--sc-surface); color:var(--sc-ink); font:var(--s
 }
 .sc-shell .sc-action { display:inline-flex; flex:none; align-items:center; justify-content:center; gap:9px;
   text-decoration:none; font-size:15px; line-height:1.3; font-weight:610; border-color:var(--sc-line);
-  transition:background-color var(--sc-fast),border-color var(--sc-fast),color var(--sc-fast); overflow-wrap:anywhere }
+  /* Switch foreground and background together when the palette inverts. */
+  transition:border-color var(--sc-fast),box-shadow var(--sc-fast); overflow-wrap:anywhere }
 .sc-shell .sc-primary,.sc-shell .sc-sign { background:var(--sc-accent); color:var(--sc-on-accent); border-color:transparent }
 .sc-shell .sc-sign { background:var(--sc-nav); color:var(--sc-nav-text); padding-inline:22px }
 .sc-shell .sc-action:disabled { opacity:.62; cursor:default }

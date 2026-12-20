@@ -57,21 +57,36 @@ for (const width of [1440,375]) {
         expect(await page.evaluate(()=>document.documentElement.scrollWidth)).toBe(width)
       }
       await page.locator('select').selectOption('kk')
+      async function checkContrast() {
+        const minimum = await page.locator('main .sc-primary').evaluate(async button=>{
+          function luminosity(rgb) {
+            const linear = rgb.match(/[\d.]+/g).map(part=>Number(part)/255)
+              .map(value=>value<=.04045?value/12.92:((value+.055)/1.055)**2.4)
+            return linear[0]*.2126+linear[1]*.7152+linear[2]*.0722
+          }
+          const ratios = []
+          const sample = () => {
+            const style = getComputedStyle(button)
+            const [lo,hi] = [luminosity(style.color),luminosity(style.backgroundColor)].sort((a,b)=>a-b)
+            ratios.push((hi+.05)/(lo+.05))
+          }
+          sample()
+          // Include intermediate frames, even on runners that paint before preferences load.
+          while (button.getAnimations().some(animation=>animation.playState==='running')) {
+            await new Promise(resolve=>requestAnimationFrame(resolve))
+            sample()
+          }
+          return Math.min(...ratios)
+        })
+        expect(minimum).toBeGreaterThanOrEqual(4.5)
+      }
+      await checkContrast()
       await page.getByRole('button',{name:'Тақырып · Жарық'}).click()
+      await checkContrast()
       await page.reload()
       await expect(page.locator('html')).toHaveAttribute('lang','kk')
       await expect(page.locator('html')).toHaveAttribute('data-sc-theme','dark')
-      const contrast = await page.evaluate(()=>{
-        function luminosity(rgb) {
-          const linear = rgb.match(/[\d.]+/g).map(part=>Number(part)/255)
-            .map(value=>value<=.04045?value/12.92:((value+.055)/1.055)**2.4)
-          return linear[0]*.2126+linear[1]*.7152+linear[2]*.0722
-        }
-        const style = getComputedStyle(document.querySelector('main .sc-primary'))
-        const [lo,hi] = [luminosity(style.color),luminosity(style.backgroundColor)].sort((a,b)=>a-b)
-        return (hi+.05)/(lo+.05)
-      })
-      expect(contrast).toBeGreaterThanOrEqual(4.5)
+      await checkContrast()
       expect(await page.locator('main .sc-primary').evaluate(node=>node.offsetHeight)).toBeGreaterThanOrEqual(44)
       await page.locator('.sc-skip').focus()
       await page.keyboard.press('Enter')
