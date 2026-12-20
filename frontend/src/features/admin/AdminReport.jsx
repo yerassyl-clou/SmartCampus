@@ -1,5 +1,5 @@
 import React, { useEffect, useRef, useState } from 'react'
-import { Action, Card } from '../../app/components.jsx'
+import { Action, Card, Loading } from '../../app/components.jsx'
 import { reportLabel } from './labels.js'
 import './report.css'
 
@@ -8,6 +8,7 @@ function Export({ source, id, label, accounts = false }) {
   const pending = useRef(null)
   useEffect(() => () => pending.current?.abort(), [])
   async function download() {
+    if (state === 'loading') return
     const controller = new AbortController()
     pending.current = controller
     setState('loading')
@@ -32,7 +33,7 @@ function Export({ source, id, label, accounts = false }) {
   </>
 }
 
-function Snapshot({ report, label, locale }) {
+function Snapshot({ report, label, locale, source }) {
   const format = new Intl.DateTimeFormat(locale, {
     timeZone:report.timezone, dateStyle:'medium', timeStyle:'medium', hourCycle:'h23',
   })
@@ -40,32 +41,46 @@ function Snapshot({ report, label, locale }) {
   const interval = (from, until) => <>{time(from)}{from !== until && <> – {time(until)}</>}</>
   return <>
     {report.mode === 'test' && <strong className="sc-warm">{label('reportSynthetic')}</strong>}
-    <p>{label('reportCutoff')} · {time(report.as_of)} · {report.timezone}</p>
+    <p className="sc-muted">{label('reportCutoff')} {time(report.as_of)} ({report.timezone})</p>
+    <p>{label('cohortNote')}</p>
+    <dl className="report-metrics">
+      {report.metrics.map(row=><div key={row.metric}>
+        <dt>{label(row.metric)}</dt>
+        <dd>
+          {row.value === null ? <span className="sc-warm">{label('unavailable')}</span>
+            : <strong>{row.value.toLocaleString(locale)}</strong>}
+          {row.coverage_status==='partial' && <small className="sc-warm">{label('reportPartial')}</small>}
+        </dd>
+      </div>)}
+    </dl>
+    <Accounts key={report.snapshot_id} {...{ report, source, label }} />
+    <details>
+      <summary>{label('reportScope')}</summary>
     <dl className="report-scope">
       {['workspace_id','release_id','classification','mode','snapshot_id'].map(key =>
         <div key={key}><dt>{label(key)}</dt><dd>{report[key]}</dd></div>)}
       <div><dt>{label('window')}</dt><dd>{interval(report.window_from,report.window_until)}</dd></div>
       <div><dt>{label('observed_from')}</dt><dd>{time(report.observed_from)}</dd></div>
     </dl>
-    <p>{label('cohortNote')}</p>
-    <dl className="report-metrics">
-      {report.metrics.map(row => <div key={row.metric}>
-        <dt>{label(row.metric)}</dt>
-        <dd>
-          {row.value === null ? <span>{label('unavailable')}</span> : <>
-            <strong>{row.value.toLocaleString(locale)}</strong>
-            {row.denominator !== null && <small>{label('denominator')} · {row.denominator.toLocaleString(locale)}</small>}
-            <small>{label('coverage')} · {label(row.coverage_status)}
-              {row.coverage_percent !== null && ' · ' + row.coverage_percent.toLocaleString(locale) + '%'}
-              {row.coverage_as_of && <> · {time(row.coverage_as_of)}</>}
-            </small>
-          </>}
-          {row.effective_from && <small>{interval(row.effective_from,row.effective_until)}</small>}
-          <small>{label('source')} · {row.source_version || label('unavailable')}</small>
-          {row.limitation && <small className="sc-warm">{label('limitation')} · {label(row.limitation)}</small>}
-        </dd>
-      </div>)}
-    </dl>
+    </details>
+    <details>
+      <summary>{label('reportDetails')}</summary>
+      <dl className="report-data">
+        {report.metrics.map(row => <div key={row.metric}>
+          <dt>{label(row.metric)}</dt>
+          <dd>
+            <span>{label('coverage')} ({label(row.coverage_status)})
+              {row.coverage_percent !== null && ' ' + row.coverage_percent.toLocaleString(locale) + '%'}
+              {row.coverage_as_of && <> {time(row.coverage_as_of)}</>}
+            </span>
+            {row.denominator !== null && <span>{label('denominator')} {row.denominator.toLocaleString(locale)}</span>}
+            {row.effective_from && <span>{interval(row.effective_from,row.effective_until)}</span>}
+            <span>{label('source')} {row.source_version || label('unavailable')}</span>
+            {row.limitation && <span className="sc-warm">{label('limitation')} — {label(row.limitation)}</span>}
+          </dd>
+        </div>)}
+      </dl>
+    </details>
   </>
 }
 
@@ -85,14 +100,15 @@ function Accounts({ report, source, label }) {
   }, [source, report, page, revision])
   const { data, error } = result.page === page ? result : {}
   const value = n => n === null ? label('unavailable') : n
-  return <section className="report-accounts">
+  return <section className="report-accounts" aria-busy={!data && !error}>
     <div className="sc-heading">
       <h2>{label('accounts')}</h2>
       <div className="sc-actions">
         <Action disabled={!data && !error} onClick={() => { setResult({}); reload(n => n + 1) }}>
-          {label('refreshNames')}
+          {label(error ? 'retry' : 'refreshNames')}
         </Action>
-        {data && <Export accounts source={source} id={report.snapshot_id} label={label}/>}
+        {data ? <Export accounts source={source} id={report.snapshot_id} label={label}/>
+          : !error && <Action primary disabled>{label('accountCsv')}</Action>}
       </div>
     </div>
     {!data ? <p role={error ? 'alert' : 'status'}>{label(error || 'loading')}</p> :
@@ -120,7 +136,7 @@ function Accounts({ report, source, label }) {
   </section>
 }
 
-export function AdminReport({ source, t, locale, signOut }) {
+export function AdminReport({ source, t, locale }) {
   const label = reportLabel(locale, t)
   // Only the opaque snapshot reference survives reload/session revalidation.
   // The server rechecks access and returns current names on every page request.
@@ -153,21 +169,20 @@ export function AdminReport({ source, t, locale, signOut }) {
     <div className="sc-heading">
       <h1>{t('admin')}</h1>
       <div className="sc-actions">
-        <Action onClick={() => setSynthetic(!synthetic)}>{label(synthetic ? 'realReport' : 'syntheticRun')}</Action>
-        {report && <Export key={report.snapshot_id} source={source} id={report.snapshot_id} label={label}/>}
+        <Action aria-pressed={synthetic} onClick={() => setSynthetic(!synthetic)}>{label(synthetic ? 'realReport' : 'syntheticRun')}</Action>
+        {report ? <Export key={report.snapshot_id} source={source} id={report.snapshot_id} label={label}/>
+          : result.state==='loading' && <Action primary disabled>{label('download')}</Action>}
         <Action disabled={result.state === 'loading'} onClick={() => {
           history.replaceState({...history.state, scReport:null}, '')
           refresh(n => n+1)
         }}>
-          {label('newSnapshot')}
+          {label(result.state==='reportError'?'retry':'newSnapshot')}
         </Action>
-        <Action onClick={signOut}>{t('logout')}</Action>
       </div>
     </div>
     {report ? <>
-      <Snapshot {...{ report, label, locale }} />
-      <Accounts key={report.snapshot_id} {...{ report, source, label }} />
-    </> :
+      <Snapshot {...{ report, label, locale, source }} />
+    </> : result.state === 'loading' ? <Loading>{label('loading')}</Loading> :
       <p role={result.state === 'reportError' ? 'alert' : 'status'}>{label(result.state || 'loading')}</p>}
   </Card>
 }

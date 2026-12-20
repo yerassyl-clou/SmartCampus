@@ -1,6 +1,19 @@
-.sc-upload { display:grid; gap:10px; padding-block:12px; border-block:1px solid var(--sc-line); margin-bottom:14px }
+#documents { max-width:850px; margin-inline:auto }
+.sc-upload { display:flex; flex-wrap:wrap; gap:8px 16px; align-items:center; padding:18px; background:var(--sc-bg); border-radius:12px; margin-bottom:18px }
+.sc-upload > :is(small,details,div[role]) { flex-basis:100% }
+.sc-upload > small:first-child { color:var(--sc-ink); font-weight:600 }
+.sc-upload details { font-size:14px; order:1 }
 .sc-upload label { display:flex; align-items:center; min-height:44px; gap:8px }
 .sc-upload input[type=checkbox] { flex:none; width:20px; height:20px; accent-color:var(--sc-accent) }
 .sc-upload .sc-action { justify-content:center }
 .sc-upload progress { width:100% }
-.sc-document-state { display:block; color:var(--sc-muted); margin:6px 0 }
+#documents li { display:flex; flex-wrap:wrap; align-items:center; gap:8px 16px }
+#documents li > :first-child { flex:1 1 180px }
+#documents li p { margin:0; font-size:14px }
+#documents .sc-actions { margin-left:auto }
+.sc-document-state { color:var(--sc-muted); font-size:14px }
+#documents .sc-actions button { font-size:14px; padding-inline:9px }
+@media(max-width:650px) {
+  #documents .sc-actions { margin-left:0 }
+  .sc-upload { padding:12px; gap:6px 12px }
+}

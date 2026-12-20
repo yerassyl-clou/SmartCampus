@@ -1,6 +1,6 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react'
 import { Glyph } from '../../app/Glyph.jsx'
-import { Action, Card } from '../../app/components.jsx'
+import { Action, Card, CourseTabs, Loading, MoreActions } from '../../app/components.jsx'
 import { formatDemoDate } from '../demo/syntheticReplay.js'
 import ServiceCourseDocuments from '../documents/ServiceCourseDocuments.jsx'
 import WorkspaceDialog from './WorkspaceDialog.jsx'
@@ -54,10 +54,14 @@ export default function ServiceWorkspace(props) {
   return <ServiceWorkspaceView key={scope.version} {...props}/>
 }
 
-function ServiceWorkspaceView({ client, route, locale, translate, signOut, inspectDocuments, documentProps, conversation, courseContent }) {
+function ServiceWorkspaceView({ client, route, locale, translate, inspectDocuments, documentProps, conversation, courseContent }) {
   const t = workspaceTranslator(locale, translate)
   const courseId = route.id === 'course' ? route.params.id.toLowerCase() : null
   const listCourses = route.id === 'courses'
+  const [fullTitle,setFullTitle] = useState(false)
+  const [datesState,setDatesState] = useState('loading')
+  const [datesAttempt,retryDates] = useState(0)
+  const [materials, setMaterials] = useState(null)
   const [pane,setPane] = useState('chat')
   const [snapshot, setSnapshot] = useState(null)
   const [attempt, setAttempt] = useState(0)
@@ -70,6 +74,8 @@ function ServiceWorkspaceView({ client, route, locale, translate, signOut, inspe
   const running = useRef(false)
   const revoked = useRef(false)
   const toggleKey = useRef(new Map())
+  const [changing, setChanging] = useState(null)
+  const [failedToggle, setFailedToggle] = useState(null)
   const mutations = useRef(new Map())
 
   const recheck = useRef()
@@ -101,6 +107,8 @@ function ServiceWorkspaceView({ client, route, locale, translate, signOut, inspe
         ? [courseRow((await client.getCourse(courseId, { signal })).data)]
         : pageData((await client.listCourses({ limit: 50, signal })).data, courseRow).items
       if (courseId && courses[0].id !== courseId) throw new Error('Course mismatch')
+      // A slow deadline index must not hold up a verified course or a thread deep link.
+      if (courseId) return {courses,items:[],next:null}
       const deadlines = pageData((await client.listDeadlines({ signal })).data, deadlineRow)
       return { ...deadlines, courses }
     }
@@ -114,6 +122,26 @@ function ServiceWorkspaceView({ client, route, locale, translate, signOut, inspe
     })
     return () => load.abort()
   }, [client, courseId, listCourses, attempt, deny])
+
+  const loadedCourseId = courseId && snapshot?.courses?.[0]?.id
+  useEffect(()=>{
+    if (!loadedCourseId) return
+    const scope = new AbortController()
+    const signal = AbortSignal.any([controller.current.signal,scope.signal])
+    setDatesState('loading')
+    client.listDeadlines({signal}).then(response=>{
+      if (signal.aborted) return
+      const page = pageData(response.data,deadlineRow)
+      // Preserve a candidate confirmed while the list request was in flight.
+      setSnapshot(current=>current && {
+        ...current, next:page.next, items:current.items.reduce(replaceRow,page.items),
+      })
+      setDatesState('ready')
+    }).catch(error=>{
+      if (!signal.aborted && !deny(error)) setDatesState('error')
+    })
+    return ()=>scope.abort()
+  },[client, loadedCourseId, datesAttempt, attempt, deny])
 
   async function perform(operation, onError) {
     if (running.current || revoked.current) return 'serviceSaveError'
@@ -147,7 +175,8 @@ function ServiceWorkspaceView({ client, route, locale, translate, signOut, inspe
   }
 
   function openMutation(event, scopeKey, modal, values, mutate, update, validationKey, message = 'saved') {
-    setSpec({ ...modal, trigger: event.currentTarget, submit: async form => {
+    const trigger = event.currentTarget.closest('.sc-more')?.querySelector('button') ?? event.currentTarget
+    setSpec({ ...modal, trigger, submit: async form => {
       const fields = values(form)
       const payload = JSON.stringify(fields)
       let operation = mutations.current.get(scopeKey)
@@ -222,6 +251,9 @@ function ServiceWorkspaceView({ client, route, locale, translate, signOut, inspe
   }
 
   async function toggleDeadline(row) {
+    if (running.current || revoked.current) return
+    setFailedToggle(null)
+    setChanging(row.id)
     const intent = row.id + ':' + !row.completed
     if (!toggleKey.current.has(intent)) toggleKey.current.set(intent, crypto.randomUUID())
     await perform(async signal => {
@@ -229,100 +261,133 @@ function ServiceWorkspaceView({ client, route, locale, translate, signOut, inspe
         signal, idempotencyKey: toggleKey.current.get(intent),
       })
       signal.throwIfAborted()
-      updateDeadline(response.data)
+      const saved = deadlineRow(response.data)
+      if (saved.id !== row.id || saved.course_id !== row.course_id || saved.completed === row.completed) {
+        throw new Error('Unexpected deadline receipt')
+      }
+      updateDeadline(saved)
       toggleKey.current.delete(intent)
       setNotice('saved')
-      requestAnimationFrame(() => document.getElementById('service-deadline-' + row.id)?.focus())
-    }, error => setProblem(saveProblem(error, 'invalidDeadline')))
+    }, error => setFailedToggle({ id:row.id, reason:saveProblem(error, 'invalidDeadline') }))
+    setChanging(null)
+    requestAnimationFrame(() => {
+      if (document.activeElement === document.body) {
+        document.getElementById('service-deadline-' + row.id)?.focus()
+      }
+    })
   }
 
   const course = courseId && snapshot?.courses?.[0]
+  function addMaterials() {
+    setPane('documents')
+    requestAnimationFrame(()=>document.querySelector('#documents input[type=file]')?.focus())
+  }
+  useEffect(()=>{
+    if (!notice) return
+    const timeout = setTimeout(()=>setNotice(''), 3200)
+    return ()=>clearTimeout(timeout)
+  }, [notice])
   const title = course?.name ?? t(problem === 'missingCourse' ? problem : courseId ? 'courseDetails' : route.id)
   const deadlines = !listCourses && snapshot
     ? snapshot.items.filter(row => !courseId || row.course_id === courseId).sort((a, b) => a.date.localeCompare(b.date))
     : []
   const coursesById = new Map(snapshot?.courses?.map(row => [row.id, row.name]))
 
-  return <div className="sc-workspace">
-
+  return <div className={'sc-workspace' + (courseId ? ' sc-study' : '')}>
     <div className="sc-heading">
-      <div>
-        {courseId && <a href="/app/courses">{t('courses')}</a>}
-        <h1 ref={heading} tabIndex="-1">{title}</h1>
-      </div>
-      <div className="sc-actions">
-        {listCourses && snapshot && <Action primary disabled={pending} onClick={event => editCourse(event)}>{t('newCourse')}</Action>}
-        {course && <>
-          <Action disabled={pending} onClick={event => editCourse(event, course)}>{t('rename')}</Action>
-          <Action disabled={pending} onClick={event => deleteCourse(event, course)}>{t('deleteCourse')}</Action>
-        </>}
-        {signOut && <Action onClick={signOut}>{t('logout')}</Action>}
-      </div>
+      <h1 ref={heading} tabIndex="-1" dir="auto">
+        {course && Array.from(title).length > 26 ?
+          <button type="button" className="sc-long-title" aria-expanded={fullTitle}
+            onClick={()=>setFullTitle(value=>!value)}>
+            <span>{title}</span><Glyph n="down"/>
+          </button> : title}
+      </h1>
+      {listCourses && snapshot && <Action primary disabled={pending} onClick={event => editCourse(event)}>
+        <Glyph n="plus"/>{t('newCourse')}
+      </Action>}
+      {course && <MoreActions label={t('courseActions')}>
+        <Action disabled={pending} onClick={event=>editCourse(event,course)}><Glyph n="edit"/>{t('rename')}</Action>
+        <Action className="sc-danger" disabled={pending} onClick={event=>deleteCourse(event,course)}><Glyph n="remove"/>{t('deleteCourse')}</Action>
+      </MoreActions>}
+      {!courseId && !listCourses && snapshot && !!snapshot.courses.length &&
+        <Action primary disabled={pending} onClick={event=>editDeadline(event)}><Glyph n="plus"/>{t('newDeadline')}</Action>}
     </div>
-    {problem && problem !== 'missingCourse' && <p role="alert" className="sc-error">{t(problem)}</p>}
-    {notice && <p role="status">{t(notice)}</p>}
-    {!snapshot && !problem && <p role="status">{t('authChecking')}</p>}
-    {!snapshot && problem === 'serviceLoadError' && <Action onClick={() => setAttempt(attempt + 1)}>{t('retry')}</Action>}
+    {problem==='missingCourse' && <Action href="/app/courses">{t('backCourses')}</Action>}
+    {problem && problem!=='missingCourse' && <p role="alert" className="sc-error">{t(problem)}</p>}
+    {notice && <p className="sc-notice" role="status"><Glyph n="check"/> {t(notice)}</p>}
+    {!snapshot && !problem && <Loading>{t('loading')}</Loading>}
+    {!snapshot && problem==='serviceLoadError' && <Action onClick={()=>setAttempt(attempt+1)}>{t('retry')}</Action>}
     {snapshot && listCourses && <>
-      {!snapshot.items.length && <Card><p>{t('emptyCourses')}</p></Card>}
+      <img className="sc-echo" src="/campus.png" alt=""/>
+      {!snapshot.items.length && <p className="sc-first">{t('emptyCourses')}</p>}
       <div className="sc-course-list">
-        {snapshot.items.map(row => <div className="sc-course-row" key={row.id}>
-          <h2><a href={'/app/courses/' + row.id}><span className="sc-book"><Glyph n="book"/></span>{row.name}<Glyph n="next"/></a></h2>
-        </div>)}
+        {snapshot.items.map(row => <h2 key={row.id}>
+          <a href={'/app/courses/' + row.id}><Glyph n="book"/><bdi>{row.name}</bdi></a>
+        </h2>)}
       </div>
     </>}
-    {course && <div className="sc-tabs sc-actions" role="group" aria-label={t('courseDetails')}>
-      {['documents','chat','deadlines'].map(id=>
-        <Action key={id} aria-pressed={pane===id} aria-controls={'work-'+id}
-          onClick={()=>setPane(id)}>{t(id)}</Action>)}
-    </div>}
+    {course && <CourseTabs value={pane} change={setPane} prefix="work-" t={t}/>}
     <div className={course ? 'sc-course-grid' : undefined}>
     {course && <div id="work-documents" data-active={pane==='documents'}>
-    {course && inspectDocuments && <ServiceCourseDocuments {...documentProps} key={course.id} client={client}
-      courseId={course.id} locale={locale} t={t} denied={deny} perform={perform} pending={pending}
-      openSource={(trigger, source) => setSpec({ title: t('source'), trigger, source })}
-      openMutation={openMutation} updateDeadline={updateDeadline}
-      documentRemoved={() => {
-        setSnapshot(null)
-        setAttempt(value => value + 1)
-      }} />}
-    {conversation && courseContent?.(course)}
+      {inspectDocuments && <ServiceCourseDocuments {...documentProps} key={course.id} client={client}
+        courseId={course.id} locale={locale} t={t} denied={deny} perform={perform} pending={pending}
+        onCount={setMaterials}
+        openSource={(trigger, source) => setSpec({ title:t('source'), trigger, source })}
+        openMutation={openMutation} updateDeadline={updateDeadline}
+        documentRemoved={()=>{
+          setMaterials(null)
+          setSnapshot(null)
+          setAttempt(value=>value+1)
+        }}/>}
     </div>}
     {course && <div id="work-chat" data-active={pane==='chat'}>
-      {conversation || courseContent?.(course)}
+      {conversation || courseContent?.(course,{materials,addMaterials})}
     </div>}
-    {snapshot && !listCourses && <div id="work-deadlines" data-active={!course || pane==='deadlines'}><Card className="sc-work-pane" id="deadlines">
-      {courseId && <h2>{t('deadlines')}</h2>}
-      <Action primary disabled={pending || !snapshot.courses.length} onClick={event => editDeadline(event)}>{t('newDeadline')}</Action>
-      {!deadlines.length && !snapshot.next && <p className="sc-work-result sc-muted">{t('emptyDeadlines')}</p>}
-      {Object.entries(deadlineGroups).map(([state, label]) => {
-        const rows = deadlines.filter(row => row.state === state)
-        return rows.length > 0 && <section key={state} className="sc-work-result">
-          <h3>{t(label)}</h3>
-          <ul className="sc-work-list">
-            {rows.map(row => <li key={row.id}>
-              <strong>{row.title}</strong>
-              <p className="sc-muted">
-                <time dateTime={row.date}>{formatDemoDate(row.date, locale)}</time>
-                {coursesById.has(row.course_id) && ' · ' + coursesById.get(row.course_id)}
-              </p>
-              <p><span className="sc-tag">{t(row.origin === 'document' ? 'extracted' : 'manual')}</span></p>
-              <div className="sc-actions">
-                <Action id={'service-deadline-' + row.id} disabled={pending} onClick={() => toggleDeadline(row)}>
-                  {t(row.completed ? 'reopen' : 'complete')}
+    {snapshot && !listCourses && <div id="work-deadlines" data-active={!course || pane==='deadlines'}>
+      {courseId && datesState!=='ready' ? (datesState==='loading'
+        ? <p role="status">{t('loading')}</p>
+        : <><p role="alert">{t('datesFailed')}</p><Action onClick={()=>retryDates(n=>n+1)}>{t('retry')}</Action></>)
+        : <Card className="sc-work-pane" id="deadlines">
+        {course && <Action primary disabled={pending} onClick={event=>editDeadline(event)}><Glyph n="plus"/>{t('newDeadline')}</Action>}
+        {!snapshot.courses.length && <Action href="/app/courses">{t('newCourse')}</Action>}
+        {!deadlines.length && !snapshot.next && <p className="sc-work-result sc-muted">{t(courseId ? 'emptyCourseDates' : 'emptyDeadlines')}</p>}
+        {Object.entries(deadlineGroups).map(([state,label])=>{
+          const rows = deadlines.filter(row=>row.state===state)
+          return rows.length > 0 && <section key={state} className="sc-work-result" data-state={state}>
+            <h2>{t(label)}</h2>
+            <ul className="sc-work-list">
+              {rows.map(row=><li key={row.id}>
+                <Action className="sc-complete" id={'service-deadline-'+row.id} disabled={pending}
+                  aria-label={t(row.completed?'reopen':'complete')+' — '+row.title}
+                  title={t(row.completed?'reopen':'complete')} aria-busy={changing === row.id} onClick={()=>toggleDeadline(row)}>
+                  <span data-checked={changing === row.id ? !row.completed : row.completed}
+                    data-changing={changing === row.id}><Glyph n="check"/></span>
                 </Action>
-                <Action disabled={pending} onClick={event => editDeadline(event, row)}>{t('editDeadline')}</Action>
-                <Action disabled={pending} onClick={event => deleteDeadline(event, row)}>{t('deleteDeadline')}</Action>
-              </div>
-            </li>)}
-          </ul>
-        </section>
-      })}
-    </Card>
-    {snapshot.next && <Action disabled={pending} onClick={more}>{t('serviceLoadMore')}</Action>}
+                <div><strong dir="auto">{row.title}</strong>
+                  {changing === row.id && <span className="sc-sr" role="status">{t('savingDeadline')}</span>}
+                  {failedToggle?.id === row.id && <div className="sc-toggle-error" role="alert">
+                    {t(failedToggle.reason)}
+                    <Action disabled={pending} onClick={() => toggleDeadline(row)}>{t('retry')}</Action>
+                  </div>}
+                  <div className="sc-details">
+                    {!courseId && <a href={'/app/courses/'+row.course_id}>{coursesById.get(row.course_id) ?? t('courseDetails')}</a>}
+                    <span>{t(row.origin==='document'?'extracted':'manual')}</span>
+                  </div>
+                </div>
+                <time dateTime={row.date}>{formatDemoDate(row.date,locale)}</time>
+                <MoreActions label={t('deadlineActions')+' — '+row.title}>
+                  <Action disabled={pending} onClick={event=>editDeadline(event,row)}><Glyph n="edit"/>{t('editDeadline')}</Action>
+                  <Action className="sc-danger" disabled={pending} onClick={event=>deleteDeadline(event,row)}><Glyph n="remove"/>{t('deleteDeadline')}</Action>
+                </MoreActions>
+              </li>)}
+            </ul>
+          </section>
+        })}
+      </Card>}
+      {snapshot.next && <Action disabled={pending} onClick={more}>{t('serviceLoadMore')}</Action>}
     </div>}
     </div>
     {listCourses && snapshot?.next && <Action disabled={pending} onClick={more}>{t('serviceLoadMore')}</Action>}
-    {spec && <WorkspaceDialog spec={spec} dismiss={() => setSpec(null)} t={t} fallbackFocus={heading}/>}
+    {spec && <WorkspaceDialog spec={spec} dismiss={()=>setSpec(null)} t={t} fallbackFocus={heading}/>}
   </div>
 }

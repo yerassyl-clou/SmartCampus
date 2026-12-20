@@ -1,4 +1,5 @@
 import React, { useRef, useState } from 'react'
+import { Glyph } from '../../app/Glyph.jsx'
 import { Action, Card } from '../../app/components.jsx'
 import { requireWorkspaceUuid } from './verifiedWorkspace.js'
 
@@ -16,6 +17,7 @@ export default function AccountControls({ session, t, signOut, recheck }) {
     setChoice(action)
     setFailed(false)
     dialog.current.showModal()
+    dialog.current.querySelector('button').focus()
   }
 
   async function confirm(event) {
@@ -47,21 +49,24 @@ export default function AccountControls({ session, t, signOut, recheck }) {
     }
   }
 
-  return <Card narrow>
+  return <Card className="sc-settings">
     <h1>{t('settings')}</h1>
+    <div className="sc-between">
+      <strong>{t('accountData')}</strong>
+      <Action disabled={pending} onClick={signOut}><Glyph n="exit"/>{t('logout')}</Action>
+    </div>
     {receipt ? <p role="status">{t('requestPending')} <code>{receipt}</code></p> : <>
-      <h2>{t('notice')} {noticeVersion}</h2>
+      <section><h2>{t('notice')} {noticeVersion}</h2>
       <p>{t('consentInfo')}</p>
       <p>{t('dataControls')}</p>
       <p><a href="/privacy">{t('privacy')}</a></p>
-      <div className="sc-actions">
         <Action disabled={pending} onClick={() => ask('withdrawConsent')}>{t('withdrawConsent')}</Action>
-        {accountCleanup && role === 'student' &&
-          <Action disabled={pending} onClick={() => ask('deleteAccount')}>{t('deleteAccount')}</Action>}
-      </div>
+      </section>
+      {accountCleanup && role === 'student' && <section>
+          <p>{t('removeEffect')}</p>
+          <Action className="sc-danger" disabled={pending} onClick={() => ask('deleteAccount')}>{t('deleteAccount')}</Action></section>}
       {role === 'student' && !accountCleanup && <p className="sc-muted">{t('accountHold')}</p>}
     </>}
-    <Action disabled={pending} onClick={signOut}>{t('logout')}</Action>
     <dialog ref={dialog} className="sc-dialog" aria-labelledby="control-heading"
       onCancel={e => { if (busy.current) e.preventDefault() }}>
       <form onSubmit={confirm}>

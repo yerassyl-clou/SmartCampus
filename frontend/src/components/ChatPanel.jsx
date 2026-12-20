@@ -19,22 +19,8 @@ const suggestions = [
 function Welcome({ onSuggestion }) {
   return (
     <div className="welcome">
-      <div className="welcome-symbol">
-        <Icon name="campus" size={36} />
-        <span>
-          <Icon name="sparkle" size={16} />
-        </span>
-      </div>
-      <p className="eyebrow">Hello, curious mind</p>
-      <h3>
-        A little clarity for
-        <br />
-        your campus day.
-      </h3>
-      <p className="welcome-description">
-        From assignment deadlines to course requirements,
-        <br className="desktop-break" /> let’s find the information you need.
-      </p>
+      <h3>What do you need to know?</h3>
+      <p className="welcome-description">Choose a question to edit or check a deadline.</p>
       <div className="suggestions" role="group" aria-label="Suggested questions and shortcuts">
         {suggestions.map(({ icon, label, question }) => (
           <button
@@ -46,20 +32,14 @@ function Welcome({ onSuggestion }) {
             <Icon name={icon} size={21} />
             <span className="suggestion-label">{label}</span>
             <span className="suggestion-question">{question}</span>
-            <Icon name="arrow" size={17} className="suggestion-arrow" />
           </button>
         ))}
         <a className="suggestion" href="#upcoming-deadlines">
           <Icon name="book" size={21} />
           <span className="suggestion-label">Plan your schedule</span>
           <span className="suggestion-question">View course deadlines</span>
-          <Icon name="arrow" size={17} className="suggestion-arrow" />
         </a>
       </div>
-      <span className="welcome-note">
-        <Icon name="source" size={14} /> Answers with context. Sources you can
-        check.
-      </span>
     </div>
   )
 }
@@ -73,7 +53,7 @@ function Message({ message }) {
     >
       <span className={`message-avatar ${assistant ? 'assistant-avatar' : ''}`}>
         <span className="sr-only">{assistant ? 'SmartCampus' : 'Student'}</span>
-        {assistant ? <Icon name="sparkle" size={18} /> : 'You'}
+        {assistant ? <Icon name="book" size={18} /> : 'You'}
       </span>
       <div className="message-content">
         <div className="message-label">
@@ -220,19 +200,6 @@ export default function ChatPanel({ courseId }) {
 
   return (
     <section className="chat-panel" aria-labelledby="chat-title">
-      <header className="chat-header">
-        <span className="assistant-mark">
-          <Icon name="sparkle" size={21} />
-        </span>
-        <div>
-          <h2 id="chat-title">Your academic assistant</h2>
-          <p>Course questions start here</p>
-        </div>
-        <span className="source-badge">
-          <Icon name="source" size={14} /> Source-aware
-        </span>
-      </header>
-
       <div
         className="conversation"
         ref={scrollRef}
@@ -263,7 +230,7 @@ export default function ChatPanel({ courseId }) {
         {pending && (
           <div className="loading-message" role="status">
             <span className="assistant-avatar message-avatar">
-              <Icon name="sparkle" size={18} />
+              <Icon name="book" size={18} />
             </span>
             <span className="typing-dots" aria-hidden="true">
               <i />

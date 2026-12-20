@@ -424,7 +424,7 @@ for (const [width, height] of [
   }, testInfo) => {
     await page.setViewportSize({ width, height })
     await expect(
-      page.getByRole('heading', { name: /A little clarity/ })
+      page.getByRole('heading', { name: 'What do you need to know?' })
     ).toBeInViewport({ ratio: 1 })
     for (const suggestion of await page.locator('.suggestion').all()) {
       await expect(suggestion).toBeInViewport({ ratio: 1 })
