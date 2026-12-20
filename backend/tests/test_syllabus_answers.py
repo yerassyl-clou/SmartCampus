@@ -171,3 +171,88 @@ def test_exception_prevents_unqualified_prohibition():
                      rows(("page:7", f"Late submissions are not accepted {phrase}.")))
         assert result["kind"] == "insufficient"
         assert result["citations"] == []
+
+
+def test_coordinated_exam_questions_retain_both_kinds_and_report_a_missing_one():
+    sources = rows(("page:2", "Final exam duration: 105 minutes."),
+                   ("page:3", "Midterm exam lasts 55 minutes."),
+                   ("page:4,row:1", "Midterm exam | 18%"),
+                   ("page:4,row:2", "Final exam | 59%"))
+    duration = ask("Сколько длится итоговый и промежуточный экзамен?", sources)
+    assert "105 мин. [1]" in duration["text"] and "55 мин. [2]" in duration["text"]
+    weight = "Сколько баллов за промежуточный и финальный экзамены?"
+    result = ask(weight, sources)
+    assert "18% [1]" in result["text"] and "59% [2]" in result["text"]
+    partial = ask(weight, sources[:-1])
+    assert "18% [1]" in partial["text"] and "не удалось найти вес итогового экзамена" in partial["text"]
+
+
+def test_next_sentence_or_paragraph_can_qualify_the_rule():
+    rule = "Late submissions are not accepted."
+    exception = "However, approved extensions are permitted."
+    question = "Можно сдавать работы после дедлайна?"
+    joined = ask(question, rows(("page:3", rule + " " + exception)))
+    assert rule[:-1] in joined["text"] and exception in joined["text"]
+    assert joined["citations"][0]["quote"] == rule + " " + exception
+    separate = ask(question, rows(("paragraph:3", rule), ("paragraph:4", exception)))
+    assert exception in separate["text"]
+    assert [c["quote"] for c in separate["citations"]] == [rule[:-1], exception]
+    unrelated = ask(question, rows(("paragraph:3", rule)) + rows(("paragraph:1", exception)))
+    assert exception not in unrelated["text"] and len(unrelated["citations"]) == 1
+
+
+def test_alternative_wording_and_percentage_rows_without_total():
+    sources = rows(("paragraph:1", "Instructor: Morgan Example"),
+                   ("table:2,row:1", "Participation | 25%"),
+                   ("table:2,row:2", "Final examination: project | 75%"),
+                   ("paragraph:5", "Students who miss over 22% of classes get F."))
+    result = ask("Из чего складывается общий балл и кто преподаёт курс?", sources)
+    assert "25% [1]" in result["text"] and "75% [2]" in result["text"]
+    assert "Morgan Example [3]" in result["text"]
+    assert "22%" in ask("Что будет, если пропущу занятия?", sources)["text"]
+    for question in ("Сколько весит финал?", "Какой вес у итогового экзамена?"):
+        answer = ask(question, sources)
+        assert "75% [1]" in answer["text"] and len(answer["citations"]) == 1
+        assert answer["citations"][0]["quote"] == "Final examination: project | 75%"
+    sources[3].update(quote="Total | 87%", page_or_section="table:2,row:3")
+    assert ask("Покажи разбивку баллов", sources)["kind"] == "insufficient"
+    sources[2]["page_or_section"] = "table:3,row:1"
+    assert ask("Как распределены баллы?", sources[:3])["kind"] == "insufficient"
+
+
+def test_exam_weight_uses_table_units_and_keeps_transposed_headers():
+    question = "Сколько баллов за финальный экзамен?"
+    vertical = rows(("paragraph:4", "Weights in %"),
+                    ("table:2,row:1", "Assignments | 19"),
+                    ("table:2,row:2", "Final exam | 81"),
+                    ("table:2,row:3", "Total | 100"))
+    answer = ask(question, vertical)
+    assert "81% [1][2]" in answer["text"] and "19" not in answer["text"]
+    assert [c["quote"] for c in answer["citations"]] == ["Final exam | 81", "Weights in %"]
+    rotated = rows(("page:7,row:1", "Grading | Homework | Final exam | Total"),
+                   ("page:7,row:2", "Total | 35% | 65% | 100%"))
+    answer = ask(question, rotated)
+    assert "65% [1][2]" in answer["text"] and "35%" not in answer["text"]
+    assert [c["quote"] for c in answer["citations"]] == [r["quote"] for r in rotated]
+    assert ask("Сколько баллов за промежуточный экзамен?", rotated)["kind"] == "insufficient"
+
+
+def test_exam_maximum_must_refer_to_that_exam():
+    question = "Сколько баллов за экзамен?"
+    evidence = rows(("page:5", "The final exam is marked out of 52 points."))
+    answer = ask(question, evidence)
+    assert "52 балл. [1]" in answer["text"]
+    assert answer["citations"][0]["quote"] == "final exam is marked out of 52"
+    bands = rows(("page:6", "In the final examination, D grade is awarded. For 12–19 points\nout of 47, C applies."))
+    assert "47 балл. [1]" in ask(question, bands)["text"]
+    unrelated = rows(("page:2", "Final exam is mandatory. Midterm is graded out of 32."))
+    assert ask(question, unrelated)["kind"] == "insufficient"
+
+
+def test_unknown_followup_and_exam_adjectives_keep_their_scope():
+    sources = rows(("page:2", "Instructor: Riley Example"),
+                   ("page:7", "Final exam lasts 92 minutes. Midterm exam lasts 54 minutes."))
+    answer = ask("Как зовут преподавателя и где купить учебник?", sources)
+    assert "Riley Example [1]" in answer["text"] and "остальную часть" in answer["text"]
+    answer = ask("Как влияет на итоговую оценку и сколько длится промежуточный экзамен?", sources)
+    assert "54 мин" in answer["text"] and "92" not in answer["text"]

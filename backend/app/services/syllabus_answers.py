@@ -13,19 +13,37 @@ INTENTS = {
     "duration": r"(?:сколько (?:времени|минут|часов)|длит|продолжительност|время на|how long|duration).{0,55}(?:экзам|финал|exam)|(?:экзам|exam).{0,40}(?:длит|минут|duration|how long)",
     "late": r"опоздан|опозда[тюе]|позж[еа]|просроч|после (?:срока|дедлайна)|не успе|сдать в срок|late (?:work|submi|assign)|submit.{0,25}late|miss.{0,15}deadline",
     "plagiarism": r"плагиат|списыва|списал|plagiari[sz]",
-    "absence": r"пропус(?:т|к)|не (?:ходить|посещать)|неявк|absen[ct]|miss.{0,12}(?:class|lesson)",
-    "grading": r"распредел\w*.{0,30}(?:балл|процент|оцен)|балл\w*.{0,26}(?:распредел|дают|получ|набрать|состо|начисл)|по баллам|разбивк\w*.{0,20}(?:балл|процент)|(?:оценива|оцениван|оценк)|(?:вес|дол[яи])\b.{0,30}(?:работ|экзам|задан|аттест)|сколько (?:балл|процент)|как (?:счит|вычисл|формир|рассчит|начисл).{0,30}(?:итог|результат|балл)|grading|(?:final|overall) (?:grade|score)|grade (?:breakdown|weight)|(?:points|grades?).{0,15}distribut|assessment (?:criteria|weight|breakdown)",
-    "instructor": r"\bкто\b.{0,55}(?:вед[её]т|препод|лектор|чита|проводит|учит|учитель|обуча)|(?:как зовут|имя|фамили|фио|назови)\b.{0,35}(?:препод|лектор|профессор|учител)|(?:препод\w*|лектор\w*).{0,24}(?:зовут|фио)|who (?:is |are )?.{0,35}(?:teach|instructor|professor|lecturer|runs)|instructor.s? name",
+    "absence": r"пропу(?:ст|ск|щ)|прогул|не (?:ходить|посещать)|неявк|absen[ct]|miss.{0,12}(?:class|lesson)",
+    "grading": (
+        r"распредел\w*.{0,30}(?:балл|процент|оцен)|балл\w*.{0,26}(?:распредел|дают|получ|набрать|состо|начисл)"
+        r"|по баллам|разбивк\w*.{0,20}(?:балл|процент)|оценива|оценк"
+        r"|(?:вес|дол[яи])\b.{0,30}(?:работ|экзам|задан|аттест)|сколько (?:балл|процент)"
+        r"|как (?:счит|вычисл|формир|рассчит|начисл).{0,30}(?:итог|результат|балл)"
+        r"|(?:итогов|финальн|общ)\w*\s+(?:балл|отметк|результат)"
+        r"|(?:из чего|как)\s+(?:складыва|состо|определ|выставл|высчит)\w*.{0,24}(?:балл|отметк)"
+        r"|вклад.{0,32}(?:задани|работ|экзам|финал)|(?:весит|вес)\s+(?:финал|экзам)"
+        r"|grading|(?:final|overall) (?:grade|score)|grade (?:breakdown|weight)"
+        r"|(?:points|grades?).{0,15}distribut|assessment (?:criteria|weight|breakdown)"
+    ),
+    "instructor": (
+        r"\bкто\b.{0,55}(?:вед[её]т|препод|лектор|чита|проводит|учит|обуча)"
+        r"|(?:как зовут|имя|фамили[яю]|фио|назови(?:те)?|назвать)\b.{0,35}(?:препод|лектор|профессор|учител)"
+        r"|(?:препод\w*|лектор\w*).{0,24}(?:зовут|фио)"
+        r"|who (?:is |are )?.{0,35}(?:teach|instructor|professor|lecturer|runs)|instructor.s? name"
+    ),
     "contact": r"контакт|связ[ьаи]|написать|писать|связат|почт|емейл|имейл|мейл|e-?mail|reach (?:him|her|the)|contact",
     "phone": r"телефон|позвони|звонить|мобильн|номер\w*\s+(?:преподавател|препода|лектора)|phone|call (?:him|her|the)",
 }
 PATTERNS = {key: re.compile(pattern, re.I) for key, pattern in INTENTS.items()}
 CALCULATION = re.compile(r"итог|финальн\w*\s+оцен|складыва|формул|вы[сч]|счита|аттестац|calculat|final grade", re.I)
 EXAM_WEIGHT = re.compile(
-    r"(?:сколько (?:балл|процент)\w*|вес|доля)\s+(?:дают\s+)?(?:на |за |у )?"
-    r"(?:(?:финальн|итогов|промежуточн)\w* )?экзам|"
+    r"(?:сколько (?:балл|процент)\w*|(?:сколько )?вес(?:ит)?|доля)\s+(?:(?:дают|весит)\s+)?(?:на |за |у )?"
+    r"(?:(?:финальн|итогов|промежуточн)\w*\s+(?:и\s+)?){0,2}(?:экзам|финал(?:а|е|у)?\b)|"
     r"(?:how many (?:points|percent)|weight).{0,25}exam|exam.{0,16}(?:worth|weight)", re.I)
-MIDTERM = re.compile(r"\bmid[ -]?term\b|промежуточн\w*\s+экзам|мидтерм", re.I)
+EXAM_KIND = re.compile(
+    r"(?P<midterm>\bmid[ -]?term\b|промежуточн\w*|мидтерм)|\bfinal\b|финальн\w*|итогов\w*", re.I)
+EXAM_NOUN = re.compile(
+    r"\s+(?:(?:и|and)\s+(?:промежуточн\w*|финальн\w*|итогов\w*|mid[ -]?term|final)\s+)?(?:экзам|exam)", re.I)
 OTHER = re.compile(r"стипенди|стоимост|сколько стоит|цена |парковк|столов|адрес (?:дома|прожив)|tuition|parking|cafeteria", re.I)
 MISSING = {
     "grading": ("распределение баллов", "grade breakdown"),
@@ -65,7 +83,8 @@ class Plan:
 def plan(question, locale):
     fields = []
     extra = False
-    for clause in re.split(r"[?;!\n]+|(?:,|\sи|\sа|\sand)\s+(?=что|как|сколько|кто|what|how|who)", question, flags=re.I):
+    for clause in re.split(r"[?;!\n]+|(?:,|\sи|\sа|\sand)\s+(?=что|как|сколько|кто|когда|где|what|how|who|when|where)",
+                           question, flags=re.I):
         if not clause.strip():
             continue
         selected = [key for key, regex in PATTERNS.items() if regex.search(clause)]
@@ -81,10 +100,15 @@ def plan(question, locale):
         if not selected and len(clause.split()) > 1 and not re.fullmatch(
                 r"(?i)\s*(?:привет|добрый день|спасибо|подскажите|пожалуйста)[ ,]*", clause):
             extra = True
+        # A shared noun can refer to both exams. Keep qualifiers in this
+        # clause, in order, and deduplicate fields across repeated questions.
+        qualifiers = ["midterm_" if m["midterm"] else "" for m in EXAM_KIND.finditer(clause)
+                      if EXAM_NOUN.match(clause, m.end()) or m[0].lower() == "мидтерм"]
         for key in selected:
-            if key in ("duration", "exam_weight") and MIDTERM.search(clause):
-                key = "midterm_" + key
-            fields.append(key)
+            if key in ("duration", "exam_weight") and qualifiers:
+                fields.extend(prefix + key for prefix in qualifiers)
+            else:
+                fields.append(key)
     if (fields and extra) or OTHER.search(question):
         fields.append("other")
     if re.search(r"[А-Яа-яЁё]{2}", question) and not re.search("[ӘәҒғҚқҢңӨөҰұҮүҺһІі]", question):
@@ -136,7 +160,10 @@ def structured_answer(request, rows, states):
     for field in request.fields:
         facts = found.get(field, [])
         if not facts:
-            missing.append(MISSING[field][0 if ru else 1])
+            label = MISSING[field][0 if ru else 1]
+            if "midterm_" + field in request.fields:
+                label = label.replace("экзамена", "итогового экзамена").replace("exam", "final exam")
+            missing.append(label)
             continue
         for fact in facts:
             marked = refs.mark(fact)

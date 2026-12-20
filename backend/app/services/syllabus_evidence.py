@@ -172,19 +172,36 @@ def contacts(blocks):
 
 EXCEPTION = re.compile(
     r"\b(?:unless|except|provided that|however|subject to|but|only if|other than|excluding)\b", re.I)
+FOLLOWING_EXCEPTION = re.compile(
+    r"\s*(?:however\b|except(?:ion)?s?\b|unless\b|but\b|this (?:does not apply|excludes)\b|"
+    r"(?:approved )?extensions? (?:may|are|can)\b|in exceptional cases\b)[^.!?;]*[.!?;]?", re.I)
 
 
-def first_fact(blocks, pattern, render, *, guard=None):
-    for block in blocks:
+def first_fact(blocks, pattern, render, *, guard=None, ru=False):
+    for index, block in enumerate(blocks):
         for match in pattern.finditer(block.text):
             if guard and guard.search(match[0]):
                 continue
             # Do not truncate a condition or exception into a categorical rule.
             before = re.split(r"[.!?;]", block.text[:match.start()])[-1]
-            after = re.split(r"[.!?;]", block.text[match.end():], maxsplit=1)[0]
+            after, *tail = re.split(r"[.!?;]", block.text[match.end():], maxsplit=1)
             if EXCEPTION.search(before + match[0] + after) or re.search(r"\bif\b", after, re.I):
                 continue
-            return Fact(render(match), (block.excerpt(*match.span()),))
+            rule = block.excerpt(*match.span())
+            # A limiting condition can be its own sentence or the next
+            # paragraph. Keep its source as well as the main rule.
+            following = block
+            start = len(block.text) - len(tail[0]) if tail else len(block.text)
+            if not block.text[start:].strip() and index + 1 < len(blocks):
+                following, start = blocks[index + 1], 0
+            exception = FOLLOWING_EXCEPTION.match(following.text, start)
+            if not exception:
+                return Fact(render(match), (rule,))
+            if not exception[0].rstrip().endswith((".", "!", "?")) or len(exception[0]) > 360:
+                continue
+            condition = following.excerpt(*exception.span())
+            prefix = "Общее правило и оговорка из источника" if ru else "Rule and qualification in the source"
+            return Fact(f"{prefix} — «{match[0]}». «{exception[0].strip()}»", (rule, condition))
     return None
 
 
@@ -219,19 +236,19 @@ def policy(blocks, field, ru, *, midterm=False):
                     f"The final exam lasts {m[1]} {unit}.")
 
         kind = r"mid[ -]?term" if midterm else "final"
-        return first_fact(blocks, re.compile(rf"\b{kind}\s+{DURATION}", re.I), duration)
+        return first_fact(blocks, re.compile(rf"\b{kind}\s+{DURATION}", re.I), duration, ru=ru)
     if field == "absence":
         return first_fact(blocks, ABSENCE, lambda m: (
             f"За пропуск более {m[2]}% занятий ставят F." if ru
-            else f"Missing more than {m[2]}% of classes results in F."), guard=UNCERTAIN)
+            else f"Missing more than {m[2]}% of classes results in F."), guard=UNCERTAIN, ru=ru)
     if field == "late":
         late = first_fact(blocks, LATE, lambda m: (
-            "Просроченные работы не принимаются." if ru else "Late submissions are not allowed."))
+            "Просроченные работы не принимаются." if ru else "Late submissions are not allowed."), ru=ru)
         if late:
             return late
         return first_fact(blocks, UPLOAD, lambda m: (
             f"Работу нужно загрузить в {m[1]} до дедлайна. За просрочку ставят ноль." if ru
-            else f"Upload to {m[1]} before the deadline. Late work receives zero."))
+            else f"Upload to {m[1]} before the deadline. Late work receives zero."), ru=ru)
     if field == "plagiarism":
         def penalty(m):
             if m["fail"]:
@@ -241,5 +258,5 @@ def policy(blocks, field, ru, *, midterm=False):
                         else "Plagiarized work gets zero points with no resubmission.")
             return "За плагиат ставят 0 баллов." if ru else "Plagiarized work gets zero points."
 
-        return first_fact(blocks, PLAGIARISM, penalty, guard=UNCERTAIN)
+        return first_fact(blocks, PLAGIARISM, penalty, guard=UNCERTAIN, ru=ru)
     return None
