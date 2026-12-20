@@ -80,7 +80,7 @@ exact object is confirmed absent. Deduplication is by owner-scoped operation
 idempotency and one live intent per document.
 
 A user may start at most 15 uploads per Almaty day. The workspace also resumes matching unfinished transfers by owner, course, name, MIME type, length and digest. Processing is limited to
-40 attempts/day, one active attempt per user and two active platform-wide
+up to 150 attempts/day subject to the rolling CPU allowance, one active attempt per user and two active platform-wide
 attempts. Daily start and processing limits remain in force alongside the
 worst-case storage reservation accounting.
 

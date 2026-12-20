@@ -315,3 +315,39 @@ def test_daily_uploads_across_courses_and_unchanged_capacity(lab):
         reserve(16)
     assert db.execute("SELECT count(*) FROM upload_admission_receipts").fetchone() == (15,)
     assert db.execute("SELECT count(*) FROM upload_processing_attempts").fetchone() == (15,)
+
+
+def test_rolling_processing_budget_and_daily_boundary(lab):
+    db, actor, course = lab
+    req = SimpleNamespace(method="POST", url=SimpleNamespace(path="/quota"), state=SimpleNamespace(request_id="test"))
+    data = make_pdf()
+
+    def reserve(name):
+        body = files.Reservation(name=name, mime="application/pdf", bytes=len(data))
+        return files.reserve(course, body, req, uuid4(), actor)["data"]
+
+    item = reserve("a.pdf")
+    files.tus(actor, UUID(item["intent_id"]), data, "0")
+    doc = UUID(item["document_id"])
+    queue = BackgroundTasks()
+    db.execute("""INSERT INTO upload_processing_attempts(lease_token,intent_id,almaty_day,started_at,budget_ms)
+                  VALUES (gen_random_uuid(),gen_random_uuid(),current_date-1,now()-interval '1 day',1075001)""")
+    with pytest.raises(HTTPException, match="processing_cpu_limit"):
+        reserve("b.pdf")
+    with pytest.raises(HTTPException, match="processing_cpu_limit"):
+        files.finalize(doc, files.Version(version=1), req, uuid4(), queue, actor)
+    assert db.execute("SELECT count(*) FROM upload_admission_receipts").fetchone() == (1,)
+    db.execute("UPDATE upload_processing_attempts SET started_at=now()-interval '31 days'")
+    db.execute("""INSERT INTO upload_processing_attempts(lease_token,intent_id,almaty_day)
+                  SELECT gen_random_uuid(),gen_random_uuid(),(now() at time zone 'Asia/Almaty')::date
+                  FROM generate_series(1,149)""")
+    files.finalize(doc, files.Version(version=1), req, uuid4(), queue, actor)
+    sql = "SELECT measured_ms,budget_ms FROM upload_processing_attempts WHERE intent_id=%s"
+    assert db.execute(sql, (item["intent_id"],)).fetchall() == [(None, 125000)]
+    asyncio.run(queue())
+    measured, charge = db.execute(sql, (item["intent_id"],)).fetchone()
+    assert measured > 0 and charge == 1250 + (135 * measured + 99) // 100
+    files.delete(doc, req, uuid4(), actor)
+    with pytest.raises(HTTPException, match="processing_daily_limit"):
+        reserve("c.pdf")
+    assert db.execute(sql, (item["intent_id"],)).fetchall() == [(measured, charge)]
