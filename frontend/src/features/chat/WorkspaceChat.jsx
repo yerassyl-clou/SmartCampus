@@ -1,5 +1,6 @@
-import React, { useEffect, useRef, useState } from 'react'
-import { Action, Card } from '../../app/components.jsx'
+import React, { useEffect, useLayoutEffect, useRef, useState } from 'react'
+import { Glyph } from '../../app/Glyph.jsx'
+import { Action, Card, Reader } from '../../app/components.jsx'
 import { v2Routes } from '../../app/v2Routes.js'
 import { messageRow, sourceRow, threadRow } from './chatClient.js'
 import './workspace-chat.css'
@@ -48,7 +49,7 @@ export function CourseChat(props) {
   return <CourseChatView key={scope.version} {...props} />
 }
 
-function CourseChatView({ client, courseId, t }) {
+function CourseChatView({ client, courseId, t, materials, addMaterials }) {
   const [threads, setThreads] = useState(null)
   const [problem, setProblem] = useState('')
   const [attempt, setAttempt] = useState(0)
@@ -109,7 +110,16 @@ function CourseChatView({ client, courseId, t }) {
   }
 
   return <Card className="sc-workspace-chat" aria-labelledby="sc-saved-chats">
-    <h2 id="sc-saved-chats">{t('savedChats')}</h2>
+    {threads?.length===0 && materials===0 && <div className="sc-first">
+      <p>{t('firstFile')}</p>
+      <Action primary onClick={addMaterials}><Glyph n="file"/>{t('addFile')}</Action>
+    </div>}
+    <div className="sc-heading">
+      <h2 id="sc-saved-chats">{t('savedChats')}</h2>
+      {threads && <Action primary={!!(materials || threads.length)} disabled={creating} onClick={create}>
+        <Glyph n="plus"/>{t(creating?'loading':'newChat')}
+      </Action>}
+    </div>
     {problem && <p role="alert" className="sc-error">{t(problem)}</p>}
     {!threads && !problem && <p role="status">{t('authChecking')}</p>}
     {!threads && problem === 'chatHistoryUnavailable' &&
@@ -118,10 +128,10 @@ function CourseChatView({ client, courseId, t }) {
       {!threads.length && <p>{t('emptyChats')}</p>}
       <ul className="sc-list">
         {threads.map((row, index) => <li key={row.id}>
-          <a href={threadHref(courseId, row.id)}>{t('chat')} {index + 1}</a>
+          <a href={threadHref(courseId, row.id)}><Glyph n="chat"/>{t('chat')} {index + 1}</a>
         </li>)}
       </ul>
-      <Action primary disabled={creating} onClick={create}>{t('newChat')}</Action>
+
     </>}
   </Card>
 }
@@ -133,20 +143,29 @@ function sourceLabel(locator, t) {
   }).join(' · ')
 }
 
-function VerifiedSource({ client, citation, t, onDenied, number }) {
+function VerifiedSource({ client, citation, t, onDenied, number, multiple }) {
   const [result, setResult] = useState(null)
-  const dialog = useRef(null)
-  const trigger = useRef(null)
+  const [trigger, setTrigger] = useState(null)
   const controller = useRef(null)
-
+  const scroll = useRef(0)
   useEffect(() => () => controller.current?.abort(), [])
 
+  function close() {
+    controller.current?.abort()
+    const list = trigger.closest('ol')
+    setTrigger(null)
+    requestAnimationFrame(()=>{ if (list?.isConnected) list.scrollTop = scroll.current })
+  }
+
   async function open(event) {
-    trigger.current = event.currentTarget
+    if (!trigger) {
+      scroll.current = event.currentTarget.closest('ol').scrollTop
+      setTrigger(event.currentTarget)
+    }
+    controller.current?.abort()
     const scope = new AbortController()
     controller.current = scope
     setResult(null)
-    dialog.current.showModal()
     try {
       const { data } = await client.getSource(citation.document_id, { chunkId: citation.chunk_id, signal: scope.signal })
       const source = sourceRow(data)
@@ -160,26 +179,34 @@ function VerifiedSource({ client, citation, t, onDenied, number }) {
     }
   }
 
+  const quote = result?.source?.quote
+  const start = quote?.indexOf(citation.quote)
   return <>
-    <Action onClick={open}>{number
-      ? '[' + number + '] ' + sourceLabel(citation.page_or_section, t)
-      : t('chatOpenSource')}</Action>
-    <dialog ref={dialog} className="sc-dialog sc-reader" aria-label={t('source')} onClose={() => {
-      controller.current?.abort()
-      trigger.current?.focus()
-    }}>
-      <h2>{t('source')}</h2>
-      {!result && <p role="status">{t('authChecking')}</p>}
-      {result?.unavailable && <p role="alert" className="sc-error">{t('chatSourceUnavailable')}</p>}
-      {result?.source && <>
-        <p className="sc-muted">{result.source.page_or_section}</p>
-        <blockquote>{result.source.quote.slice(0, result.source.quote.indexOf(citation.quote))}
-          <mark>{citation.quote}</mark>
-          {result.source.quote.slice(result.source.quote.indexOf(citation.quote) + citation.quote.length)}</blockquote>
+    <Action aria-label={multiple ? undefined : t('chatOpenSource')} aria-haspopup="dialog" aria-expanded={!!trigger} onClick={open}>
+      <Glyph n="file"/><span><mark>[{number}]</mark> {multiple ? sourceLabel(citation.page_or_section,t) : t('chatOpenSource')}</span>
+    </Action>
+    {trigger && <Reader {...{t,trigger,close,number}}>
+      {!result && <p role="status">{t('loading')}</p>}
+      {result?.unavailable && <>
+        <p role="alert">{t('chatSourceUnavailable')}</p>
+        <Action onClick={open}>{t('retry')}</Action>
       </>}
-      <form method="dialog"><Action type="submit">{t('close')}</Action></form>
-    </dialog>
+      {quote && <>
+        <strong>{sourceLabel(result.source.page_or_section,t)}</strong>
+        <blockquote dir="auto">{quote.slice(0,start)}<mark>{citation.quote}</mark>{quote.slice(start+citation.quote.length)}</blockquote>
+      </>}
+    </Reader>}
   </>
+}
+
+// Only style markers that the response actually contains and can resolve.
+// A paraphrase without offsets stays intact. Never match on a shared date.
+function Answer({ message }) {
+  if (!message.citations?.length) return message.text
+  return message.text.split(/(\[\d+\])/).map((part,i)=>{
+    const index = /^\[([1-9]\d?)\]$/.exec(part)?.[1]
+    return index && message.citations[index-1] ? <mark key={i}>{part}</mark> : part
+  })
 }
 
 function Usage({ client, t, sending }) {
@@ -210,7 +237,7 @@ function Usage({ client, t, sending }) {
       window.removeEventListener('focus', refresh)
     }
   }, [client, sending])
-  return <div className="sc-muted" aria-live="polite">
+  return <div className="sc-usage" aria-live="polite">
     {usage ? t('chatUsage').replace('{used}', usage.used).replace('{limit}', usage.limit)
       : t('chatUsageUnknown')}
     {usage && <div><small>{t(usage.used >= usage.limit ? 'chatExhausted' : 'chatReset')}</small></div>}
@@ -222,6 +249,8 @@ const providerErrors = new Set(['provider_unavailable', 'provider_timeout', 'pro
 export function ThreadChat({ embedded, client, route, locale, t, signOut }) {
   const courseId = route.params.courseId.toLowerCase()
   const threadId = route.params.threadId.toLowerCase()
+  const [history, setHistory] = useState([])
+  const transcript = useRef(null)
   const [messages, setMessages] = useState(null)
   const [problem, setProblem] = useState('')
   const [attempt, setAttempt] = useState(0)
@@ -232,6 +261,16 @@ export function ThreadChat({ embedded, client, route, locale, t, signOut }) {
   const controller = useRef(null)
   const intent = useRef(null)
   const acknowledgement = useRef(null)
+
+  useLayoutEffect(()=>{
+    const list = transcript.current
+    if (!messages) return
+    if (list) list.scrollTop = list.scrollHeight
+    // In short landscape the course header can scroll above the reading area.
+    if (matchMedia('(max-height:480px)').matches) {
+      document.querySelector('.sc-thread')?.scrollIntoView({block:'end'})
+    }
+  }, [messages])
 
   const loadMessages = signal => readRows(options => client.listMessages(threadId, options), messageRow, signal)
 
@@ -247,7 +286,10 @@ export function ThreadChat({ embedded, client, route, locale, t, signOut }) {
         return
       }
       const rows = await loadMessages(signal)
-      if (!signal.aborted) setMessages(rows)
+      if (!signal.aborted) {
+        setHistory(threads)
+        setMessages(rows)
+      }
     }
     load().catch(error => {
       if (!signal.aborted) setProblem(accessProblem(error) || 'chatHistoryUnavailable')
@@ -349,41 +391,54 @@ export function ThreadChat({ embedded, client, route, locale, t, signOut }) {
   const historyUnavailable = problem === 'chatHistoryUnavailable'
   const composerLocked = sending || refreshing || historyUnavailable
 
-  return <div className="sc-workspace-chat">
-
-    {embedded ? <h2>{t('chat')}</h2> : <div className="sc-heading">
+  return <div className="sc-workspace-chat sc-thread">
+    {embedded ? <div className="sc-history">
+      <a href={courseHref(courseId)}><Glyph n="history"/>{t('savedChats')}</a>
+      {!!history.length && <strong>{t('chat')} {history.findIndex(row=>row.id===threadId)+1}</strong>}
+    </div> : <div className="sc-heading">
       <div><a href={courseHref(courseId)}>{t('backCourse')}</a><h1>{t('chat')}</h1></div>
       <Action onClick={signOut}>{t('logout')}</Action>
     </div>}
     <Card aria-busy={refreshing || undefined}>
-      {problem && <p role="alert" className="sc-error">{t(problem)}</p>}
+      {!messages && problem && <p role="alert" className="sc-error">{t(problem)}</p>}
       {!messages && !problem && <p role="status">{t('authChecking')}</p>}
       {historyUnavailable && <Action onClick={() => {
         if (acknowledgement.current) refreshHistory()
         else setAttempt(value => value + 1)
       }}>{t('retry')}</Action>}
       {messages && <>
-        {messages.length ? <ol className="sc-chat-transcript" role="list" aria-label={t('chatTranscript')}>
+        {messages.length ? <ol ref={transcript} className="sc-chat-transcript" tabIndex="0" role="list" aria-label={t('chatTranscript')}>
           {messages.map(message => <li key={message.id} data-role={message.role}>
             <strong>{t(message.role === 'user' ? 'chatYou' : 'chatAssistant')}</strong>
-            <p lang={message.locale}>{message.text}</p>
+            <p lang={message.locale} dir="auto"><Answer message={message}/></p>
             {!!message.citations?.length && <div className="sc-chat-sources" role="group" aria-label={t('chatOpenSource')}>
               {message.citations.map((citation, index) => <VerifiedSource key={citation.chunk_id}
-                client={client} citation={citation} t={t} number={message.citations.length > 1 ? index + 1 : null}
+                client={client} citation={citation} t={t} number={index+1} multiple={message.citations.length > 1}
                 onDenied={() => deny('denied')} />)}
             </div>}
           </li>)}
         </ol> : <p>{t('chatEmpty')}</p>}
-        <Usage client={client} t={t} sending={sending} />
+        <div className="sc-dock">
+        {problem && <p role="alert" className="sc-error">{t(problem)}</p>}
         <form className="sc-chat-composer" onSubmit={send}>
-          <label htmlFor="sc-chat-question">{t('chatQuestion')}</label>
-          <textarea id="sc-chat-question" rows="3" value={question}
+          <label className="sc-sr" htmlFor="sc-chat-question">{t('chatQuestion')}</label>
+          <textarea id="sc-chat-question" rows="2" placeholder={t('askCourse')} value={question}
+            onKeyDown={event=>{
+              if (event.key==='Enter' && !event.shiftKey && !event.nativeEvent.isComposing &&
+                  matchMedia('(pointer:fine)').matches && !composerLocked && question.trim()) {
+                event.preventDefault()
+                event.currentTarget.form.requestSubmit()
+              }
+            }}
             readOnly={composerLocked || retrying} onChange={event => setQuestion(event.target.value)} />
-          <Action type="submit" primary disabled={composerLocked || !question.trim()}>
-            {t(retrying ? 'retry' : 'send')}
+          <Action type="submit" primary disabled={composerLocked || !question.trim()}
+            aria-label={t(retrying ? 'retry' : 'send')}>
+            <Glyph n={retrying?'replay':'send'}/>{retrying && t('retry')}
           </Action>
-          {sending && <p role="status">{t('chatSending')}</p>}
         </form>
+        {sending && <span role="status">{t('chatSending')}</span>}
+        <Usage client={client} t={t} sending={sending}/>
+        </div>
       </>}
     </Card>
   </div>

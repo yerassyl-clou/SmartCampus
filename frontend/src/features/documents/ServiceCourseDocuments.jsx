@@ -34,7 +34,7 @@ function parseCandidate(row, courseId, documentIds) {
 }
 
 export default function ServiceCourseDocuments({
-  client, courseId, locale, t:translate, accessToken, consentGranted, denied, perform, openSource, openMutation, updateDeadline, documentRemoved, pending,
+  client, courseId, locale, t:translate, accessToken, consentGranted, denied, perform, openSource, openMutation, updateDeadline, documentRemoved, pending, onCount,
 }) {
   const t = documentTranslator(locale, translate)
   const [snapshot, setSnapshot] = useState(null)
@@ -62,6 +62,7 @@ export default function ServiceCourseDocuments({
         return {id:requireWorkspaceUuid(row.id),title:row.title,status:row.status}
       })
       if (signal.aborted) return
+      onCount?.(documents.length)
       if (documents.some(row => row.status === 'processing')) {
         setSnapshot(previous => ({ documents, candidates: previous?.candidates ?? [] }))
         timer = setTimeout(() => load().catch(failed), interval)
@@ -78,7 +79,7 @@ export default function ServiceCourseDocuments({
       clearTimeout(timer)
       controller.abort()
     }
-  }, [client, courseId, attempt, denied])
+  }, [client, courseId, attempt, denied, onCount])
 
   async function showSource(event, documentId, original) {
     const trigger = event.currentTarget
@@ -136,7 +137,7 @@ export default function ServiceCourseDocuments({
             {row.status === 'ready' && <>
               <Action disabled={pending} onClick={event => showSource(event, row.id)}>{t('source')}</Action>
             </>}
-            <Action disabled={pending} onClick={event=>remove(event,row)}>{t('deleteDoc')}</Action>
+            <Action className="sc-danger" disabled={pending} onClick={event=>remove(event,row)}>{t('deleteDoc')}</Action>
           </div>
         </li>)}
       </ul>

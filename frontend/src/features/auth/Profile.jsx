@@ -1,6 +1,6 @@
 import React, { useState } from 'react'
 import { Action, Card } from '../../app/components.jsx'
-import { v2Routes } from '../../app/v2Routes.js'
+import { Glyph } from '../../app/Glyph.jsx'
 
 function initials(name) {
   const words = name.split(/\s+/u)
@@ -48,17 +48,21 @@ export default function Profile({ session, t }) {
     <form aria-busy={pending} onSubmit={event => { event.preventDefault(); save(value) }}>
       <label htmlFor="display-name">{t('displayName')}</label>
       <input id="display-name" dir="auto" autoComplete="off" disabled={pending} value={value}
-        aria-describedby="name-info" aria-invalid={status === 'nameInvalid'}
+        aria-describedby={failed ? "name-info name-error" : "name-info"} aria-invalid={status === 'nameInvalid'}
         onChange={event => { setDraft(event.target.value); setStatus('') }}/>
       <p id="name-info" className="sc-muted">{t('nameInfo')}</p>
       <div className="sc-actions">
-        <Action type="submit" primary disabled={pending || value === name}>{t('save')}</Action>
-        <Action disabled={pending} onClick={() => { setDraft(null); setStatus('') }}>{t('cancel')}</Action>
+        <Action className="sc-save" type="submit" primary disabled={pending || value === name}
+          data-saved={status==='nameSaved'}>
+          {status==='nameSaved' && <Glyph n="check"/>}
+          {t(pending?'nameSaving':status==='nameSaved'?'savedLabel':'save')}
+        </Action>
+        {draft!==null && <Action disabled={pending} onClick={() => { setDraft(null); setStatus('') }}>{t('cancel')}</Action>}
       </div>
-      {status && <p className={failed ? 'sc-error' : ''} role={failed ? 'alert' : 'status'}>{t(status)}</p>}
+      {status && <p id="name-error" className={failed ? 'sc-error' : status==='nameReset' ? '' : 'sc-sr'} role={failed ? 'alert' : 'status'}>{t(status)}</p>}
       {session.nameSource === 'manual' &&
         <Action disabled={pending} onClick={() => save(null)}>{t('resetName')}</Action>}
     </form>
-    <a href={v2Routes.settings.path}>{t('settings')}</a>
+
   </Card>
 }

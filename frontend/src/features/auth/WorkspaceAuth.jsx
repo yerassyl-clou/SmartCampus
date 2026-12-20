@@ -209,6 +209,7 @@ export function ProtectedPage({ route, t, locale }) {
     {logout==='logoutError' && <Action onClick={signOut}>{t('retry')}</Action>}
   </Card>
 
+  if (access===authState.loading) return <p className="sc-pending" role="status">{t(access)}</p>
   if (access !== authState.verified) return <Card narrow>
     <h1>{t('personal')}</h1>
     <p role="status" className="sc-warm">{t(access)}</p>
@@ -217,29 +218,37 @@ export function ProtectedPage({ route, t, locale }) {
         <Action href={signIn}>{t('signin')}</Action>}
       {access === authState.unavailable && <Action onClick={()=>setAttempt(attempt+1)}>{t('retry')}</Action>}
       {hasSession && <Action onClick={signOut}>{t('logout')}</Action>}
+      {access===authState.denied && role && route.id==='admin' && <Action href="/app/courses">{t('backCourses')}</Action>}
       <Action href="/demo" primary>{t('demo')}</Action>
     </div>
   </Card>
 
-  return <div ref={privateContent} className={['course','thread'].includes(route.id) ? 'sc-reading' : 'sc-rail'}>
+  const compact = {admin:'reportLink', deadlines:'datesLink', settings:'preferencesLink'}
+  const active = ['course','thread'].includes(route.id) ? 'courses' : route.id
+  const workspace = session.call && session.consentGranted
+  return <div ref={privateContent} className="sc-rail">
     <aside>
-    {session.call && session.consentGranted ?
-      <a className="sc-identity" href={v2Routes.profile.path} aria-label={t('profile')}
-        aria-current={route.id === 'profile' ? 'page' : undefined}>
-        <small>{t('profile')}</small>
-        <strong dir="auto">{session.nameSource === 'default' ? t('student') : displayName}</strong>
-      </a> : <p className="sc-banner">{t('personal')}</p>}
-    <nav aria-label={t('workspace')} className="sc-actions">
-      {['courses','deadlines','settings',...(role==='admin'?['admin']:[])].map(id=>
-        <Action key={id} aria-current={route.id===id?'page':undefined} href={v2Routes[id].path}><Glyph n={id==='admin'?'read':id}/>{t(headings[id])}</Action>)}
-      <Action href="/privacy">{t('privacy')}</Action>
-    </nav>
+      <nav aria-label={t('workspace')}>
+        {['courses','deadlines',...(role==='admin'?['admin']:[]),'settings'].map(id=>
+          <Action key={id} aria-current={active===id?'page':undefined} href={v2Routes[id].path}>
+            <Glyph n={id==='admin'?'read':id}/><span className="sc-full">{t(headings[id])}</span>
+            <span className="sc-compact">{t(compact[id] ?? headings[id])}</span>
+          </Action>)}
+        {workspace && <a className="sc-identity" href={v2Routes.profile.path} aria-label={t('profile')}
+          aria-current={route.id === 'profile' ? 'page' : undefined}>
+          <Glyph n="person"/>
+          <span>{t('profile')}<strong dir="auto">{session.nameSource === 'default' ? t('student') : displayName}</strong></span>
+        </a>}
+        <a className="sc-privacy-link" href="/privacy">{t('privacy')}</a>
+      </nav>
     </aside>
-    <div>
+    <div className="sc-content">
     {session.call && ['courses','course','deadlines','thread','admin','settings','profile'].includes(route.id)
       ? <React.Suspense fallback={<p role="status">{t('authChecking')}</p>}>
         <ServicePage {...{session,authConfig,route,t,locale,signOut}} recheck={()=>setAttempt(n=>n+1)}/>
       </React.Suspense>
+      : route.id === 'missing' ? <Card><h1>{t('routeMissing')}</h1>
+        <Action href="/app/courses" primary>{t('backCourses')}</Action></Card>
       : <Card>
       <h1>{t(headings[route.id])}</h1>
       <p role="status">{t('workspaceConnected')}</p>
