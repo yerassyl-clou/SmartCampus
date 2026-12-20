@@ -135,3 +135,54 @@ def test_student_account_cleanup(lab, monkeypatch):
     for table in ("upload_parts", "text_uploads"):
         assert not db.execute(f"SELECT 1 FROM smartcampus_private.{table} WHERE intent_id=%s", (intent,)).fetchone()
     assert db.execute("SELECT owner_key,target_id,operation_id FROM cleanup_jobs WHERE id=%s", (job,)).fetchone() == (None,None,None)
+
+
+def test_profile_owner_and_validation(lab):
+    from backend.app.routes.v2.application import validation_error, RequestValidationError
+    from backend.app.data.workspace_pg import session_info, transaction
+
+    db, actor, _ = lab
+    other = str(uuid4())
+    db.execute("INSERT INTO auth.users(id,email,email_confirmed_at) VALUES (%s,'b@example.test',now())", (other,))
+    for role in ("anon", "authenticated", "service_role"):
+        assert db.execute("""SELECT has_function_privilege(%s,
+                            'smartcampus_private.profile_names(uuid[],uuid)','EXECUTE'),
+                            has_column_privilege(%s,'auth_profiles','name_override','UPDATE')""",
+                          (role, role)).fetchone() == (False, False)
+    assert session_info(actor)["name_source"] == "default"
+    db.execute("""UPDATE auth.identities SET identity_data=identity_data ||
+                  '{"full_name":"Google Name"}' WHERE user_id=%s""", (actor,))
+    assert session_info(actor)["display_name"] == "Google Name"
+    app = FastAPI()
+    app.middleware("http")(boundary)
+    app.exception_handler(RequestValidationError)(validation_error)
+    app.include_router(workspace.pg_router)
+    app.dependency_overrides[workspace.require_actor] = lambda: actor
+    client = TestClient(app)
+
+    def patch(body, suffix=""):
+        return client.patch("/profile" + suffix, json=body, headers={"Idempotency-Key": str(uuid4())})
+
+    for value in ("", "  ", "Ө"*81, "a\nb", "b\r", "\ta", "\0", "b\x7f", "\x85", "a\u2028b", "a\u202eb", 1, False):
+        assert patch({"display_name": value}).status_code == 422
+    assert patch({}).status_code == 422
+    for field in ("email", "user_id", "role", "owner_key", "verified_consent"):
+        assert patch({field: other, "display_name": "Forbidden"}).status_code == 422
+    assert patch({"display_name": "Forbidden"}, "?user_id=" + other).status_code == 422
+    with transaction(actor) as api:
+        assert not api.execute("SELECT has_table_privilege(current_user,'auth.users','SELECT') AS ok").fetchone()["ok"]
+        assert not api.execute("SELECT * FROM smartcampus_private.profile_names(%s::uuid[],null)", ([other],)).fetchall()
+        assert api.execute("UPDATE auth_profiles SET name_override='Forbidden' WHERE owner_key=%s", (other,)).rowcount == 0
+    assert db.execute("SELECT name_override FROM auth_profiles WHERE owner_key=%s", (other,)).fetchone() == (None,)
+    for value in ("Ө", "Қ"*80, "Әлия-Нұр О'Коннор"):
+        reply = patch({"display_name": "  " + value + "  "})
+        assert reply.status_code == 200 and reply.headers["cache-control"] == "no-store"
+        assert reply.json()["data"] == {"display_name": value, "name_source": "manual"}
+    db.execute("""UPDATE auth.identities SET identity_data=identity_data ||
+                  '{"full_name":"Updated"}' WHERE user_id=%s""", (actor,))
+    assert session_info(actor)["display_name"] == value
+    assert patch({"display_name": None}).json()["data"] == {"display_name": "Updated", "name_source": "google"}
+    assert db.execute("""SELECT count(*) FROM smartcampus_private.workspace_requests
+                         WHERE result::text LIKE '%Әлия%'""").fetchone() == (0,)
+    db.execute("DELETE FROM auth.sessions WHERE user_id=%s", (actor,))
+    assert patch({"display_name": "Forbidden"}).status_code == 403

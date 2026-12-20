@@ -183,13 +183,16 @@ async def get_session(authorization: Annotated[str | None, Header()] = None) -> 
     email = user.get("email")
     if not isinstance(email, str) or not email:
         raise unavailable()
-    metadata = user.get("user_metadata")
-    name = metadata.get("full_name") if isinstance(metadata, dict) else None
     data = {"verified": True, "allowed_mode": "workspace", "role": "owner",
-            "email": email, "display_name": name.strip()[:120] if isinstance(name, str) else ""}
+            "email": email}
     if os.getenv("SMARTCAMPUS_WORKSPACE_SERVICE") == "1":
         from ..data.workspace_pg import session_info
         data.update(await run_in_threadpool(session_info, subject))
+    else:
+        # Standalone authentication preview has no workspace profile storage.
+        metadata = user.get("user_metadata")
+        name = metadata.get("full_name") if isinstance(metadata, dict) else None
+        data["display_name"] = name.strip()[:120] if isinstance(name, str) else ""
     return JSONResponse({"data": data}, headers=PRIVATE_HEADERS)
 
 

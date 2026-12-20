@@ -8,6 +8,7 @@ from zoneinfo import ZoneInfo
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response
 
 from ...data import workspace_pg as pg
+from ...data.profile_names import names
 from ...data.activity import freeze_accounts, scope
 from ...data.admin_metrics import ACCOUNT_FIELDS, ACCOUNT_SCOPE, export_csv, project
 from .workspace import Key, Payload, require_actor, response
@@ -138,6 +139,14 @@ def account_page(actor, snapshot, page, page_size):
             FROM smartcampus_private.report_accounts
             WHERE snapshot_id=%s ORDER BY account_id LIMIT %s OFFSET %s
         """, (snapshot, page_size, (page - 1) * (page_size or 0))).fetchall()
+        # The unpaged CSV path never fetches names.
+        if page_size is not None and accounts:
+            current = names(db, [row["account_id"] for row in accounts], snapshot)
+            for row in accounts:
+                identity = current.get(row["account_id"])
+                row["display_name"] = identity["display_name"] if identity else None
+                if identity and identity["name_source"] == "default":
+                    row["default_name"] = True
         return dict(scope_fields, page=page, page_size=page_size,
                     total=metrics["total_registered"]["value"], accounts=accounts)
 

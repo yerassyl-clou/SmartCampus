@@ -30,7 +30,7 @@ def account(db, name):
 
 def snapshot(db):
     return db.execute("""
-        SELECT to_jsonb(u),to_jsonb(s),to_jsonb(i),to_jsonb(w),to_jsonb(p)-'declined_version',to_jsonb(c)
+        SELECT to_jsonb(u),to_jsonb(s),to_jsonb(i),to_jsonb(w),to_jsonb(p)-'declined_version'-'name_override',to_jsonb(c)
         FROM auth.users u JOIN auth.sessions s ON s.user_id=u.id
         JOIN auth.identities i ON i.user_id=u.id
         JOIN smartcampus_private.workspace_owner w ON w.owner_key=u.id
@@ -40,6 +40,8 @@ def snapshot(db):
 
 def verify(db, owner, baseline, upgraded):
     assert snapshot(db) == baseline
+    if upgraded:
+        assert db.execute("SELECT name_override FROM auth_profiles").fetchall() == [(None,)]
     assert db.execute("""SELECT (SELECT count(*) FROM auth.users), (SELECT count(*) FROM courses),
         (SELECT count(*) FROM storage.objects), (SELECT count(*) FROM storage.buckets),
         has_function_privilege('anon','public.workspace_session_access()','EXECUTE'),
@@ -114,6 +116,7 @@ def rehearse_admission(db):
         db.execute(path.read_text())
     operations = MIGRATIONS.parent / "operations"
     db.execute((operations / "preview_api.sql").read_text())
+    db.execute((operations / "profile_api.sql").read_text())
     # Reproduce the hosted platform's explicit browser grants. Revoking
     # privileges from PUBLIC alone does not remove grants made to named roles.
     db.execute("""GRANT EXECUTE ON FUNCTION

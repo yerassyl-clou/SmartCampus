@@ -52,6 +52,7 @@ def database(monkeypatch):
                     db.execute(path.read_text())
                 db.execute((stage / "release.sql").read_text())
                 db.execute((ROOT / "database/supabase/operations/preview_api.sql").read_text())
+                db.execute((ROOT / "database/supabase/operations/profile_api.sql").read_text())
                 monkeypatch.setenv("SMARTCAMPUS_METRICS_WORKSPACE_ID", str(WORKSPACE))
                 monkeypatch.setenv("SMARTCAMPUS_METRICS_RELEASE_ID", "closed-rc")
                 monkeypatch.setenv("SMARTCAMPUS_CAPTURE_FROM_INSTALL", "1")
@@ -119,8 +120,11 @@ def test_frozen_accounts(database, monkeypatch):
     def snapshot(run):
         return UUID(reports.freeze(db, *args, run)["snapshot_id"])
 
+    db.execute("""INSERT INTO auth.identities SELECT id,'google',
+                  jsonb_build_object('email',email,'email_verified',true,'sub',id::text,'name','Former')
+                  FROM auth.users WHERE id=%s""", (real,))
     live = reports.account_page(OPERATOR, snapshot(None), 1, 25)
-    assert live["accounts"] == [dict(account_id=str(real), document_uploaded=0, user_messages=1)]
+    assert live["accounts"] == [dict(account_id=str(real), document_uploaded=0, user_messages=1, display_name=None)]
     assert {row["metric"]: row["value"] for row in reports.replay(
         db, UUID(live["snapshot_id"]), *args[:2])}["rolling_30_day_mau"] == 0
     sid = snapshot("lab")
@@ -132,6 +136,23 @@ def test_frozen_accounts(database, monkeypatch):
     pages = [reports.account_page(OPERATOR, sid, n, 1) for n in (1, 2)]
     accounts = [page["accounts"][0] for page in pages]
     assert {row["account_id"] for row in accounts} == {str(STUDENT), str(empty)}
+    assert all(row.pop("display_name") is None for row in accounts)
+    db.execute("""INSERT INTO auth.identities SELECT id,'google',
+                  jsonb_build_object('email',email,'email_verified',true,'sub',id::text,'full_name','Google Name')
+                  FROM auth.users WHERE id IN (%s,%s)""", (STUDENT, empty))
+    def students():
+        with db.transaction():
+            db.execute("SET LOCAL ROLE smartcampus_workspace_api")
+            return reports.account_page(OPERATOR, sid, 1, 25)["accounts"]
+
+    assert students() == [dict(row, display_name="Google Name") for row in accounts]
+    db.execute("UPDATE auth_profiles SET name_override='Әсем' WHERE owner_key IN (%s,%s)", (STUDENT, empty))
+    assert students() == [dict(row, display_name="Әсем") for row in accounts]
+    assert {r["metric"]: r["value"] for r in reports.replay(db, sid, *args[:2])} == rows
+    db.execute("UPDATE auth.users SET deleted_at=now() WHERE id=%s", (empty,))
+    db.execute("UPDATE smartcampus_private.launch_participants SET active=false WHERE owner_key=%s", (STUDENT,))
+    assert students() == [dict(row, display_name=None) for row in accounts]
+    assert b"display_name" not in reports.export_accounts(sid, OPERATOR).body
     csv_rows = list(csv.DictReader(StringIO(reports.export_accounts(sid, OPERATOR).body.decode())))
     for row, account in zip(csv_rows, accounts, strict=True):
         assert row["snapshot_id"] == str(sid) and row["classification"] == "synthetic"

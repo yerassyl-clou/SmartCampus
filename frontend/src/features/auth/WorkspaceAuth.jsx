@@ -109,7 +109,7 @@ export function AuthCallback({ t, callback }) {
 
 const headings = {
   courses:'courses', course:'courseDetails', thread:'chat', deadlines:'deadlines',
-  settings:'settings', admin:'admin', missing:'routeMissing',
+  profile:'profile', settings:'settings', admin:'admin', missing:'routeMissing',
 }
 
 function useEligibility(attempt) {
@@ -159,7 +159,11 @@ function useEligibility(attempt) {
       subscription?.unsubscribe()
     }
   }, [attempt])
-  return result
+  function updateName({display_name, name_source}) {
+    setResult(current => current.call === result.call
+      ? {...current, displayName:display_name, nameSource:name_source} : current)
+  }
+  return {...result, updateName}
 }
 
 export function ProtectedPage({ route, t, locale }) {
@@ -219,7 +223,12 @@ export function ProtectedPage({ route, t, locale }) {
 
   return <div ref={privateContent} className={['course','thread'].includes(route.id) ? 'sc-reading' : 'sc-rail'}>
     <aside>
-    <p className="sc-banner">{t('personal')}</p>
+    {session.call && session.consentGranted ?
+      <a className="sc-identity" href={v2Routes.profile.path} aria-label={t('profile')}
+        aria-current={route.id === 'profile' ? 'page' : undefined}>
+        <small>{t('profile')}</small>
+        <strong dir="auto">{session.nameSource === 'default' ? t('student') : displayName}</strong>
+      </a> : <p className="sc-banner">{t('personal')}</p>}
     <nav aria-label={t('workspace')} className="sc-actions">
       {['courses','deadlines','settings',...(role==='admin'?['admin']:[])].map(id=>
         <Action key={id} aria-current={route.id===id?'page':undefined} href={v2Routes[id].path}><Glyph n={id==='admin'?'read':id}/>{t(headings[id])}</Action>)}
@@ -227,7 +236,7 @@ export function ProtectedPage({ route, t, locale }) {
     </nav>
     </aside>
     <div>
-    {session.call && ['courses','course','deadlines','thread','admin','settings'].includes(route.id)
+    {session.call && ['courses','course','deadlines','thread','admin','settings','profile'].includes(route.id)
       ? <React.Suspense fallback={<p role="status">{t('authChecking')}</p>}>
         <ServicePage {...{session,authConfig,route,t,locale,signOut}} recheck={()=>setAttempt(n=>n+1)}/>
       </React.Suspense>

@@ -1,4 +1,4 @@
--- Disposable Unix-socket PostgreSQL only. Apply bootstrap, migrations, preview_api,
+-- Disposable Unix-socket PostgreSQL only. Apply bootstrap, migrations, preview_api, profile_api,
 -- then production_admission with the synthetic issuer below and closed_stage/release.sql.
 begin;
 set local plpgsql.check_asserts=on;
@@ -139,6 +139,29 @@ begin
   assert not public.current_user_has_active_consent();
   delete from auth.sessions where user_id=other_id;
   assert public.workspace_session_access()='invalid';
+end;
+$$;
+-- Only currently admitted non-roster students have names on an old live page.
+do $$
+declare
+  student uuid := (select id from auth.users where email='student@example.test');
+  sid uuid;
+begin
+  perform pg_temp.login('operator');
+  update public.auth_profiles set verified_consent=true,consent_version='next',consent_accepted_at=now()
+    where owner_key=auth.uid();
+  insert into public.metric_report_snapshots(workspace_id,release_id,window_from,window_until,
+      cutoff,observed_from,eligibility_coverage_status,created_by)
+    select workspace_id,release_id,now(),now(),now(),now(),'unavailable',auth.uid()
+    from public.workspace_release_registry returning snapshot_id into sid;
+  insert into smartcampus_private.report_extensions(snapshot_id,counts,has_roster) values(sid,'{}',true);
+  insert into smartcampus_private.report_accounts values(sid,student,1,2);
+  update public.auth_profiles set name_override='Example' where owner_key=student;
+  assert exists(select from smartcampus_private.profile_names(array[student],sid) where manual_name='Example');
+  update smartcampus_private.production_admission set mode='existing';
+  assert exists(select from smartcampus_private.profile_names(array[student],sid) where manual_name='Example');
+  update smartcampus_private.production_admission set mode='closed';
+  assert not exists(select from smartcampus_private.profile_names(array[student],sid));
 end;
 $$;
 rollback;
