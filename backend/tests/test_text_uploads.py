@@ -206,7 +206,7 @@ def test_chat_keeps_ranked_citations_across_pagination_replay_and_deletion(lab, 
     assert result["kind"] == "grounded" and result["locale"] == "ru"
     assert len(result["citations"]) == 4 and "river@example.test [4]" in result["text"]
     assert send(key) == result
-    assert db.execute("SELECT count(*),sum(charged_tokens) FROM ai_usage_ledger").fetchone() == (2, 0)
+    assert db.execute("SELECT count(*),sum(charged_tokens) FROM ai_usage_ledger").fetchone() == (0, None)
     with pg_chat.transaction(actor, consent=True) as conn:
         first = pg_chat.messages(conn, actor, thread, limit=3)
         assert len(first["items"]) == 3 and first["items"][1] == processing
@@ -233,7 +233,7 @@ def test_chat_keeps_ranked_citations_across_pagination_replay_and_deletion(lab, 
         assert db.execute("SELECT owner_key, terminal_status FROM upload_admission_receipts").fetchall() == [
             (UUID(actor), "removed")]
         assert db.execute("SELECT count(*) FROM upload_processing_attempts").fetchone() == (1,)
-        assert db.execute("SELECT count(*) FROM ai_usage_ledger").fetchone() == (2,)
+        assert db.execute("SELECT count(*) FROM ai_usage_ledger").fetchone() == (0,)
         with pytest.raises(HTTPException) as missing:
             pg_chat.source_excerpt(req, doc, UUID(chunk), actor)
         assert missing.value.status_code == 404
@@ -285,3 +285,33 @@ def test_reselecting_same_file_resumes_tus_without_another_admission(lab):
                       (fresh["intent_id"],)).fetchone() == ("failed", "upload_hash_mismatch")
     assert select() == dict(fresh, status="failed")
     assert db.execute("SELECT count(*) FROM public.upload_processing_attempts").fetchone() == (2,)
+
+
+def test_daily_uploads_across_courses_and_unchanged_capacity(lab):
+    from backend.app.routes.v2 import workspace
+
+    db, actor, course = lab
+    req = SimpleNamespace(method="POST", url=SimpleNamespace(path="/quota"), state=SimpleNamespace(request_id="test"))
+    data = make_pdf()
+
+    def reserve(index):
+        body = files.Reservation(name=f"test-{index}.pdf", mime="application/pdf", bytes=len(data))
+        return files.reserve(course, body, req, uuid4(), actor)["data"]
+
+    for index in range(15):
+        if index and index % 5 == 0:
+            with pytest.raises(HTTPException, match="document_limit"):
+                reserve(index)
+            course = UUID(workspace.pg_create_course(workspace.Course(name=f"B{index}"), req, uuid4(), actor)["data"]["id"])
+        item = reserve(index)
+        files.tus(actor, UUID(item["intent_id"]), data, "0")
+        queue = BackgroundTasks()
+        doc = UUID(item["document_id"])
+        files.finalize(doc, files.Version(version=1), req, uuid4(), queue, actor)
+        asyncio.run(queue())
+        assert db.execute("SELECT ingestion_status FROM documents WHERE id=%s", (doc,)).fetchone() == ("ready",)
+    files.delete(doc, req, uuid4(), actor)
+    with pytest.raises(HTTPException, match="upload_daily_limit"):
+        reserve(16)
+    assert db.execute("SELECT count(*) FROM upload_admission_receipts").fetchone() == (15,)
+    assert db.execute("SELECT count(*) FROM upload_processing_attempts").fetchone() == (15,)

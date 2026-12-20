@@ -140,6 +140,14 @@ def transaction(actor, consent=True, *, repeatable=False):
             raise HTTPException(403, "access_denied") from None
         if exc.sqlstate == "P0002":
             raise HTTPException(404, "resource_missing") from None
+        upload_codes = {
+            "upload_daily_quota_reached": "upload_daily_limit",
+            "global_processing_quota_reached": "processing_daily_limit",
+            "user_storage_quota_reached": "upload_storage_limit",
+            "global_storage_quota_reached": "upload_capacity_limit",
+        }
+        if exc.sqlstate == "P0001" and exc.diag.message_primary in upload_codes:
+            raise HTTPException(429, upload_codes[exc.diag.message_primary]) from None
         if exc.sqlstate == "P0001" and "quota" in (exc.diag.message_primary or ""):
             raise HTTPException(429, "quota_reached") from None
         if exc.sqlstate == "P0001" and exc.diag.message_primary in (

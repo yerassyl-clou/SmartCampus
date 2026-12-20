@@ -21,8 +21,8 @@ def answer(question, locale, sources, select: Selector):
             "citations":[match],"locale":locale}
 
 
-def groq_selector(client, report_usage=None):
-    """Use a caller-provided, zero-retry SDK client after the caller admits a request."""
+def groq_selector(client, report_usage=None, before_send=None):
+    """Use a caller-provided, zero-retry SDK client with admission after prompt validation."""
     import json
     from fastapi import HTTPException
     from openai import APIError, APITimeoutError, RateLimitError
@@ -36,8 +36,11 @@ def groq_selector(client, report_usage=None):
         # additional allowance for chat-template markers and the completion.
         if len((content+instruction).encode())+128>1200:
             return None
+        create = client.with_options(max_retries=0,timeout=8).chat.completions.create
+        if before_send:
+            before_send()
         try:
-            result=client.with_options(max_retries=0,timeout=8).chat.completions.create(
+            result=create(
                 model="openai/gpt-oss-20b",reasoning_effort="low",max_completion_tokens=300,
                 response_format={"type":"json_object"},
                 messages=[{"role":"system","content":instruction},{"role":"user","content":content}])
