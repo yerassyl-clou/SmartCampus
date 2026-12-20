@@ -77,12 +77,20 @@ client's requested maximum. Global and owner locks serialize concurrent
 reservations. Ready uploads reconcile their reservation to actual source bytes;
 failed uploads remain charged, and expired intents remain charged until the
 exact object is confirmed absent. Deduplication is by owner-scoped operation
-idempotency and one live intent per document, not by content hash.
+idempotency and one live intent per document.
 
-A user may start at most five uploads per Almaty day. Processing is limited to
+A user may start at most 15 uploads per Almaty day. The workspace also resumes matching unfinished transfers by owner, course, name, MIME type, length and digest. Processing is limited to
 40 attempts/day, one active attempt per user and two active platform-wide
 attempts. Daily start and processing limits remain in force alongside the
 worst-case storage reservation accounting.
+
+## Workspace chat
+
+New questions share a rolling four-per-minute guard. The six daily AI requests per
+registered student are charged at Groq dispatch after retrieval and prompt checks.
+The server returns used, daily_limit, resets_at and server_time at GET /api/v2/chat/usage.
+A settled zero-token skipped selection is excluded. Uncertain sends retain their full
+token reservation. Idempotency keys remain scoped to the verified owner.
 
 ## Events and metrics
 
