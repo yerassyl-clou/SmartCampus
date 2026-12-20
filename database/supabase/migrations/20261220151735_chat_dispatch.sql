@@ -69,6 +69,13 @@ begin
   if (select count(*) from smartcampus_private.chat_window) >= 4 then
     return false;
   end if;
+  -- A revoked session or terminated function cannot settle after dispatch.
+  -- Past the 120s runtime plus grace, release only the concurrency slot.
+  update public.ai_usage_ledger
+     set state='uncertain', charged_tokens=reserved_tokens, settled_at=ts,
+         outcome_code='dispatch_interrupted'
+   where state='sending' and actor_class='registered'
+     and send_started_at < ts - interval '3 minutes';
   insert into smartcampus_private.chat_window values (ts);
   return true;
 end;

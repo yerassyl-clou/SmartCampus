@@ -101,12 +101,19 @@ def test_groq_dispatch(monkeypatch, synthetic_chat_cluster):
                             1500,'settled',now()-interval '5 minutes',%s,%s)""",
                            (uuid4(), actor, tokens, outcome))
             assert usage() == 3
+            for _ in range(2):
+                db.execute("""INSERT INTO ai_usage_ledger(operation_id,actor_class,subject_key,
+                    almaty_day,reserved_tokens,state,send_started_at)
+                    VALUES (%s,'registered',%s,(now() at time zone 'Asia/Almaty')::date,
+                            1500,'sending',now()-interval '5 minutes')""", (uuid4(), uuid4()))
             for expected in (4, 5, 6):
                 # Advance only the test cluster's rolling windows.
                 db.execute("DELETE FROM smartcampus_private.chat_window")
                 db.execute("UPDATE ai_usage_ledger SET send_started_at=now()-interval '5 minutes'")
                 pg_chat.send(request, thread, question, uuid4(), actor)
                 assert usage() == expected
+            assert db.execute("""SELECT count(*) FROM ai_usage_ledger WHERE state='uncertain'
+                              AND charged_tokens=1500 AND outcome_code='dispatch_interrupted'""").fetchone() == (2,)
             denied = uuid4()
             for _ in range(2):
                 with pytest.raises(HTTPException, match="chat_limit"):
@@ -118,6 +125,6 @@ def test_groq_dispatch(monkeypatch, synthetic_chat_cluster):
                 local = pg_chat.Question(question=f"Cafeteria {i}?")
                 assert pg_chat.send(request, thread, local, uuid4(), actor)["data"]["kind"] == "insufficient"
             assert usage() == 6 and len(calls) == 5
-            assert db.execute("SELECT count(*) FROM ai_usage_ledger").fetchone() == (8,)
+            assert db.execute("SELECT count(*) FROM ai_usage_ledger").fetchone() == (10,)
     finally:
         verified_claims.reset(token)
