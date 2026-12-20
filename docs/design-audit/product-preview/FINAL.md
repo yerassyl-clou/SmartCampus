@@ -20,6 +20,7 @@ Matched measurements below used a Russian browser fixture containing the same sh
 - Three shared durations govern icon changes, the moving tab indicator and source entry. The source highlight reveals its background while the text is readable. Profile save uses one confirmed pulse, a fixed-width control and a live announcement. The upload bar uses acknowledged bytes and switches to indeterminate processing. Busy lists delay their visual placeholder. Native disclosures keep their summary in place and animate where supported.
 - The sheet has native scrolling, Escape and a visible close action. No custom drag, spring, blurred text, continuous shimmer, artificial progress or page entrance sequence. The API returns complete messages. Pending feedback covers the wait. Reduced motion disables transitions.
 - In a local delayed-response sample, two animation frames after dispatch showed the pending save, open reader and selected documents tab in 19–55 ms across Chromium and WebKit at 390 and 1440. These observations are client feedback only.
+- Integration CI caught an intermediate contrast failure on theme restoration. Frame samples during the switch reproduced a 1.08 minimum on mobile. Foreground and background now switch together before paint. Only the icon crossfades. The landing tests sample contrast before, during and after the switch and after reload.
 
 ## Validation boundary
 

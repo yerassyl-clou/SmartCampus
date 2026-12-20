@@ -1,4 +1,4 @@
-import React, { useEffect, useRef, useState } from 'react'
+import React, { useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { locales, readPreference, translator, writePreference } from '../i18n/locale.js'
 import { Glyph } from './Glyph.jsx'
 import { Action, Card, ExampleAnswer, SourceDialog } from './components.jsx'
@@ -64,7 +64,7 @@ export default function Shell({ pathname, callback }) {
     document.documentElement.lang = locale
     writePreference('sc-v2-locale',locale)
   },[locale])
-  useEffect(()=>{
+  useLayoutEffect(()=>{
     document.documentElement.dataset.scTheme = theme
     writePreference('sc-v2-theme',theme)
   },[theme])
