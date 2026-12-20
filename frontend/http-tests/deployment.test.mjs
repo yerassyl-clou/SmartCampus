@@ -28,8 +28,9 @@ test('service Preview preserves the v2 path without redirecting browser credenti
   assert.equal(oauth.rewrites[0].source, '/api/v2/session')
 })
 
-test('main stays disabled and synthetic or production builds have no external rewrite', () => {
-  for (const overrides of [{ VERCEL_ENV: 'production' }, { VITE_RELEASE_MODE: 'synthetic' }, {}]) {
+test('main stays disabled and synthetic builds have no external rewrite', () => {
+  assert.throws(() => config({ VERCEL_ENV: 'production' }), /Invalid production/)
+  for (const overrides of [ { VITE_RELEASE_MODE: 'synthetic' }, {}]) {
     const preview = config(overrides)
     assert.equal(preview.git.deploymentEnabled.main, false)
     assert.match(preview.buildCommand, /^test "\$VERCEL_ENV" = preview &&/)
@@ -44,4 +45,46 @@ test('rejects cross-origin client overrides and untrusted proxy targets', () => 
     assert.throws(() => config({ WORKSPACE_API_ORIGIN: origin }), /Invalid workspace/)
   }
   assert.throws(() => config({ VITE_API_BASE_URL: api }), /Invalid workspace/)
+})
+
+const production = {
+  VERCEL: '1', VERCEL_ENV: 'production', VERCEL_GIT_COMMIT_REF: 'rc/approved',
+  SMARTCAMPUS_PRODUCTION_WORKSPACE: '1', SMARTCAMPUS_PRODUCTION_REF: 'rc/approved',
+  SMARTCAMPUS_PRODUCTION_SUPABASE_REF: 'p'.repeat(20), SMARTCAMPUS_PREVIEW_SUPABASE_REF: 's'.repeat(20),
+  VITE_SUPABASE_URL: 'https://' + 'p'.repeat(20) + '.supabase.co',
+  VITE_SUPABASE_PUBLISHABLE_KEY: 'sb_publishable_fixture',
+  WORKSPACE_API_ORIGIN: api.replace('example', 'abc123456'),
+}
+
+test('production binds service and exact OAuth callback to smartcampus.live', () => {
+  const live = config(production)
+  assert.equal(live.git.deploymentEnabled.main, false)
+  assert.match(live.buildCommand, /VITE_WORKSPACE_ORIGIN=https:\/\/smartcampus\.live npm run build$/)
+  assert.doesNotMatch(live.buildCommand, /VERCEL_BRANCH_URL/)
+  for (const rule of live.rewrites) {
+    assert.equal(rule.has.length, 1)
+    assert.equal(rule.has[0].type, 'host')
+    assert.equal(rule.has[0].value, 'smartcampus.live')
+  }
+  assert.equal(live.rewrites.find(r => r.source === '/api/v2/:path*').destination,
+    production.WORKSPACE_API_ORIGIN + '/api/v2/:path*')
+  assert.equal(live.rewrites.find(r => r.source === '/auth/callback').destination, '/index.html')
+  const csp = live.headers[0].headers.find(h => h.key === 'Content-Security-Policy')
+  assert.ok(csp.value.includes("connect-src 'self' " + production.VITE_SUPABASE_URL + ";"))
+  assert.doesNotMatch(JSON.stringify(live), /server-only|sb_publishable_fixture|ssssssssssssssssssss/)
+})
+
+test('production fails closed on incomplete flags, branch, tenant or origin mismatches', () => {
+  for (const key of Object.keys(production).filter(k => k !== 'VERCEL_ENV')) {
+    assert.throws(() => config({...production, [key]: ''}), /Invalid/, key)
+  }
+  for (const overrides of [
+    { VITE_RELEASE_MODE: 'synthetic' }, { VITE_APP_MODE: 'legacy' },
+    { VITE_SMARTCAMPUS_WORKSPACE_SERVICE: '0' }, { VITE_API_BASE_URL: api },
+    { VERCEL_GIT_COMMIT_REF: 'rc/unapproved' }, { VITE_WORKSPACE_ORIGIN: 'https://www.smartcampus.live' },
+    { VITE_SUPABASE_URL: 'https://example.supabase.co' },
+    { SMARTCAMPUS_PREVIEW_SUPABASE_REF: production.SMARTCAMPUS_PRODUCTION_SUPABASE_REF },
+    { WORKSPACE_API_ORIGIN: api.replace('example', 'git-main') },
+    { WORKSPACE_API_ORIGIN: production.WORKSPACE_API_ORIGIN + '.invalid' },
+  ]) assert.throws(() => config({...production, ...overrides}), /Invalid/)
 })

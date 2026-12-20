@@ -1,4 +1,4 @@
-"""The Preview connects only with the bundled Supabase CA and a verified server name."""
+"""Hosted workspaces connect only with the bundled Supabase CA and a verified server name."""
 import hashlib
 import json
 import ssl
@@ -59,11 +59,32 @@ def test_missing_ca_and_unexpected_targets_cannot_fall_back(monkeypatch, tmp_pat
     for value in (DSN + " hostaddr=127.0.0.1", "host=/tmp", "host=127.0.0.1",
                   DSN.replace(POOLER, POOLER + ".invalid"), DSN.replace(POOLER, "example.invalid," + POOLER)):
         with pytest.raises(HTTPException) as error:
-            pg.preview_tls(value)
+            pg.hosted_tls(value)
         assert error.value.status_code == 503
-    assert pg.preview_tls(DSN.replace("verify-full", "require"))["sslmode"] == "verify-full"
+    assert pg.hosted_tls(DSN.replace("verify-full", "require"))["sslmode"] == "verify-full"
     monkeypatch.setattr(pg, "POOLER_CA", tmp_path / "missing.crt")
     with pytest.raises(HTTPException):
-        pg.preview_tls(DSN)
+        pg.hosted_tls(DSN)
     monkeypatch.delenv("VERCEL")
-    assert pg.preview_tls("host=/private/tmp/synthetic") == {}
+    assert pg.hosted_tls("host=/private/tmp/synthetic") == {}
+
+
+def test_production_requires_verified_dns_and_matching_pooler_tenant(monkeypatch, tmp_path):
+    project = "p" * 20
+    monkeypatch.setenv("VERCEL", "1")
+    monkeypatch.setenv("VERCEL_ENV", "production")
+    monkeypatch.setenv("SMARTCAMPUS_PRODUCTION_SUPABASE_REF", project)
+    monkeypatch.setenv("SMARTCAMPUS_PREVIEW_SUPABASE_REF", "s" * 20)
+    monkeypatch.setenv("SMARTCAMPUS_SUPABASE_URL", f"https://{project}.supabase.co")
+    dsn = DSN + f" user=fixture.{project}"
+    assert pg.hosted_tls(dsn.replace("verify-full", "disable")) == {
+        "sslmode": "verify-full", "sslrootcert": str(pg.POOLER_CA), "gssencmode": "disable",
+    }
+    for invalid in (DSN, dsn.replace(project, "s" * 20), dsn + " hostaddr=127.0.0.1",
+                    dsn + " service=fixture", dsn.replace(POOLER, POOLER + ".invalid")):
+        with pytest.raises(HTTPException) as error:
+            pg.hosted_tls(invalid)
+        assert error.value.status_code == 503
+    monkeypatch.setattr(pg, "POOLER_CA", tmp_path / "missing.crt")
+    with pytest.raises(HTTPException):
+        pg.hosted_tls(dsn)

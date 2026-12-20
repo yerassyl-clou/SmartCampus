@@ -42,7 +42,7 @@ export function SignIn({ t }) {
   return <Card narrow>
     <h1>{t('signin')}</h1>
     {authConfig ? <>
-      <p>{t('signIntro')}</p>
+      <p>{t(import.meta.env.VITE_WORKSPACE_ORIGIN === 'https://smartcampus.live' ? 'studentSignIn' : 'signIntro')}</p>
       {state && <p className={state===authState.failed?'sc-error':''} role="status">{t(state)}</p>}
       <div className="sc-actions">
         <Action onClick={start} primary disabled={state===authState.loading}>{t('google')}</Action>

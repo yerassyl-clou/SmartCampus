@@ -107,6 +107,46 @@ def rehearse(db):
     print("PASS: owner-only baseline, transactional upgrade, rollback, committed upgrade and old session RPC")
 
 
+def rehearse_admission(db):
+    """Production policy is opt-in and must never alter an existing workspace."""
+    db.execute((HERE / "bootstrap.sql").read_text())
+    for path in sorted(MIGRATIONS.glob("*.sql")):
+        db.execute(path.read_text())
+    operations = MIGRATIONS.parent / "operations"
+    db.execute((operations / "preview_api.sql").read_text())
+    sql = (operations / "production_admission.sql").read_text()
+    session = "https://productionlab0000001.supabase.co/auth/v1"
+    preview = "https://previewfixture000001.supabase.co/auth/v1"
+    def reject():
+        try:
+            db.execute(sql)
+        except psycopg.errors.RaiseException as exc:
+            db.execute("ROLLBACK")
+            assert exc.diag.message_primary == "fresh_dedicated_production_required"
+            assert db.execute("SELECT to_regclass('smartcampus_private.production_admission')").fetchone() == (None,)
+        else:
+            raise AssertionError("An unsafe admission policy installation was accepted")
+
+    reject()
+    db.execute("SELECT set_config('smartcampus.production_issuer',%s,false)", (session,))
+    db.execute("SELECT set_config('smartcampus.preview_issuer',%s,false)", (session,))
+    reject()
+    db.execute("SELECT set_config('smartcampus.preview_issuer',%s,false)", (preview,))
+    db.execute("INSERT INTO smartcampus_private.launch_settings(text_only) VALUES(true)")
+    reject()
+    db.execute("DELETE FROM smartcampus_private.launch_settings")
+    with db.transaction(force_rollback=True):
+        db.execute(re.sub(r"(?im)^\s*(begin|commit);\s*$", "", sql))
+        assert db.execute("SELECT mode FROM smartcampus_private.production_admission").fetchone() == ("closed",)
+    assert db.execute("SELECT to_regclass('smartcampus_private.production_admission')").fetchone() == (None,)
+    db.execute(sql)
+    db.execute((HERE / "release.sql").read_text())
+    db.execute((MIGRATIONS.parent / "tests/production_admission.sql").read_text())
+    assert db.execute("SELECT mode FROM smartcampus_private.production_admission").fetchone() == ("closed",)
+    assert db.execute("SELECT count(*) FROM auth.users").fetchone() == (0,)
+    print("PASS: isolated admission, mixed issuer refusal, rollback, RLS, signup limits and session revocation")
+
+
 def main():
     if not __debug__:
         raise SystemExit("Assertions required")
@@ -114,6 +154,11 @@ def main():
     for key in list(os.environ):
         if key.startswith("PG"):
             del os.environ[key]
+    for scenario in (rehearse, rehearse_admission):
+        isolated(scenario)
+
+
+def isolated(scenario):
     with tempfile.TemporaryDirectory(dir="/tmp") as socket:
         data = Path(socket) / "data"
 
@@ -128,7 +173,7 @@ def main():
         try:
             with psycopg.connect(host=socket, port=55497, user="postgres", dbname="postgres",
                                  autocommit=True) as db:
-                rehearse(db)
+                scenario(db)
         finally:
             run("pg_ctl", "-D", data, "-m", "fast", "-w", "stop")
 
