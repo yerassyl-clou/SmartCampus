@@ -27,6 +27,7 @@ def provision(db, auth):
     db.execute((HERE / "release.sql").read_text())
     role = (ROOT / "database/supabase/operations/preview_api.sql").read_text()
     db.execute("\n".join(line for line in role.splitlines() if not line.startswith("create role ")))
+    db.execute((ROOT / "database/supabase/operations/profile_api.sql").read_text())
     tokens = {}
     for index in range(53):
         user, session = uuid4(), uuid4()

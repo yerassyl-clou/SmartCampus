@@ -163,3 +163,42 @@ test('processing survives reload, reads status only, and every cited row opens s
   expect(writes).toEqual([])
   expect(await page.evaluate(()=>document.documentElement.scrollWidth)).toBe(360)
 })
+
+test('mobile profile keeps edits on failure and translates the fallback', async ({page}) => {
+  let first = true
+  await page.route('**/api/v2/**', async route => {
+    const req = route.request()
+    if (req.url().endsWith('/session')) return route.fulfill({json:{data:{
+      verified:true, allowed_mode:'workspace', role:'student', current_notice_version:'v2',
+      notice_version:'v2', consent_state:'accepted', email:'owner@example.test',
+      display_name:'Студент', name_source:'default',
+    }}})
+    expect(req.method()).toBe('PATCH')
+    expect(req.url()).toMatch(/\/api\/v2\/profile$/)
+    expect(req.postDataJSON()).toEqual({display_name:'Қайрат'})
+    if (first) {
+      first = false
+      return route.fulfill({status:503,json:{error:{code:'storage_unavailable'}}})
+    }
+    return route.fulfill({json:{request_id:'ok',data:{display_name:'Қайрат',name_source:'manual'}}})
+  })
+  await page.goto('/app/profile')
+  const field = page.getByRole('textbox')
+  await expect(field).toHaveValue('Student')
+  await expect(page.getByText('owner@example.test')).toBeVisible()
+  await page.getByRole('combobox').selectOption('ru')
+  await expect(field).toHaveValue('Студент')
+  await field.fill('А'.repeat(81))
+  await page.getByRole('button',{name:'Сохранить'}).click()
+  await expect(page.getByRole('alert')).toContainText('80')
+  await field.fill('Қайрат')
+  await page.getByRole('button',{name:'Сохранить'}).click()
+  await expect(page.getByRole('alert')).toContainText('Не удалось')
+  await expect(field).toHaveValue('Қайрат')
+  await page.getByRole('combobox').selectOption('kk')
+  await page.getByRole('button',{name:'Сақтау'}).click()
+  await expect(page.getByRole('status')).toHaveText('Есім сақталды')
+  await expect(page.locator('.sc-identity strong')).toHaveText('Қайрат')
+  await expect(page.locator('.sc-profile-summary span')).toHaveText('Қ')
+  expect(await page.evaluate(()=>document.documentElement.scrollWidth)).toBe(360)
+})

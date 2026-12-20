@@ -33,6 +33,7 @@ export async function verifySession(config, session, signal) {
     return {
       state: authState.verified, role: data.role,
       displayName: typeof data.display_name === 'string' ? data.display_name : '',
+      nameSource: data.name_source,
       email: typeof data.email === 'string' ? data.email : '',
       noticeVersion: typeof data.current_notice_version === 'string' ? data.current_notice_version : '',
       accountCleanup: data.role === 'student' && data.account_cleanup_available === true,

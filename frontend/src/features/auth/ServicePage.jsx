@@ -5,6 +5,7 @@ import * as reporting from '../admin/report.js'
 import { CourseChat, ThreadChat } from '../chat/WorkspaceChat.jsx'
 import { createChatClient } from '../chat/chatClient.js'
 import ServiceWorkspace from '../courses/ServiceWorkspace.jsx'
+import Profile from './Profile.jsx'
 import AccountControls from './AccountControls.jsx'
 import { workspaceClient } from '../courses/workspaceClient.js'
 
@@ -49,6 +50,7 @@ export default function ServicePage({ session, authConfig, route, t, locale, sig
   const source = useMemo(() => route.id === 'admin' && session.role === 'admin' && consentGranted
     ? reporting.createAdminSource(call) : null, [call, route.id, session.role, consentGranted])
   if (!consentGranted) return <Consent {...{session,t,signOut,recheck}}/>
+  if (route.id === 'profile') return <Profile {...{session,t}}/>
   if (route.id === 'settings') return <AccountControls {...{session,t,signOut,recheck}}/>
   if (route.id === 'admin') return source ? <AdminReport {...{source,t,locale,signOut}}/> :
     <Card><h1>{t('admin')}</h1><p role="alert">{t('analyticsUnavailable')}</p><Action onClick={signOut}>{t('logout')}</Action></Card>

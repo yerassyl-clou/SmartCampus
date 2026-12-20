@@ -14,7 +14,8 @@
 .report-accounts table { width:100%; table-layout:fixed; border-collapse:collapse; margin-block:16px }
 .report-accounts th, .report-accounts td { text-align:right; padding:12px 6px; overflow-wrap:anywhere; border-bottom:1px solid var(--sc-line) }
 .report-accounts th:first-child { width:48%; text-align:left }
-.report-accounts tbody th { font:normal .85rem ui-monospace, monospace }
+.report-accounts tbody th { font-weight:600 }
+.report-accounts code { display:block; color:var(--sc-muted); font-weight:400; font-size:.85em }
 .report-accounts thead { background:var(--sc-bg) }
 .report-accounts .sc-heading { flex-wrap:wrap }
 @media (max-width:560px) {

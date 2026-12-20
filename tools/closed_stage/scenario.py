@@ -16,7 +16,11 @@ def main(command):
         return
     with psycopg.connect(DSN) as db:
         assert db.execute("SELECT count(*) FROM auth.users WHERE email LIKE '%@example.test'").fetchone() == (3,)
-        if command == "evidence":
+        if command == "profile-fixtures":
+            db.execute("""UPDATE auth.identities i SET identity_data = i.identity_data ||
+                          jsonb_build_object('full_name',u.raw_user_meta_data->>'name')
+                          FROM auth.users u WHERE i.user_id=u.id AND i.provider='google'""")
+        elif command == "evidence":
             import json
             row = db.execute("""
                 SELECT (SELECT min(run_id) FROM smartcampus_private.launch_participants),

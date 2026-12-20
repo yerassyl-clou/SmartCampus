@@ -38,6 +38,7 @@ def lab(monkeypatch):
                 for migration in sorted((root / "database/supabase/migrations").glob("*.sql")):
                     db.execute(migration.read_text())
                 db.execute((root / "database/supabase/operations/preview_api.sql").read_text())
+                db.execute((root / "database/supabase/operations/profile_api.sql").read_text())
                 actor, session = str(uuid4()), str(uuid4())
                 db.execute("INSERT INTO auth.users(id,email,email_confirmed_at) VALUES (%s,'a@example.test',now())", (actor,))
                 db.execute("INSERT INTO auth.sessions(id,user_id) VALUES (%s,%s)", (session, actor))

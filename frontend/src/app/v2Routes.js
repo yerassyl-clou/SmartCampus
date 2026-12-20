@@ -10,6 +10,7 @@ export const v2Routes = Object.freeze({
   course: {path: '/app/courses/:id', access: 'verified-session'},
   thread: {path: '/app/courses/:courseId/chats/:threadId', access: 'verified-session'},
   deadlines: {path: '/app/deadlines', access: 'verified-session'},
+  profile: {path: '/app/profile', access: 'verified-session'},
   settings: {path: '/app/settings', access: 'verified-session'},
   admin: {path: '/app/admin', access: 'verified-admin'},
 });

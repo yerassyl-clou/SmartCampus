@@ -156,3 +156,17 @@ body { margin:0; background:var(--sc-bg); color:var(--sc-ink); font:16px/1.55 In
   .sc-intro h1 { font-size:clamp(32px,9vw,44px) }
   .sc-panorama { height:clamp(200px,54vw,300px) }
 }
+
+.sc-shell a.sc-identity { display:grid; padding:10px 14px; background:var(--sc-tint); border-radius:12px; text-decoration:none; overflow-wrap:anywhere; max-width:100% }
+.sc-identity:hover small, .sc-identity[aria-current] small { text-decoration:underline }
+.sc-rail .sc-identity { margin-bottom:16px }
+.sc-profile { max-width:620px; margin:auto; padding:clamp(18px,4vw,36px) }
+.sc-profile-summary { display:flex; align-items:center; gap:16px; margin-block:24px }
+.sc-profile-summary > span { display:grid; place-items:center; width:60px; height:60px; flex:none; background:var(--sc-tint); color:var(--sc-accent); font-size:22px; font-weight:700; border-radius:50% }
+.sc-profile-summary > div { min-width:0 }
+.sc-profile-summary small { margin-right:6px }
+.sc-profile form { margin-bottom:18px; padding-block:22px; border-block:1px solid var(--sc-line); display:grid; grid-template-columns:minmax(0,1fr); justify-items:start; gap:12px }
+.sc-profile label { font-weight:650 }
+.sc-profile input { width:100%; padding:11px 12px; border:1px solid var(--sc-muted); border-radius:8px; background:var(--sc-surface); color:inherit; font:inherit }
+.sc-profile p { margin:0; font-size:.94rem }
+.sc-profile .sc-action:disabled { opacity:.6; cursor:default }

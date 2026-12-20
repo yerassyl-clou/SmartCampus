@@ -107,6 +107,7 @@ async function logout(page) {
 }
 const label='Ecology lab'
 try {
+  lab('profile-fixtures')
   const student=await account('Student',1440)
   const path=await course(student,label)
   const pdf=await upload(student,{name:'Brief.pdf',mimeType:'application/pdf',buffer:syllabusPdf(10_000_000)},true)
@@ -208,10 +209,11 @@ try {
   for(const [key,count] of Object.entries({total_registered:2,active_accounts:2,rolling_30_day_mau:2,
     document_uploaded:3,document_ready:3,syllabus_uploaded:1,syllabus_ready:1,user_messages:4,
     assistant_messages:4,chat_users:2,daily_active_history:null}))assert.equal(values[key],count,key)
-  const expected=[
+  const counters=[
     {account_id:'22222222-2222-4222-8222-222222222222',document_uploaded:2,user_messages:3},
     {account_id:'44444444-4444-4444-8444-444444444444',document_uploaded:1,user_messages:1},
   ]
+  const expected=counters.map((row,i)=>({...row,display_name:i?'Student B':'Student A'}))
   async function roster(query=''){
     const res=await operator.request.get(report+'/accounts'+snapshot+query,{headers:operatorHeaders})
     assert.equal(res.status(),200)
@@ -233,16 +235,17 @@ try {
   await table.nth(1).waitFor()
   assert.equal(await table.count(),2)
   for(const [i,row] of expected.entries())
-    assert.deepEqual(await table.nth(i).locator('th,td').allTextContents(),Object.values(row).map(String))
+    assert.deepEqual(await table.nth(i).locator('th,td').allTextContents(),
+      [row.display_name+row.account_id.slice(0,8),String(row.document_uploaded),String(row.user_messages)])
   await csvParity(operator,'Download CSV',rows)
-  await csvParity(operator,'Download accounts CSV',expected.map(row=>({...scope,...row})))
+  await csvParity(operator,'Download accounts CSV',counters.map(row=>({...scope,...row})))
   await fits(operator)
   if(process.env.STAGE_EVIDENCE)await operator.screenshot({path:process.env.STAGE_EVIDENCE+'/report.png',fullPage:true})
   const retention=JSON.parse(lab('evidence').toString())
   assert.equal(retention.ready,3)
   console.log('Storage',retention)
   if(process.env.STAGE_EVIDENCE){
-    writeFileSync(process.env.STAGE_EVIDENCE+'/slice.json',JSON.stringify({retention,scope,accounts,rows,real},null,2))
+    writeFileSync(process.env.STAGE_EVIDENCE+'/slice.json',JSON.stringify({retention,scope,accounts:counters,rows,real},null,2))
     await operator.setViewportSize({width:1360,height:960})
     await operator.screenshot({path:process.env.STAGE_EVIDENCE+'/operator.png',fullPage:true})
     await operator.setViewportSize({width:375,height:900})
@@ -301,6 +304,58 @@ try {
   assert.notEqual(latest[0].snapshot_id,sid)
   for(const key of ['document_uploaded','document_ready','user_messages'])
     assert.equal(latest.find(row=>row.metric===key).value,values[key])
+  // Same snapshot, including after two independent users select the same name.
+  await operator.goto('/app/admin')
+  await operator.getByText('No accounts in this group',{exact:true}).waitFor()
+  await controls(operator,'Synthetic run').click()
+  await table.nth(1).waitFor()
+  const shown=await operator.locator('.report-scope dd').allTextContents()
+  const metrics=await operator.locator('.report-metrics').innerText()
+  const twin="Әлия-Нұр О'Коннор"
+  for(const [person,i] of [[student,0],[other,1]]){
+    await person.getByRole('link',{name:'Profile',exact:true}).click()
+    const field=person.getByRole('textbox',{name:'Display name'})
+    assert.equal(await field.inputValue(),expected[i].display_name)
+    await field.fill('discard')
+    await controls(person,'Cancel').click()
+    assert.equal(await field.inputValue(),expected[i].display_name)
+    await field.fill('  '+twin+'  ')
+    await controls(person,'Save').click()
+    await person.getByText('Name saved',{exact:true}).waitFor()
+    assert.equal(await person.locator('.sc-identity strong').textContent(),twin)
+    await fits(person)
+    await person.reload()
+    assert.equal(await field.inputValue(),twin)
+  }
+  for(const body of [{user_id:expected[1].account_id},{role:'admin'},{email:'x@example.test'},{accepted:true}]){
+    const res=await student.request.patch(api+'/profile',{headers:{...headers,'Idempotency-Key':crypto.randomUUID()},
+      data:{...body,display_name:'Forbidden'}})
+    assert.equal(res.status(),422)
+  }
+  await controls(operator,'Refresh names').click()
+  await table.nth(1).getByText(twin).waitFor()
+  assert.deepEqual(await table.locator('bdi').allTextContents(),[twin,twin])
+  assert.deepEqual(await table.locator('code').allTextContents(),['22222222','44444444'])
+  assert.deepEqual(await operator.locator('.report-scope dd').allTextContents(),shown)
+  assert.equal(await operator.locator('.report-metrics').innerText(),metrics)
+  assert.deepEqual((await roster()).accounts,expected.map(row=>({...row,display_name:twin})))
+  assert.deepEqual((await (await operator.request.get(report+snapshot,{headers:operatorHeaders})).json()).data,rows)
+  const csv=await operator.request.get(report+'/accounts/export'+snapshot,{headers:operatorHeaders})
+  assert.equal(csv.status(),200)
+  assert.doesNotMatch(await csv.text(),/Әлия|display_name|@/)
+  await student.goto('/app/settings')
+  await logout(student)
+  await controls(student,'Continue with Google').click()
+  await controls(student,'Student').click()
+  await student.getByRole('link',{name:'Profile',exact:true}).click()
+  assert.equal(await student.getByRole('textbox').inputValue(),twin)
+  for(const person of [student,other]){
+    await controls(person,'Restore Google name').click()
+    await person.getByText('Name reset',{exact:true}).waitFor()
+  }
+  assert.deepEqual((await roster()).accounts,expected)
+  console.log('profile, twins, mobile, relogin, immutable snapshot, private CSV and reset passed')
+  await student.goto('/app/settings')
   await logout(student)
   assert.equal((await student.request.get(api+'/session',{headers})).status(),401)
   await other.goto('/app/settings')
