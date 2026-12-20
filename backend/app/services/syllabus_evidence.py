@@ -171,7 +171,7 @@ def contacts(blocks):
 
 
 EXCEPTION = re.compile(
-    r"\b(?:unless|except|provided that|however|subject to|but|only if|other than|excluding)\b", re.I)
+    r"\b(?:unless|except|without|provided that|however|subject to|but|only if|other than|excluding)\b", re.I)
 FOLLOWING_EXCEPTION = re.compile(
     r"\s*(?:however\b|except(?:ion)?s?\b|unless\b|but\b|this (?:does not apply|excludes)\b|"
     r"(?:approved )?extensions? (?:may|are|can)\b|in exceptional cases\b)[^.!?;]*[.!?;]?", re.I)

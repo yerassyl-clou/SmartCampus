@@ -166,7 +166,7 @@ def test_assistant_contact_does_not_fill_in_for_the_lecturer():
 
 def test_exception_prevents_unqualified_prohibition():
     for phrase in ("unless an extension has been approved", "except for medical leave",
-                   "if they are more than a week late"):
+                   "if they are more than a week late", "without prior approval"):
         result = ask("Можно сдать работу после дедлайна?",
                      rows(("page:7", f"Late submissions are not accepted {phrase}.")))
         assert result["kind"] == "insufficient"
@@ -242,10 +242,12 @@ def test_exam_maximum_must_refer_to_that_exam():
     evidence = rows(("page:5", "The final exam is marked out of 52 points."))
     answer = ask(question, evidence)
     assert "52 балл. [1]" in answer["text"]
-    assert answer["citations"][0]["quote"] == "final exam is marked out of 52"
+    assert answer["citations"][0]["quote"] == "final exam is marked out of 52 points"
     bands = rows(("page:6", "In the final examination, D grade is awarded. For 12–19 points\nout of 47, C applies."))
     assert "47 балл. [1]" in ask(question, bands)["text"]
     unrelated = rows(("page:2", "Final exam is mandatory. Midterm is graded out of 32."))
+    assert ask(question, unrelated)["kind"] == "insufficient"
+    unrelated = rows(("page:2", "The final exam is marked out of 52 questions."))
     assert ask(question, unrelated)["kind"] == "insufficient"
 
 
@@ -256,3 +258,36 @@ def test_unknown_followup_and_exam_adjectives_keep_their_scope():
     assert "Riley Example [1]" in answer["text"] and "остальную часть" in answer["text"]
     answer = ask("Как влияет на итоговую оценку и сколько длится промежуточный экзамен?", sources)
     assert "54 мин" in answer["text"] and "92" not in answer["text"]
+
+
+def test_breakdown_and_calculation_require_consistent_units():
+    mixed = rows(("table:4,row:1", "Assignments | 38 points"),
+                 ("table:4,row:2", "Final exam | 62%"),
+                 ("table:4,row:3", "Total | 100%"))
+    assert ask("Как распределены баллы?", mixed)["kind"] == "insufficient"
+    mixed[0]["quote"] = "Assignments | 38"
+    mixed[1]["quote"] = "Final exam | 62"
+    result = ask("Сколько баллов за экзамен?", mixed)
+    assert "62% [1][2]" in result["text"]
+    assert [c["quote"] for c in result["citations"]] == ["Final exam | 62", "Total | 100%"]
+    mixed[2]["quote"] = "Total | 100"
+    assert ask("Как распределены баллы?", mixed)["kind"] == "insufficient"
+    prefix = "Two attestations. Each attestation is 24 points. Final exam is worth "
+    for unit in ("%", " questions", " hours"):
+        result = ask("Как формируется оценка?", rows(("page:2", prefix + "52" + unit + ".")))
+        assert result["kind"] == "insufficient"
+    result = ask("Как формируется оценка?", rows(("page:2", prefix + "52 points.")))
+    assert "24 + 24 + 52" in result["text"] and result["citations"][0]["quote"].endswith("52 points")
+
+
+def test_no_table_may_supply_the_header_or_units_of_another_table():
+    header = ("table:1,row:1", "Grading | Homework | Final exam | Total")
+    transpose = rows(header, ("table:2,row:1", "Total | 24% | 76% | 100%"))
+    split = rows(("table:1,row:1", "Homework | 24%"),
+                 ("table:2,row:2", "Final exam | 76%"), ("table:2,row:3", "Total | 100%"))
+    shifted = rows(("table:1,row:4", "Weights in %"), ("table:2,row:1", "Homework | 24"),
+                   ("table:2,row:2", "Final exam | 76"), ("table:2,row:3", "Total | 100"))
+    for data in (transpose, split, shifted):
+        assert ask("Как распределены баллы?", data)["kind"] == "insufficient"
+    for data in (transpose, shifted):
+        assert ask("Сколько баллов за экзамен?", data)["kind"] == "insufficient"
