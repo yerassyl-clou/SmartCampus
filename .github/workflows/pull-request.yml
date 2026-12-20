@@ -1,6 +1,10 @@
-name: Pull request verification
+name: SmartCampus verification
 
 on:
+  # PR jobs validate GitHub's proposed merge. Repeat the same gates on
+  # the actual commit used by Preview and, after approval, production.
+  push:
+    branches: [main, 'integration/smartcampus-release-candidate']
   pull_request:
     branches: [main, 'codex/final-*', 'integration/**', 'rc/**']
 
@@ -9,7 +13,7 @@ permissions:
 
 jobs:
   backend:
-    name: Backend pytest
+    name: ${{ github.event_name == 'push' && 'Commit - Backend pytest' || 'Backend pytest' }}
     runs-on: ubuntu-latest
     timeout-minutes: 10
     env:
@@ -19,6 +23,8 @@ jobs:
       SMARTCAMPUS_RELEASE_MODE: fixture
     steps:
       - uses: actions/checkout@v4
+      - name: Verify checked-out revision
+        run: test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
       - uses: actions/setup-python@v5
         with:
           python-version: '3.12'
@@ -31,7 +37,7 @@ jobs:
       - run: python docs/final-exam/pilot/check_metrics.py
 
   frontend:
-    name: Frontend build
+    name: ${{ github.event_name == 'push' && 'Commit - Frontend build' || 'Frontend build' }}
     runs-on: ubuntu-latest
     timeout-minutes: 10
     defaults:
@@ -39,6 +45,8 @@ jobs:
         working-directory: frontend
     steps:
       - uses: actions/checkout@v4
+      - name: Verify checked-out revision
+        run: test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
       - uses: actions/setup-node@v4
         with:
           node-version: '22'
@@ -53,11 +61,13 @@ jobs:
       - run: npx playwright test -c http-tests/playwright.documents.config.js
 
   closed-stage:
-    name: Synthetic workspace on loopback
+    name: ${{ github.event_name == 'push' && 'Commit - Synthetic workspace on loopback' || 'Synthetic workspace on loopback' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 12
     steps:
       - uses: actions/checkout@v4
+      - name: Verify checked-out revision
+        run: test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
       - uses: actions/setup-python@v5
         with:
           python-version: '3.12'
