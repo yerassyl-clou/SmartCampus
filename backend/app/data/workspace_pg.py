@@ -68,7 +68,7 @@ def profile(db, actor):
     # Resolve the signed subject here without namespace access to managed Auth.
     row = db.execute("""
         SELECT * FROM smartcampus_private.api_profile()
-        WHERE nullif(current_setting('request.jwt.claim.sub', true),'')::uuid = %s
+        WHERE (nullif(current_setting('request.jwt.claims', true),'')::jsonb ->> 'sub')::uuid = %s
     """, (actor,)).fetchone()
     if not row:
         raise HTTPException(403, "workspace_denied")
