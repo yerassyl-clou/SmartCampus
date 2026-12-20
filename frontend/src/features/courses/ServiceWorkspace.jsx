@@ -265,10 +265,16 @@ function ServiceWorkspaceView({ client, route, locale, translate, inspectDocumen
       })
       signal.throwIfAborted()
       const saved = deadlineRow(response.data)
-      if (saved.id !== row.id || saved.course_id !== row.course_id || saved.completed !== completed) {
+      if (saved.id !== row.id || saved.course_id !== row.course_id) {
         throw new Error('Unexpected deadline receipt')
       }
+      // A replay can return a later edit. Retire the consumed key and show the current state.
+      toggleKey.current.delete(intent)
       updateDeadline(saved)
+      if (saved.completed !== completed) {
+        setFailedToggle({id: row.id, completed, reason: 'deadlineChanged'})
+        return
+      }
       setNotice('saved')
     }, error => setFailedToggle({ id:row.id, completed, reason:saveProblem(error, 'invalidDeadline') }))
     setChanging(null)
@@ -333,7 +339,7 @@ function ServiceWorkspaceView({ client, route, locale, translate, inspectDocumen
     {course && <div id="work-documents" data-active={pane==='documents'}>
       {inspectDocuments && <ServiceCourseDocuments {...documentProps} key={course.id} client={client}
         courseId={course.id} locale={locale} t={t} denied={deny} perform={perform} pending={pending}
-        onCount={setMaterials}
+        active={pane==='documents'} onCount={setMaterials}
         openSource={(trigger, source) => setSpec({ title:t('source'), trigger, source })}
         openMutation={openMutation} updateDeadline={updateDeadline}
         documentRemoved={()=>{

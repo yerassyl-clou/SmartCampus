@@ -3,6 +3,7 @@ const copy = {
   servicePreview: ['Local service preview', 'Локальная проверка сервиса', 'Қызметті жергілікті тексеру'],
   serviceLoadError: ['The workspace could not be loaded.', 'Не удалось загрузить рабочую область.', 'Жұмыс аймағы жүктелмеді.'],
   serviceSaveError: ['The changes could not be confirmed. Try again.', 'Не удалось подтвердить изменения. Повторите попытку.', 'Өзгерістер расталмады. Қайта көріңіз.'],
+  deadlineChanged: ['The deadline status changed. Check the current status before retrying.', 'Статус задания изменился. Проверьте его перед повторной попыткой.', 'Тапсырманың күйі өзгерді. Қайталап көрмес бұрын қазіргі күйін тексеріңіз.'],
   serviceRetrySame: ['Retry with the original values or return to the workspace to check for changes.', 'Повторите попытку с исходными значениями или вернитесь в рабочую область, чтобы проверить изменения.', 'Бастапқы мәндермен қайталаңыз немесе өзгерістерді тексеру үшін жұмыс аймағына оралыңыз.'],
   serviceLoadMore: ['Load more', 'Загрузить ещё', 'Тағы жүктеу'],
   newCourse: ['New course', 'Новый курс', 'Жаңа курс'],

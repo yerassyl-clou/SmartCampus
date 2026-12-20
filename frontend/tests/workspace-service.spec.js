@@ -60,7 +60,7 @@ test('course reader keeps the exact verified citation across pane and locale cha
   const citation = {
     document_id:'00000000-0000-4000-8000-000000000003',
     chunk_id:'00000000-0000-4000-8000-000000000004',
-    page_or_section:'Section 3', quote:'Final assignment',
+    page_or_section:'Section 3', quote:'Final assignment [1]',
   }
   await page.route('**/api/v2/**', async route => {
     const url = new URL(route.request().url())
@@ -74,7 +74,7 @@ test('course reader keeps the exact verified citation across pane and locale cha
     if (path.endsWith('/courses/'+course)) return reply({id:course,name:'Physics'})
     if (path.endsWith('/threads')) return rows({id:thread,course_id:course})
     if (path.endsWith('/messages')) return rows({
-      id:'00000000-0000-4000-8000-000000000005',text:'Read section three.',
+      id:'00000000-0000-4000-8000-000000000005',text:'Read section three. «Final assignment [1]»',
       kind:'grounded',role:'assistant',locale:'en',citations:[citation],
     })
     if (path.endsWith('/source')) {
@@ -85,6 +85,9 @@ test('course reader keeps the exact verified citation across pane and locale cha
   })
   await page.goto('/app/courses/'+course+'/chats/'+thread)
   await expect(page.getByRole('heading',{name:'Physics'})).toBeVisible()
+  const answer = page.locator('.sc-chat-transcript p')
+  await expect(answer).toContainText('Final assignment [1]')
+  await expect(answer.locator('mark')).toHaveCount(0)
   await page.getByRole('button',{name:'Documents',exact:true}).click()
   await expect(page.locator('#work-documents')).toBeVisible()
   await page.getByRole('button',{name:'Chat',exact:true}).click()
@@ -115,6 +118,8 @@ test('processing survives reload, reads status only, and every cited row opens s
   }))
   const writes = []
   const opened = []
+  let releaseSource
+  const holdSource = new Promise(resolve=>{ releaseSource=resolve })
   let ready = false
   await page.route('**/api/v2/**', async route => {
     const req = route.request()
@@ -138,6 +143,10 @@ test('processing survives reload, reads status only, and every cited row opens s
     })
     if (path.endsWith('/source')) {
       const id = url.searchParams.get('chunk_id')
+      if (!id) {
+        await holdSource
+        return reply(citations[0])
+      }
       opened.push(id)
       return reply(citations.find(c => c.chunk_id === id))
     }
@@ -153,11 +162,18 @@ test('processing survives reload, reads status only, and every cited row opens s
   }
   ready = true
   await expect(page.locator('.sc-document-state')).toHaveText('Готово', {timeout:7500})
+  const request = page.waitForRequest(req=>new URL(req.url()).pathname.endsWith('/source'))
+  const sourceAction = page.locator('#documents .sc-work-list li .sc-actions button').first()
+  await sourceAction.click()
+  await request
   await page.locator('button[aria-controls="work-chat"]').click()
   const sources = page.locator('.sc-chat-sources > button')
   await expect(sources).toHaveCount(2)
   const composer = page.locator('#sc-chat-question')
   await composer.fill('Question about page eight')
+  releaseSource()
+  await expect(sourceAction).toBeEnabled()
+  await expect(page.locator('dialog[open]')).toHaveCount(0)
   for (const [index, citation] of citations.entries()) {
     await expect(sources.nth(index)).toContainText('[' + (index + 1) + '] Стр. 8')
     await sources.nth(index).click()
@@ -274,7 +290,7 @@ test('wide passage rejects mismatches, retries and restores the transcript and d
     const reply = data=>route.fulfill({json:{request_id:'test',data}})
     const rows = items=>reply({items,next_cursor:null})
     if (path.endsWith('/session')) return reply(acceptedSession)
-    if (path.endsWith('/courses/'+course)) return reply({id:course,name:'Physics'})
+    if (path.endsWith('/courses/'+course)) return reply({id:course,name:'Physics '.repeat(10).trim()})
     if (path.endsWith('/threads')) return rows([{id:thread,course_id:course}])
     if (path.endsWith('/messages')) return rows(Array.from({length:12},(_,i)=>({
       id:crypto.randomUUID(),text:'Answer '+i+' [1]',role:'assistant',locale:'en',kind:'grounded',citations:[citation],
@@ -321,6 +337,11 @@ test('wide passage rejects mismatches, retries and restores the transcript and d
   await page.keyboard.press('Escape')
   await expect(next).toBeFocused()
   await expect(next).toBeInViewport()
+  await page.setViewportSize({width:320,height:500})
+  await page.locator('.sc-long-title').click()
+  await expect.poll(()=>list.evaluate(el=>el.clientHeight)).toBeGreaterThanOrEqual(110)
+  await field.scrollIntoViewIfNeeded()
+  await expect(field).toBeInViewport({ratio:1})
 })
 
 test('exhausted AI allows chat and uncertain sends reuse one intent', async ({page})=>{
@@ -346,6 +367,7 @@ test('exhausted AI allows chat and uncertain sends reuse one intent', async ({pa
   const field = page.getByRole('textbox')
   await field.fill('When is the exam?')
   await field.dispatchEvent('keydown',{key:'Enter', keyCode:229, bubbles:true, cancelable:true})
+  await field.dispatchEvent('keydown',{key:'Enter', repeat:true, bubbles:true, cancelable:true})
   await expect(field).toBeEditable()
   expect(keys).toHaveLength(0)
   await page.getByRole('button',{name:'Send'}).click()
@@ -418,6 +440,7 @@ test('a failed deadline toggle rolls back, then retries only the intended assign
         await wait
         return route.fulfill({status:503,json:{error:{code:'unavailable'}}})
       }
+      if (attempts.length===2) return reply(task)
       return reply({...task,completed:true,state:'completed'})
     }
     return reply({items:path.endsWith('/deadlines')?[task]:[],next_cursor:null})
@@ -433,9 +456,12 @@ test('a failed deadline toggle rolls back, then retries only the intended assign
   await expect(page.getByRole('alert')).toContainText('could not be confirmed')
   await expect(toggle.locator('span')).toHaveAttribute('data-checked','false')
   await page.getByRole('button',{name:'Retry'}).click()
+  await expect(page.getByRole('alert')).toContainText('changed')
+  await toggle.click()
   await expect(toggle).toHaveAttribute('aria-label', /Reopen deadline/)
   await expect(page.getByRole('alert')).toHaveCount(0)
-  expect(attempts).toHaveLength(2)
+  expect(attempts).toHaveLength(3)
+  expect(attempts[2]).not.toBe(attempts[1])
   expect(attempts[0]).toBeTruthy()
   expect(attempts[1]).toBe(attempts[0])
 })
