@@ -30,6 +30,8 @@ OTHER = re.compile(r"стипенди|стоимост|сколько стоит
 MISSING = {
     "grading": ("распределение баллов", "grade breakdown"),
     "exam_weight": ("вес экзамена", "exam weight"),
+    "midterm_exam_weight": ("вес промежуточного экзамена", "midterm weight"),
+    "midterm_duration": ("длительность промежуточного экзамена", "midterm duration"),
     "instructor": ("имя преподавателя", "instructor name"),
     "contact": ("контакт преподавателя", "instructor contact"),
     "phone": ("номер телефона", "phone number"),
@@ -58,13 +60,12 @@ class Plan:
     fields: tuple[str, ...]
     locale: str
     calculation: bool
-    midterm: bool = False
 
 
 def plan(question, locale):
     fields = []
     extra = False
-    for clause in re.split(r"[?;!\n]+|(?:,|\sи|\sand)\s+(?=что|как|сколько|кто|what|how|who)", question, flags=re.I):
+    for clause in re.split(r"[?;!\n]+|(?:,|\sи|\sа|\sand)\s+(?=что|как|сколько|кто|what|how|who)", question, flags=re.I):
         if not clause.strip():
             continue
         selected = [key for key, regex in PATTERNS.items() if regex.search(clause)]
@@ -80,13 +81,15 @@ def plan(question, locale):
         if not selected and len(clause.split()) > 1 and not re.fullmatch(
                 r"(?i)\s*(?:привет|добрый день|спасибо|подскажите|пожалуйста)[ ,]*", clause):
             extra = True
-        fields.extend(selected)
+        for key in selected:
+            if key in ("duration", "exam_weight") and MIDTERM.search(clause):
+                key = "midterm_" + key
+            fields.append(key)
     if (fields and extra) or OTHER.search(question):
         fields.append("other")
     if re.search(r"[А-Яа-яЁё]{2}", question) and not re.search("[ӘәҒғҚқҢңӨөҰұҮүҺһІі]", question):
         locale = "ru"
-    return Plan(tuple(dict.fromkeys(fields)), locale, bool(CALCULATION.search(question)),
-                bool(MIDTERM.search(question)))
+    return Plan(tuple(dict.fromkeys(fields)), locale, bool(CALCULATION.search(question)))
 
 
 def state_answer(states, locale):
@@ -113,17 +116,18 @@ def structured_answer(request, rows, states):
         if "grading" in request.fields and not found.get("grading"):
             found["grading"], complete = grades(blocks, ru, calculation=request.calculation)
             incomplete = bool(found["grading"]) and not complete
-        if "exam_weight" in request.fields and not found.get("exam_weight"):
-            found["exam_weight"] = exam_weight(blocks, ru, request.midterm)
+        for key in ("exam_weight", "midterm_exam_weight"):
+            if key in request.fields and not found.get(key):
+                found[key] = exam_weight(blocks, ru, key.startswith("midterm_"))
         if profile:
             candidate = dict(zip(("instructor", "contact", "phone"), contacts(blocks)))
             score = (sum(bool(candidate[key]) for key in profile), bool(candidate["instructor"]))
             if score > best_profile:
                 found.update(candidate)
                 best_profile = score
-        for key in ("late", "duration", "plagiarism", "absence"):
+        for key in ("late", "duration", "midterm_duration", "plagiarism", "absence"):
             if key in request.fields and key not in found:
-                fact = policy(blocks, key, ru, midterm=request.midterm)
+                fact = policy(blocks, key.removeprefix("midterm_"), ru, midterm=key.startswith("midterm_"))
                 if fact:
                     found[key] = [fact]
     output = []

@@ -106,7 +106,16 @@ ROLE = re.compile(r"\b(?:senior[- ]|assistant\s+|associate\s+)?(?:lecturer|profe
 PHONE = re.compile(r"(?<!\d)(?:\+?\d[\d ()–-]{6,22}\d)(?!\d)")
 CONTACT_CONTEXT = re.compile(r"\b(?:instructors?|teachers?|lecturers?|professors?|contacts?|e-?mail|"
                              r"преподавател\w*|контакт\w*|почт\w*)\b", re.I)
-UNRELATED = re.compile(r"\b(?:help\s*desk|support|registrar|admissions|library|hotline|служба поддержки)\b", re.I)
+UNRELATED = re.compile(r"\b(?:teaching assistant|course assistant|lab assistant|TA|tutor|"
+                       r"help\s*desk|support|registrar|admissions|library|hotline|coordinator|"
+                       r"ассистент|служба поддержки)\b", re.I)
+
+
+def other_contact(context):
+    """Follow changes of role even when a contact is on the next line."""
+    unrelated = max((m.start() for m in UNRELATED.finditer(context)), default=-1)
+    teacher = max((m.start() for m in ROLE.finditer(context)), default=-1)
+    return unrelated > teacher
 
 
 def _name(value):
@@ -132,7 +141,7 @@ def contacts(blocks):
         for match in EMAIL.finditer(text):
             address = match[0]
             local_context = scope[:len(context) + 1 + match.start()][-740:]
-            if UNRELATED.search(local_context.splitlines()[-1] if local_context.strip() else ""):
+            if other_contact(local_context):
                 continue
             if UNRELATED.search(address.split("@")[0]):
                 continue
@@ -154,16 +163,26 @@ def contacts(blocks):
         if CONTACT_CONTEXT.search(scope) and re.search(r"\b(?:tel\.?|telephone|phone|моб\.?|телефон)\b", scope, re.I):
             for match in PHONE.finditer(text):
                 number = match[0]
-                if len(re.sub(r"\D", "", number)) >= 7:
+                if (not other_contact(scope[:len(context) + 1 + match.start()])
+                        and len(re.sub(r"\D", "", number)) >= 7):
                     phones.setdefault(number, Fact(number, (block.excerpt(*match.span()),)))
         context = scope[-500:]
     return list(names.values())[:6], list(addresses.values())[:6], list(phones.values())[:6]
+
+
+EXCEPTION = re.compile(
+    r"\b(?:unless|except|provided that|however|subject to|but|only if|other than|excluding)\b", re.I)
 
 
 def first_fact(blocks, pattern, render, *, guard=None):
     for block in blocks:
         for match in pattern.finditer(block.text):
             if guard and guard.search(match[0]):
+                continue
+            # Do not truncate a condition or exception into a categorical rule.
+            before = re.split(r"[.!?;]", block.text[:match.start()])[-1]
+            after = re.split(r"[.!?;]", block.text[match.end():], maxsplit=1)[0]
+            if EXCEPTION.search(before + match[0] + after) or re.search(r"\bif\b", after, re.I):
                 continue
             return Fact(render(match), (block.excerpt(*match.span()),))
     return None
@@ -193,7 +212,11 @@ def policy(blocks, field, ru, *, midterm=False):
         def duration(m):
             hours = m[2].lower().startswith("h")
             unit = ("ч" if hours else "мин") if ru else ("h" if hours else "min")
-            return (f"Экзамен длится {m[1]} {unit}." if ru else f"The exam lasts {m[1]} {unit}.")
+            if midterm:
+                return (f"Промежуточный экзамен длится {m[1]} {unit}." if ru else
+                        f"The midterm lasts {m[1]} {unit}.")
+            return (f"Итоговый экзамен длится {m[1]} {unit}." if ru else
+                    f"The final exam lasts {m[1]} {unit}.")
 
         kind = r"mid[ -]?term" if midterm else "final"
         return first_fact(blocks, re.compile(rf"\b{kind}\s+{DURATION}", re.I), duration)

@@ -141,3 +141,33 @@ def test_repeated_excerpt_identifies_the_selected_occurrence():
     start = part.text.rindex("20 points")
     excerpt = part.excerpt(start, start + len("20 points"))
     assert "Practice" in excerpt.text and part.text.count(excerpt.text) == 1
+
+
+def test_each_subquestion_keeps_its_own_exam():
+    sources = rows(("page:4", "Midterm exam lasts 45 minutes. Final exam lasts 120 minutes."),
+                   ("page:5,row:1", "Midterm exam | 20%"),
+                   ("page:5,row:2", "Final exam | 45%"))
+    result = ask("Сколько длится финальный экзамен и сколько баллов за промежуточный экзамен?", sources)
+    assert "120 мин" in result["text"] and "20%" in result["text"] and "45" not in result["text"]
+    assert [r["page_or_section"] for r in result["citations"]] == ["page:4", "page:5,row:1"]
+    result = ask("Сколько баллов за финальный экзамен? Сколько длится промежуточный экзамен?", sources)
+    assert "45 мин" in result["text"] and "45%" in result["text"] and "120" not in result["text"]
+
+
+def test_assistant_contact_does_not_fill_in_for_the_lecturer():
+    sources = rows(("paragraph:1", "Instructor: Alex Green"),
+                   ("paragraph:2", "Teaching assistant: Jane Grey"),
+                   ("paragraph:3", "Email: jane@example.test"))
+    result = ask("Кто ведёт курс и как с ним связаться?", sources)
+    assert "Alex Green" in result["text"] and "jane@" not in result["text"]
+    assert "не удалось найти контакт" in result["text"]
+    assert len(result["citations"]) == 1
+
+
+def test_exception_prevents_unqualified_prohibition():
+    for phrase in ("unless an extension has been approved", "except for medical leave",
+                   "if they are more than a week late"):
+        result = ask("Можно сдать работу после дедлайна?",
+                     rows(("page:7", f"Late submissions are not accepted {phrase}.")))
+        assert result["kind"] == "insufficient"
+        assert result["citations"] == []
