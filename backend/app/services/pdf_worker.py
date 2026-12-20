@@ -82,6 +82,22 @@ def native_units(page, text, locator):
         yield locator, "\n".join(block)
 
 
+def needs_ocr(page, native, image_type):
+    if not native.strip() or re.fullmatch(r"\s*\d{1,4}\s*", native):
+        return True
+    # A searchable page counter or running header can sit above a scan.
+    # Ignore small decorative images on text pages.
+    if len(native.strip()) > 220:
+        return False
+    width, height = page.get_size()
+    for image in page.get_objects(filter=[image_type]):
+        left, bottom, right, top = image.get_bounds()
+        coverage = max(0, min(right, width) - max(0, left)) * max(0, min(top, height) - max(0, bottom))
+        if coverage >= width * height * .35:
+            return True
+    return False
+
+
 def decode(data):
     from pypdf import PdfReader
     import pypdfium2 as pdfium
@@ -108,7 +124,7 @@ def decode(data):
             if len(native) > MAX_CHARACTERS - characters:
                 raise Rejected("document_too_complex")
             with closing(pdf[n - 1]) as page:
-                if native.strip() and not re.fullmatch(r"\s*\d{1,4}\s*", native):
+                if not needs_ocr(page, native, pdfium.raw.FPDF_PAGEOBJ_IMAGE):
                     parts = native_units(page, native, locator)
                 else:
                     scans += 1
@@ -117,7 +133,10 @@ def decode(data):
                     if recognizer is None:
                         from scan_ocr import Recognizer
                         recognizer = Recognizer(stack)
-                    parts = recognizer.read(render(page), locator)
+                    parts = list(recognizer.read(render(page), locator))
+                    if (native.strip() and not native.strip().isdigit()
+                            and native.strip() not in "\n".join(t for _, t in parts)):
+                        parts.insert(0, (locator, native))
                 for address, value in parts:
                     characters += len(value)
                     if characters > MAX_CHARACTERS:

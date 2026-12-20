@@ -337,6 +337,19 @@ def test_mixed_pdf_uses_ocr_only_on_scanned_pages_and_keeps_table_values():
     assert any("Final exam" in row and "75%" in row for row in rows)
 
 
+def test_scan_with_searchable_header_still_reads_rows():
+    from pypdf import PdfReader
+
+    writer = PdfWriter()
+    page = writer.add_page(PdfReader(BytesIO(scanned_table())).pages[0])
+    page.merge_page(PdfReader(BytesIO(make_pdf("Page 1 of 3"))).pages[0])
+    output = BytesIO()
+    writer.write(output)
+    result = ingest_document(output.getvalue(), "header.pdf", PDF_TYPE)
+    assert any("Page 1 of 3" in text for _, text in result.chunks)
+    assert any(loc.startswith("page:1,row:") and "75%" in text for loc, text in result.chunks)
+
+
 def test_scan_budget_stops_without_partial_ready():
     from backend.app.services.pdf_worker import MAX_SCANS
 

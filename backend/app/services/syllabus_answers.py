@@ -4,7 +4,7 @@ from itertools import groupby
 import re
 
 from .chat_v2 import EMPTY
-from .grading import grades
+from .grading import exam_weight, grades
 from .syllabus_evidence import References, contacts, passages, policy
 
 # Identify independent requests. An instructor mentioned as the recipient
@@ -21,9 +21,15 @@ INTENTS = {
 }
 PATTERNS = {key: re.compile(pattern, re.I) for key, pattern in INTENTS.items()}
 CALCULATION = re.compile(r"итог|финальн\w*\s+оцен|складыва|формул|вы[сч]|счита|аттестац|calculat|final grade", re.I)
+EXAM_WEIGHT = re.compile(
+    r"(?:сколько (?:балл|процент)\w*|вес|доля)\s+(?:дают\s+)?(?:на |за |у )?"
+    r"(?:(?:финальн|итогов|промежуточн)\w* )?экзам|"
+    r"(?:how many (?:points|percent)|weight).{0,25}exam|exam.{0,16}(?:worth|weight)", re.I)
+MIDTERM = re.compile(r"\bmid[ -]?term\b|промежуточн\w*\s+экзам|мидтерм", re.I)
 OTHER = re.compile(r"стипенди|стоимост|сколько стоит|цена |парковк|столов|адрес (?:дома|прожив)|tuition|parking|cafeteria", re.I)
 MISSING = {
     "grading": ("распределение баллов", "grade breakdown"),
+    "exam_weight": ("вес экзамена", "exam weight"),
     "instructor": ("имя преподавателя", "instructor name"),
     "contact": ("контакт преподавателя", "instructor contact"),
     "phone": ("номер телефона", "phone number"),
@@ -52,16 +58,21 @@ class Plan:
     fields: tuple[str, ...]
     locale: str
     calculation: bool
+    midterm: bool = False
 
 
 def plan(question, locale):
     fields = []
     extra = False
-    for clause in re.split(r"[?;!\n]+", question):
+    for clause in re.split(r"[?;!\n]+|(?:,|\sи|\sand)\s+(?=что|как|сколько|кто|what|how|who)", question, flags=re.I):
         if not clause.strip():
             continue
         selected = [key for key, regex in PATTERNS.items() if regex.search(clause)]
-        if "grading" in selected and any(k in selected for k in ("absence", "plagiarism", "late")):
+        if EXAM_WEIGHT.search(clause):
+            if "grading" in selected and not re.search(r"распредел|разбивк|итогов\w+ оцен|breakdown", clause, re.I):
+                selected.remove("grading")
+            selected.append("exam_weight")
+        elif "grading" in selected and any(k in selected for k in ("absence", "plagiarism", "late")):
             if not re.search(r"распредел|итогов|формул|breakdown|grading|final grade", clause, re.I):
                 selected.remove("grading")
         if not selected and re.fullmatch(r"(?i)\s*(?:препод\w*|лектор|instructor|professor)\s*", clause):
@@ -70,11 +81,12 @@ def plan(question, locale):
                 r"(?i)\s*(?:привет|добрый день|спасибо|подскажите|пожалуйста)[ ,]*", clause):
             extra = True
         fields.extend(selected)
-    if fields and (extra or OTHER.search(question)):
+    if (fields and extra) or OTHER.search(question):
         fields.append("other")
     if re.search(r"[А-Яа-яЁё]{2}", question) and not re.search("[ӘәҒғҚқҢңӨөҰұҮүҺһІі]", question):
         locale = "ru"
-    return Plan(tuple(dict.fromkeys(fields)), locale, bool(CALCULATION.search(question)))
+    return Plan(tuple(dict.fromkeys(fields)), locale, bool(CALCULATION.search(question)),
+                bool(MIDTERM.search(question)))
 
 
 def state_answer(states, locale):
@@ -92,24 +104,31 @@ def structured_answer(request, rows, states):
     refs = References(rows)
     found = {}
     incomplete = False
-    # Keep grade totals, individual people and table cells within one
-    # authorized document. A second document may supply a missing field.
+    profile = {"instructor", "contact", "phone"}.intersection(request.fields)
+    best_profile = (0, False)
+    # Select a whole instructor profile, never fill a missing address
+    # with another document's contact details.
     for _, source in groupby(rows, lambda row: row["document_id"]):
         blocks = list(passages(source))
         if "grading" in request.fields and not found.get("grading"):
             found["grading"], complete = grades(blocks, ru, calculation=request.calculation)
             incomplete = bool(found["grading"]) and not complete
-        if {"instructor", "contact", "phone"}.intersection(request.fields):
-            for key, values in zip(("instructor", "contact", "phone"), contacts(blocks)):
-                if values and key not in found:
-                    found[key] = values
+        if "exam_weight" in request.fields and not found.get("exam_weight"):
+            found["exam_weight"] = exam_weight(blocks, ru, request.midterm)
+        if profile:
+            candidate = dict(zip(("instructor", "contact", "phone"), contacts(blocks)))
+            score = (sum(bool(candidate[key]) for key in profile), bool(candidate["instructor"]))
+            if score > best_profile:
+                found.update(candidate)
+                best_profile = score
         for key in ("late", "duration", "plagiarism", "absence"):
             if key in request.fields and key not in found:
-                fact = policy(blocks, key, ru)
+                fact = policy(blocks, key, ru, midterm=request.midterm)
                 if fact:
                     found[key] = [fact]
     output = []
     missing = []
+    overflow = False
     for field in request.fields:
         facts = found.get(field, [])
         if not facts:
@@ -117,12 +136,17 @@ def structured_answer(request, rows, states):
             continue
         for fact in facts:
             marked = refs.mark(fact)
+            if not marked:
+                overflow = True
             if marked:
                 if field == "instructor":
                     marked = ("Преподаватель — " if ru else "Instructor — ") + marked
                 if field == "contact":
                     marked = ("Почта — " if ru else "Email — ") + marked
                 output.append(marked)
+    if overflow:
+        output.append("Часть ответа не показана из-за лимита цитат. Уточните вопрос." if ru else
+                      "Some facts exceeded the citation limit. Please narrow your question.")
     if incomplete:
         output.append("Полной разбивки по видам работ в источнике нет." if ru else
                       "I could not verify a full breakdown by activity.")

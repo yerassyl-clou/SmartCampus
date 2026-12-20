@@ -29,7 +29,7 @@ export function createTransfer({ client, file, courseId, syllabus, accessToken }
       signal.throwIfAborted()
       id = requireWorkspaceUuid(data.document_id)
       intent = requireWorkspaceUuid(data.intent_id)
-      if (['processing', 'ready'].includes(data.status)) return { id, status: data.status }
+      if (['processing', 'ready', 'failed'].includes(data.status)) return { id, status: data.status }
       if (data.status !== 'reserved') throw new TypeError('Unexpected reservation status')
       upload = createReservedUpload({
         client, file, reservation: data, resource: resource('uploads/' + intent, accessToken),

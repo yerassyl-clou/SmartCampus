@@ -99,3 +99,45 @@ def test_named_questions_use_policy_spans_not_unrelated_numbers():
         result = ask(question, sources)
         assert expected in result["text"]
         assert len(result["citations"]) == 1 and "Attendance" not in result["citations"][0]["quote"]
+
+
+def test_exam_type_negation_and_conditional_penalties():
+    sources = rows(("page:5", "Midterm exam lasts 45 minutes. Final exam lasts 120 minutes. "
+                              "Students who miss more than 20% of classes will not receive F. "
+                              "Plagiarism might receive zero points."))
+    result = ask("Сколько длится финальный экзамен и что будет за пропуски?", sources)
+    assert "120 мин" in result["text"] and "45" not in result["text"]
+    assert "не удалось найти правило о пропусках" in result["text"]
+    assert "45 мин" in ask("Сколько длится промежуточный экзамен?", sources)["text"]
+    assert ask("Наказание за плагиат?", sources)["kind"] == "insufficient"
+    assert "120" not in ask("Сколько длится финальный экзамен?",
+                            rows(("page:2", "Midterm exam lasts 120 minutes.")))["text"]
+
+
+def test_never_combine_teachers_and_addresses_across_sources():
+    sparse = rows(("page:1", "Instructor: Alex Green"), ("page:2", "Help desk: tech@example.test"))
+    complete = rows(("page:1", "Instructor: Jane Grey"), ("page:2", "Email: jane@example.test"))
+    question = "Кто ведёт курс и как с ним связаться?"
+    result = ask(question, sparse + complete)
+    assert "Jane Grey" in result["text"] and "jane@example.test" in result["text"]
+    assert "Alex" not in result["text"] and "tech@" not in result["text"]
+    assert {item["document_id"] for item in result["citations"]} == {complete[0]["document_id"]}
+    assert "не удалось найти контакт" in ask(question, sparse)["text"]
+
+
+def test_exam_and_policy_are_independent_even_in_a_single_sentence():
+    sources = rows(("page:5,row:8", "Final exam 50%"), ("page:7", "Plagiarism gets F."))
+    question = "Сколько баллов за экзамен и что за плагиат?"
+    result = ask(question, sources)
+    assert "50% [1]" in result["text"] and "ставят F. [2]" in result["text"]
+    assert "не удалось найти вес экзамена" in ask(question, sources[1:])["text"]
+    assert "не удалось найти последствия плагиата" in ask(question, sources[:1])["text"]
+
+
+def test_repeated_excerpt_identifies_the_selected_occurrence():
+    from backend.app.services.syllabus_evidence import passages
+    sources = rows(("page:1", "Reading quiz: 20 points. Practice quiz: 20 points."))
+    part, = passages(sources)
+    start = part.text.rindex("20 points")
+    excerpt = part.excerpt(start, start + len("20 points"))
+    assert "Practice" in excerpt.text and part.text.count(excerpt.text) == 1

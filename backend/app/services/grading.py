@@ -165,3 +165,21 @@ def grades(blocks, ru, *, calculation):
     if weights or formula:
         return ([formula] if formula else []) + weights, bool(weights)
     return _partial(blocks, ru), False
+
+
+def exam_weight(blocks, ru, midterm=False):
+    """An explicitly labelled exam row is useful even without a total."""
+    kind = r"mid[ -]?term" if midterm else "final"
+    label = re.compile(rf"^{kind}\s+exam(?:ination)?\b", re.I)
+    for row in lines(blocks):
+        match = WEIGHT.fullmatch(row.text)
+        if not match or not label.search(match[1]) or not match[3]:
+            continue
+        if not re.fullmatch(r"(?:\s*(?:is )?worth)?\s*", label.sub("", match[1]), re.I):
+            continue
+        if match[3] == "%" and numeric(match[2]) > 100:
+            continue
+        suffix = "%" if match[3] == "%" else " балл." if ru else " points"
+        name = "Промежуточный экзамен" if ru and midterm else category(label.search(match[1])[0], ru)
+        return [Fact(f"{name} — {match[2]}{suffix}", (row,))]
+    return []

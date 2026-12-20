@@ -102,6 +102,11 @@ class Recognizer:
         self.api = stack.enter_context(tess.PyTessBaseAPI(path=MODELS, lang="eng"))
         self.alternate = None
 
+    def multilingual(self):
+        if self.alternate is None:
+            self.alternate = self.stack.enter_context(tess.PyTessBaseAPI(path=MODELS, lang="rus+eng"))
+        return self.alternate
+
     @staticmethod
     def capture(api, image, mode):
         api.SetPageSegMode(mode)
@@ -119,7 +124,8 @@ class Recognizer:
             return ""
         trimmed = crop.crop((max(0, words[0][0] - 6), 0, words[-1][-1] + 7, crop.height))
         mode = tess.PSM.SINGLE_LINE if crop.height <= 55 else tess.PSM.SINGLE_BLOCK
-        raw, _ = self.capture(self.api, ImageOps.expand(trimmed, 14, fill=255), mode)
+        padded = ImageOps.expand(trimmed, 14, fill=255)
+        raw, confidence = self.capture(self.api, padded, mode)
         text = " ".join(raw.split())
         if 5 <= len(text) <= 100 and ("@" in text or re.search(r"\.[a-zA-Z]{2,4}$", text)):
             baseline = joined_lines(crop)
@@ -128,6 +134,13 @@ class Recognizer:
                 value = "".join(value.split()).replace("(@", "@")
                 if EMAIL.fullmatch(value):
                     return value
+        if confidence < 66 and "@" not in text and ("%" not in text or len(text) > 8):
+            other, score = self.capture(self.multilingual(), padded, mode)
+            # A single Latin word misread in Cyrillic is not evidence
+            # that the language of an English cell has changed.
+            cyrillic = len(re.findall("[А-Яа-яЁё]", other))
+            if score > confidence and cyrillic >= max(3, 2 * len(re.findall("[A-Za-z]", other))):
+                return " ".join(other.split())
         return text
 
     def check_percentages(self, body, text):
@@ -178,9 +191,7 @@ class Recognizer:
         text, confidence = self.capture(self.api, body, tess.PSM.AUTO)
         text = self.check_percentages(body, text)
         if confidence < 66 and len(text) > 40:
-            if self.alternate is None:
-                self.alternate = self.stack.enter_context(tess.PyTessBaseAPI(path=MODELS, lang="rus+eng"))
-            other, score = self.capture(self.alternate, body, tess.PSM.AUTO)
+            other, score = self.capture(self.multilingual(), body, tess.PSM.AUTO)
             if score > confidence and re.search("[А-Яа-я]{3}", other):
                 text = other
         if text:

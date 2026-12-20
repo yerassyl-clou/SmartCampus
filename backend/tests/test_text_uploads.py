@@ -246,6 +246,8 @@ def test_reselecting_same_file_resumes_tus_without_another_admission(lab):
     assert select() == dict(first, status="processing")
     asyncio.run(queue())
     assert select() == dict(first, status="ready")
+    with pytest.raises(HTTPException, match="duplicate_document"):
+        files.reserve(course, body.model_copy(update={"syllabus": True}), req, uuid4(), actor)
     assert db.execute("SELECT count(*) FROM public.upload_admission_receipts").fetchone() == (1,)
     assert db.execute("SELECT count(*) FROM public.upload_processing_attempts").fetchone() == (1,)
     files.delete(doc, req, uuid4(), actor)
@@ -258,3 +260,5 @@ def test_reselecting_same_file_resumes_tus_without_another_admission(lab):
     asyncio.run(queue())
     assert db.execute("SELECT status,error_code FROM public.upload_intents WHERE id=%s",
                       (fresh["intent_id"],)).fetchone() == ("failed", "upload_hash_mismatch")
+    assert select() == dict(fresh, status="failed")
+    assert db.execute("SELECT count(*) FROM public.upload_processing_attempts").fetchone() == (2,)

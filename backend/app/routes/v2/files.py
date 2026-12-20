@@ -93,7 +93,7 @@ def reserve(ident: UUID, body: Reservation, request: Request, key: Key, actor=De
                 # The profile lock serializes admission. Never use a digest
                 # outside its owner and course, even for a duplicate check.
                 prior = db.execute("""
-                    SELECT i.document_id::text,i.id::text AS intent_id,1 AS version,
+                    SELECT i.document_id::text,i.id::text AS intent_id,1 AS version,d.is_syllabus,
                            CASE WHEN i.status='uploading' THEN 'reserved' ELSE i.status END AS status
                     FROM public.upload_intents i
                     JOIN smartcampus_private.text_uploads t ON t.intent_id=i.id
@@ -101,11 +101,13 @@ def reserve(ident: UUID, body: Reservation, request: Request, key: Key, actor=De
                     WHERE i.owner_key=%s AND i.course_id=%s AND d.deleted_at IS NULL
                       AND i.media_type=%s AND i.reserved_bytes=%s AND i.original_filename=%s
                       AND coalesce(i.sha256,t.expected_sha256)=%s
-                      AND (i.status IN ('ready','processing') OR
+                      AND (i.status IN ('ready','processing','failed') OR
                            (i.status IN ('reserved','uploading') AND i.expires_at>clock_timestamp()))
                     ORDER BY i.created_at DESC LIMIT 1
                 """, (actor, ident, mime, body.bytes, body.name, body.sha256)).fetchone()
                 if prior:
+                    if prior.pop("is_syllabus") != body.syllabus:
+                        raise HTTPException(409, "duplicate_document")
                     return prior
             if course["document_count"] >= 5:
                 raise HTTPException(429, "document_limit")

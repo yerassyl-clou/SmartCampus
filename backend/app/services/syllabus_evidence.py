@@ -23,8 +23,21 @@ class Passage:
     def excerpt(self, start, end):
         """Slice an actual source, never a translated or normalized string."""
         if len(self.refs) != 1:
-            return self
-        text = self.text[start:end].strip()
+            offset = 0
+            chosen = []
+            for row in self.refs:
+                stop = offset + len(row["quote"])
+                if start < stop and end > offset:
+                    chosen.append(row)
+                offset = stop + len(" | ")
+            return Passage(" | ".join(r["quote"] for r in chosen), tuple(chosen)) if chosen else self
+        start += len(self.text[start:end]) - len(self.text[start:end].lstrip())
+        end = start + len(self.text[start:end].rstrip())
+        # Persistence and display both locate a substring. Include just
+        # enough surrounding context to disambiguate repeated sentences.
+        while self.text.find(self.text[start:end]) != self.text.rfind(self.text[start:end]):
+            start, end = max(0, start - 16), min(len(self.text), end + 16)
+        text = self.text[start:end]
         return Passage(text, (dict(self.refs[0], quote=text),))
 
 
@@ -93,6 +106,7 @@ ROLE = re.compile(r"\b(?:senior[- ]|assistant\s+|associate\s+)?(?:lecturer|profe
 PHONE = re.compile(r"(?<!\d)(?:\+?\d[\d ()–-]{6,22}\d)(?!\d)")
 CONTACT_CONTEXT = re.compile(r"\b(?:instructors?|teachers?|lecturers?|professors?|contacts?|e-?mail|"
                              r"преподавател\w*|контакт\w*|почт\w*)\b", re.I)
+UNRELATED = re.compile(r"\b(?:help\s*desk|support|registrar|admissions|library|hotline|служба поддержки)\b", re.I)
 
 
 def _name(value):
@@ -118,17 +132,22 @@ def contacts(blocks):
         for match in EMAIL.finditer(text):
             address = match[0]
             local_context = scope[:len(context) + 1 + match.start()][-740:]
+            if UNRELATED.search(local_context.splitlines()[-1] if local_context.strip() else ""):
+                continue
+            if UNRELATED.search(address.split("@")[0]):
+                continue
             matches_name = any(word in address.lower().split("@")[0] for name in names
                                for word in name.split() if len(word) > 2)
             if not matches_name and not CONTACT_CONTEXT.search(local_context):
                 continue
-            evidence = block
+            evidence = block.excerpt(*match.span()) if len(block.refs) > 1 else block
             if "|" in text:
                 name = _name(text.split("|", 1)[0])
                 if name and (ROLE.search(text.split("|", 1)[0]) or
                              any(word.lower() in address.split("@")[0].lower() for word in name.split()) or
                              re.search(r"instructor|lecturer|teacher|преподаватель", context, re.I)):
-                    names.setdefault(name.casefold(), Fact(name, (block,)))
+                    name_source = block.excerpt(0, text.index("|")) if len(block.refs) > 1 else block
+                    names.setdefault(name.casefold(), Fact(name, (name_source,)))
             else:
                 evidence = block.excerpt(text.rfind("\n", 0, match.start()) + 1, match.end())
             addresses.setdefault(address.lower(), Fact(address, (evidence,)))
@@ -141,20 +160,22 @@ def contacts(blocks):
     return list(names.values())[:6], list(addresses.values())[:6], list(phones.values())[:6]
 
 
-def first_fact(blocks, pattern, render):
+def first_fact(blocks, pattern, render, *, guard=None):
     for block in blocks:
-        match = pattern.search(block.text)
-        if match:
+        for match in pattern.finditer(block.text):
+            if guard and guard.search(match[0]):
+                continue
             return Fact(render(match), (block.excerpt(*match.span()),))
     return None
 
 
-DURATION = re.compile(
-    r"(?:final\s+)?exam(?:ination)?\s+(?:duration\s*(?:is|:)?|lasts|takes)\s*"
-    r"(\d{1,3})\s*(min(?:ute)?s?|hours?)\b", re.I)
+DURATION = (r"exam(?:ination)?\s+(?:duration\s*(?:is|:)?|lasts|takes)\s*"
+            r"(\d{1,3})\s*(min(?:ute)?s?|hours?)\b")
+UNCERTAIN = re.compile(r"\b(?:not|never|may|might|could|instead|unless|would|doesn['’]t|won['’]t)\b", re.I)
 ABSENCE = re.compile(
     r"(?:miss(?:es|ed)?|absent for)\s+(more than|over)\s+(\d{1,3})\s*%\s+of\s+(?:the\s+)?"
-    r"(?:lessons|classes|lectures)[^\n.]{0,80}?\b(F)\b(?:\s*\(Fail\))?", re.I)
+    r"(?:lessons|classes|lectures)[^.!?;]{0,80}?\b(?:receives?|gets?|results? in|grade of)"
+    r"\s+(?:an?\s+)?[«“\"]?F\b(?:\s*\(Fail\))?", re.I)
 LATE = re.compile(
     r"(?:(?:TSIS|SIS)(?:\s*/\s*(?:SIS|TSIS))?\s+assessment.{0,240}?)?"
     r"late submissions are not (?:allowed|accepted)\b", re.I | re.S)
@@ -167,18 +188,19 @@ PLAGIARISM = re.compile(
     r"(?P<fail>(?:receives?|gets?|grade of)\s*[«\"“]?\s*F\b(?:\s*\(Fail\))?))", re.I)
 
 
-def policy(blocks, field, ru):
+def policy(blocks, field, ru, *, midterm=False):
     if field == "duration":
         def duration(m):
             hours = m[2].lower().startswith("h")
             unit = ("ч" if hours else "мин") if ru else ("h" if hours else "min")
             return (f"Экзамен длится {m[1]} {unit}." if ru else f"The exam lasts {m[1]} {unit}.")
 
-        return first_fact(blocks, DURATION, duration)
+        kind = r"mid[ -]?term" if midterm else "final"
+        return first_fact(blocks, re.compile(rf"\b{kind}\s+{DURATION}", re.I), duration)
     if field == "absence":
         return first_fact(blocks, ABSENCE, lambda m: (
             f"За пропуск более {m[2]}% занятий ставят F." if ru
-            else f"Missing more than {m[2]}% of classes results in F."))
+            else f"Missing more than {m[2]}% of classes results in F."), guard=UNCERTAIN)
     if field == "late":
         late = first_fact(blocks, LATE, lambda m: (
             "Просроченные работы не принимаются." if ru else "Late submissions are not allowed."))
@@ -196,5 +218,5 @@ def policy(blocks, field, ru):
                         else "Plagiarized work gets zero points with no resubmission.")
             return "За плагиат ставят 0 баллов." if ru else "Plagiarized work gets zero points."
 
-        return first_fact(blocks, PLAGIARISM, penalty)
+        return first_fact(blocks, PLAGIARISM, penalty, guard=UNCERTAIN)
     return None
