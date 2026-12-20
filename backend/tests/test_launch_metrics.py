@@ -98,6 +98,9 @@ def test_frozen_accounts(database, monkeypatch):
                     reports.pg.require_metrics_scope(db)
                 assert error.value.status_code == 503
         reports.pg.require_metrics_scope(db)
+    with pytest.raises(HTTPException) as wrong_subject:
+        reports.pg.profile(db, STUDENT)
+    assert wrong_subject.value.status_code == 403
     args = reports.operator(db, OPERATOR)
     # Existing workspace enrollment predates the launch roster.
     db.execute("DELETE FROM smartcampus_private.launch_participants WHERE owner_key=%s", (real,))

@@ -499,24 +499,24 @@ def pg_delete_account(body: AccountDeletion, request: Request, key: Key, actor=D
             raise HTTPException(403, "student_required")
         if db.execute("""
             SELECT 1 FROM public.upload_intents i
-            WHERE i.owner_key=auth.uid() AND NOT EXISTS (
+            WHERE i.owner_key=%s AND NOT EXISTS (
                 SELECT FROM smartcampus_private.text_uploads t WHERE t.intent_id=i.id)
             UNION ALL
             SELECT 1 FROM public.documents d
-            WHERE d.owner_key=auth.uid() AND d.source_key IS NOT NULL AND NOT EXISTS (
+            WHERE d.owner_key=%s AND d.source_key IS NOT NULL AND NOT EXISTS (
                 SELECT 1 FROM public.upload_intents i
                 JOIN smartcampus_private.text_uploads t ON t.intent_id=i.id
                 WHERE i.owner_key=d.owner_key AND i.document_id=d.id
                   AND i.bucket_id=d.source_bucket AND i.object_key=d.source_key)
             LIMIT 1
-        """).fetchone() is not None:
+        """, (actor, actor)).fetchone() is not None:
             raise HTTPException(503, "cleanup_unavailable")
         if db.execute("""
             SELECT 1 FROM smartcampus_private.workspace_requests
-            WHERE owner_key=auth.uid() AND operation_id=%s
-        """, (key,)).fetchone():
+            WHERE owner_key=%s AND operation_id=%s
+        """, (actor, key)).fetchone():
             raise HTTPException(409, "idempotency_conflict")
         row = db.execute("""
-            SELECT job_id FROM public.request_cleanup('account',auth.uid(),%s)
-        """, (key,)).fetchone()
+            SELECT job_id FROM public.request_cleanup('account',%s,%s)
+        """, (actor, key)).fetchone()
         return response(request, {"status": "pending", "receipt_id": str(row["job_id"])})
