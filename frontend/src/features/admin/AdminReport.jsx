@@ -70,6 +70,7 @@ function Snapshot({ report, label, locale }) {
 }
 
 function Accounts({ report, source, label }) {
+  const [revision, reload] = useState(0)
   const [page, setPage] = useState(1)
   const [result, setResult] = useState({})
   useEffect(() => {
@@ -81,26 +82,35 @@ function Accounts({ report, source, label }) {
       if (!signal.aborted) setResult({ page, error:[401,403].includes(error.status) ? 'denied' : 'reportError' })
     })
     return () => controller.abort()
-  }, [source, report, page])
+  }, [source, report, page, revision])
   const { data, error } = result.page === page ? result : {}
   const value = n => n === null ? label('unavailable') : n
   return <section className="report-accounts">
     <div className="sc-heading">
       <h2>{label('accounts')}</h2>
-      {data && <Export accounts source={source} id={report.snapshot_id} label={label}/>}
+      <div className="sc-actions">
+        <Action disabled={!data && !error} onClick={() => { setResult({}); reload(n => n + 1) }}>
+          {label('refreshNames')}
+        </Action>
+        {data && <Export accounts source={source} id={report.snapshot_id} label={label}/>}
+      </div>
     </div>
     {!data ? <p role={error ? 'alert' : 'status'}>{label(error || 'loading')}</p> :
       data.total === 0 ? <p>{label('noAccounts')}</p> : <>
         <p>{label('coverage')} · {label(data.coverage_status)}
           {data.limitation && ' · ' + label(data.limitation)}</p>
         <table>
-          <thead><tr>{['accountId','document_uploaded','user_messages'].map(key =>
+          <thead><tr>{['accountName','files','messages'].map(key =>
             <th scope="col" key={key}>{label(key)}</th>)}</tr></thead>
           <tbody>{data.accounts.map(row => <tr key={row.account_id}>
-            <th scope="row">{row.account_id}</th>
+            <th scope="row">
+              <bdi>{row.default_name ? label('student') : row.display_name || label('missingAccount')}</bdi>
+              <code>{row.account_id.slice(0,8)}</code>
+            </th>
             <td>{value(row.document_uploaded)}</td><td>{value(row.user_messages)}</td>
           </tr>)}</tbody>
         </table>
+        <p className="sc-muted">{label('nameTiming')}</p>
         {data.total > data.page_size && <div className="sc-actions">
           <Action disabled={page === 1} onClick={() => setPage(page - 1)}>{label('previousPage')}</Action>
           <span aria-live="polite">{page} / {Math.ceil(data.total / data.page_size)}</span>
@@ -112,7 +122,9 @@ function Accounts({ report, source, label }) {
 
 export function AdminReport({ source, t, locale, signOut }) {
   const label = reportLabel(locale, t)
-  const [synthetic, setSynthetic] = useState(false)
+  // Only the opaque snapshot reference survives reload/session revalidation.
+  // The server rechecks access and returns current names on every page request.
+  const [synthetic, setSynthetic] = useState(() => history.state?.scReport?.synthetic === true)
   const [attempt, refresh] = useState(0)
   const [result, setResult] = useState({ state:'loading' })
   useEffect(() => {
@@ -121,7 +133,12 @@ export function AdminReport({ source, t, locale, signOut }) {
     async function load() {
       setResult({ state:'loading' })
       try {
-        const report = await source.read(signal, synthetic)
+        const previous = history.state?.scReport
+        const id = previous?.synthetic === synthetic ? previous.id : undefined
+        const report = await source.read(signal, synthetic, id)
+        if (report && !signal.aborted && !id) {
+          history.replaceState({...history.state, scReport:{id:report.snapshot_id, synthetic}}, '')
+        }
         if (!signal.aborted) setResult(report ? { report, source, synthetic } : { state:'reportEmpty' })
       } catch (error) {
         if (!signal.aborted) setResult({ state:[401,403].includes(error?.status) ? 'denied' : synthetic && error?.status === 404 ? 'noRun' : 'reportError' })
@@ -138,8 +155,11 @@ export function AdminReport({ source, t, locale, signOut }) {
       <div className="sc-actions">
         <Action onClick={() => setSynthetic(!synthetic)}>{label(synthetic ? 'realReport' : 'syntheticRun')}</Action>
         {report && <Export key={report.snapshot_id} source={source} id={report.snapshot_id} label={label}/>}
-        <Action disabled={result.state === 'loading'} onClick={() => refresh(n => n+1)}>
-          {t(result.state === 'reportError' ? 'retry' : 'refresh')}
+        <Action disabled={result.state === 'loading'} onClick={() => {
+          history.replaceState({...history.state, scReport:null}, '')
+          refresh(n => n+1)
+        }}>
+          {label('newSnapshot')}
         </Action>
         <Action onClick={signOut}>{t('logout')}</Action>
       </div>

@@ -89,7 +89,14 @@ function matchesCounter(data, metric) {
 export function createAdminSource(call) {
   const pending = new Map()
   return {
-    async read(signal, synthetic = false) {
+    async read(signal, synthetic = false, snapshot) {
+      if (snapshot) {
+        if (!uuid.test(snapshot)) throw new Error('Invalid snapshot')
+        const { data } = await call('GET', '/admin/metrics?snapshot_id=' + snapshot, { signal })
+        const report = normalizeReport(data, synthetic)
+        if (report?.snapshot_id !== snapshot) throw new Error('Unexpected snapshot')
+        return report
+      }
       const key = pending.get(synthetic) ?? crypto.randomUUID()
       pending.set(synthetic, key)
       const payload = await call('POST', synthetic ? '/admin/metrics?synthetic=true' : '/admin/metrics', {

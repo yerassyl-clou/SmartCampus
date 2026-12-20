@@ -17,6 +17,7 @@ from ...auth_v2 import require_actor
 
 from ...data import workspace_pg as pg
 from ...data.activity import record
+from ...data.profile_names import clean_name, owner_name
 
 router = APIRouter()
 pg_router = APIRouter()
@@ -351,6 +352,34 @@ def delete_deadline(ident: UUID,request: Request,key: Key,actor=Depends(consente
             db.execute("DELETE FROM deadlines WHERE id=?",(str(ident),))
             return {"status":"deleted"}
         return response(request,mutate(db,request,actor,key,{},save))
+
+
+class ProfileUpdate(Payload):
+    # Explicit null resets the override. Missing and empty values are invalid.
+    display_name: str | None
+
+
+@pg_router.patch("/profile")
+def update_profile(body: ProfileUpdate, request: Request, key: Key, actor=Depends(require_actor)):
+    if request.query_params:
+        raise HTTPException(422, "invalid_request")
+    value = body.display_name
+    if value is not None:
+        value = clean_name(value)
+        if not value or len(value) > 80:
+            raise HTTPException(422, "invalid_name")
+    with pg.transaction(actor) as db:
+        def save():
+            changed = db.execute(
+                "UPDATE public.auth_profiles SET name_override=%s WHERE owner_key=%s",
+                (value, actor),
+            )
+            if changed.rowcount != 1:
+                raise HTTPException(403, "workspace_denied")
+            return {"updated": True}
+
+        pg.mutate(db, request, actor, key, {"display_name": value}, save)
+        return response(request, owner_name(db, actor))
 
 
 @pg_router.post("/session/consent")

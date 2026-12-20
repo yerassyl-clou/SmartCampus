@@ -43,7 +43,8 @@ def start():
         db.execute("CREATE TABLE IF NOT EXISTS local_install(name text PRIMARY KEY, sha text)")
         migrations = sorted((ROOT / "database/supabase/migrations").glob("*.sql"))
         for file in [HERE / "bootstrap.sql", *migrations, HERE / "accounts.sql", HERE / "release.sql",
-                     ROOT / "database/supabase/operations/preview_api.sql", HERE / "server_login.sql"]:
+                     ROOT / "database/supabase/operations/preview_api.sql",
+                     ROOT / "database/supabase/operations/profile_api.sql", HERE / "server_login.sql"]:
             digest = hashlib.sha256(file.read_bytes()).hexdigest()
             done = db.execute("SELECT sha FROM local_install WHERE name=%s", (file.name,)).fetchone()
             if done:

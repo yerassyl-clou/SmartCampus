@@ -163,14 +163,16 @@ def may_delete_account(db):
 
 
 def session_info(actor):
+    from .profile_names import owner_name
     with transaction(actor, consent=False) as db:
         row = profile(db, actor)
+        identity = owner_name(db, actor)
         deletion = may_delete_account(db)
     current, accepted = row["current_version"], row["consent_version"]
     state = ("accepted" if accepted == current else
              "declined" if row["declined_version"] == current else
              "stale" if accepted else "missing")
-    return dict(role="admin" if row["admin"] else "student", verified=True,
+    return dict(**identity, role="admin" if row["admin"] else "student", verified=True,
                 allowed_mode="workspace", current_notice_version=current, account_cleanup_available=deletion,
                 notice_version=accepted, consent_state=state,
                 prefs={"locale": "en", "theme": "light"})
