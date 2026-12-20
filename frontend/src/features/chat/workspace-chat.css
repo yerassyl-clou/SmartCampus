@@ -40,7 +40,7 @@
 .sc-thread .sc-card { justify-content:flex-start }
 #work-chat:has(.sc-thread) { flex:1; min-height:0 }
 @media(max-width:900px) {
-  [data-route=thread] .sc-rail:has(#work-chat[data-active=true]) { display:flex; flex-direction:column; gap:0 }
+  [data-route=thread] .sc-rail:not([hidden]):has(#work-chat[data-active=true]) { display:flex; flex-direction:column; gap:0 }
   .sc-chat-transcript li { padding-block:12px }
   .sc-content:has(.sc-thread) { padding-bottom:6px }
   .sc-shell .sc-chat-composer textarea { height:46px }

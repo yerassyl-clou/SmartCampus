@@ -93,6 +93,10 @@ test('course reader keeps the exact verified citation across pane and locale cha
   await expect(page.getByRole('dialog')).toContainText(citation.quote)
   await page.keyboard.press('Escape')
   await expect(open).toBeFocused()
+  await page.evaluate(() => window.dispatchEvent(new PageTransitionEvent('pagehide',{persisted:true})))
+  await expect(page.locator('.sc-rail')).toBeHidden()
+  await page.reload()
+  await expect(open).toBeVisible()
   for (const width of [320,375,841,1440]) {
     await page.setViewportSize({width,height:850})
     for (const locale of ['en','kk','ru']) {
@@ -277,7 +281,8 @@ test('wide passage rejects mismatches, retries and restores the transcript and d
     })))
     if (path.endsWith('/source')) {
       expect(url.searchParams.get('chunk_id')).toBe(thread)
-      return reply(++requests===1 ? {...citation,chunk_id:course,quote:'Wrong passage'} : citation)
+      return reply(++requests===1 ? {...citation,chunk_id:course,quote:'Wrong passage'} :
+        {...citation, quote:'Context. '.repeat(125)+citation.quote})
     }
     return rows([])
   })
@@ -302,6 +307,20 @@ test('wide passage rejects mismatches, retries and restores the transcript and d
   await expect(field).toHaveValue('Keep my draft')
   await expect(field).toBeInViewport({ratio:1})
   expect(requests).toBe(2)
+  await source.click()
+  const mark = reader.locator('blockquote mark')
+  await expect(mark).toHaveText(citation.quote)
+  await mark.scrollIntoViewIfNeeded()
+  await expect(mark).toBeInViewport()
+  const next = page.getByRole('button',{name:'Open source'}).nth(10)
+  await next.scrollIntoViewIfNeeded()
+  await next.click()
+  await expect(next).toHaveAttribute('aria-expanded','true')
+  await expect(mark).toHaveText(citation.quote)
+  await expect(next).toBeInViewport()
+  await page.keyboard.press('Escape')
+  await expect(next).toBeFocused()
+  await expect(next).toBeInViewport()
 })
 
 test('exhausted AI allows chat and uncertain sends reuse one intent', async ({page})=>{
@@ -326,6 +345,9 @@ test('exhausted AI allows chat and uncertain sends reuse one intent', async ({pa
   await expect(page.getByText(/Local answers still work/)).toBeVisible()
   const field = page.getByRole('textbox')
   await field.fill('When is the exam?')
+  await field.dispatchEvent('keydown',{key:'Enter', keyCode:229, bubbles:true, cancelable:true})
+  await expect(field).toBeEditable()
+  expect(keys).toHaveLength(0)
   await page.getByRole('button',{name:'Send'}).click()
   await expect(field).toHaveValue('When is the exam?')
   await page.getByRole('button',{name:'Retry'}).click()
@@ -351,6 +373,7 @@ test('operator can recover a failed report and distinguish no test run from empt
   await expect(page.getByText('No data for this report.')).toBeVisible()
   await page.getByRole('button',{name:'Synthetic run'}).click()
   await expect(page.getByText('No test run configured')).toBeVisible()
+  await expect(page.getByRole('button',{name:'Registered accounts'})).not.toHaveAttribute('aria-pressed',/.+/)
   await expect(page.getByRole('table')).toHaveCount(0)
 })
 
@@ -481,4 +504,55 @@ test('a delayed answer respects the current reading position and a single submit
   await expect(page.locator('.sc-usage')).toContainText('1/10')
   await expect.poll(()=>list.evaluate(node=>node.scrollTop)).toBe(0)
   expect(writes).toBe(1)
+})
+
+test('retry reads the original report until an operator explicitly replaces it', async ({page}) => {
+  const calls = []
+  await page.addInitScript(id => {
+    history.replaceState({scReport:{id, synthetic:false}}, '')
+  },thread)
+  await page.route('**/api/v2/**', route=>{
+    const req = route.request()
+    const url = new URL(req.url())
+    if (url.pathname.endsWith('/session')) return route.fulfill({json:{data:{...acceptedSession, role:'admin'}}})
+    calls.push([req.method(),url.searchParams.get('snapshot_id')])
+    return route.fulfill({status:503,json:{error:{code:'storage_unavailable'}}})
+  })
+  await page.goto('/app/admin')
+  await page.getByRole('button',{name:'Retry'}).click()
+  await expect.poll(()=>calls).toEqual([['GET',thread],['GET',thread]])
+  await page.getByRole('button',{name:'New snapshot'}).click()
+  await expect.poll(()=>calls.at(-1)).toEqual(['POST',null])
+})
+
+test('editing a deadline confirms a lost completion receipt without reversing it', async ({page})=>{
+  const task = { id:thread, course_id:course, title:'Field notes', date:'2027-01-15',
+    state:'upcoming', completed:false, origin:'manual' }
+  const writes = []
+  await page.route('**/api/v2/**',route=>{
+    const req = route.request()
+    const path = new URL(req.url()).pathname
+    const reply = data=>route.fulfill({json:{request_id:'test',data}})
+    if (path.endsWith('/session')) return reply(acceptedSession)
+    if (path.endsWith('/courses/'+course)) return reply({id:course,name:'Research'})
+    if (req.method()==='PATCH') {
+      writes.push(req.postDataJSON())
+      if (writes.length===1) return route.abort()
+      return reply({...task, ...req.postDataJSON(), completed:true, state:'completed'})
+    }
+    return reply({items:path.endsWith('/deadlines')?[task]:[],next_cursor:null})
+  })
+  await page.goto('/app/courses/'+course)
+  await page.getByRole('button',{name:'Course deadlines'}).click()
+  const toggle = page.locator('#service-deadline-'+thread)
+  await toggle.click()
+  await expect(page.getByRole('button',{name:'Retry'})).toBeVisible()
+  await page.getByRole('button',{name:/Deadline actions.*Field notes/}).click()
+  await page.getByRole('button',{name:'Edit deadline'}).click()
+  const dialog = page.getByRole('dialog')
+  await dialog.getByRole('textbox',{name:'Title'}).fill('Revised notes')
+  await dialog.getByRole('button',{name:'Save'}).click()
+  await expect(toggle).toHaveAttribute('aria-label',/Reopen deadline.*Revised notes/)
+  await expect(page.getByRole('button',{name:'Retry'})).toHaveCount(0)
+  expect(writes).toEqual([{completed:true},{title:'Revised notes',date:task.date}])
 })
