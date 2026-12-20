@@ -273,11 +273,15 @@ def test_breakdown_and_calculation_require_consistent_units():
     mixed[2]["quote"] = "Total | 100"
     assert ask("Как распределены баллы?", mixed)["kind"] == "insufficient"
     prefix = "Two attestations. Each attestation is 24 points. Final exam is worth "
-    for unit in ("%", " questions", " hours"):
+    for unit in ("%", " questions", " hours", "%. The project is worth 27 points",
+                 "%. Maximum number of points is 27"):
         result = ask("Как формируется оценка?", rows(("page:2", prefix + "52" + unit + ".")))
         assert result["kind"] == "insufficient"
     result = ask("Как формируется оценка?", rows(("page:2", prefix + "52 points.")))
     assert "24 + 24 + 52" in result["text"] and result["citations"][0]["quote"].endswith("52 points")
+    result = ask("Как формируется оценка?", rows(("page:2", prefix.split(" is worth")[0] +
+                                                 " lasts 70 minutes. Maximum number of points is 52.")))
+    assert "24 + 24 + 52" in result["text"]
 
 
 def test_no_table_may_supply_the_header_or_units_of_another_table():

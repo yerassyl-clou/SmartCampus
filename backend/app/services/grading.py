@@ -18,11 +18,14 @@ EACH = re.compile(
     r"\(\s*(?:on\s+)?\d{1,2}(?:\s*th|st|nd|rd|[\"”']{1,2})?\s+and\s+"
     r"\d{1,2}(?:\s*th|st|nd|rd|[\"”']{1,2})?\s+weeks?\))"
     rf".{{0,380}}?\beach\s+attestation\s+(?:is|worth|carries)\s+({NUMBER})\s+points?", re.I | re.S)
+# "Worth" must predicate the exam itself. A separate maximum can follow
+# one exam description, never another grade, activity or sentence.
 EXAM = re.compile(
-    r"\bfinal exam(?:ination)?\b(?:(?!\b(?:mid[ -]?term|assignment|quiz|participation)\b).){0,220}?"
-    rf"(?:maximum\s+number\s+of\s+points\s+is\s+({NUMBER})(?=\s*(?:[.,;)](?!\d)|$))|"
-    rf"worth\s+({NUMBER})\s+points?\b)",
-    re.I | re.S)
+    r"\bfinal exam(?:ination)?\b(?:"
+    rf"\s+(?:(?:is|will be)\s+)?worth\s+({NUMBER})\s+points?\b|"
+    r"(?:(?!\b(?:worth|mid[ -]?term|assignment|quiz|participation|project|test|points?|exam)\b)"
+    r"[^.!?;%]){0,180}[.:]?\s*maximum\s+number\s+of\s+points\s+is\s+"
+    rf"({NUMBER})(?=\s*(?:[.,;)](?!\d)|$)))", re.I)
 PRIOR = re.compile(rf"out of ({NUMBER}) cumulative prior (?:to )?(?:the )?final exam(?:ination)?", re.I)
 # A score may appear in a grade-band rule instead of a weight table.
 # Do not borrow a denominator from a different assessment.
