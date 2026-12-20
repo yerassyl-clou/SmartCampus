@@ -6,7 +6,7 @@ declare
   capacity text := pg_get_functiondef('public.reserve_upload_capacity()'::regprocedure);
 begin
   if (select md5(prosrc) from pg_proc where oid='public.record_upload_processing_attempt()'::regprocedure)
-       <> 'e79e3b189b4e2fb41322ad25c916dc27' then
+       <> 'd1dedcaa195506a00078abf6ca59a0b8' then
     raise exception 'Unexpected processing trigger';
   end if;
   execute replace(capacity,'perform smartcampus_private.check_processing_budget(); return new;', 'return new;');

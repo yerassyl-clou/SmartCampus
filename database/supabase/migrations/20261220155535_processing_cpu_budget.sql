@@ -12,7 +12,7 @@ create index if not exists processing_budget_window on public.upload_processing_
 -- Protect both databases sharing one Hobby team. A fresh deployment starts
 -- with the smaller allocation until production admission is installed.
 create function smartcampus_private.check_processing_budget()
-returns void language plpgsql security definer set search_path='' as $$
+returns timestamptz language plpgsql security definer set search_path='' as $$
 declare
   ts timestamptz;
   spent bigint;
@@ -31,6 +31,7 @@ begin
   if spent + 125000 > ceiling_ms then
     raise exception using errcode='P0001',message='processing_cpu_quota_reached';
   end if;
+  return ts;
 end;
 $$;
 revoke all on function smartcampus_private.check_processing_budget()
@@ -69,9 +70,8 @@ begin
     perform public.acquire_quota_lock(
       'upload:processing:user:' || new.owner_key::text
     );
-    v_now := clock_timestamp();
+    v_now := smartcampus_private.check_processing_budget();
     v_day := (v_now at time zone 'Asia/Almaty')::date;
-    perform smartcampus_private.check_processing_budget();
     select count(*) into v_user_count
     from public.upload_intents intent
     where intent.owner_key = new.owner_key
