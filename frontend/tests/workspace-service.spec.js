@@ -152,13 +152,31 @@ test('processing survives reload, reads status only, and every cited row opens s
   await page.locator('button[aria-controls="work-chat"]').click()
   const sources = page.locator('.sc-chat-sources > button')
   await expect(sources).toHaveCount(2)
+  const composer = page.locator('#sc-chat-question')
+  await composer.fill('Question about page eight')
   for (const [index, citation] of citations.entries()) {
     await expect(sources.nth(index)).toContainText('[' + (index + 1) + '] Стр. 8')
     await sources.nth(index).click()
     await expect(page.getByRole('dialog').locator('mark')).toHaveText(citation.quote)
     await page.keyboard.press('Escape')
     await expect(sources.nth(index)).toBeFocused()
+    await expect(composer).toHaveValue('Question about page eight')
   }
+  // Returning to a visible tab rechecks access and remounts the workspace.
+  const refreshed = page.waitForResponse(r => new URL(r.url()).pathname.endsWith('/messages'))
+  await page.evaluate(() => window.dispatchEvent(new Event('visibilitychange')))
+  await refreshed
+  await expect(composer).toHaveValue('Question about page eight')
+  const replaced = page.waitForResponse(r => new URL(r.url()).pathname.endsWith('/messages'))
+  await page.evaluate(() => {
+    const key = 'sb-127-auth-token'
+    const session = JSON.parse(localStorage.getItem(key))
+    session.access_token = 'different-test-access'
+    localStorage.setItem(key, JSON.stringify(session))
+    window.dispatchEvent(new Event('visibilitychange'))
+  })
+  await replaced
+  await expect(composer).toHaveValue('')
   expect(opened).toEqual(citations.map(c => c.chunk_id))
   expect(writes).toEqual([])
   expect(await page.evaluate(()=>document.documentElement.scrollWidth)).toBe(360)

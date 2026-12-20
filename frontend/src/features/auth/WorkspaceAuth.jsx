@@ -117,10 +117,12 @@ function useEligibility(attempt) {
   useEffect(() => {
     if (!authConfig) return
     let current
+    let verified
     let subscription
     let active = true
     const verify = async (session,verifySession) => {
       current?.abort()
+      if (verified?.accessToken !== session?.access_token) verified = undefined
       const controller = new AbortController()
       current = controller
       if (active) setResult({state:authState.loading})
@@ -130,6 +132,7 @@ function useEligibility(attempt) {
           onAccessDenied(reason) {
             if (!controller.signal.aborted && active) {
               controller.abort()
+              verified = undefined
               if (reason === 'consent_required') void verify(session,verifySession)
               else setResult({state:authState.denied,hasSession:true})
             }
@@ -138,7 +141,17 @@ function useEligibility(attempt) {
           ...result, hasSession: !!session, accessToken: result.call ? session.access_token : undefined,
         })).catch(() => ({state:authState.unavailable,hasSession:!!session}))
         : await verifySession(authConfig,session,controller.signal)
-      if (active && !controller.signal.aborted) setResult(next)
+      if (!active || controller.signal.aborted) return
+      // A tab returning to the foreground unmounts the private UI while access
+      // is checked. Only the same verified session may recover unsent text.
+      if (next.state === authState.verified && next.accessToken && next.consentGranted) {
+        const sameScope = verified?.role === next.role && verified.noticeVersion === next.noticeVersion
+        next.draftRef = sameScope ? verified.draftRef : React.createRef()
+        verified = next
+      } else {
+        verified = undefined
+      }
+      setResult(next)
     }
     import('./client.js').then(({authClient,verifySession}) => {
       if (!active) return
