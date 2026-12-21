@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import csv
+import hashlib
 import html
 import re
 from pathlib import Path
@@ -392,13 +393,13 @@ class FinancialReport(BaseDocTemplate):
 
 
 def validate_forecast() -> None:
-    rows = load_csv(DOCS / "finance" / "FORECAST.csv")
+    source = DOCS / "finance" / "FORECAST.csv"
+    rows = load_csv(source)
     months = [row for row in rows if row["scenario"] == "Historical baseline"
               and row["period"].startswith("M")]
-    if len(months) != 12 or [row["period"] for row in months] != [
-        f"M{i}" for i in range(1, 13)
-    ]:
-        raise ValueError("Historical forecast must contain ordered M1-M12 rows")
+    periods = ["M0 (pre-M1)"] + [f"M{i}" for i in range(1, 13)]
+    if [row["period"] for row in months] != periods:
+        raise ValueError("Expected pre-operating M0 followed by M1-M12")
     annual = {row["scenario"]: row for row in rows if row["period"] == "ANNUAL TOTAL"}
     expected = {
         "Historical baseline": ("5600", "1920", "840", "800", "2040"),
@@ -423,67 +424,29 @@ def validate_forecast() -> None:
         "variable_cost_usd", "startup_cost_usd", "net_usd",
         "cumulative_net_usd",
     )
-    blank_series = all(
-        not any(row[field] for field in monthly_fields)
-        and row["classification"] == "historical_monthly_allocation_unverified"
-        and row["source_or_limit"]
-        for row in months
-    )
-    complete_series = all(
-        all(row[field] for field in monthly_fields)
-        and row["classification"] == "historical_forecast_source_backed"
-        and row["source_or_limit"]
-        for row in months
-    )
-    if not (blank_series or complete_series):
-        raise ValueError(
-            "Monthly forecast must be wholly marked unavailable or fully "
-            "source-backed and reconciled"
+    cumulative = 0
+    for i, row in enumerate(months):
+        units, revenue, fixed, variable, startup, net, balance = (
+            int(row[key]) for key in monthly_fields
         )
-    if complete_series:
-        totals = {
-            field: sum(int(row[field]) for row in months)
-            for field in monthly_fields[:-1]
-        }
-        baseline = annual["Historical baseline"]
-        expected_totals = {
-            "department_months": int(baseline["department_months"]),
-            "revenue_usd": int(baseline["revenue_usd"]),
-            "fixed_cost_usd": int(baseline["fixed_cost_usd"]),
-            "variable_cost_usd": int(baseline["variable_cost_usd"]),
-            "startup_cost_usd": int(baseline["startup_cost_usd"]),
-            "net_usd": int(baseline["net_usd"]),
-        }
-        if totals != expected_totals:
-            raise ValueError(
-                f"Monthly forecast does not reconcile to annual baseline: {totals}"
-            )
-        startup_months = [
-            row for row in months if int(row["startup_cost_usd"]) != 0
-        ]
-        if (
-            len(startup_months) != 1
-            or int(startup_months[0]["startup_cost_usd"])
-            != int(baseline["startup_cost_usd"])
-        ):
-            raise ValueError("The annual startup cost must be charged exactly once")
-        cumulative = 0
-        for month in months:
-            calculated = (
-                int(month["revenue_usd"])
-                - int(month["fixed_cost_usd"])
-                - int(month["variable_cost_usd"])
-                - int(month["startup_cost_usd"])
-            )
-            if calculated != int(month["net_usd"]):
-                raise ValueError(
-                    f"{month['period']} monthly net does not reconcile"
-                )
-            cumulative += calculated
-            if cumulative != int(month["cumulative_net_usd"]):
-                raise ValueError(
-                    f"{month['period']} cumulative net does not reconcile"
-                )
+        if not row["source_or_limit"] or row["classification"] != "historical_projection":
+            raise ValueError("All projection rows require provenance")
+        if units < 0 or (i == 0 and units) or revenue != 200 * units or variable != 30 * units:
+            raise ValueError(f"M{i} volume or price mismatch")
+        if (startup, fixed) != ((0, 160) if i else (800, 0)):
+            raise ValueError("Charge startup only at M0 and fixed costs only at M1-M12")
+        cumulative += net
+        if revenue - fixed - variable - startup != net or balance != cumulative:
+            raise ValueError(f"M{i} net or balance mismatch")
+    for field in monthly_fields[:-1]:
+        if sum(int(r[field]) for r in months) != int(annual["Historical baseline"][field]):
+            raise ValueError(f"Annual rollup mismatch for {field}")
+    # FINAL-15 a1b0e7d, Git blob 10130b72. Re-pin only after source reconciliation.
+    if hashlib.sha256(source.read_bytes()).hexdigest() != (
+        "4b062813fad20c8465d2dcabf6e95c9ec44dec21c1f8f28f952717aadf47d4f4"
+    ):
+        raise ValueError("Forecast differs from the verified FINAL-15 input")
+
 
 def main() -> None:
     validate_forecast()

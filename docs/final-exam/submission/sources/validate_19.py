@@ -67,7 +67,10 @@ def main() -> None:
         row for row in forecast
         if row["scenario"] == "Historical baseline" and row["period"].startswith("M")
     ]
-    assert len(monthly_forecast) == 12
+    assert len(monthly_forecast) == 13
+    assert [monthly_forecast[i]["cumulative_net_usd"] for i in (0, 9, 10, 12)] == [
+        "-800", "-30", "490", "2040"
+    ]
 
     daily_cutoffs = {
         (row["observed_date"], row["observed_time_almaty"]): row
@@ -115,7 +118,7 @@ def main() -> None:
     pdf = DOCS / "submission" / "08-financial-and-resource-management-report.pdf"
     reader = PdfReader(str(pdf))
     text = "\n".join(page.extract_text() or "" for page in reader.pages)
-    assert len(reader.pages) >= 3
+    assert len(reader.pages) == 4
     for phrase in (
         "2,040", "M10", "unknown", "FINAL-15", "speaker notes",
         "reviewer-attested", "18 Dec", "10:00",
@@ -130,9 +133,10 @@ def main() -> None:
         for annotation in (page.get("/Annots") or [])
         if annotation.get_object().get("/A", {}).get("/URI")
     }
+    assert all("app.clickup.co/" not in uri and "/blob/feature/" not in uri for uri in uris)
     assert uris, "PDF has no clickable source references"
-    assert any("bdbc380e55a3dbc3e39726ea68e5c1d49121b4f9" in uri for uri in uris)
-    assert any("96f682c82864184012dab4e3e62f0e0e2e51e89b" in uri for uri in uris)
+    assert any("a1b0e7d640c561aac52ede5fe2ce7339b44fa8a3/docs/final-exam/finance/FORECAST.csv" in uri for uri in uris)
+    assert any("5c3e11afda6772efaa17c534fe418983013dfa47" in uri for uri in uris)
     assert any("1100310000326391" in uri for uri in uris)
 
     print(
