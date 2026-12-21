@@ -73,3 +73,60 @@ def test_source_excerpt_resolves_specific_chunk_and_checks_ownership(workspace):
         source_excerpt(UUID(doc_id), direct_req, actor=owner_one, source=db_store)
     except HTTPException as exc:
         raise AssertionError(f"Expected original owner access to keep working, got {exc}")
+
+
+def test_legacy_deadlines_upgrade_preserves_manual_and_deduplicates_document_confirm(tmp_path):
+    import sqlite3
+    from fastapi.testclient import TestClient
+    from backend.app.auth_v2 import require_actor
+    from backend.app.routes.v2.application import make_fixture_api
+    from backend.app.routes.v2.workspace import FixtureStore
+
+    db_path = tmp_path / "legacy_f08.sqlite"
+    owner = str(uuid4())
+    course_id = str(uuid4())
+    manual_id = str(uuid4())
+    # Create a disposable prior-version (#56) SQLite snapshot without deadlines.origin, courses.created_at, or versioned consents.
+    conn = sqlite3.connect(db_path)
+    with conn:
+        conn.executescript("""
+            CREATE TABLE consents(owner TEXT PRIMARY KEY);
+            CREATE TABLE courses(id TEXT PRIMARY KEY, owner TEXT NOT NULL, name TEXT NOT NULL);
+            CREATE TABLE deadlines(id TEXT PRIMARY KEY, course_id TEXT REFERENCES courses(id) ON DELETE CASCADE,
+                title TEXT NOT NULL, date TEXT NOT NULL, completed INTEGER NOT NULL DEFAULT 0);
+            CREATE TABLE requests(owner TEXT, key TEXT, digest TEXT, result TEXT, PRIMARY KEY(owner, key));
+        """)
+        conn.execute("INSERT INTO consents(owner) VALUES (?)", (owner,))
+        conn.execute("INSERT INTO courses(id, owner, name) VALUES (?,?,?)", (course_id, owner, "Legacy Course"))
+        conn.execute("INSERT INTO deadlines(id, course_id, title, date, completed) VALUES (?,?,?,?,?)",
+                     (manual_id, course_id, "Old Manual Task", "2026-12-01", 0))
+    conn.close()
+
+    FixtureStore(db_path)
+    # Verify running FixtureStore twice is idempotent and preserves existing manual deadline with origin='manual'.
+    upgraded = FixtureStore(db_path)
+    fixture_api = make_fixture_api()
+    fixture_api.dependency_overrides.update({require_actor: lambda: owner, store: lambda: upgraded})
+    with TestClient(fixture_api) as c:
+        initial = c.get("deadlines").json()["data"]["items"]
+        assert len(initial) == 1
+        assert initial[0]["id"] == manual_id and initial[0]["origin"] == "manual" and initial[0]["title"] == "Old Manual Task"
+
+        doc_id = str(uuid4())
+        with upgraded.connection() as db:
+            db.execute("INSERT INTO chunks VALUES (?,?,?,?,?)", (str(uuid4()), doc_id, course_id, "section 1", "Overview only."))
+            db.execute("INSERT INTO chunks VALUES (?,?,?,?,?)", (str(uuid4()), doc_id, course_id, "section 2", "Final report: 2026-12-22."))
+
+        cand = c.get(f"courses/{course_id}/candidates").json()["data"]["items"][0]
+        h = key()
+        first = c.post(f"candidates/{cand['id']}/confirm", headers=h)
+        retry = c.post(f"candidates/{cand['id']}/confirm", headers=h)
+        assert first.status_code == 201 and retry.status_code == 201
+        assert first.json()["data"] == retry.json()["data"]
+        assert first.json()["data"]["origin"] == "document"
+
+        items = c.get("deadlines").json()["data"]["items"]
+        assert len(items) == 2
+        rows = {row["origin"]: row for row in items}
+        assert rows["manual"]["id"] == manual_id
+        assert rows["document"]["date"] == "2026-12-22"
