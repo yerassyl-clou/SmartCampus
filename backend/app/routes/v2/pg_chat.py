@@ -225,6 +225,23 @@ def extract_answer(body, rows, selector=None):
                   selector or (lambda q, locale, sources: sources[0]["chunk_id"]))
 
 
+def search_slot(db, thread_id, *, local):
+    if not local:
+        return db.execute("""SELECT pg_try_advisory_xact_lock(73119,1)
+                              OR pg_try_advisory_xact_lock(73119,2) AS ok""").fetchone()["ok"]
+
+    from psycopg.errors import LockNotAvailable
+
+    # Two local searches at a time. Queue bursts by server-generated thread
+    # UUID. A savepoint lets us persist a terminal 429 on the 3s lock timeout.
+    try:
+        with db.transaction():
+            db.execute("SELECT pg_advisory_xact_lock(73120,%s)", (thread_id.int % 2,))
+        return True
+    except LockNotAvailable:
+        return False
+
+
 def admit(db, actor, operation, budget):
     from psycopg.errors import RaiseException
 
@@ -298,13 +315,18 @@ def send(request: Request, ident: UUID, body: Question, key: Key, actor=Depends(
     if not body.question.strip() or "\x00" in body.question:
         raise HTTPException(422, "invalid_request")
     operation = uuid5(NAMESPACE_URL, f"smartcampus/chat/{actor}/{key}")
+    # Only the server's structured plan can bypass the provider-search guard.
+    # Reuse the same plan for execution so this path can never dispatch Groq.
+    request_plan = plan(body.question, body.locale)
     started = False
     with transaction(actor) as db:
         thread(db, actor, ident)
 
         def start():
             nonlocal started
-            started = db.execute("SELECT smartcampus_private.start_chat() AS ok").fetchone()["ok"]
+            admission = ("SELECT smartcampus_private.start_syllabus_chat() AS ok"
+                         if request_plan.fields else "SELECT smartcampus_private.start_chat() AS ok")
+            started = db.execute(admission).fetchone()["ok"]
             if not started:
                 raise HTTPException(429, "chat_rate_limit")
             return {"pending": True}
@@ -316,17 +338,13 @@ def send(request: Request, ident: UUID, body: Question, key: Key, actor=Depends(
             items = messages(db, actor, ident, message_id=receipt["id"])["items"]
             return response(request, required(items)[0])
 
-    request_plan = plan(body.question, body.locale)
     dispatched = False
     error = None
     result = None
     with transaction(actor) as db:
         active = thread(db, actor, ident)
         course_id = active["course_id"]
-        # Bound expensive searches independently from provider concurrency.
-        slot = db.execute("""SELECT pg_try_advisory_xact_lock(73119,1)
-                              OR pg_try_advisory_xact_lock(73119,2) AS ok""").fetchone()
-        if not slot["ok"]:
+        if not search_slot(db, ident, local=bool(request_plan.fields)):
             error = HTTPException(429, "chat_rate_limit")
             finish(db, request, actor, ident, key, body, None, [], error)
             db.commit()
