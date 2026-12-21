@@ -11,7 +11,7 @@ WEIGHT = re.compile(
 TOTAL = re.compile(r"^(?:total|overall|итого|всего)\b", re.I)
 PERCENT_CONTEXT = re.compile(r"(?:maximums?|scores?|weights?|grading|максимум)[^\n]{0,20}%", re.I)
 CATEGORY = re.compile(
-    r"exam|assess|quiz|particip|activit|attendance|practice|lab\b|assignment|project|term|"
+    r"exam|assess|quiz|particip|activit|attendance|practice|labs?\b|assignment|project|term|"
     r"\bt?sis\b|homework|test|coursework|presentation|essay|report|экзам|работ|посещ|контрол|проект", re.I)
 EACH = re.compile(
     r"\b(?:two\s+(?:intermediate\s+)?attestations|(?:intermediate\s+)?attestations\s*"
@@ -53,6 +53,8 @@ def category(name, ru):
         "attendance and activity on lessons": "Посещение и активность на занятиях",
         "practice": "Практика", "activity on lessons": "Активность на занятиях",
         "in class activity": "Активность на занятиях", "participation": "Участие",
+        "exam": "Экзамен", "project": "Проект", "assignments": "Задания",
+        "lab": "Лабораторная работа", "labs": "Лабораторные работы", "homework": "Домашняя работа",
         "quiz": "Квиз", "quizzes": "Квизы", "midterm endterm": "Midterm/Endterm",
         "final exam": "Итоговый экзамен", "final examination": "Итоговый экзамен",
         "final exam: project": "Итоговый экзамен (проект)",
@@ -230,13 +232,41 @@ def _partial(blocks, ru):
     return facts
 
 
+def _partial_table(rows, ru):
+    """Report explicit rows from a single incomplete table, never infer the remainder."""
+    known = []
+    sections = set()
+    units = set()
+    for row in rows:
+        if "|" not in row.text:
+            continue
+        pair = WEIGHT.fullmatch(row.text)
+        if not pair:
+            continue
+        label, value, unit = pair.groups()
+        if TOTAL.search(label):
+            return []
+        if not unit or not CATEGORY.search(label) or re.search(
+                r"\b(?:minimum|maximum|penalty|missed|late|at least|pass|fail|threshold)\b", label, re.IGNORECASE):
+            continue
+        sections.add(_section(row))
+        units.add("%" if unit == "%" else "points")
+        known.append((row, label, value))
+    if len(sections) != 1 or len(units) != 1 or len(known) > 14:
+        return []
+    if "%" in units and sum(numeric(value) for _, _, value in known) > 100:
+        return []
+    suffix = "%" if "%" in units else " балл." if ru else " points"
+    return [Fact(f"{category(label, ru)} — {value}{suffix}", (row,)) for row, label, value in known]
+
+
 def grades(blocks, ru, *, calculation):
     rows = list(lines(blocks))
     weights = _vertical(rows, ru) or _columns(rows, ru)
     formula = _calculation(blocks, ru) if calculation or not weights else None
     if weights or formula:
         return ([formula] if formula else []) + weights, bool(weights)
-    return _partial(blocks, ru), False
+    return _partial_table(rows, ru) or _partial(blocks, ru), False
 
 
 def exam_weight(blocks, ru, midterm=False):
