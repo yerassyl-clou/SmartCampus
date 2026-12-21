@@ -1,12 +1,12 @@
 # FINAL-19 · Close actual performance, finances and contributions
 
-[ClickUp task](https://app.clickup.co/t/z8q7hby8e2) · Owner: Gleb Yurtayev ·
+[ClickUp task](https://app.clickup.com/t/z8q7hby8e2) · Owner: Gleb Yurtayev ·
 Reviewer: Yerassyl Babayev · Evidence cutoff: 18 December 2026, Asia/Almaty.
 
 **State: Ready for independent review; board status remains In Progress.**
 This is a late owner-prepared, evidence-limited packet, not an accepted
 delivery. FINAL-15 is still an acceptance dependency. No reviewer decision,
-recipient receipt, PR head or merge is claimed.
+independent acceptance or merge is claimed.
 
 ## Revision and dates
 
@@ -17,7 +17,7 @@ recipient receipt, PR head or merge is claimed.
 | Relationship to PR #43 | The reviewed PR revision in the task record is `90d412440b31710298aa1e2bb22361007c4825cb`; this worktree baseline differs. No current PR #43 head linkage or accepted producer SHA was verified. |
 | Owner deadline | Updated guidance identifies 18 Dec 2026, 17:00 Asia/Almaty; the native historical task date was 2 Dec 2026, 11:45. Both dates are elapsed at the 18 Dec evidence cutoff. |
 | Actual start/end and human minutes | Not instrumented; actual human effort is unknown. The 4–7 owner-hour estimate is not a timesheet. |
-| PDF SHA-256 | `00f28b3843d3c012ad2ddd3a6fc99e0b670839c9c4c12d342b7d1a3135f51a14` |
+| PDF SHA-256 | `bf5853b320d45ca23fdcb44ab44df95321804f21513af3c8425b982033b29dbc` |
 
 ## Scope and implementation
 
@@ -30,9 +30,9 @@ record, handoff, activity and contribution record.
 The report keeps the historical financial projection separate from exam
 actuals and from the $0 operating cap. Its forecast CSV is byte-identical to
 the current PR #72 source revision, blob
-`6393b965ad223b3c11088ebdfad06446f014d003`; this does not imply FINAL-15
+`10130b7230c41a362167eb9f412f38cf4a0bc88e`; this does not imply FINAL-15
 acceptance. It does not carry a year total into monthly rows. It explicitly
-leaves unsupported months, spending, quota use, variance and human effort
+leaves unsupported spending, quota use, variance and human effort
 unknown. The PDF has a separate panel for FINAL task counts and historical
 SIS89 story points.
 
@@ -46,9 +46,7 @@ SIS89 story points.
 
 The annual volume threshold is `($1,920 fixed + $800 startup) / ($200
 revenue − $30 variable) = 16 department-months`. It is not a calendar
-month. No source workbook/monthly allocation was available, so historical
-“M10” break-even is not independently supported. M1–M12 are explicit
-unknowns in `finance/FORECAST.csv`; the annual values appear once.
+month. The verified M0–M12 model first crosses zero at M10. The annual row is a rollup.
 
 ## Actuals and scope evidence
 
@@ -95,18 +93,7 @@ unknowns in `finance/FORECAST.csv`; the annual values appear once.
 
 ## Verification
 
-| Command / check | Observed result |
-|---|---|
-| `python3 docs/final-exam/submission/sources/build_08.py` | Passed; generated the 3-page English PDF from the Markdown and CSV inputs. |
-| `python3 docs/final-exam/submission/sources/validate_19.py` | Passed: scenario arithmetic, 9 burnup rows, 15 dated ledger rows (not a continuous daily series), 14 timeline events, 3 proposed actions, activity/JSON schemas and 3-page PDF text/source links. |
-| PDF read-back with `pypdf` | Passed in the build inspection: 3 A4 pages, extracted expected financial/unknown-state text and 6 clickable source annotations. |
-| CSV shape inspection | Daily (15 rows), burnup (9 rows) and forecast (15 rows) parse with consistent field counts. |
-| Forecast arithmetic | Base `$5,600 − $1,920 − $840 − $800 = $2,040`; downside `$2,400 − $1,920 − $360 − $800 = −$680`; 14-unit `$2,800 − $1,920 − $420 − $800 = −$340`. |
-| Trailing-whitespace check | Passed for all 15 text files in the assembled packet; `git diff --check` also exited successfully (the new worktree files remain untracked). |
-
-No hosted project, production service, user account, test server, paid
-provider or personal data was used. These are document/data consistency
-checks, not a hosted release test. No test-server pass is implied.
+[Four-page report](https://github.com/yerassyl-clou/SmartCampus/blob/4985e086e7ae343b376afdacc835a0c688b06fc2/docs/final-exam/submission/08-financial-and-resource-management-report.pdf) checked against downloaded bytes. See EV-FINAL-19-01 for commands and scope.
 
 ## Evidence and handoffs
 
@@ -124,7 +111,7 @@ checks, not a hosted release test. No test-server pass is implied.
 
 ## Limitations and gates
 
-1. FINAL-15 forecast approval, workbook/monthly schedule and accepted
+1. FINAL-15 forecast approval, and accepted
    resource-plan revision remain unavailable; the historical model is
    therefore a source-attributed projection, not an accepted current budget.
 2. No project-wide account receipts/usage and no four-owner time
@@ -135,8 +122,7 @@ checks, not a hosted release test. No test-server pass is implied.
    task-level statuses remain unavailable; daily throughput and exact scope
    changes cannot be reconstructed.
 4. No handoff recipient has independently verified this exact revision, and
-   no reviewer acceptance has been received. The files are in the local
-   worktree, not published in a verified current PR head.
+   no reviewer acceptance has been received. See the handoff for 22 Dec delivery records.
 5. The PDF/source are review-ready, but F19-LEDGER-01 and the native task
    remain In Progress pending FINAL-15, owner evidence, recipient checks and
    independent review.
@@ -149,8 +135,7 @@ Later FINAL-board aggregates are reviewer-attested; raw task-level exports
 are pending.”
 
 **Speaker notes:** Compare the forecast table with the actuals ledger. The
-annual model reconciles once, while M1–M12 and the claimed M10 crossing
-remain unverified. Read the two chart panels separately: FINAL tasks are
+annual model includes startup once and crosses zero at M10. Read the two chart panels separately: FINAL tasks are
 counts, SIS89 is historical story points. The 17/18 Dec counts are
 reviewer-attested, not per-task exports; no daily path is inferred. Explain
 the missing provider receipts and four owner confirmations. The three
