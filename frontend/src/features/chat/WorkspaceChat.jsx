@@ -201,13 +201,13 @@ function Answer({ message }) {
   if (!message.citations?.length) return message.text
   // References.mark appends a group to each fact. Ignore literal markers
   // inside the quoted source, including line breaks in rule exceptions.
-  let depth = 0
+  if (message.citations.some(c => message.text.endsWith('«' + c.quote + '»'))) return message.text
   let offset = 0
   const parts = []
-  for (const token of message.text.matchAll(/[«»]| (?:\[[1-9]\d?\])+(?=$|\n)/g)) {
-    if (token[0] === '«') { depth++; continue }
-    if (token[0] === '»') { depth = Math.max(0, depth-1); continue }
-    if (depth) continue
+  // The service quotes each rule and exception separately. An opening
+  // guillemet in the source must not consume subsequent, unrelated facts.
+  for (const token of message.text.matchAll(/«[^»]*»| (?:\[[1-9]\d?\])+(?=$|\n)/g)) {
+    if (token[0].startsWith('«')) continue
     parts.push(message.text.slice(offset, token.index+1))
     for (const marker of token[0].matchAll(/\[(\d+)\]/g)) {
       parts.push(message.citations[Number(marker[1])-1]

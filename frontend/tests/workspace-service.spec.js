@@ -142,7 +142,7 @@ test('processing survives reload, reads status only, and every cited row opens s
     })
     if (path.endsWith('/threads')) return rows({id:thread,course_id:course})
     if (path.endsWith('/messages')) return rows({
-      id:'00000000-0000-4000-8000-000000000006',text:'Practice [2] — «Practice | 25%» [1]\n«Literal [1]\nFinal exam» [2]',
+      id:'00000000-0000-4000-8000-000000000006',text:'Practice [2] — «Practice | 25%» [1]\n«Grade «F (Fail)». «Literal [1]\nException» [1][2]\nFinal exam [2]',
       kind:'grounded',role:'assistant',locale:'en',citations,
     })
     if (path.endsWith('/source')) {
@@ -173,7 +173,7 @@ test('processing survives reload, reads status only, and every cited row opens s
   await page.locator('button[aria-controls="work-chat"]').click()
   const sources = page.locator('.sc-chat-sources > button')
   await expect(sources).toHaveCount(2)
-  await expect(page.locator('.sc-chat-transcript p mark')).toHaveText(['[1]','[2]'])
+  await expect(page.locator('.sc-chat-transcript p mark')).toHaveText(['[1]','[1]','[2]','[2]'])
   const composer = page.locator('#sc-chat-question')
   await composer.fill('Question about page eight')
   releaseSource()
