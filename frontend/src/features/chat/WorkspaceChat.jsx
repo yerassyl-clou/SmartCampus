@@ -157,6 +157,7 @@ function VerifiedSource({ client, citation, t, onDenied, number, multiple }) {
 
   async function open(event) {
     if (!trigger) setTrigger(event.currentTarget)
+    else event.currentTarget.closest('dialog')?.querySelector('.sc-reader-title button')?.focus({preventScroll:true})
     controller.current?.abort()
     const scope = new AbortController()
     controller.current = scope
@@ -192,21 +193,6 @@ function VerifiedSource({ client, citation, t, onDenied, number, multiple }) {
       </>}
     </Reader>}
   </>
-}
-
-// Only style markers that the response actually contains and can resolve.
-// A paraphrase without offsets stays intact. Never match on a shared date.
-function Answer({ message }) {
-  if (!message.citations?.length) return message.text
-  // Extractive answers wrap a verbatim source. Bracketed numbers belong to its author.
-  if (message.citations.some(c => message.text.includes('«' + c.quote + '»'))) return message.text
-  // References.mark appends a space and a contiguous group at the end of a fact.
-  return message.text.split(/ ((?:\[[1-9]\d?\])+)(?=$|\n)/).map((part,i)=>{
-    if (i % 2 === 0) return part
-    return <React.Fragment key={i}>{' '}{part.match(/\[\d+\]/g).map((marker,j)=>
-      message.citations[Number(marker.slice(1,-1))-1] ? <mark key={j}>{marker}</mark> : marker
-    )}</React.Fragment>
-  })
 }
 
 function Usage({ client, t, sending }) {
@@ -419,6 +405,7 @@ export function ThreadChat({ embedded, client, route, locale, t, signOut, draftR
         error.code === 'protocol' || error.code === 'send_pending')
       operation.running = false
       intent.current = uncertain ? operation : null
+      if (!uncertain) editQuestion(question)
       setRetrying(uncertain)
       setProblem(error.code === 'chat_rate_limit' ? 'chatSlow' :
         error.code === 'chat_limit' ? 'chatAiLimit' : provider ? 'chatProviderUnavailable' : uncertain ? 'chatRetryPending' :
@@ -464,7 +451,9 @@ export function ThreadChat({ embedded, client, route, locale, t, signOut, draftR
         {messages.length ? <ol ref={transcript} className="sc-chat-transcript" tabIndex="0" role="list" aria-label={t('chatTranscript')}>
           {messages.map(message => <li key={message.id} data-role={message.role}>
             <strong>{t(message.role === 'user' ? 'chatYou' : 'chatAssistant')}</strong>
-            <p lang={message.locale} dir="auto"><Answer message={message}/></p>
+            {/* The API supplies citations but no answer offsets. Preserve
+                literal brackets and number only verified source controls. */}
+            <p lang={message.locale} dir="auto">{message.text}</p>
             {!!message.citations?.length && <div className="sc-chat-sources" role="group" aria-label={t('chatOpenSource')}>
               {message.citations.map((citation, index) => <VerifiedSource key={citation.chunk_id + ':' + index}
                 client={client} citation={citation} t={t} number={index+1} multiple={message.citations.length > 1}

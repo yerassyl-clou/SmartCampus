@@ -123,6 +123,16 @@ test('processing survives reload, reads status only, and every cited row opens s
   const writes = []
   const opened = []
   let releaseSource
+  const answer = [
+    'Practice [2] — «Practice | 25%» [1]',
+    '«Grade «F (Fail)». «Literal [1]\nException» [1][2]',
+    'Quiz «Ch. [1]\ncontinued» — 25% [1]',
+    'Rule and qualification in the source — «Grade «F (Fail)». «However, see «Extensions» [1]\nfor exceptions.» [1][2]',
+    'Rule and qualification in the source — «SIS assessment: «Essay». «Submit online.» [1]\nLate submissions are not accepted». «However, see policy [1]\nfor approved extensions.» [2]',
+    'Rule and qualification in the source — «miss more than 25% of classes [1]\nreceive «F (Fail)». «However, medical absences are exempt.» [1]',
+    'Rule and qualification in the source — «SIS assessment» late submissions are not accepted». «However, extensions are possible.» [2]',
+    'Final exam [2]',
+  ].join('\n')
   const holdSource = new Promise(resolve=>{ releaseSource=resolve })
   let ready = false
   await page.route('**/api/v2/**', async route => {
@@ -142,7 +152,7 @@ test('processing survives reload, reads status only, and every cited row opens s
     })
     if (path.endsWith('/threads')) return rows({id:thread,course_id:course})
     if (path.endsWith('/messages')) return rows({
-      id:'00000000-0000-4000-8000-000000000006',text:'Practice [2] — 25% [1]\nFinal exam [2]',
+      id:'00000000-0000-4000-8000-000000000006',text:answer,
       kind:'grounded',role:'assistant',locale:'en',citations,
     })
     if (path.endsWith('/source')) {
@@ -173,7 +183,11 @@ test('processing survives reload, reads status only, and every cited row opens s
   await page.locator('button[aria-controls="work-chat"]').click()
   const sources = page.locator('.sc-chat-sources > button')
   await expect(sources).toHaveCount(2)
-  await expect(page.locator('.sc-chat-transcript p mark')).toHaveText(['[1]','[2]'])
+  const reply = page.locator('.sc-chat-transcript p')
+  await expect(reply).toHaveText(answer)
+  expect(await reply.textContent()).toBe(answer)
+  await expect(reply.locator('mark')).toHaveCount(0)
+  await expect(sources.locator('mark')).toHaveText(['[1]', '[2]'])
   const composer = page.locator('#sc-chat-question')
   await composer.fill('Question about page eight')
   releaseSource()
@@ -320,6 +334,7 @@ test('wide passage rejects mismatches, retries and restores the transcript and d
   await expect(reader.getByRole('alert')).toBeVisible()
   await expect(reader).not.toContainText('Wrong passage')
   await reader.getByRole('button',{name:'Retry'}).click()
+  await expect(reader.getByRole('button',{name:'Close'})).toBeFocused()
   await expect(reader.locator('blockquote mark')).toHaveText(citation.quote)
   expect(await reader.evaluate(el=>el.matches(':modal'))).toBe(false)
   await page.keyboard.press('Escape')
@@ -368,6 +383,7 @@ test('exhausted AI allows chat and uncertain sends reuse one intent', async ({pa
     if (req.method()==='POST') {
       keys.push(req.headers()['idempotency-key'])
       if (keys.length===1) return route.abort()
+      if (keys.length===3) return route.fulfill({status:429,json:{error:{code:'chat_rate_limit'}}})
       messages.push({id:crypto.randomUUID(),role:'assistant',text:'Local response',kind:'insufficient',citations:[],locale:'en'})
       return reply(messages[0])
     }
@@ -389,6 +405,15 @@ test('exhausted AI allows chat and uncertain sends reuse one intent', async ({pa
   expect(keys).toHaveLength(2)
   expect(keys[0]).toBeTruthy()
   expect(keys[1]).toBe(keys[0])
+  await field.fill('Rejected draft')
+  await page.getByRole('button',{name:'Send'}).click()
+  await expect(page.locator('.sc-dock [role=alert]')).toBeVisible()
+  await expect(field).toBeEditable()
+  const refreshed = page.waitForResponse(r=>new URL(r.url()).pathname.endsWith('/messages'))
+  await page.evaluate(()=>window.dispatchEvent(new Event('visibilitychange')))
+  await refreshed
+  await expect(field).toHaveValue('Rejected draft')
+  expect(keys).toHaveLength(3)
 })
 
 test('operator can recover a failed report and distinguish no test run from empty', async ({page})=>{
