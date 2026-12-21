@@ -204,21 +204,21 @@ function Answer({ message }) {
   if (message.citations.some(c => message.text.endsWith('«' + c.quote + '»'))) return message.text
   let offset = 0
   const parts = []
-  // Only complete quote pairs can contain literal markers. A rule can
-  // end halfway through a nested quotation, leaving an unmatched opener.
+  // first_fact can cut through nested quotes in either direction. Its
+  // exception is a single sentence immediately before References.mark.
+  // Consume the whole policy pair before considering ordinary quotations.
+  const tokens = /^(?:Rule and qualification in the source|Общее правило и оговорка из источника) — «.*?»\. «[^.!?;]*[.!?]»(?= (?:\[[1-9]\d?\])+$)|«|»| (?:\[[1-9]\d?\])+$/gms
   const openings = []
-  const pairs = new Map()
-  for (const quote of message.text.matchAll(/[«»]/g)) {
-    if (quote[0] === '«') openings.push(quote.index)
-    else if (openings.length) pairs.set(openings.pop(), quote.index)
+  const suffixes = []
+  for (const token of message.text.matchAll(tokens)) {
+    if (token[0] === '«') openings.push(suffixes.length)
+    else if (token[0] === '»') {
+      // Discard literal markers only when the quotation actually closes.
+      if (openings.length) suffixes.length = openings.pop()
+    } else if (token[0].startsWith(' ')) suffixes.push(token)
+    else openings.length = 0 // A new policy cannot continue a previous fact.
   }
-  let quotedUntil = -1
-  for (const token of message.text.matchAll(/«| (?:\[[1-9]\d?\])+(?=$|\n)/g)) {
-    if (token.index < quotedUntil) continue
-    if (token[0] === '«') {
-      quotedUntil = pairs.get(token.index) ?? -1
-      continue
-    }
+  for (const token of suffixes) {
     parts.push(message.text.slice(offset, token.index+1))
     for (const marker of token[0].matchAll(/\[(\d+)\]/g)) {
       parts.push(message.citations[Number(marker[1])-1]

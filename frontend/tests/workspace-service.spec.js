@@ -148,6 +148,8 @@ test('processing survives reload, reads status only, and every cited row opens s
         'Quiz «Ch. [1]\ncontinued» — 25% [1]',
         'Rule and qualification in the source — «Grade «F (Fail)». «However, see «Extensions» [1]\nfor exceptions.» [1][2]',
         'Rule and qualification in the source — «SIS assessment: «Essay». «Submit online.» Late submissions are not accepted». «However, see policy [1]\nfor approved extensions.» [2]',
+        'Rule and qualification in the source — «miss more than 25% of classes [1]\nreceive «F (Fail)». «However, medical absences are exempt.» [1]',
+        'Rule and qualification in the source — «SIS assessment» late submissions are not accepted». «However, extensions are possible.» [2]',
         'Final exam [2]',
       ].join('\n'),
       kind:'grounded',role:'assistant',locale:'en',citations,
@@ -180,7 +182,7 @@ test('processing survives reload, reads status only, and every cited row opens s
   await page.locator('button[aria-controls="work-chat"]').click()
   const sources = page.locator('.sc-chat-sources > button')
   await expect(sources).toHaveCount(2)
-  await expect(page.locator('.sc-chat-transcript p mark')).toHaveText(['[1]','[1]','[2]','[1]','[1]','[2]','[2]','[2]'])
+  await expect(page.locator('.sc-chat-transcript p mark')).toHaveText(['[1]','[1]','[2]','[1]','[1]','[2]','[2]','[1]','[2]','[2]'])
   const composer = page.locator('#sc-chat-question')
   await composer.fill('Question about page eight')
   releaseSource()
