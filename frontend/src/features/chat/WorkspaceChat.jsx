@@ -204,12 +204,21 @@ function Answer({ message }) {
   if (message.citations.some(c => message.text.endsWith('«' + c.quote + '»'))) return message.text
   let offset = 0
   const parts = []
-  // first_fact emits a rule followed by a single exception sentence.
-  // Skip that entire pair, including literal brackets and any unbalanced
-  // guillemets from the document. Only References.mark adds the suffix.
-  const tokens = /^(?:Rule and qualification in the source|Общее правило и оговорка из источника) — «.*?»\. «[^.!?;]*[.!?]»| (?:\[[1-9]\d?\])+$/gms
-  for (const token of message.text.matchAll(tokens)) {
-    if (!token[0].startsWith(' ')) continue
+  // Only complete quote pairs can contain literal markers. A rule can
+  // end halfway through a nested quotation, leaving an unmatched opener.
+  const openings = []
+  const pairs = new Map()
+  for (const quote of message.text.matchAll(/[«»]/g)) {
+    if (quote[0] === '«') openings.push(quote.index)
+    else if (openings.length) pairs.set(openings.pop(), quote.index)
+  }
+  let quotedUntil = -1
+  for (const token of message.text.matchAll(/«| (?:\[[1-9]\d?\])+(?=$|\n)/g)) {
+    if (token.index < quotedUntil) continue
+    if (token[0] === '«') {
+      quotedUntil = pairs.get(token.index) ?? -1
+      continue
+    }
     parts.push(message.text.slice(offset, token.index+1))
     for (const marker of token[0].matchAll(/\[(\d+)\]/g)) {
       parts.push(message.citations[Number(marker[1])-1]

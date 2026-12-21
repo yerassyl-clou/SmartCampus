@@ -142,7 +142,14 @@ test('processing survives reload, reads status only, and every cited row opens s
     })
     if (path.endsWith('/threads')) return rows({id:thread,course_id:course})
     if (path.endsWith('/messages')) return rows({
-      id:'00000000-0000-4000-8000-000000000006',text:'Practice [2] — «Practice | 25%» [1]\nRule and qualification in the source — «Grade «F (Fail)». «However, see «Extensions» [1]\nfor exceptions.» [1][2]\nFinal exam [2]',
+      id:'00000000-0000-4000-8000-000000000006',text:[
+        'Practice [2] — «Practice | 25%» [1]',
+        '«Grade «F (Fail)». «Literal [1]\nException» [1][2]',
+        'Quiz «Ch. [1]\ncontinued» — 25% [1]',
+        'Rule and qualification in the source — «Grade «F (Fail)». «However, see «Extensions» [1]\nfor exceptions.» [1][2]',
+        'Rule and qualification in the source — «SIS assessment: «Essay». «Submit online.» Late submissions are not accepted». «However, see policy [1]\nfor approved extensions.» [2]',
+        'Final exam [2]',
+      ].join('\n'),
       kind:'grounded',role:'assistant',locale:'en',citations,
     })
     if (path.endsWith('/source')) {
@@ -173,7 +180,7 @@ test('processing survives reload, reads status only, and every cited row opens s
   await page.locator('button[aria-controls="work-chat"]').click()
   const sources = page.locator('.sc-chat-sources > button')
   await expect(sources).toHaveCount(2)
-  await expect(page.locator('.sc-chat-transcript p mark')).toHaveText(['[1]','[1]','[2]','[2]'])
+  await expect(page.locator('.sc-chat-transcript p mark')).toHaveText(['[1]','[1]','[2]','[1]','[1]','[2]','[2]','[2]'])
   const composer = page.locator('#sc-chat-question')
   await composer.fill('Question about page eight')
   releaseSource()
