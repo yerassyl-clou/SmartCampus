@@ -4,6 +4,7 @@ from itertools import groupby
 import re
 
 from .chat_v2 import EMPTY
+from .course_overview import overview, overview_target
 from .grading import exam_weight, grades
 from .syllabus_evidence import References, contacts, passages, policy
 
@@ -16,13 +17,13 @@ INTENTS = {
     "absence": r"пропу(?:ст|ск|щ)|прогул|не (?:ходить|посещать)|неявк|absen[ct]|miss.{0,12}(?:class|lesson)",
     "grading": (
         r"распредел\w*.{0,30}(?:балл|процент|оцен)|балл\w*.{0,26}(?:распредел|дают|получ|набрать|состо|начисл)"
-        r"|по баллам|разбивк\w*.{0,20}(?:балл|процент)|оценива|оценк"
+        r"|\bразбал+овк\w*|по баллам|разбивк\w*.{0,20}(?:балл|процент)|оценива|оценк"
         r"|(?:вес|дол[яи])\b.{0,30}(?:работ|экзам|задан|аттест)|сколько (?:балл|процент)"
         r"|как (?:счит|вычисл|формир|рассчит|начисл).{0,30}(?:итог|результат|балл)"
         r"|(?:итогов|финальн|общ)\w*\s+(?:балл|отметк|результат)"
         r"|(?:из чего|как)\s+(?:складыва|состо|определ|выставл|высчит)\w*.{0,24}(?:балл|отметк)"
         r"|вклад.{0,32}(?:задани|работ|экзам|финал)|(?:весит|вес)\s+(?:финал|экзам)"
-        r"|grading|(?:final|overall) (?:grade|score)|grade (?:breakdown|weight)"
+        r"|grading|evaluation (?:criteria|weight|breakdown)|(?:final|overall) (?:grade|score)|grade (?:breakdown|weight)"
         r"|(?:points|grades?).{0,15}distribut|assessment (?:criteria|weight|breakdown)"
     ),
     "instructor": (
@@ -45,7 +46,9 @@ EXAM_KIND = re.compile(
 EXAM_NOUN = re.compile(
     r"\s+(?:(?:и|and)\s+(?:промежуточн\w*|финальн\w*|итогов\w*|mid[ -]?term|final)\s+)?(?:экзам|exam)", re.I)
 OTHER = re.compile(r"стипенди|стоимост|сколько стоит|цена |парковк|столов|адрес (?:дома|прожив)|tuition|parking|cafeteria", re.I)
+SCALE = re.compile(r"шкал|буквенн|letter grades?|grad(?:ing|e) scale", re.IGNORECASE)
 MISSING = {
+    "overview": ("описание или цели этого курса", "a description or objectives for this course"),
     "grading": ("распределение баллов", "grade breakdown"),
     "exam_weight": ("вес экзамена", "exam weight"),
     "midterm_exam_weight": ("вес промежуточного экзамена", "midterm weight"),
@@ -78,18 +81,25 @@ class Plan:
     fields: tuple[str, ...]
     locale: str
     calculation: bool
+    target: str = ""
 
 
 def plan(question, locale):
     fields = []
+    target = ""
     extra = False
     for clause in re.split(r"[?;!\n]+|(?:,|\sи|\sа|\sand)\s+(?=что|как|сколько|кто|когда|где|what|how|who|when|where)",
                            question, flags=re.I):
         if not clause.strip():
             continue
         selected = [key for key, regex in PATTERNS.items() if regex.search(clause)]
+        if "grading" in selected and SCALE.search(clause):
+            selected.remove("grading")
+        if not selected and (name := overview_target(clause)) is not None:
+            selected.append("overview")
+            target = name
         if EXAM_WEIGHT.search(clause):
-            if "grading" in selected and not re.search(r"распредел|разбивк|итогов\w+ оцен|breakdown", clause, re.I):
+            if "grading" in selected and not re.search(r"распредел|разбивк|разбал+овк|итогов\w+ оцен|breakdown", clause, re.I):
                 selected.remove("grading")
             selected.append("exam_weight")
         elif "grading" in selected and any(k in selected for k in ("absence", "plagiarism", "late")):
@@ -113,7 +123,9 @@ def plan(question, locale):
         fields.append("other")
     if re.search(r"[А-Яа-яЁё]{2}", question) and not re.search("[ӘәҒғҚқҢңӨөҰұҮүҺһІі]", question):
         locale = "ru"
-    return Plan(tuple(dict.fromkeys(fields)), locale, bool(CALCULATION.search(question)))
+    elif not re.search("[А-Яа-яЁё]", question) and re.search("[a-z]{2}", question, re.IGNORECASE):
+        locale = "en"
+    return Plan(tuple(dict.fromkeys(fields)), locale, bool(CALCULATION.search(question)), target)
 
 
 def state_answer(states, locale):
@@ -125,24 +137,31 @@ def state_answer(states, locale):
     return None
 
 
-def structured_answer(request, rows, states):
+def structured_answer(request, rows, states, *, course_title=""):
     locale = request.locale
     ru = locale == "ru"
     refs = References(rows)
     found = {}
     incomplete = False
+    variants = {key: {} for key in ("grading", "exam_weight", "midterm_exam_weight") if key in request.fields}
     profile = {"instructor", "contact", "phone"}.intersection(request.fields)
     best_profile = (0, False)
     # Select a whole instructor profile, never fill a missing address
     # with another document's contact details.
     for _, source in groupby(rows, lambda row: row["document_id"]):
         blocks = list(passages(source))
-        if "grading" in request.fields and not found.get("grading"):
-            found["grading"], complete = grades(blocks, ru, calculation=request.calculation)
-            incomplete = bool(found["grading"]) and not complete
-        for key in ("exam_weight", "midterm_exam_weight"):
-            if key in request.fields and not found.get(key):
-                found[key] = exam_weight(blocks, ru, key.startswith("midterm_"))
+        if "overview" in request.fields:
+            facts = overview(blocks, request.target, course_title, ru)
+            if len(facts) > len(found.get("overview", [])):
+                found["overview"] = facts
+        for key, versions in variants.items():
+            if key == "grading":
+                facts, complete = grades(blocks, ru, calculation=request.calculation)
+                incomplete |= bool(facts) and not complete
+            else:
+                facts = exam_weight(blocks, ru, key.startswith("midterm_"))
+            if facts:
+                versions.setdefault(tuple(sorted(f.text for f in facts)), facts)
         if profile:
             candidate = dict(zip(("instructor", "contact", "phone"), contacts(blocks)))
             score = (sum(bool(candidate[key]) for key in profile), bool(candidate["instructor"]))
@@ -158,8 +177,23 @@ def structured_answer(request, rows, states):
     missing = []
     overflow = False
     for field in request.fields:
-        facts = found.get(field, [])
+        versions = list(variants.get(field, {}).values())
+        if len(versions) > 1:
+            output.append("Данные в документах различаются. Уточните, какая версия действует." if ru else
+                          "The documents differ. Please check which version applies.")
+            for number, items in enumerate(versions, 1):
+                marked_items = [refs.mark(item) for item in items]
+                overflow |= not all(marked_items)
+                if any(marked_items):
+                    output.append(("Вариант " if ru else "Version ") + str(number))
+                    output.extend(item for item in marked_items if item)
+            continue
+        facts = versions[0] if versions else found.get(field, [])
         if not facts:
+            if field == "overview" and request.target:
+                output.append("Не удалось подтвердить описание этого курса. Уточните название или выберите нужный курс."
+                              if ru else "I could not verify this description. Check the title or select the course.")
+                continue
             label = MISSING[field][0 if ru else 1]
             if "midterm_" + field in request.fields:
                 label = label.replace("экзамена", "итогового экзамена").replace("exam", "final exam")

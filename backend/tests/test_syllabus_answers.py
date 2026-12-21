@@ -295,3 +295,97 @@ def test_no_table_may_supply_the_header_or_units_of_another_table():
         assert ask("Как распределены баллы?", data)["kind"] == "insufficient"
     for data in (transpose, shifted):
         assert ask("Сколько баллов за экзамен?", data)["kind"] == "insufficient"
+
+
+def test_colloquial_grading_uses_table_preserves_units_and_question_language():
+    table = rows(("page:2", "COURSE ASSESSMENT CRITERIA"),
+                 ("page:2,row:1", "Participation | 0%"),
+                 ("page:2,row:2", "Quizzes | » 29%"),
+                 ("page:2,row:3", "Final examination: Project | 71%"),
+                 ("page:2,row:4", "Total | 100%"),
+                 ("page:5,row:1", "A | 95–100% | Excellent"))
+    for question in ("Привет, какая разбалловка по дисциплине?", "какая разбалловка по дисциплине",
+                     "ДОБРЫЙ ДЕНЬ! Покажи разбалловку.", "Расскажи про разбалловку за курс",
+                     "Как распределяются баллы?"):
+        result = ask(question, table)
+        assert result["kind"] == "grounded" and result["locale"] == "ru"
+        assert all(s in result["text"] for s in ("0% [1]", "29% [2]", "71% [3]"))
+        assert [c["quote"] for c in result["citations"]] == [r["quote"] for r in table[1:4]]
+    english = structured_answer(plan("What is the grading breakdown?", "ru"), table, {"ready"})
+    assert english["locale"] == "en" and "Quizzes — 29%" in english["text"]
+    assert "71% [1]" in ask("Сколько весит финал?", table)["text"]
+    assert ask("Какая шкала перевода баллов в буквенные оценки?", table)["kind"] == "insufficient"
+
+
+def test_overview_only_uses_named_sections_and_authorized_title_or_acronym():
+    docs = rows(("page:1", ("Discipline: Data Science Methods\nInstructor: Casey Example\n"
+                           "COURSE DESCRIPTION:\nStudents learn data analysis and visualisation.\n"
+                           "COURSE PREREQUISITES:\nQuantum mechanics.")),
+                ("page:2", ("LEARNING OUTCOMES:\nStudents will apply regression and evaluate models.\n"
+                           "COURSE ASSESSMENT CRITERIA:\nTest 100%")))
+    for question in ("что ты знаешь о курсе data science methods", "О чём DSM?", "Расскажи о курсе",
+                     "О чем этот курс?", "Какие темы изучают на курсе?"):
+        result = ask(question, docs)
+        assert result["kind"] == "grounded" and result["locale"] == "ru"
+        assert [c["page_or_section"] for c in result["citations"]] == ["page:1", "page:2"]
+        excerpts = " ".join(c["quote"] for c in result["citations"])
+        assert "data analysis" in excerpts and "regression" in excerpts
+        assert all(s not in excerpts for s in ("Casey", "Quantum", "100%"))
+        assert "[1]" in result["text"] and "[2]" in result["text"]
+    wrong = ask("Что ты знаешь о курсе Art History?", docs)
+    assert wrong["kind"] == "insufficient" and not wrong["citations"]
+    assert ask("О чём курс?", rows(("page:1", "Course calendar\nFinal exam 100%")))["kind"] == "insufficient"
+
+
+def test_overview_separate_word_paragraphs_and_english_question():
+    docs = rows(("paragraph:1", "Course Description"), ("paragraph:2", "Students design tidal sensors."),
+                ("paragraph:3", "Learning Outcomes"), ("paragraph:4", "Build a sensor and measure currents."))
+    result = structured_answer(plan("What is this course about?", "ru"), docs, {"ready"})
+    assert result["locale"] == "en" and "tidal sensors" in result["text"] and "measure currents" in result["text"]
+    assert [c["page_or_section"] for c in result["citations"]] == ["paragraph:2", "paragraph:4"]
+    separate = rows(("paragraph:1", "Course Description")) + rows(("paragraph:2", "Unrelated feedback."))
+    assert ask("О чём курс?", separate)["kind"] == "insufficient"
+
+
+def test_partial_table_is_explicit_and_never_filled_from_letter_grades():
+    partial = rows(("paragraph:1", "Evaluation"), ("table:1,row:1", "Final exam | 32%"),
+                   ("table:2,row:1", "A | 95-100% | Excellent"))
+    result = ask("Как распределяются баллы?", partial)
+    assert result["kind"] == "grounded" and "32% [1]" in result["text"]
+    assert "Полной разбивки" in result["text"] and "68" not in result["text"]
+    assert ask("Какая разбалловка?", partial[2:])["kind"] == "insufficient"
+    points = rows(("table:1,row:1", "Quizzes | 18 points"), ("table:1,row:2", "Exam | 64 points"))
+    result = ask("Как распределены баллы?", points)
+    assert "18 балл." in result["text"] and "64 балл." in result["text"] and "%" not in result["text"]
+    assert ask("Какая разбалловка?", rows(("page:1", "Missing an exam costs 20%")))["kind"] == "insufficient"
+
+
+def test_competing_documents_are_never_silently_resolved_by_upload_order():
+    first = rows(("table:1,row:1", "Quizzes | 33%"), ("table:1,row:2", "Final exam | 67%"))
+    second = rows(("table:1,row:1", "Quizzes | 44%"), ("table:1,row:2", "Final exam | 56%"))
+    for question in ("Как распределены баллы?", "Сколько весит финал?"):
+        for pair in (first + second, second + first):
+            result = ask(question, pair)
+            assert "различаются" in result["text"] and "67%" in result["text"] and "56%" in result["text"]
+            assert {r["document_id"] for r in result["citations"]} == {first[0]["document_id"], second[0]["document_id"]}
+        identical = rows(("table:1,row:1", "Quizzes | 33%"), ("table:1,row:2", "Final exam | 67%"))
+        assert "различаются" not in ask(question, first + identical)["text"]
+
+
+def test_overview_alias_does_not_override_an_explicit_other_discipline_or_negation():
+    docs = rows(("page:1", "Course Description: Students will not study regression in this module."))
+    for alias, title in (("AISD", "AI System Design"), ("AI System Design", "aisd")):
+        result = structured_answer(plan(f"О чём {alias}?", "en"), docs, {"ready"}, course_title=title)
+        assert "not study regression" in result["text"]
+        assert "регрессия" not in result["text"]
+    docs[0]["quote"] = "Discipline: Ancient History\\n" + docs[0]["quote"]
+    result = structured_answer(plan("О чём AISD?", "en"), docs, {"ready"}, course_title="AISD")
+    assert not result["citations"] and "Уточните" in result["text"]
+    assert not plan("Tell me about the research brief", "en").fields
+
+
+def test_non_weight_tables_are_not_reported_as_partial_grades():
+    for text in ("Minimum exam score | 35%", "Late assignment penalty | 18%",
+                 "Final exam | 119%", "Quiz | 71%\\nLab | 41%", "A | 95%", "Quiz | 10 hours"):
+        result = ask("Какова разбалловка?", rows(("table:2,row:1", text)))
+        assert result["kind"] == "insufficient" and not result["citations"]
