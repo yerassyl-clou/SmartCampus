@@ -14,8 +14,15 @@ retention.
 
 The current project is a bounded academic exercise. The target user is a
 student; a future buyer or institutional sponsor is a separate, unvalidated
-hypothesis. No real client agreement, paid customer, production launch,
-participant result or commercial revenue is evidenced here.
+hypothesis. No real client agreement, paid customer, verified production
+deployment, participant result or commercial revenue is evidenced here. The
+owner-reported academic prototype launch below is not a production or
+user-outcome claim.
+
+**Owner update, 21 December 2026:** the owner reports that the academic
+prototype has launched. This update does not verify a hosted production
+deployment, personal-workspace access, real student use or a pilot; no
+deployment URL, release ID or live usage evidence was supplied for this report.
 
 ## User need and representative scenario
 
@@ -54,7 +61,8 @@ claiming a new foundation model or guaranteed accuracy.
 | Approved V2 product contract, mirrored in [AGENT_PLAYBOOK.md — approved V2 scope and acceptance](https://github.com/yerassyl-clou/SmartCampus/blob/main/docs/final-exam/AGENT_PLAYBOOK.md) (SRC-02) | The target user journey, 12 story definitions, intended acceptance cases and release boundaries | User demand, adoption, time saved, student outcomes or product-market fit |
 | FINAL-06 — local UI shell checks on the FINAL-02 — trilingual workspace design, using synthetic content | The shell exercised route, locale, theme and viewport states with authored synthetic content | A production UI, live authentication, real student behavior or hosted availability |
 | FINAL-03 — schema/ownership and FINAL-07 — upload/ingestion, local and disposable-database evidence | Specific schema ownership, upload reservation, parsing and quota invariants passed in the documented test modes | Hosted Supabase acceptance, real Storage/TUS transfer, provider access or release authorization |
-| FINAL-18 — pilot metrics and live status dated 14 December 2026 | Live analytics and pilot results were unavailable; the workspace release was on HOLD | Zero users, a successful pilot or any numeric adoption result |
+| FINAL-18 — pilot metrics and live status dated 14 December 2026 | Live analytics and pilot results were unavailable; workspace release authorization had not been granted as of that date | Zero users, a successful pilot or any numeric adoption result |
+| Owner update dated 21 December 2026 | The owner reports that the academic prototype has launched | Hosted production availability, real student use, pilot outcomes or commercial revenue |
 | Historical finance register SRC-03 and pinned `FORECAST.csv` | The verified historical model’s monthly distribution and annual projection | Actual cash flow, receipts, signed demand or realized profit |
 
 The project should test the value hypothesis with an authorized, privacy-safe
@@ -133,12 +141,15 @@ be presented as a verified zero-dollar invoice.
 
 ## Decision and next proof
 
-Continue only as a gated academic prototype. Keep public workspace release,
-recruitment, hosted Auth/Storage, paid service and commercial commitments on
-HOLD until the coordinator authorizes the environment and reviewers verify
-the applicable privacy, security, provider, quota and release checks. If
 authorization is unavailable, use only the permitted local/synthetic mode
-and state that limitation.
+The owner reports that the academic prototype launched on 21 December 2026.
+The deployment mode is not independently verified in the reviewed evidence;
+the launch report does not establish a hosted production release, real-user
+pilot, paid service or commercial commitment. Before enabling personal
+workspace access, recruitment or paid usage, verify coordinator
+authorization and the applicable privacy, security, provider, quota and
+release checks. If authorization is unavailable, describe the available
+local/synthetic mode and its limits accurately.
 
 To validate the business case commercially, test demand and pricing rather
 than treating the historical forecast as a sales result. Before claiming
@@ -149,9 +160,10 @@ privacy-safe denominator.
 
 **Slide title:** One course context for source-backed answers and deadlines.
 
-**On-slide claim:** SmartCampus is designed to keep a student's course files,
-verifiable answers and sourced deadlines together. Value and demand remain
-hypotheses; live use and commercial revenue are not evidenced.
+**On-slide claim:** The owner reports that the SmartCampus academic prototype
+launched on 21 December 2026 to bring course files, source-backed answers and
+sourced deadlines together. Value and demand remain hypotheses; hosted
+production use, pilot outcomes and commercial revenue are not evidenced.
 
 **Speaker notes:** Compare the workflow with manual PDF search and calendar
 entry. The prototype's differentiator is the intended source trail, not
@@ -173,4 +185,4 @@ acceptance is pending.
 - **FINAL-06 — local UI shell checks:** [task record](https://github.com/yerassyl-clou/SmartCampus/blob/main/docs/final-exam/tasks/FINAL-06.md) and [UI shell QA report](https://github.com/yerassyl-clou/SmartCampus/blob/main/docs/final-exam/quality/UX_SHELL_QA.md).
 - **FINAL-07 — bounded upload and document ingestion:** [task record](https://github.com/yerassyl-clou/SmartCampus/blob/main/docs/final-exam/tasks/FINAL-07.md) and [ingestion QA report](https://github.com/yerassyl-clou/SmartCampus/blob/main/docs/final-exam/quality/INGESTION_QA.md).
 - **FINAL-13 — isolated cloud candidate and rollback (task-board source):** [official ClickUp task](https://app.clickup.com/t/z8q7hby8dw) and [current repository Task Index](https://github.com/yerassyl-clou/SmartCampus/blob/main/docs/final-exam/TASK_INDEX.md). The 11 and 14 December snapshot JSON files cited in the earlier evidence cut are not present on the current repository branch.
-- **FINAL-18 — pilot metrics and live status:** [task record](https://github.com/yerassyl-clou/SmartCampus/blob/main/docs/final-exam/tasks/FINAL-18.md) and [handoff](https://github.com/yerassyl-clou/SmartCampus/blob/main/docs/final-exam/handoffs/FINAL-18.md), dated 14 December 2026; live analytics unavailable and workspace release on HOLD.
+- **FINAL-18 — pilot metrics and live status:** [task record](https://github.com/yerassyl-clou/SmartCampus/blob/main/docs/final-exam/tasks/FINAL-18.md) and [handoff](https://github.com/yerassyl-clou/SmartCampus/blob/main/docs/final-exam/handoffs/FINAL-18.md), dated 14 December 2026; live analytics unavailable and workspace release authorization had not been granted as of that date.
