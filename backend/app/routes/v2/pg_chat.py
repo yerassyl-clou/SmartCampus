@@ -33,7 +33,7 @@ def course(db, actor, ident):
 
 def thread(db, actor, ident):
     return required(db.execute("""
-        SELECT t.id::text, t.course_id::text FROM threads t
+        SELECT t.id::text, t.course_id::text, c.title AS course_title FROM threads t
         JOIN courses c ON c.owner_key=t.owner_key AND c.id=t.course_id
         WHERE t.owner_key=%s AND t.id=%s AND t.deleted_at IS NULL AND c.deleted_at IS NULL
         FOR SHARE OF c,t""", (actor, ident)).fetchone())
@@ -321,7 +321,8 @@ def send(request: Request, ident: UUID, body: Question, key: Key, actor=Depends(
     error = None
     result = None
     with transaction(actor) as db:
-        course_id = thread(db, actor, ident)["course_id"]
+        active = thread(db, actor, ident)
+        course_id = active["course_id"]
         # Bound expensive searches independently from provider concurrency.
         slot = db.execute("""SELECT pg_try_advisory_xact_lock(73119,1)
                               OR pg_try_advisory_xact_lock(73119,2) AS ok""").fetchone()
@@ -360,7 +361,7 @@ def send(request: Request, ident: UUID, body: Question, key: Key, actor=Depends(
 
         try:
             if not result and request_plan.fields:
-                result = structured_answer(request_plan, rows, states)
+                result = structured_answer(request_plan, rows, states, course_title=active["course_title"])
             elif not result:
                 secret = (os.getenv("GROQ_API_KEY", "").strip()
                           if os.getenv("SMARTCAMPUS_AI_MODE") == "groq" else "")
