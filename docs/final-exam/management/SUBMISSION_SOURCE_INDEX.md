@@ -8,13 +8,19 @@ The [team review task](https://app.clickup.com/t/z8q7hby8e4) tracks the private 
 
 | File | Source and owner | Outstanding check |
 |---|---|---|
-| 01, 03 and 08 | Gleb, frozen coordinator copies | Await corrected handoffs and one accepted monthly forecast. Keep unknown actuals separate from forecasts. |
-| 02 | Danaya, [#60](https://github.com/yerassyl-clou/SmartCampus/blob/41e16afeca6fa820b5d47b8eec97015de78ed930/docs/final-exam/submission/02-product-backlog-and-user-stories.pdf) | Compare the later six-page copy with US02, US05 and US07. |
+| 01, 03 and 08 | Gleb, [01](https://github.com/yerassyl-clou/SmartCampus/blob/a1b0e7d640c561aac52ede5fe2ce7339b44fa8a3/docs/final-exam/submission/01-business-case.pdf), [03](https://github.com/yerassyl-clou/SmartCampus/blob/a1b0e7d640c561aac52ede5fe2ce7339b44fa8a3/docs/final-exam/submission/03-product-roadmap.pdf) and [08](https://github.com/yerassyl-clou/SmartCampus/blob/4985e086e7ae343b376afdacc835a0c688b06fc2/docs/final-exam/submission/08-financial-and-resource-management-report.pdf) | Each delivered copy has four pages. Both source branches use forecast blob `10130b7230c41a362167eb9f412f38cf4a0bc88e`. Obtain independent review. Actual hours and costs remain unknown. |
+| 02 | Danaya, [#60](https://github.com/yerassyl-clou/SmartCampus/blob/41e16afeca6fa820b5d47b8eec97015de78ed930/docs/final-exam/submission/02-product-backlog-and-user-stories.pdf) | The six-page copy maps US02 to sessions, US05 to grounded answers and US07 to privacy. Confirm the [mapping](https://github.com/yerassyl-clou/SmartCampus/blob/5d6b639d76d84619984f5a550414284fd6270359/docs/final-exam/handoffs/FINAL-15.md) with the owners. |
 | 04 | Yerassyl, [#62](https://github.com/yerassyl-clou/SmartCampus/blob/c20ff99311f5febd8f778c4e1545790513f0cec3/docs/final-exam/submission/04-sprint-backlog-and-task-board.pdf) | Use the later private board review. Verify instructor access and permission to reuse the capture. |
-| 05 | Yerassyl, [#63](https://github.com/yerassyl-clou/SmartCampus/blob/af4e3010da8d15a4db96e8083d51cb4abc154049/docs/final-exam/product/RELEASE_MANIFEST.md) | Verify offline launch on the venue computer and confirm ZIP eligibility. |
+| 05 | Yerassyl, [#63](https://github.com/yerassyl-clou/SmartCampus/blob/af4e3010da8d15a4db96e8083d51cb4abc154049/docs/final-exam/product/RELEASE_MANIFEST.md) | Loopback playback reached the cited passage without external requests. Verify the venue computer and ZIP eligibility. |
 | 06 and 07 | Ratislav, [testing](../submission/06-testing-report.pdf) and [risks](../submission/07-risk-and-issue-register.pdf) | Four pages each. Preserve the historical [16 cases](../quality/cases.csv) with one offline pass, nine partial and six blocked. Obtain technical qualification separately. |
-| 09 | Danaya, [#61](https://github.com/yerassyl-clou/SmartCampus/blob/d4041c2a2c234431566d6e037d7681b0a2741e7a/docs/final-exam/submission/09-project-performance-and-retrospective.pdf) | Reconcile the later four-page copy with dated performance and owner confirmations. |
-| 10 | Team, [#65](https://github.com/yerassyl-clou/SmartCampus/blob/825b18c96cdd7645cba590a11bb07b983e5f695a/docs/final-exam/submission/PRESENTATION_HANDOFF.md) | Keep the editable deck private. Verify the team number, performance series, four approved portraits, contributions and a timed seven-minute presentation plus five minutes for the demo and questions. |
+| 09 | Danaya, [#61](https://github.com/yerassyl-clou/SmartCampus/blob/d4041c2a2c234431566d6e037d7681b0a2741e7a/docs/final-exam/submission/09-project-performance-and-retrospective.pdf) | The four-page copy includes seven checks through 18 Dec. Keep the [dated inputs](https://github.com/yerassyl-clou/SmartCampus/blob/47ef4022e19be465807422e779dd14c3a6e38b48/docs/final-exam/handoffs/FINAL-19.md) distinct from SIS89 story points. Confirm team actions. |
+| 10 | Team, [#65](https://github.com/yerassyl-clou/SmartCampus/blob/825b18c96cdd7645cba590a11bb07b983e5f695a/docs/final-exam/submission/PRESENTATION_HANDOFF.md) | Keep the editable deck private. The 22 Dec revision includes the seven-point burnup. Verify the team number, four approved portraits, contributions and a timed seven-minute presentation plus five minutes for the demo and questions. |
+
+The [22 December delivery](https://app.clickup.com/t/z8q7hby8e4#comment-1100310000340146) records the exact 01, 03 and 08 exports. Compare their SHA-256 values before replacing any earlier copies.
+
+- 01 · `4f756772d3f2463bb89262df18bc34b504ee8cdcfa5e59d7edf4aa7254534cba`
+- 03 · `6dc2abf224e0518e21c881edde94938a58cb76a713252922c4ca869c4ac31cc6`
+- 08 · `bf5853b320d45ca23fdcb44ab44df95321804f21513af3c8425b982033b29dbc`
 
 ## Checks for the team
 
