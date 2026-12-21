@@ -142,7 +142,7 @@ test('processing survives reload, reads status only, and every cited row opens s
     })
     if (path.endsWith('/threads')) return rows({id:thread,course_id:course})
     if (path.endsWith('/messages')) return rows({
-      id:'00000000-0000-4000-8000-000000000006',text:'Practice [2] — «Practice | 25%» [1]\n«Grade «F (Fail)». «Literal [1]\nException» [1][2]\nFinal exam [2]',
+      id:'00000000-0000-4000-8000-000000000006',text:'Practice [2] — «Practice | 25%» [1]\nRule and qualification in the source — «Grade «F (Fail)». «However, see «Extensions» [1]\nfor exceptions.» [1][2]\nFinal exam [2]',
       kind:'grounded',role:'assistant',locale:'en',citations,
     })
     if (path.endsWith('/source')) {

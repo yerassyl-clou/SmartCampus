@@ -204,10 +204,12 @@ function Answer({ message }) {
   if (message.citations.some(c => message.text.endsWith('«' + c.quote + '»'))) return message.text
   let offset = 0
   const parts = []
-  // The service quotes each rule and exception separately. An opening
-  // guillemet in the source must not consume subsequent, unrelated facts.
-  for (const token of message.text.matchAll(/«[^»]*»| (?:\[[1-9]\d?\])+(?=$|\n)/g)) {
-    if (token[0].startsWith('«')) continue
+  // first_fact emits a rule followed by a single exception sentence.
+  // Skip that entire pair, including literal brackets and any unbalanced
+  // guillemets from the document. Only References.mark adds the suffix.
+  const tokens = /^(?:Rule and qualification in the source|Общее правило и оговорка из источника) — «.*?»\. «[^.!?;]*[.!?]»| (?:\[[1-9]\d?\])+$/gms
+  for (const token of message.text.matchAll(tokens)) {
+    if (!token[0].startsWith(' ')) continue
     parts.push(message.text.slice(offset, token.index+1))
     for (const marker of token[0].matchAll(/\[(\d+)\]/g)) {
       parts.push(message.citations[Number(marker[1])-1]
