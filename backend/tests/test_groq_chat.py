@@ -126,5 +126,33 @@ def test_groq_dispatch(monkeypatch, synthetic_chat_cluster):
                 assert pg_chat.send(request, thread, local, uuid4(), actor)["data"]["kind"] == "insufficient"
             assert usage() == 6 and len(calls) == 5
             assert db.execute("SELECT count(*) FROM ai_usage_ledger").fetchone() == (10,)
+            # A full provider budget must not disable local syllabus answers.
+            db.execute("DELETE FROM smartcampus_private.chat_window")
+            db.execute("UPDATE courses SET title='OTD' WHERE id=%s", (course,))
+            for index, text in enumerate((
+                "Discipline: Ocean Technology Design\nCourse Description: Students build wave sensors.",
+                "Learning Outcomes: Measure tidal currents.",
+                "Quizzes | 28%", "Final exam | 72%", "Total | 100%",
+            ), 1):
+                db.execute("""INSERT INTO document_chunks(owner_key,document_id,chunk_index,locator,excerpt)
+                    VALUES (%s,%s,%s,%s,%s)""", (actor, document, index, "page:2", text))
+        monkeypatch.delenv("GROQ_API_KEY")
+        for question_text, expected in (
+            ("Привет, какая разбалловка по дисциплине?", "72%"),
+            ("какая разбалловка по дисциплине", "28%"),
+            ("что ты знаешь о курсе ocean technology design", "wave sensors"),
+            ("О чём OTD?", "tidal currents"),
+        ):
+            body = pg_chat.Question(question=question_text)
+            key = uuid4()
+            result = pg_chat.send(request, thread, body, key, actor)["data"]
+            assert result["kind"] == "grounded" and result["locale"] == "ru"
+            assert expected in result["text"] and len(result["citations"]) == 2
+            assert pg_chat.send(request, thread, body, key, actor)["data"] == result
+            for citation in result["citations"]:
+                source = pg_chat.source_excerpt(request, document, citation["chunk_id"], actor)["data"]
+                assert citation["quote"] in source["quote"]
+        assert usage() == 6 and len(calls) == 5
+
     finally:
         verified_claims.reset(token)
