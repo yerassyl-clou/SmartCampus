@@ -154,8 +154,7 @@ classifications distinguish generated documents from source confirmation.
 - FINAL-03/07 evidence is local/disposable and does not prove hosted
   Supabase, live TUS, OAuth, release or production cleanup.
 - Danaya has not confirmed the US01–US12 handoff through FINAL-12, and
-  Ratislav has not confirmed risk transfer through FINAL-14. FINAL-19 and
-  FINAL-21 formal receipts are also pending (FINAL-19 forecast use is reported in the current manifest).
+  Ratislav acknowledged the older risk input on 19 Dec. See the [22 Dec delivery table](../handoffs/FINAL-15.md) for the exact four-page exports and File 08 consumption. Independent acceptance remains pending.
 - Current branch is `feature/FINAL-15-deliver-docs`, reviewed through PR #72.
   Record the exact updated head after publication; do not claim independent
   acceptance or Done.
