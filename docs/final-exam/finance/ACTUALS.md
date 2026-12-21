@@ -27,7 +27,7 @@ window. A cap is not a receipt. The coordinator's cost review records:
 | Exam window | Model provider requests | USD 0 billed-operations cap | Bounded free-tier usage planned; no spend forecast accepted | Unknown | USD | Unknown | Project-wide provider usage/headers not supplied; one local session cannot establish period usage |
 | Exam window | Development AI / tooling | USD 0 billed-operations cap | Not costed | Unknown | USD | Unknown | No attributable project invoice; shared/personal subscriptions not allocated |
 | Exam window | Human labor | No approved monetary budget/rate recorded | Planned minutes/hours only; see workload table | Unknown | minutes / USD | Unknown | Four owners' actual human minutes and agreed rate are not independently confirmed |
-| Historical annual model | Academic projection | Not an exam-window budget | USD 5,600 revenue; USD 3,560 operating/startup costs; USD 2,040 projected net | Unknown | USD / year | Unknown | Historical forecast only; no signed deal, receipt or monthly schedule |
+| Historical annual model | Academic projection | Not an exam-window budget | USD 5,600 revenue; USD 3,560 operating/startup costs; USD 2,040 projected net | Unknown | USD / year | Unknown | Historical forecast only; no signed deal or cash receipt |
 
 Variance convention: for monetary rows, `variance = supported actual - approved
 budget` within the same currency, service scope and period. Since supported
@@ -45,8 +45,7 @@ GB, MB, CPU time) are not summed or converted into USD without a sourced rate.
 Formulas: `28 × 200 - 12 × 160 - 28 × 30 - 800 = 2,040`;
 `12 × 200 - 12 × 160 - 12 × 30 - 800 = -680`;
 `14 × 200 - 12 × 160 - 14 × 30 - 800 = -340`.
-The historical claim “break-even M10” is not verified: the source workbook's
-monthly allocation and cumulative balance are unavailable. The annual
+[FINAL-15 forecast](https://github.com/yerassyl-clou/SmartCampus/blob/a1b0e7d640c561aac52ede5fe2ce7339b44fa8a3/docs/final-exam/finance/FORECAST.csv) charges USD 800 at M0. Projected cumulative net moves from -30 at M9 to +490 at M10, then +2,040 at M12. The annual
 contribution threshold is `(1,920 + 800) / (200 - 30) = 16
 department-months`; this is not a calendar month.
 
