@@ -121,7 +121,7 @@ def workload(client, tokens):
     print(f"{len(timings)} requests, 1 expected student denial, 0 unexpected errors")
 
 
-def main():
+def main(chat_load=None):
     if not __debug__:
         raise SystemExit("Assertions required")
     for key in list(os.environ):
@@ -149,7 +149,11 @@ def main():
         session.supabase_client = auth.client
         from backend.app.main import app
         with TestClient(app, base_url=LOCAL) as client:
-            workload(client, tokens)
+            if chat_load is None:
+                workload(client, tokens)
+            else:
+                with psycopg.connect(dsn, autocommit=True) as db:
+                    chat_load(client, tokens, db)
 
 
 if __name__ == "__main__":

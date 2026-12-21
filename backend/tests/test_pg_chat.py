@@ -123,6 +123,12 @@ def test_chat_roundtrip(monkeypatch, synthetic_chat_cluster):
     for _ in range(3):
         assert post(endpoint, question).json()["data"]["kind"] == "insufficient"
     assert post(endpoint, question).status_code == 429
+    # A full general-search window must not prevent local admission.
+    local = {"question": "What is the grading breakdown?"}
+    for _ in range(6):
+        assert post(endpoint, local).status_code == 200
+    assert post(endpoint, local).status_code == 429
+    assert post(endpoint, question, key).json()["data"]["text"] == "[Source removed]"
 
 
 def test_named_assignment_must_match_in_the_returned_quote():
