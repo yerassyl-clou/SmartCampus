@@ -1,5 +1,5 @@
 import React, {useEffect, useId, useRef, useState} from 'react'
-import {Action} from '../../app/components.jsx'
+import {Action, Reader} from '../../app/components.jsx'
 
 export default function WorkspaceDialog({spec, dismiss, t, fallbackFocus}) {
   const dialog = useRef(null)
@@ -8,6 +8,7 @@ export default function WorkspaceDialog({spec, dismiss, t, fallbackFocus}) {
   const title = useId()
   const [error, setError] = useState('')
   useEffect(() => {
+    if (spec.source) return
     const element = dialog.current
     element.showModal()
     return () => {
@@ -38,16 +39,15 @@ export default function WorkspaceDialog({spec, dismiss, t, fallbackFocus}) {
     })
   }
 
-  return <dialog ref={dialog} className={'sc-dialog' + (spec.source ? ' sc-source-drawer' : '')}
+  if (spec.source) return <Reader trigger={spec.trigger} t={t} close={dismiss}>
+    <strong>{spec.source.locator}</strong>
+    {spec.source.excerpt ? <blockquote dir="auto"><mark>{spec.source.excerpt}</mark></blockquote> : <p>{t('noExcerpt')}</p>}
+  </Reader>
+  return <dialog ref={dialog} className="sc-dialog"
     aria-labelledby={title} onCancel={event => { event.preventDefault(); if (!submitting.current) dismiss() }}>
     <h2 id={title}>{spec.title}</h2>
     {spec.text && <p>{spec.text}</p>}
-    {spec.source ? <>
-      <p className="sc-muted">{spec.source.locator ?? (spec.source.name + ' · ' + t(spec.source.status))}</p>
-      {spec.source.excerpt ? <blockquote lang={spec.source.locator ? undefined : 'en'}>{spec.source.excerpt}</blockquote>
-        : <p>{t('noExcerpt')}</p>}
-      <Action autoFocus onClick={dismiss}>{t('close')}</Action>
-    </> : <form className="sc-work-form" onSubmit={submit} aria-busy={pending || undefined}>
+    <form className="sc-work-form" onSubmit={submit} aria-busy={pending || undefined}>
       {spec.fields?.map((field, index) => <label key={field.name}>
         {field.label}
         {field.options ? <select name={field.name} defaultValue={field.value} autoFocus={index === 0} required disabled={pending}>
@@ -60,6 +60,6 @@ export default function WorkspaceDialog({spec, dismiss, t, fallbackFocus}) {
         <Action autoFocus={!spec.fields?.length} onClick={dismiss} disabled={pending}>{t('cancel')}</Action>
         <button className="sc-action sc-primary" type="submit" disabled={pending}>{spec.action ?? t('save')}</button>
       </div>
-    </form>}
+    </form>
   </dialog>
 }

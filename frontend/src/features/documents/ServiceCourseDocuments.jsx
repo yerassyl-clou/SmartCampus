@@ -1,6 +1,6 @@
-import React, { useEffect, useState } from 'react'
+import React, { useEffect, useLayoutEffect, useRef, useState } from 'react'
 import ServiceUpload, {documentTranslator} from './ServiceUpload.jsx'
-import { Action, Card } from '../../app/components.jsx'
+import { Action, Card, Loading } from '../../app/components.jsx'
 import { requireWorkspaceUuid } from '../auth/verifiedWorkspace.js'
 import { formatDemoDate } from '../demo/syntheticReplay.js'
 
@@ -34,7 +34,7 @@ function parseCandidate(row, courseId, documentIds) {
 }
 
 export default function ServiceCourseDocuments({
-  client, courseId, locale, t:translate, accessToken, consentGranted, denied, perform, openSource, openMutation, updateDeadline, documentRemoved, pending,
+  active, client, courseId, locale, t:translate, accessToken, consentGranted, denied, perform, openSource, openMutation, updateDeadline, documentRemoved, pending, onCount,
 }) {
   const t = documentTranslator(locale, translate)
   const [snapshot, setSnapshot] = useState(null)
@@ -62,6 +62,7 @@ export default function ServiceCourseDocuments({
         return {id:requireWorkspaceUuid(row.id),title:row.title,status:row.status}
       })
       if (signal.aborted) return
+      onCount?.(documents.length)
       if (documents.some(row => row.status === 'processing')) {
         setSnapshot(previous => ({ documents, candidates: previous?.candidates ?? [] }))
         timer = setTimeout(() => load().catch(failed), interval)
@@ -78,12 +79,24 @@ export default function ServiceCourseDocuments({
       clearTimeout(timer)
       controller.abort()
     }
-  }, [client, courseId, attempt, denied])
+  }, [client, courseId, attempt, denied, onCount])
+
+  // Leave uploads and polling mounted, but cancel a reader opened from a pane we left.
+  const reader = useRef(null)
+  useLayoutEffect(() => {
+    if (!active) return
+    const view = new AbortController()
+    reader.current = view
+    return () => view.abort()
+  }, [active])
 
   async function showSource(event, documentId, original) {
+    const view = reader.current
+    if (!view || view.signal.aborted) return
     const trigger = event.currentTarget
     setProblem('')
-    await perform(async signal => {
+    await perform(async scope => {
+      const signal = AbortSignal.any([scope, view.signal])
       const { data } = await client.getDocumentSource(documentId, { signal, chunkId:original?.chunk_id })
       const source = excerpt(data)
       if (source.document_id !== documentId ||
@@ -92,7 +105,7 @@ export default function ServiceCourseDocuments({
       }
       signal.throwIfAborted()
       openSource(trigger, { locator: source.page_or_section, excerpt: source.quote })
-    }, () => setProblem('sourceGone'))
+    }, () => { if (!view.signal.aborted) setProblem('sourceGone') })
   }
 
   function remove(event,row) {
@@ -124,19 +137,19 @@ export default function ServiceCourseDocuments({
         refresh={()=>{setSnapshot(null); setAttempt(n=>n+1)}}/>
       : <a href={location.pathname}>{t('reloadNotice')}</a>}
     {problem && <p role="alert" className="sc-error">{t(problem)}</p>}
-    {!snapshot && !problem && <p role="status">{t('loading')}</p>}
+    {!snapshot && !problem && <Loading>{t('loading')}</Loading>}
     {problem === 'serviceDocumentsError' && <Action onClick={() => setAttempt(value => value + 1)}>{t('retry')}</Action>}
     {snapshot && <>
       {snapshot.documents.length === 0 && <p>{t('emptyDocs')}</p>}
       <ul className="sc-work-list">
         {snapshot.documents.map(row => <li key={row.id}>
           <strong dir="auto">{row.title}</strong>
-          <span className="sc-document-state" role="status">{t(['uploaded','uploading'].includes(row.status)?'processing':row.status)}</span>
+          <span key={row.status} className="sc-document-state" role="status">{t(['uploaded','uploading'].includes(row.status)?'processing':row.status)}</span>
           <div className="sc-actions">
             {row.status === 'ready' && <>
               <Action disabled={pending} onClick={event => showSource(event, row.id)}>{t('source')}</Action>
             </>}
-            <Action disabled={pending} onClick={event=>remove(event,row)}>{t('deleteDoc')}</Action>
+            <Action className="sc-danger" disabled={pending} onClick={event=>remove(event,row)}>{t('deleteDoc')}</Action>
           </div>
         </li>)}
       </ul>

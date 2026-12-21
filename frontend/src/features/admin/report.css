@@ -1,16 +1,3 @@
-.admin-report { margin-top:20px; font-variant-numeric:tabular-nums }
-.admin-report h1 { margin:0 }
-.report-metrics { display:grid; grid-template-columns:repeat(auto-fit,minmax(min(100%,260px),1fr)); gap:14px; margin:22px 0 28px }
-.report-metrics > div { border-radius:12px; padding:18px; background:var(--sc-bg); border:1px solid var(--sc-line) }
-.report-metrics dt { font-weight:650 }
-.report-metrics dd { display:grid; gap:6px; margin:8px 0 0 }
-.report-metrics strong { font-size:38px; line-height:1.2; color:var(--sc-accent); overflow-wrap:anywhere }
-.report-metrics span { color:var(--sc-muted) }
-.report-scope { display:flex; flex-wrap:wrap; gap:12px 24px; margin:16px 0; padding:16px 0; border-block:1px solid var(--sc-line) }
-.report-scope dt { color:var(--sc-muted); font-size:.85rem }
-.report-scope dd { margin:4px 0 0 }
-.report-scope div, .report-metrics div { min-width:0; overflow-wrap:anywhere }
-.admin-report .sc-actions { flex-wrap:wrap }
 .report-accounts table { width:100%; table-layout:fixed; border-collapse:collapse; margin-block:16px }
 .report-accounts th, .report-accounts td { text-align:right; padding:12px 6px; overflow-wrap:anywhere; border-bottom:1px solid var(--sc-line) }
 .report-accounts th:first-child { width:48%; text-align:left }
@@ -22,3 +9,34 @@
   .report-accounts th, .report-accounts td { font-size:.8rem; padding:8px 3px }
   .report-accounts tbody th { font-size:.75rem }
 }
+.admin-report { font-variant-numeric:tabular-nums }
+.admin-report .sc-heading { margin-bottom:16px }
+.admin-report p { font-size:15px }
+.admin-report details { border-top:1px solid var(--sc-line); padding:6px 0 }
+.admin-report dd { margin:0 }
+.admin-report .sc-action { font-size:14px; padding-inline:12px }
+.report-metrics { display:grid; grid-template-columns:repeat(3,minmax(0,1fr)); gap:0 30px; padding-bottom:20px }
+.report-metrics > div { display:flex; justify-content:space-between; align-items:center; border-top:1px solid var(--sc-line); gap:10px; padding-block:12px }
+.report-metrics dt { font-size:14px }
+.report-metrics dd { text-align:right; line-height:1.3 }
+.report-metrics strong { font-size:21px; color:var(--sc-accent) }
+.report-metrics :is(span,small) { font-size:13px; display:block }
+.report-scope,.report-data { font-size:14px }
+.report-scope div,.report-data div { display:grid; grid-template-columns:1fr 2fr; border-top:1px solid var(--sc-line); padding:10px 0; gap:14px }
+.report-data span { display:block }
+.admin-report dt { font-weight:570 }
+.report-accounts { padding-bottom:12px }
+.report-accounts .sc-heading { margin-bottom:10px }
+@media(max-width:1210px) {
+  .report-metrics { grid-template-columns:repeat(2,minmax(0,1fr)) }
+}
+@media(max-width:760px) {
+  .admin-report .sc-heading { flex-direction:column; align-items:flex-start }
+}
+@media(max-width:680px) {
+  .admin-report .sc-action { padding-inline:10px; font-size:13px }
+  .report-metrics { grid-template-columns:1fr; padding-bottom:10px }
+  .report-metrics > div { padding-block:6px }
+  .report-metrics strong { font-size:17px }
+}
+.report-accounts[aria-busy=true] { min-height:320px }

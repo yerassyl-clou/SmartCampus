@@ -57,21 +57,36 @@ for (const width of [1440,375]) {
         expect(await page.evaluate(()=>document.documentElement.scrollWidth)).toBe(width)
       }
       await page.locator('select').selectOption('kk')
+      async function checkContrast() {
+        const minimum = await page.locator('main .sc-primary').evaluate(async button=>{
+          function luminosity(rgb) {
+            const linear = rgb.match(/[\d.]+/g).map(part=>Number(part)/255)
+              .map(value=>value<=.04045?value/12.92:((value+.055)/1.055)**2.4)
+            return linear[0]*.2126+linear[1]*.7152+linear[2]*.0722
+          }
+          const ratios = []
+          const sample = () => {
+            const style = getComputedStyle(button)
+            const [lo,hi] = [luminosity(style.color),luminosity(style.backgroundColor)].sort((a,b)=>a-b)
+            ratios.push((hi+.05)/(lo+.05))
+          }
+          sample()
+          // Include intermediate frames, even on runners that paint before preferences load.
+          while (button.getAnimations().some(animation=>animation.playState==='running')) {
+            await new Promise(resolve=>requestAnimationFrame(resolve))
+            sample()
+          }
+          return Math.min(...ratios)
+        })
+        expect(minimum).toBeGreaterThanOrEqual(4.5)
+      }
+      await checkContrast()
       await page.getByRole('button',{name:'Тақырып · Жарық'}).click()
+      await checkContrast()
       await page.reload()
       await expect(page.locator('html')).toHaveAttribute('lang','kk')
       await expect(page.locator('html')).toHaveAttribute('data-sc-theme','dark')
-      const contrast = await page.evaluate(()=>{
-        function luminosity(rgb) {
-          const linear = rgb.match(/[\d.]+/g).map(part=>Number(part)/255)
-            .map(value=>value<=.04045?value/12.92:((value+.055)/1.055)**2.4)
-          return linear[0]*.2126+linear[1]*.7152+linear[2]*.0722
-        }
-        const style = getComputedStyle(document.querySelector('main .sc-primary'))
-        const [lo,hi] = [luminosity(style.color),luminosity(style.backgroundColor)].sort((a,b)=>a-b)
-        return (hi+.05)/(lo+.05)
-      })
-      expect(contrast).toBeGreaterThanOrEqual(4.5)
+      await checkContrast()
       expect(await page.locator('main .sc-primary').evaluate(node=>node.offsetHeight)).toBeGreaterThanOrEqual(44)
       await page.locator('.sc-skip').focus()
       await page.keyboard.press('Enter')
@@ -92,8 +107,8 @@ for (const width of [1440,375]) {
         return route.continue()
       })
       await page.goto('/demo')
-      await expect(page.getByText('Synthetic demo · Example replay')).toBeVisible()
-      await expect(page.getByRole('heading',{name:'Sample deadline dashboard'})).toBeVisible()
+      await expect(page.getByText(dictionaries.en.synthetic,{exact:true})).toBeVisible()
+      await expect(page.getByRole('heading',{name:dictionaries.en.deadlineDashboard,exact:true})).toBeVisible()
       await capture(page,width===1440?'EV-FINAL-06-09-deadlines-1440':'EV-FINAL-06-10-deadlines-375')
       await page.getByRole('link',{name:'Open course'}).click()
       await expect(page.getByRole('button',{name:'1 · Syllabus, section 3'})).toHaveCount(0)
@@ -109,7 +124,7 @@ for (const width of [1440,375]) {
       if (width===375) {
         await page.getByRole('button',{name:'Documents',exact:true}).click()
         await expect(page.getByRole('button',{name:'Source excerpt'})).toBeVisible()
-        await page.getByRole('button',{name:'Deadlines',exact:true}).click()
+        await page.getByRole('button',{name:'Course deadlines',exact:true}).click()
         await expect(page.locator('time')).toHaveAttribute('datetime','2026-11-30')
         await page.getByRole('button',{name:'Chat',exact:true}).click()
       }
@@ -381,7 +396,7 @@ for (const route of ['/', '/legacy']) {
     expect(unexpected).toEqual([])
     await expect(page.getByRole('heading', {name:dictionaries.en.headline})).toBeVisible()
     await capture(page,route==='/'?'EV-FINAL-06-13-synthetic-root-1440':'EV-FINAL-06-14-synthetic-legacy-375')
-    await page.locator('main').getByRole('link', {name:dictionaries.en.demo}).click()
+    await page.locator('main').getByRole('link', {name:dictionaries.en.tryGuest, exact:true}).click()
     await expect(page.getByText(dictionaries.en.synthetic)).toBeVisible()
     await page.goto(origin+'/signin')
     await expect(page.getByRole('status')).toHaveText(dictionaries.en.held)
@@ -393,4 +408,39 @@ test('explicit legacy retains the legacy alias without the synthetic flag', asyn
   await page.route('**/api/deadlines', route=>route.fulfill({json:{items:[],total:0}}))
   await page.goto('http://127.0.0.1:5173/legacy')
   await expect(page.getByRole('heading', {name:'Academic assistant',exact:true})).toBeVisible()
+})
+
+test('one action opens home evidence and the example links its own assignment', async ({page})=>{
+  await page.setViewportSize({width:390,height:844})
+  await page.goto('/')
+  const source = page.getByRole('button',{name:dictionaries.en.citation})
+  await expect(source).toBeInViewport({ratio:1})
+  await source.click()
+  await expect(page.getByRole('dialog').locator('blockquote')).toHaveAttribute('lang','en')
+  await page.keyboard.press('Escape')
+  await expect(source).toBeFocused()
+  await page.goto('/demo/course/design-research')
+  await page.getByRole('button',{name:dictionaries.en.samplePrompt}).click()
+  await source.click()
+  await page.getByRole('button',{name:dictionaries.en.showDeadline}).click()
+  await expect(page.locator('time')).toHaveAttribute('datetime','2026-11-30')
+  await expect(page.getByRole('button',{name:'Course deadlines'})).toBeFocused()
+})
+
+test('reduced motion disables the source and its backdrop without losing keyboard focus', async ({ page }) => {
+  await page.emulateMedia({ reducedMotion: 'reduce' })
+  await page.goto('/')
+  const source = page.getByRole('button', { name: dictionaries.en.citation })
+  await source.press('Enter')
+  const reader = page.getByRole('dialog')
+  await expect(reader).toBeVisible()
+  await expect(reader.getByRole('button', { name: dictionaries.en.close })).toBeFocused()
+  const motion = await reader.evaluate(node => [
+    getComputedStyle(node).animationName,
+    getComputedStyle(node, '::backdrop').animationName,
+    getComputedStyle(node.querySelector('mark')).animationName,
+  ])
+  expect(motion).toEqual(['none', 'none', 'none'])
+  await page.keyboard.press('Escape')
+  await expect(source).toBeFocused()
 })

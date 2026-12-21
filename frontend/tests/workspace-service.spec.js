@@ -60,7 +60,7 @@ test('course reader keeps the exact verified citation across pane and locale cha
   const citation = {
     document_id:'00000000-0000-4000-8000-000000000003',
     chunk_id:'00000000-0000-4000-8000-000000000004',
-    page_or_section:'Section 3', quote:'Final assignment',
+    page_or_section:'Section 3', quote:'Final assignment [1]',
   }
   await page.route('**/api/v2/**', async route => {
     const url = new URL(route.request().url())
@@ -74,7 +74,7 @@ test('course reader keeps the exact verified citation across pane and locale cha
     if (path.endsWith('/courses/'+course)) return reply({id:course,name:'Physics'})
     if (path.endsWith('/threads')) return rows({id:thread,course_id:course})
     if (path.endsWith('/messages')) return rows({
-      id:'00000000-0000-4000-8000-000000000005',text:'Read section three.',
+      id:'00000000-0000-4000-8000-000000000005',text:'Read section three. «Final assignment [1]»',
       kind:'grounded',role:'assistant',locale:'en',citations:[citation],
     })
     if (path.endsWith('/source')) {
@@ -85,7 +85,14 @@ test('course reader keeps the exact verified citation across pane and locale cha
   })
   await page.goto('/app/courses/'+course+'/chats/'+thread)
   await expect(page.getByRole('heading',{name:'Physics'})).toBeVisible()
+  const answer = page.locator('.sc-chat-transcript p')
+  await expect(answer).toContainText('Final assignment [1]')
+  await expect(answer.locator('mark')).toHaveCount(0)
   await page.getByRole('button',{name:'Documents',exact:true}).click()
+  await expect(page.locator('#work-documents')).toBeVisible()
+  const rechecked = page.waitForResponse(r=>new URL(r.url()).pathname.endsWith('/session'))
+  await page.evaluate(()=>window.dispatchEvent(new Event('visibilitychange')))
+  await rechecked
   await expect(page.locator('#work-documents')).toBeVisible()
   await page.getByRole('button',{name:'Chat',exact:true}).click()
   const open = page.getByRole('button',{name:'Open source'})
@@ -93,6 +100,10 @@ test('course reader keeps the exact verified citation across pane and locale cha
   await expect(page.getByRole('dialog')).toContainText(citation.quote)
   await page.keyboard.press('Escape')
   await expect(open).toBeFocused()
+  await page.evaluate(() => window.dispatchEvent(new PageTransitionEvent('pagehide',{persisted:true})))
+  await expect(page.locator('.sc-rail')).toBeHidden()
+  await page.reload()
+  await expect(open).toBeVisible()
   for (const width of [320,375,841,1440]) {
     await page.setViewportSize({width,height:850})
     for (const locale of ['en','kk','ru']) {
@@ -111,6 +122,18 @@ test('processing survives reload, reads status only, and every cited row opens s
   }))
   const writes = []
   const opened = []
+  let releaseSource
+  const answer = [
+    'Practice [2] — «Practice | 25%» [1]',
+    '«Grade «F (Fail)». «Literal [1]\nException» [1][2]',
+    'Quiz «Ch. [1]\ncontinued» — 25% [1]',
+    'Rule and qualification in the source — «Grade «F (Fail)». «However, see «Extensions» [1]\nfor exceptions.» [1][2]',
+    'Rule and qualification in the source — «SIS assessment: «Essay». «Submit online.» [1]\nLate submissions are not accepted». «However, see policy [1]\nfor approved extensions.» [2]',
+    'Rule and qualification in the source — «miss more than 25% of classes [1]\nreceive «F (Fail)». «However, medical absences are exempt.» [1]',
+    'Rule and qualification in the source — «SIS assessment» late submissions are not accepted». «However, extensions are possible.» [2]',
+    'Final exam [2]',
+  ].join('\n')
+  const holdSource = new Promise(resolve=>{ releaseSource=resolve })
   let ready = false
   await page.route('**/api/v2/**', async route => {
     const req = route.request()
@@ -129,11 +152,15 @@ test('processing survives reload, reads status only, and every cited row opens s
     })
     if (path.endsWith('/threads')) return rows({id:thread,course_id:course})
     if (path.endsWith('/messages')) return rows({
-      id:'00000000-0000-4000-8000-000000000006',text:'Practice [1]\nFinal exam [2]',
+      id:'00000000-0000-4000-8000-000000000006',text:answer,
       kind:'grounded',role:'assistant',locale:'en',citations,
     })
     if (path.endsWith('/source')) {
       const id = url.searchParams.get('chunk_id')
+      if (!id) {
+        await holdSource
+        return reply(citations[0])
+      }
       opened.push(id)
       return reply(citations.find(c => c.chunk_id === id))
     }
@@ -149,16 +176,46 @@ test('processing survives reload, reads status only, and every cited row opens s
   }
   ready = true
   await expect(page.locator('.sc-document-state')).toHaveText('Готово', {timeout:7500})
+  const request = page.waitForRequest(req=>new URL(req.url()).pathname.endsWith('/source'))
+  const sourceAction = page.locator('#documents .sc-work-list li .sc-actions button').first()
+  await sourceAction.click()
+  await request
   await page.locator('button[aria-controls="work-chat"]').click()
   const sources = page.locator('.sc-chat-sources > button')
   await expect(sources).toHaveCount(2)
+  const reply = page.locator('.sc-chat-transcript p')
+  await expect(reply).toHaveText(answer)
+  expect(await reply.textContent()).toBe(answer)
+  await expect(reply.locator('mark')).toHaveCount(0)
+  await expect(sources.locator('mark')).toHaveText(['[1]', '[2]'])
+  const composer = page.locator('#sc-chat-question')
+  await composer.fill('Question about page eight')
+  releaseSource()
+  await expect(sourceAction).toBeEnabled()
+  await expect(page.locator('dialog[open]')).toHaveCount(0)
   for (const [index, citation] of citations.entries()) {
     await expect(sources.nth(index)).toContainText('[' + (index + 1) + '] Стр. 8')
     await sources.nth(index).click()
     await expect(page.getByRole('dialog').locator('mark')).toHaveText(citation.quote)
     await page.keyboard.press('Escape')
     await expect(sources.nth(index)).toBeFocused()
+    await expect(composer).toHaveValue('Question about page eight')
   }
+  // Returning to a visible tab rechecks access and remounts the workspace.
+  const refreshed = page.waitForResponse(r => new URL(r.url()).pathname.endsWith('/messages'))
+  await page.evaluate(() => window.dispatchEvent(new Event('visibilitychange')))
+  await refreshed
+  await expect(composer).toHaveValue('Question about page eight')
+  const replaced = page.waitForResponse(r => new URL(r.url()).pathname.endsWith('/messages'))
+  await page.evaluate(() => {
+    const key = 'sb-127-auth-token'
+    const session = JSON.parse(localStorage.getItem(key))
+    session.access_token = 'different-test-access'
+    localStorage.setItem(key, JSON.stringify(session))
+    window.dispatchEvent(new Event('visibilitychange'))
+  })
+  await replaced
+  await expect(composer).toHaveValue('')
   expect(opened).toEqual(citations.map(c => c.chunk_id))
   expect(writes).toEqual([])
   expect(await page.evaluate(()=>document.documentElement.scrollWidth)).toBe(360)
@@ -201,4 +258,366 @@ test('mobile profile keeps edits on failure and translates the fallback', async 
   await expect(page.locator('.sc-identity strong')).toHaveText('Қайрат')
   await expect(page.locator('.sc-profile-summary span')).toHaveText('Қ')
   expect(await page.evaluate(()=>document.documentElement.scrollWidth)).toBe(360)
+})
+
+const acceptedSession = {
+  verified:true, allowed_mode:'workspace', role:'student',
+  current_notice_version:'v2', notice_version:'v2', consent_state:'accepted',
+}
+
+test('a same-day neighbor is never mutated, and course management returns focus', async ({page}) => {
+  const rows = ['Interviews','Fieldwork'].map((title,i)=>({
+    id:'00000000-0000-4000-8000-00000000000'+(i+6), course_id:course,
+    date:'2027-01-15', state:'upcoming', completed:false, title, origin:'manual',
+  }))
+  const writes = []
+  await page.route('**/api/v2/**', route=>{
+    const req = route.request()
+    const path = new URL(req.url()).pathname
+    const reply = data=>route.fulfill({json:{request_id:'test',data}})
+    if (path.endsWith('/session')) return reply(acceptedSession)
+    if (path.endsWith('/courses/'+course)) return reply({id:course,name:'Research'})
+    if (req.method()==='PATCH') {
+      writes.push([path,req.postDataJSON()])
+      return reply({...rows[1],completed:true,state:'completed'})
+    }
+    return reply({items:path.endsWith('/deadlines')?rows:[],next_cursor:null})
+  })
+  await page.goto('/app/courses/'+course)
+  const actions = page.getByRole('button',{name:'Course actions'})
+  await expect(page.getByRole('button',{name:'Delete course'})).toHaveCount(0)
+  await actions.focus()
+  await page.keyboard.press('Enter')
+  await page.getByRole('button',{name:'Rename course'}).click()
+  await expect(page.getByRole('dialog').getByRole('textbox')).toHaveValue('Research')
+  await page.keyboard.press('Escape')
+  await expect(actions).toBeFocused()
+  await page.getByRole('button',{name:'Course deadlines',exact:true}).click()
+  await page.getByRole('button',{name:/Mark complete.*Fieldwork/}).click()
+  await expect(page.getByRole('button',{name:/Reopen deadline.*Fieldwork/})).toBeFocused()
+  await expect(page.getByRole('button',{name:/Mark complete.*Interviews/})).toBeVisible()
+  expect(writes).toEqual([['/api/v2/deadlines/'+rows[1].id,{completed:true}]])
+})
+
+test('wide passage rejects mismatches, retries and restores the transcript and draft', async ({page})=>{
+  await page.setViewportSize({width:1440,height:900})
+  const citation = {document_id:course,chunk_id:thread,quote:'Check section four.',page_or_section:'page:4'}
+  let requests = 0
+  await page.route('**/api/v2/**', route=>{
+    const url = new URL(route.request().url())
+    const path = url.pathname
+    const reply = data=>route.fulfill({json:{request_id:'test',data}})
+    const rows = items=>reply({items,next_cursor:null})
+    if (path.endsWith('/session')) return reply(acceptedSession)
+    if (path.endsWith('/courses/'+course)) return reply({id:course,name:'Physics '.repeat(10).trim()})
+    if (path.endsWith('/threads')) return rows([{id:thread,course_id:course}])
+    if (path.endsWith('/messages')) return rows(Array.from({length:12},(_,i)=>({
+      id:crypto.randomUUID(),text:'Answer '+i+' [1]',role:'assistant',locale:'en',kind:'grounded',citations:[citation],
+    })))
+    if (path.endsWith('/source')) {
+      expect(url.searchParams.get('chunk_id')).toBe(thread)
+      return reply(++requests===1 ? {...citation,chunk_id:course,quote:'Wrong passage'} :
+        {...citation, quote:'Context. '.repeat(125)+citation.quote})
+    }
+    return rows([])
+  })
+  await page.goto('/app/courses/'+course+'/chats/'+thread)
+  const field = page.getByRole('textbox',{name:'Question'})
+  await field.fill('Keep my draft')
+  const list = page.locator('.sc-chat-transcript')
+  const source = page.getByRole('button',{name:'Open source'}).nth(4)
+  await source.scrollIntoViewIfNeeded()
+  const scroll = await list.evaluate(el=>el.scrollTop)
+  expect(scroll).toBeGreaterThan(0)
+  await source.click()
+  const reader = page.getByRole('dialog')
+  await expect(reader.getByRole('alert')).toBeVisible()
+  await expect(reader).not.toContainText('Wrong passage')
+  await reader.getByRole('button',{name:'Retry'}).click()
+  await expect(reader.getByRole('button',{name:'Close'})).toBeFocused()
+  await expect(reader.locator('blockquote mark')).toHaveText(citation.quote)
+  expect(await reader.evaluate(el=>el.matches(':modal'))).toBe(false)
+  await page.keyboard.press('Escape')
+  await expect(source).toBeFocused()
+  await expect.poll(()=>list.evaluate(el=>el.scrollTop)).toBe(scroll)
+  await expect(field).toHaveValue('Keep my draft')
+  await expect(field).toBeInViewport({ratio:1})
+  expect(requests).toBe(2)
+  await source.click()
+  const mark = reader.locator('blockquote mark')
+  await expect(mark).toHaveText(citation.quote)
+  await mark.scrollIntoViewIfNeeded()
+  await expect(mark).toBeInViewport()
+  const next = page.getByRole('button',{name:'Open source'}).nth(10)
+  await next.scrollIntoViewIfNeeded()
+  await next.click()
+  await expect(next).toHaveAttribute('aria-expanded','true')
+  await expect(mark).toHaveText(citation.quote)
+  await expect(next).toBeInViewport()
+  await page.keyboard.press('Escape')
+  await expect(next).toBeFocused()
+  await next.click()
+  await expect(reader).toBeVisible()
+  const other = page.locator('button[aria-controls="work-chat"]')
+  await other.click()
+  await expect(reader).toHaveCount(0)
+  await expect(other).toBeFocused()
+  await expect(next).toBeInViewport()
+  await page.setViewportSize({width:320,height:500})
+  await page.locator('.sc-long-title').click()
+  await expect.poll(()=>list.evaluate(el=>el.clientHeight)).toBeGreaterThanOrEqual(110)
+  await field.scrollIntoViewIfNeeded()
+  await expect(field).toBeInViewport({ratio:1})
+})
+
+test('exhausted AI allows chat and uncertain sends reuse one intent', async ({page})=>{
+  const keys = []
+  const messages = []
+  await page.route('**/api/v2/**', async route=>{
+    const req = route.request()
+    const path = new URL(req.url()).pathname
+    const reply = data=>route.fulfill({json:{request_id:'test',data}})
+    if (path.endsWith('/session')) return reply(acceptedSession)
+    if (path.endsWith('/courses/'+course)) return reply({id:course,name:'Literature'})
+    if (path.endsWith('/usage')) return reply({daily_limit:10,used:10,server_time:'2026-12-18T04:00:00Z',resets_at:'2026-12-18T19:00:00Z'})
+    if (req.method()==='POST') {
+      keys.push(req.headers()['idempotency-key'])
+      if (keys.length===1) return route.abort()
+      if (keys.length===3) return route.fulfill({status:429,json:{error:{code:'chat_rate_limit'}}})
+      messages.push({id:crypto.randomUUID(),role:'assistant',text:'Local response',kind:'insufficient',citations:[],locale:'en'})
+      return reply(messages[0])
+    }
+    return reply({items:path.endsWith('/threads')?[{id:thread,course_id:course}]:path.endsWith('/messages')?messages:[],next_cursor:null})
+  })
+  await page.goto('/app/courses/'+course+'/chats/'+thread)
+  await expect(page.getByText(/Local answers still work/)).toBeVisible()
+  const field = page.getByRole('textbox')
+  await field.fill('When is the exam?')
+  await field.dispatchEvent('keydown',{key:'Enter', keyCode:229, bubbles:true, cancelable:true})
+  await field.dispatchEvent('keydown',{key:'Enter', repeat:true, bubbles:true, cancelable:true})
+  await expect(field).toBeEditable()
+  expect(keys).toHaveLength(0)
+  await page.getByRole('button',{name:'Send'}).click()
+  await expect(field).toHaveValue('When is the exam?')
+  await page.getByRole('button',{name:'Retry'}).click()
+  await expect(page.getByText('Local response')).toBeVisible()
+  await expect(field).toHaveValue('')
+  expect(keys).toHaveLength(2)
+  expect(keys[0]).toBeTruthy()
+  expect(keys[1]).toBe(keys[0])
+  await field.fill('Rejected draft')
+  await page.getByRole('button',{name:'Send'}).click()
+  await expect(page.locator('.sc-dock [role=alert]')).toBeVisible()
+  await expect(field).toBeEditable()
+  const refreshed = page.waitForResponse(r=>new URL(r.url()).pathname.endsWith('/messages'))
+  await page.evaluate(()=>window.dispatchEvent(new Event('visibilitychange')))
+  await refreshed
+  await expect(field).toHaveValue('Rejected draft')
+  expect(keys).toHaveLength(3)
+})
+
+test('operator can recover a failed report and distinguish no test run from empty', async ({page})=>{
+  let reads=0
+  await page.route('**/api/v2/**', route=>{
+    const url=new URL(route.request().url())
+    if (url.pathname.endsWith('/session')) return route.fulfill({json:{data:{...acceptedSession,role:'admin'}}})
+    if (url.searchParams.has('synthetic')) return route.fulfill({status:404,json:{error:{code:'not_found'}}})
+    if (++reads===1) return route.fulfill({status:503,json:{error:{code:'storage_unavailable'}}})
+    return route.fulfill({json:{request_id:'test',data:[]}})
+  })
+  await page.goto('/app/admin')
+  await expect(page.getByRole('alert')).toContainText('Could not load')
+  await page.getByRole('button',{name:'Retry'}).click()
+  await expect(page.getByText('No data for this report.')).toBeVisible()
+  await page.getByRole('button',{name:'Synthetic run'}).click()
+  await expect(page.getByText('No test run configured')).toBeVisible()
+  await expect(page.getByRole('button',{name:'Registered accounts'})).not.toHaveAttribute('aria-pressed',/.+/)
+  await expect(page.getByRole('table')).toHaveCount(0)
+})
+
+test('a deadline outage cannot hide the chat and retry leaves the draft intact', async ({page})=>{
+  let attempts=0
+  await page.route('**/api/v2/**',route=>{
+    const path=new URL(route.request().url()).pathname
+    const reply=data=>route.fulfill({json:{request_id:'test',data}})
+    if (path.endsWith('/session')) return reply(acceptedSession)
+    if (path.endsWith('/courses/'+course)) return reply({id:course,name:'History'})
+    if (path.endsWith('/deadlines') && ++attempts===1) return route.fulfill({status:503,json:{error:{code:'unavailable'}}})
+    return reply({items:path.endsWith('/threads')?[{id:thread,course_id:course}]:[],next_cursor:null})
+  })
+  await page.goto('/app/courses/'+course+'/chats/'+thread)
+  const field = page.getByRole('textbox')
+  await field.fill('Keep this question')
+  await page.getByRole('button',{name:'Course deadlines',exact:true}).click()
+  await expect(page.getByRole('alert')).toContainText('Could not load deadlines')
+  await page.getByRole('button',{name:'Retry'}).click()
+  await expect(page.getByText('No confirmed deadlines for this course yet.')).toBeVisible()
+  await page.getByRole('button',{name:'Chat',exact:true}).click()
+  await expect(field).toHaveValue('Keep this question')
+  expect(attempts).toBe(2)
+})
+
+test('a failed deadline toggle rolls back, then retries only the intended assignment', async ({page}) => {
+  const task = { id:thread, course_id:course, title:'Field notes', date:'2027-01-15',
+    state:'upcoming', completed:false, origin:'manual' }
+  const attempts = []
+  let release
+  const wait = new Promise(resolve => { release = resolve })
+  await page.route('**/api/v2/**', async route => {
+    const req = route.request()
+    const path = new URL(req.url()).pathname
+    const reply = data => route.fulfill({json:{request_id:'test',data}})
+    if (path.endsWith('/session')) return reply(acceptedSession)
+    if (path.endsWith('/courses/'+course)) return reply({id:course,name:'Research'})
+    if (req.method()==='PATCH') {
+      expect(path).toBe('/api/v2/deadlines/'+thread)
+      attempts.push(req.headers()['idempotency-key'])
+      if (attempts.length===1) {
+        await wait
+        return route.fulfill({status:503,json:{error:{code:'unavailable'}}})
+      }
+      if (attempts.length===2) return reply(task)
+      return reply({...task,completed:true,state:'completed'})
+    }
+    return reply({items:path.endsWith('/deadlines')?[task]:[],next_cursor:null})
+  })
+  await page.goto('/app/courses/'+course)
+  await expect(page.getByRole('link',{name:'All deadlines'})).toBeVisible()
+  await page.getByRole('button',{name:'Course deadlines'}).click()
+  const toggle = page.locator('#service-deadline-'+thread)
+  await toggle.click()
+  await expect(toggle).toBeDisabled()
+  await expect(toggle.locator('span')).toHaveAttribute('data-checked','true')
+  await page.getByRole('button',{name:'Chat',exact:true}).click()
+  release()
+  await expect(page.getByRole('alert')).toContainText('Field notes')
+  await page.getByRole('button',{name:'Course deadlines'}).click()
+  await expect(page.getByRole('alert')).toContainText('could not be confirmed')
+  await expect(toggle.locator('span')).toHaveAttribute('data-checked','false')
+  await page.getByRole('button',{name:'Retry'}).click()
+  await expect(page.getByRole('alert')).toContainText('changed')
+  await toggle.click()
+  await expect(toggle).toHaveAttribute('aria-label', /Reopen deadline/)
+  await expect(page.getByRole('alert')).toHaveCount(0)
+  expect(attempts).toHaveLength(3)
+  expect(attempts[2]).not.toBe(attempts[1])
+  expect(attempts[0]).toBeTruthy()
+  expect(attempts[1]).toBe(attempts[0])
+})
+
+test('usage has distinct unavailable and near-limit states without blocking the draft', async ({page}) => {
+  let available = false
+  await page.route('**/api/v2/**', route => {
+    const path = new URL(route.request().url()).pathname
+    const reply = data => route.fulfill({json:{request_id:'test',data}})
+    if (path.endsWith('/session')) return reply(acceptedSession)
+    if (path.endsWith('/courses/'+course)) return reply({id:course,name:'Statistics'})
+    if (path.endsWith('/usage')) return available
+      ? reply({daily_limit:17,used:15,server_time:'2026-12-20T04:00:00Z',resets_at:'2026-12-20T19:00:00Z'})
+      : route.fulfill({status:503,json:{error:{code:'unavailable'}}})
+    return reply({items:path.endsWith('/threads')?[{id:thread,course_id:course}]:[],next_cursor:null})
+  })
+  await page.goto('/app/courses/'+course+'/chats/'+thread)
+  const usage = page.locator('.sc-usage')
+  await expect(usage).toContainText('AI usage unavailable')
+  await expect(usage).not.toContainText('0/')
+  await page.getByRole('textbox').fill('Keep this question')
+  available = true
+  await usage.getByRole('button').click()
+  await expect(usage).toContainText('15/17')
+  await expect(usage).toContainText('Nearly at the limit')
+  await expect(usage.locator('small')).toBeHidden()
+  await usage.locator('summary').press('Enter')
+  await expect(usage.locator('small')).toContainText('midnight in Almaty')
+  await expect(page.getByRole('textbox')).toHaveValue('Keep this question')
+  await expect(page.getByRole('button',{name:'Send'})).toBeEnabled()
+})
+
+test('a delayed answer respects the current reading position and a single submit', async ({page}) => {
+  await page.setViewportSize({width:1280,height:720})
+  const messages = Array.from({length:40}, (_,i) => ({id:crypto.randomUUID(),role:'user',text:'Question '+i}))
+  let writes = 0
+  let release
+  const wait = new Promise(resolve => { release = resolve })
+  await page.route('**/api/v2/**', async route => {
+    const request = route.request()
+    const path = new URL(request.url()).pathname
+    const reply = data => route.fulfill({json:{request_id:'test',data}})
+    if (path.endsWith('/session')) return reply(acceptedSession)
+    if (path.endsWith('/courses/'+course)) return reply({id:course,name:'Physics'})
+    if (request.method()==='POST') {
+      writes++
+      await wait
+      messages.push({id:crypto.randomUUID(),role:'assistant',text:'A new answer',kind:'insufficient',citations:[],locale:'en'})
+      return reply(messages.at(-1))
+    }
+    if (path.endsWith('/usage')) return reply({daily_limit:10,used:writes,server_time:'2026-12-20T04:00:00Z',resets_at:'2026-12-20T19:00:00Z'})
+    return reply({items:path.endsWith('/threads')?[{id:thread,course_id:course}]:path.endsWith('/messages')?messages:[],next_cursor:null})
+  })
+  await page.goto('/app/courses/'+course+'/chats/'+thread)
+  const list = page.locator('.sc-chat-transcript')
+  await expect(list.locator('li').last()).toBeInViewport()
+  await page.getByRole('textbox').fill('Next question')
+  await page.getByRole('textbox').press('Enter')
+  await page.getByRole('textbox').press('Enter')
+  await expect(page.getByText('Sending…')).toBeVisible()
+  await list.focus()
+  await page.keyboard.press('Home')
+  await expect.poll(()=>list.evaluate(node=>node.scrollTop)).toBe(0)
+  release()
+  await expect(list).toContainText('A new answer')
+  await expect(page.locator('.sc-usage')).toContainText('1/10')
+  await expect.poll(()=>list.evaluate(node=>node.scrollTop)).toBe(0)
+  expect(writes).toBe(1)
+})
+
+test('retry reads the original report until an operator explicitly replaces it', async ({page}) => {
+  const calls = []
+  await page.addInitScript(id => {
+    history.replaceState({scReport:{id, synthetic:false}}, '')
+  },thread)
+  await page.route('**/api/v2/**', route=>{
+    const req = route.request()
+    const url = new URL(req.url())
+    if (url.pathname.endsWith('/session')) return route.fulfill({json:{data:{...acceptedSession, role:'admin'}}})
+    calls.push([req.method(),url.searchParams.get('snapshot_id')])
+    return route.fulfill({status:503,json:{error:{code:'storage_unavailable'}}})
+  })
+  await page.goto('/app/admin')
+  await page.getByRole('button',{name:'Retry'}).click()
+  await expect.poll(()=>calls).toEqual([['GET',thread],['GET',thread]])
+  await page.getByRole('button',{name:'New snapshot'}).click()
+  await expect.poll(()=>calls.at(-1)).toEqual(['POST',null])
+})
+
+test('editing a deadline confirms a lost completion receipt without reversing it', async ({page})=>{
+  const task = { id:thread, course_id:course, title:'Field notes', date:'2027-01-15',
+    state:'upcoming', completed:false, origin:'manual' }
+  const writes = []
+  await page.route('**/api/v2/**',route=>{
+    const req = route.request()
+    const path = new URL(req.url()).pathname
+    const reply = data=>route.fulfill({json:{request_id:'test',data}})
+    if (path.endsWith('/session')) return reply(acceptedSession)
+    if (path.endsWith('/courses/'+course)) return reply({id:course,name:'Research'})
+    if (req.method()==='PATCH') {
+      writes.push(req.postDataJSON())
+      if (writes.length===1) return route.abort()
+      return reply({...task, ...req.postDataJSON(), completed:true, state:'completed'})
+    }
+    return reply({items:path.endsWith('/deadlines')?[task]:[],next_cursor:null})
+  })
+  await page.goto('/app/courses/'+course)
+  await page.getByRole('button',{name:'Course deadlines'}).click()
+  const toggle = page.locator('#service-deadline-'+thread)
+  await toggle.click()
+  await expect(page.getByRole('button',{name:'Retry'})).toBeVisible()
+  await page.getByRole('button',{name:/Deadline actions.*Field notes/}).click()
+  await page.getByRole('button',{name:'Edit deadline'}).click()
+  const dialog = page.getByRole('dialog')
+  await dialog.getByRole('textbox',{name:'Title'}).fill('Revised notes')
+  await dialog.getByRole('button',{name:'Save'}).click()
+  await expect(toggle).toHaveAttribute('aria-label',/Reopen deadline.*Revised notes/)
+  await expect(page.getByRole('button',{name:'Retry'})).toHaveCount(0)
+  expect(writes).toEqual([{completed:true},{title:'Revised notes',date:task.date}])
 })

@@ -65,6 +65,7 @@ export default function ServiceUpload({client,courseId,accessToken,t,perform,pen
     if (!file || pending) return
     transfer.current ??= createTransfer({client,file,courseId,syllabus,accessToken})
     setProblem('')
+    setStatus('')
     setProgress(0)
     perform(async signal => {
       const receipt = await transfer.current(AbortSignal.any([signal, AbortSignal.timeout(120000)]), setProgress)
@@ -91,7 +92,7 @@ export default function ServiceUpload({client,courseId,accessToken,t,perform,pen
 
   return <div className="sc-upload">
     <small id="document-formats">{t('formats')}</small>
-    <small className="sc-muted">{t('uploadPolicy')}</small>
+    <details><summary>{t('uploadLimits')}</summary><small>{t('uploadPolicy')}</small></details>
     <small className="sc-muted">{t('textOnly')}</small>
     <div className="sc-work-file">
       <label className="sc-action">{t('chooseFile')}
@@ -100,19 +101,24 @@ export default function ServiceUpload({client,courseId,accessToken,t,perform,pen
       </label>
       {file && <span dir="auto">{file.name}</span>}
     </div>
+    {problem && <div role="alert" className="sc-error">
+      {problem === 'reloadNotice' ? <a href={location.pathname}>{t(problem)}</a> : t(problem)}
+    </div>}
     <label>
       <input type="checkbox" checked={syllabus} disabled={pending || !!transfer.current}
         onChange={event=>setSyllabus(event.target.checked)}/>
       {t('isSyllabus')}
     </label>
-    <Action primary disabled={pending || !file} onClick={upload}>{t(problem && file ? 'retry' : 'uploadFile')}</Action>
+    {file && <Action primary disabled={pending} onClick={upload}>{t(problem && file ? 'retry' : 'uploadFile')}</Action>}
     {file && !pending && <Action onClick={cancel}>{t('cancel')}</Action>}
     {progress !== null && file && <div role="status">
-      <progress aria-label={t('uploadFile')} value={progress} max={file.size}/>
-      {progress === file.size ? t('processing') : Math.floor(progress/file.size*100)+'%'}
-    </div>}
-    {problem && <div role="alert" className="sc-error">
-      {problem === 'reloadNotice' ? <a href={location.pathname}>{t(problem)}</a> : t(problem)}
+      {progress === file.size ? <>
+        <progress aria-label={t('processing')}/>
+        {t('processing')}
+      </> : <>
+        <progress aria-label={t('uploadFile')} value={progress} max={file.size}/>
+        {Math.floor(progress/file.size*100)}%
+      </>}
     </div>}
     {status && <p role="status">{t(status)}</p>}
   </div>
