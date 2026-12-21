@@ -195,40 +195,6 @@ function VerifiedSource({ client, citation, t, onDenied, number, multiple }) {
   </>
 }
 
-// Only style markers that the response actually contains and can resolve.
-// A paraphrase without offsets stays intact. Never match on a shared date.
-function Answer({ message }) {
-  if (!message.citations?.length) return message.text
-  // References.mark appends a group to each fact. Ignore literal markers
-  // inside the quoted source, including line breaks in rule exceptions.
-  if (message.citations.some(c => message.text.endsWith('«' + c.quote + '»'))) return message.text
-  let offset = 0
-  const parts = []
-  // first_fact can cut through nested quotes in either direction. Its
-  // exception is a single sentence immediately before References.mark.
-  // Consume the whole policy pair before considering ordinary quotations.
-  const tokens = /^(?:Rule and qualification in the source|Общее правило и оговорка из источника) — «.*?»\. «[^.!?;]*[.!?]»(?= (?:\[[1-9]\d?\])+$)|«|»| (?:\[[1-9]\d?\])+$/gms
-  const openings = []
-  const suffixes = []
-  for (const token of message.text.matchAll(tokens)) {
-    if (token[0] === '«') openings.push(suffixes.length)
-    else if (token[0] === '»') {
-      // Discard literal markers only when the quotation actually closes.
-      if (openings.length) suffixes.length = openings.pop()
-    } else if (token[0].startsWith(' ')) suffixes.push(token)
-    else openings.length = 0 // A new policy cannot continue a previous fact.
-  }
-  for (const token of suffixes) {
-    parts.push(message.text.slice(offset, token.index+1))
-    for (const marker of token[0].matchAll(/\[(\d+)\]/g)) {
-      parts.push(message.citations[Number(marker[1])-1]
-        ? <mark key={token.index+marker.index}>{marker[0]}</mark> : marker[0])
-    }
-    offset = token.index + token[0].length
-  }
-  return [...parts, message.text.slice(offset)]
-}
-
 function Usage({ client, t, sending }) {
   const [usage, setUsage] = useState(undefined)
   const [attempt, retry] = useState(0)
@@ -485,7 +451,9 @@ export function ThreadChat({ embedded, client, route, locale, t, signOut, draftR
         {messages.length ? <ol ref={transcript} className="sc-chat-transcript" tabIndex="0" role="list" aria-label={t('chatTranscript')}>
           {messages.map(message => <li key={message.id} data-role={message.role}>
             <strong>{t(message.role === 'user' ? 'chatYou' : 'chatAssistant')}</strong>
-            <p lang={message.locale} dir="auto"><Answer message={message}/></p>
+            {/* The API supplies citations but no answer offsets. Preserve
+                literal brackets and number only verified source controls. */}
+            <p lang={message.locale} dir="auto">{message.text}</p>
             {!!message.citations?.length && <div className="sc-chat-sources" role="group" aria-label={t('chatOpenSource')}>
               {message.citations.map((citation, index) => <VerifiedSource key={citation.chunk_id + ':' + index}
                 client={client} citation={citation} t={t} number={index+1} multiple={message.citations.length > 1}
