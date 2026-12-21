@@ -2,8 +2,8 @@
 
 **File 08 · SmartCampus Student Workspace · Owner: Gleb**
 **Evidence cutoff:** 18 December 2026, Asia/Almaty
-**Status:** Owner-prepared review draft; FINAL-15 — business case, backlog,
-resource plan and risks acceptance and independent review are pending.
+**Status:** Owner-prepared submission copy; FINAL-15 — business case, backlog,
+resource plan and risks acceptance and independent review remain pending.
 
 ## Executive summary
 
@@ -90,11 +90,16 @@ human time remain pending. No percentage share is assigned. See
 
 ## Decision, risks and next evidence
 
-Selected local and disposable test evidence supports implementation claims
-within those modes. It does not establish hosted release, pilot use, zero
-spend, remaining free-tier quota or actual labor. Keep personal workspace,
-recruitment and paid usage on HOLD until the release owner verifies
-authorization, account-specific quota, billing and privacy controls.
+As of 21 December 2026, the owner reports that the SmartCampus academic
+prototype has launched. This is an owner-reported project launch, not a
+verified public production or personal-workspace release: no deployment URL
+or release ID was provided for this report. The financial and performance
+evidence cutoff remains 18 December. Selected local and disposable test
+evidence supports implementation claims within those modes; it does not
+establish pilot use, zero spend, remaining free-tier quota or actual labor.
+Before enabling personal-workspace access, recruitment or paid usage, the
+release owner must verify authorization, account-specific quota, billing and
+privacy controls.
 
 Request the redacted Vercel/Supabase/provider usage and billing evidence for
 an explicit period, each owner's dated time confirmation, permissioned
@@ -105,12 +110,14 @@ evidence as a dated appendix; do not rewrite this 18 December cutoff.
 
 ### Slide-ready summary
 
-**On slide:** “USD 0 is the operating cap, not verified spend. Historical
-USD 2,040 is a forecast, not revenue. Actual cash and team hours remain
-unknown; the latest FINAL-board aggregates are reviewer-attested, with raw
-task-level exports still pending.”
+**On slide:** “The academic prototype has launched (owner-reported). USD 0 is
+the operating cap, not verified spend. Historical USD 2,040 is a forecast,
+not revenue. Actual cash and team hours remain unknown.”
 
-**Speaker notes:** Separate historical 8-SP SIS89 close from the 21-task
+**Speaker notes:** The launch is reported by the owner; the evidence packet
+does not identify a deployment URL or release ID and does not establish a
+public production or personal-workspace release. Separate historical 8-SP
+SIS89 close from the 21-task
 V2 board and from the 13-SP SIS6-7 planning baseline. Explain why discrete
 FINAL board observations cannot show daily throughput and that later
 aggregates are reviewer-attested pending their source export. The $2,040 projection
