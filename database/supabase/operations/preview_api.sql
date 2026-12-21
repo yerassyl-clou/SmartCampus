@@ -5,6 +5,7 @@ begin;
 set local lock_timeout='3s';
 create role smartcampus_workspace_api nologin noinherit;
 grant execute on function smartcampus_private.settle_processing_cpu(uuid,uuid,integer) to smartcampus_workspace_api;
+grant execute on function smartcampus_private.start_syllabus_chat() to smartcampus_workspace_api;
 grant execute on function smartcampus_private.chat_usage(),smartcampus_private.start_chat() to smartcampus_workspace_api;
 grant usage on schema public, smartcampus_private, auth to smartcampus_workspace_api;
 grant execute on function auth.uid(), auth.jwt(), public.workspace_session_access(),

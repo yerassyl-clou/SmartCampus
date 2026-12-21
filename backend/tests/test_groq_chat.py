@@ -120,14 +120,18 @@ def test_groq_dispatch(monkeypatch, synthetic_chat_cluster):
                     pg_chat.send(request, thread, question, denied, actor)
             assert len(calls) == 5
             for i in range(9):
-                if i % 4 == 0:
-                    db.execute("DELETE FROM smartcampus_private.chat_window")
                 local = pg_chat.Question(question=f"Cafeteria {i}?")
+                if i == 6:
+                    with pytest.raises(HTTPException, match="chat_rate_limit"):
+                        pg_chat.send(request, thread, local, uuid4(), actor)
+                    db.execute("UPDATE smartcampus_private.syllabus_window "
+                               "SET started_at=now()-interval '61 seconds'")
                 assert pg_chat.send(request, thread, local, uuid4(), actor)["data"]["kind"] == "insufficient"
             assert usage() == 6 and len(calls) == 5
             assert db.execute("SELECT count(*) FROM ai_usage_ledger").fetchone() == (10,)
             # A full provider budget must not disable local syllabus answers.
-            db.execute("DELETE FROM smartcampus_private.chat_window")
+            db.execute("UPDATE smartcampus_private.syllabus_window "
+                       "SET started_at=now()-interval '61 seconds'")
             db.execute("UPDATE courses SET title='OTD' WHERE id=%s", (course,))
             for index, text in enumerate((
                 "Discipline: Ocean Technology Design\nCourse Description: Students build wave sensors.",
