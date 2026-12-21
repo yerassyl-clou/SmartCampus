@@ -128,24 +128,32 @@ function ServiceWorkspaceView({ client, route, paneRef, locale, translate, inspe
     return () => load.abort()
   }, [client, courseId, listCourses, attempt, deny])
 
+  const pendingDates = useRef(null)
   const loadedCourseId = courseId && snapshot?.courses?.[0]?.id
   useEffect(()=>{
     if (!loadedCourseId) return
     const scope = new AbortController()
     const signal = AbortSignal.any([controller.current.signal,scope.signal])
+    const changes = new Map()
+    pendingDates.current = changes
     setDatesState('loading')
     client.listDeadlines({signal}).then(response=>{
       if (signal.aborted) return
       const page = pageData(response.data,deadlineRow)
-      // Preserve a candidate confirmed while the list request was in flight.
-      setSnapshot(current=>current && {
-        ...current, next:page.next, items:current.items.reduce(replaceRow,page.items),
-      })
+      // Only receipts newer than this read take precedence over the server.
+      const items = [...changes.values()].reduce(replaceRow, page.items)
+      pendingDates.current = null
+      setSnapshot(current=>current && { ...current, next:page.next, items })
       setDatesState('ready')
     }).catch(error=>{
-      if (!signal.aborted && !deny(error)) setDatesState('error')
+      if (signal.aborted) return
+      pendingDates.current = null
+      if (!deny(error)) setDatesState('error')
     })
-    return ()=>scope.abort()
+    return ()=>{
+      scope.abort()
+      if (pendingDates.current === changes) pendingDates.current = null
+    }
   },[client, loadedCourseId, datesAttempt, attempt, deny])
 
   async function perform(operation, onError) {
@@ -229,6 +237,7 @@ function ServiceWorkspaceView({ client, route, paneRef, locale, translate, inspe
 
   function updateDeadline(data) {
     const row = deadlineRow(data)
+    pendingDates.current?.set(row.id, row)
     // An edit receipt can confirm a status change whose response was lost.
     toggleKey.current.delete(row.id + ':' + row.completed)
     setFailedToggle(failure => failure?.id === row.id && failure.completed === row.completed ? null : failure)

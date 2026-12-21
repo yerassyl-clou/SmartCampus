@@ -142,7 +142,7 @@ test('processing survives reload, reads status only, and every cited row opens s
     })
     if (path.endsWith('/threads')) return rows({id:thread,course_id:course})
     if (path.endsWith('/messages')) return rows({
-      id:'00000000-0000-4000-8000-000000000006',text:'Practice [2] — 25% [1]\nFinal exam [2]',
+      id:'00000000-0000-4000-8000-000000000006',text:'Practice [2] — «Practice | 25%» [1]\n«Literal [1]\nFinal exam» [2]',
       kind:'grounded',role:'assistant',locale:'en',citations,
     })
     if (path.endsWith('/source')) {
@@ -320,6 +320,7 @@ test('wide passage rejects mismatches, retries and restores the transcript and d
   await expect(reader.getByRole('alert')).toBeVisible()
   await expect(reader).not.toContainText('Wrong passage')
   await reader.getByRole('button',{name:'Retry'}).click()
+  await expect(reader.getByRole('button',{name:'Close'})).toBeFocused()
   await expect(reader.locator('blockquote mark')).toHaveText(citation.quote)
   expect(await reader.evaluate(el=>el.matches(':modal'))).toBe(false)
   await page.keyboard.press('Escape')
@@ -368,6 +369,7 @@ test('exhausted AI allows chat and uncertain sends reuse one intent', async ({pa
     if (req.method()==='POST') {
       keys.push(req.headers()['idempotency-key'])
       if (keys.length===1) return route.abort()
+      if (keys.length===3) return route.fulfill({status:429,json:{error:{code:'chat_rate_limit'}}})
       messages.push({id:crypto.randomUUID(),role:'assistant',text:'Local response',kind:'insufficient',citations:[],locale:'en'})
       return reply(messages[0])
     }
@@ -389,6 +391,15 @@ test('exhausted AI allows chat and uncertain sends reuse one intent', async ({pa
   expect(keys).toHaveLength(2)
   expect(keys[0]).toBeTruthy()
   expect(keys[1]).toBe(keys[0])
+  await field.fill('Rejected draft')
+  await page.getByRole('button',{name:'Send'}).click()
+  await expect(page.locator('.sc-dock [role=alert]')).toBeVisible()
+  await expect(field).toBeEditable()
+  const refreshed = page.waitForResponse(r=>new URL(r.url()).pathname.endsWith('/messages'))
+  await page.evaluate(()=>window.dispatchEvent(new Event('visibilitychange')))
+  await refreshed
+  await expect(field).toHaveValue('Rejected draft')
+  expect(keys).toHaveLength(3)
 })
 
 test('operator can recover a failed report and distinguish no test run from empty', async ({page})=>{
