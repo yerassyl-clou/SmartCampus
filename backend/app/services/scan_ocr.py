@@ -1,5 +1,4 @@
 """Offline OCR with a bounded, line-based pass over ruled tables."""
-from collections import Counter
 from pathlib import Path
 import re
 
@@ -9,6 +8,19 @@ import tesserocr as tess
 
 MODELS = str(Path(__file__).with_name("tessdata"))
 MAX_CELLS = 160
+# This gate covers OCR percentages only, never native PDF or DOCX text.
+PERCENT = re.compile(r"(?<![\d.,])\d{1,3}(?:[.,]\d+)?\s*[%％]")
+MAX_PERCENT_CHECKS = 8
+
+
+class UncertainPercentage(Exception):
+    """Signal a recoverable upload failure, not partial Ready text."""
+
+
+def canonical(value):
+    return "".join(value.split()).replace("％", "%").replace(",", ".")
+
+
 EMAIL = re.compile(r"[\w.+-]+@[\w.-]+\.[A-Za-z]{2,}")
 
 
@@ -126,8 +138,9 @@ class Recognizer:
         mode = tess.PSM.SINGLE_LINE if crop.height <= 55 else tess.PSM.SINGLE_BLOCK
         padded = ImageOps.expand(trimmed, 14, fill=255)
         raw, confidence = self.capture(self.api, padded, mode)
+        api = self.api
         text = " ".join(raw.split())
-        if 5 <= len(text) <= 100 and ("@" in text or re.search(r"\.[a-zA-Z]{2,4}$", text)):
+        if not PERCENT.search(text) and 5 <= len(text) <= 100 and ("@" in text or re.search(r"\.[a-zA-Z]{2,4}$", text)):
             baseline = joined_lines(crop)
             if baseline:
                 value, _ = self.capture(self.api, ImageOps.expand(baseline, 10, fill=255), tess.PSM.SINGLE_LINE)
@@ -140,38 +153,85 @@ class Recognizer:
             # that the language of an English cell has changed.
             cyrillic = len(re.findall("[А-Яа-яЁё]", other))
             if score > confidence and cyrillic >= max(3, 2 * len(re.findall("[A-Za-z]", other))):
-                return " ".join(other.split())
-        return text
+                api, text = self.multilingual(), " ".join(other.split())
+        return self.check_percentages(api, padded, text)
 
-    def check_percentages(self, body, text):
-        # Re-read only uncertain, unique numeric tokens. Require agreement
-        # across thresholds and scales before changing any digit.
-        if "%" not in text:
+    def check_percentages(self, api, image, text):
+        """Do not publish a doubtful digit. Re-reads corroborate, never repair."""
+        numbers = [canonical(m[0]) for m in PERCENT.finditer(text)]
+        if not numbers:
             return text
-        candidates = []
-        for item in tess.iterate_level(self.api.GetIterator(), tess.RIL.WORD):
+        if self.low_resolution:
+            raise UncertainPercentage
+        # Materialize the iterator BEFORE reading another image into this API.
+        iterator = api.GetIterator()
+        if iterator is None:
+            raise UncertainPercentage
+        words = []
+        for item in tess.iterate_level(iterator, tess.RIL.WORD):
             word = item.GetUTF8Text(tess.RIL.WORD) or ""
-            if (re.fullmatch(r"\d{1,3}%", word) and item.Confidence(tess.RIL.WORD) < 85
-                    and text.count(word) == 1):
-                candidates.append((word, item.BoundingBox(tess.RIL.WORD)))
-        for word, (left, top, right, bottom) in candidates[:8]:
-            if right - left > 220 or bottom - top > 120:
+            if word.strip():
+                words.append((word, item.BoundingBox(tess.RIL.WORD), item.Confidence(tess.RIL.WORD)))
+        # Preserve positions: repeated values, and 4% vs 64%, are distinct.
+        joined = " ".join(word for word, _, _ in words)
+        matches = list(PERCENT.finditer(joined))
+        if numbers != [canonical(m[0]) for m in matches]:
+            raise UncertainPercentage
+        spans = []
+        cursor = 0
+        for word, box, score in words:
+            spans.append((cursor, cursor + len(word), box, score))
+            cursor += len(word) + 1
+        j = 0
+        for match, value in zip(matches, numbers):
+            while j < len(spans) and spans[j][1] <= match.start():
+                j += 1
+            k = j
+            while k < len(spans) and spans[k][0] < match.end():
+                k += 1
+            involved = spans[j:k]
+            # A dropped tens digit can yield a confident, plausible 4%.
+            if min(w[3] for w in involved) >= 85 and len(value[:-1]) != 1:
                 continue
-            cut = body.crop((left - 3, top - 4, right + 3, bottom + 4))
-            votes = Counter()
-            for scale in (1, 2):
-                image = cut.resize((cut.width * scale, cut.height * scale), Image.Resampling.LANCZOS)
-                for threshold in (150, 195):
-                    sample = image.point(lambda n: 255 if n > threshold else 0)
-                    reading, score = self.capture(self.api, ImageOps.expand(sample, 16, fill=255),
-                                                  tess.PSM.SINGLE_LINE)
-                    if score >= 80 and re.fullmatch(r"\d{1,3}%", reading):
-                        votes[reading] += 1
-            if votes and votes.most_common(1)[0][1] >= 3:
-                text = re.sub(r"(?<![\d.])" + word, votes.most_common(1)[0][0], text)
+            if self.remaining_checks <= 0 or any(w[2] is None for w in involved):
+                raise UncertainPercentage
+            self.remaining_checks -= 1
+            l = min(w[2][0] for w in involved)
+            t = min(w[2][1] for w in involved)
+            r = max(w[2][2] for w in involved)
+            b = max(w[2][3] for w in involved)
+            if not 0 < r - l <= 220 or not 0 < b - t <= 120:
+                raise UncertainPercentage
+            # Leave space for a missing glyph. A tight rectangle starting at
+            # the 4 cannot tell us whether there was a preceding 6.
+            margin = max(5, (b - t) * 3 // 4)
+            left = max(0, l - margin)
+            previous = spans[j - 1][2] if j else None
+            if previous and previous[2] <= l and min(previous[3], b) > max(previous[1], t):
+                # Do not clip the preceding label into a phantom first digit.
+                left = max(left, previous[2] + 1)
+            region = image.crop((min(left, l), max(0, t - 4),
+                                 min(image.width, r + 4), min(image.height, b + 4)))
+            reread_scores = []
+            for factor, threshold in ((1, 150), (2, 200)):
+                sample = region.resize((region.width * factor, region.height * factor),
+                                       Image.Resampling.LANCZOS)
+                sample = ImageOps.expand(sample.point(lambda n: 255 if n > threshold else 0), 16, fill=255)
+                reading, confidence = self.capture(api, sample, tess.PSM.SINGLE_LINE)
+                if canonical(reading) != value:
+                    raise UncertainPercentage
+                reread_scores.append(confidence)
+            # Isolated digits score lower than the same word in context.
+            # Require all three readings to agree, and at least two high
+            # confidences; two low-scoring guesses are not corroboration.
+            scores = sorted([min(w[3] for w in involved), *reread_scores])
+            if scores[0] < 40 or scores[1] < 80:
+                raise UncertainPercentage
         return text
 
-    def read(self, image, locator):
+    def read(self, image, locator, *, low_resolution=False):
+        self.low_resolution = low_resolution
+        self.remaining_checks = MAX_PERCENT_CHECKS
         if image.getextrema()[0] > 235:
             return
         image = deskew(image)
@@ -189,11 +249,12 @@ class Recognizer:
                 rows.append((f"{locator},row:{index}", " | ".join(values)))
                 body.paste(255, (xs[0] - 3, top - 2, xs[-1] + 3, bottom + 2))
         text, confidence = self.capture(self.api, body, tess.PSM.AUTO)
-        text = self.check_percentages(body, text)
+        api = self.api
         if confidence < 66 and len(text) > 40:
             other, score = self.capture(self.multilingual(), body, tess.PSM.AUTO)
             if score > confidence and re.search("[А-Яа-я]{3}", other):
-                text = other
+                api, text = self.multilingual(), other
+        text = self.check_percentages(api, body, text)
         if text:
             yield locator, text
         yield from rows

@@ -4,6 +4,7 @@ from itertools import groupby
 import re
 
 from .chat_v2 import EMPTY
+from .course_facts import CREDIT_QUESTION, credits, fact_fields, week_topics
 from .course_overview import overview, overview_target
 from .grading import exam_weight, grades
 from .syllabus_evidence import References, contacts, passages, policy
@@ -48,6 +49,8 @@ EXAM_NOUN = re.compile(
 OTHER = re.compile(r"стипенди|стоимост|сколько стоит|цена |парковк|столов|адрес (?:дома|прожив)|tuition|parking|cafeteria", re.I)
 SCALE = re.compile(r"шкал|буквенн|letter grades?|grad(?:ing|e) scale", re.IGNORECASE)
 MISSING = {
+    "ects": ("количество кредитов ECTS", "the number of ECTS credits"),
+    "credits": ("количество кредитов", "the number of course credits"),
     "overview": ("описание или цели этого курса", "a description or objectives for this course"),
     "grading": ("распределение баллов", "grade breakdown"),
     "exam_weight": ("вес экзамена", "exam weight"),
@@ -93,12 +96,15 @@ def plan(question, locale):
         if not clause.strip():
             continue
         selected = [key for key, regex in PATTERNS.items() if regex.search(clause)]
+        selected.extend(fact_fields(clause))
         if "grading" in selected and SCALE.search(clause):
             selected.remove("grading")
         if not selected and (name := overview_target(clause)) is not None:
             selected.append("overview")
             target = name
-        if EXAM_WEIGHT.search(clause):
+        # "How many credits is the final exam worth?" asks for credits,
+        # not grade points. Never report a percentage as this answer.
+        if EXAM_WEIGHT.search(clause) and not CREDIT_QUESTION.search(clause):
             if "grading" in selected and not re.search(r"распредел|разбивк|разбал+овк|итогов\w+ оцен|breakdown", clause, re.I):
                 selected.remove("grading")
             selected.append("exam_weight")
@@ -137,27 +143,38 @@ def state_answer(states, locale):
     return None
 
 
-def structured_answer(request, rows, states, *, course_title=""):
+def structured_answer(request, rows, states, *, course_title="", syllabus_ids=None):
     locale = request.locale
     ru = locale == "ru"
     refs = References(rows)
     found = {}
     incomplete = False
     variants = {key: {} for key in ("grading", "exam_weight", "midterm_exam_weight") if key in request.fields}
+    variants.update({key: {} for key in request.fields if key in ("credits", "ects") or key.startswith("week:")})
     profile = {"instructor", "contact", "phone"}.intersection(request.fields)
     best_profile = (0, False)
     # Select a whole instructor profile, never fill a missing address
     # with another document's contact details.
-    for _, source in groupby(rows, lambda row: row["document_id"]):
+    for document_id, source in groupby(rows, lambda row: row["document_id"]):
         blocks = list(passages(source))
         if "overview" in request.fields:
             facts = overview(blocks, request.target, course_title, ru)
             if len(facts) > len(found.get("overview", [])):
                 found["overview"] = facts
         for key, versions in variants.items():
+            if (key in ("credits", "ects") or key.startswith("week:")) and syllabus_ids is not None and document_id not in syllabus_ids:
+                continue
             if key == "grading":
                 facts, complete = grades(blocks, ru, calculation=request.calculation)
                 incomplete |= bool(facts) and not complete
+            elif key in ("credits", "ects"):
+                facts = credits(blocks, locale, ects_only=key == "ects")
+                # Distinct metadata values in one syllabus must not be silently reconciled.
+                for fact in facts:
+                    versions.setdefault((fact.text.casefold(),), [fact])
+                continue
+            elif key.startswith("week:"):
+                facts = week_topics(blocks, int(key.split(":")[1]))
             else:
                 facts = exam_weight(blocks, ru, key.startswith("midterm_"))
             if facts:
@@ -194,7 +211,11 @@ def structured_answer(request, rows, states, *, course_title=""):
                 output.append("Не удалось подтвердить описание этого курса. Уточните название или выберите нужный курс."
                               if ru else "I could not verify this description. Check the title or select the course.")
                 continue
-            label = MISSING[field][0 if ru else 1]
+            if field.startswith("week:"):
+                number = field.split(":")[1]
+                label = f"тему недели {number}" if ru else f"the topic for week {number}"
+            else:
+                label = MISSING[field][0 if ru else 1]
             if "midterm_" + field in request.fields:
                 label = label.replace("экзамена", "итогового экзамена").replace("exam", "final exam")
             missing.append(label)
@@ -216,6 +237,9 @@ def structured_answer(request, rows, states, *, course_title=""):
         output.append("Полной разбивки по видам работ в источнике нет." if ru else
                       "I could not verify a full breakdown by activity.")
     if missing:
+        if syllabus_ids == set() and any(f in ("credits", "ects") or f.startswith("week:") for f in request.fields):
+            output.append("Для этого вопроса загрузите документ с отметкой «Это силлабус»." if ru else
+                          "For this question, upload a document marked as the syllabus.")
         if {"pending", "processing"} & states:
             output.append(STATE_TEXT["processing"][locale])
         elif "failed" in states:

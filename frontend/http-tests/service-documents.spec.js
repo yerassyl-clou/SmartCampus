@@ -11,6 +11,7 @@ test('a lost PATCH receipt resumes the original file, then verifies the exact ca
   const candidate = {id:crypto.randomUUID(),course_id:course,title:'Brief',literal:'November 30',date:'2026-11-30',source}
   let ready = false
   let offset = 0
+  let deleteAttempts = 0
   const methods = []
   const proxyRequests = []
   await page.context().addCookies([{ name:'lab_access', value:'allowed', url:'http://127.0.0.1:5287', httpOnly:true }])
@@ -64,6 +65,7 @@ test('a lost PATCH receipt resumes the original file, then verifies the exact ca
     }
     expect(path.endsWith('/download')).toBe(false)
     if (path.endsWith('/'+documentId) && request.method()==='DELETE') {
+      deleteAttempts += 1
       ready = false
       return reply({status:'deleted'})
     }
@@ -85,10 +87,20 @@ test('a lost PATCH receipt resumes the original file, then verifies the exact ca
   await expect(page.getByRole('dialog')).toContainText(source.quote)
   await page.keyboard.press('Escape')
   await button('Delete document').click()
-  await page.getByRole('dialog').getByRole('button',{name:'Delete document'}).click()
+  const confirmDelete = page.getByRole('dialog', {name:'Delete document'})
+  await expect(confirmDelete).toContainText('any confirmed deadlines created from it')
+  await expect(confirmDelete).toContainText('Deadlines added manually are kept.')
+  expect(deleteAttempts).toBe(0)
+  await confirmDelete.getByRole('button', {name:'Cancel'}).click()
+  await expect(confirmDelete).toHaveCount(0)
+  await expect(page.getByText(row.title)).toBeVisible()
+  expect(deleteAttempts).toBe(0)
+  await button('Delete document').click()
+  await confirmDelete.getByRole('button', {name:'Delete document'}).click()
   await expect(page.getByText(row.title)).toHaveCount(0)
   await expect(page.getByText('Brief')).toHaveCount(0)
   expect(ready).toBe(false)
+  expect(deleteAttempts).toBe(1)
 })
 
 test('account removal requires explicit confirmation and reports only a pending receipt', async ({page}) => {
