@@ -136,15 +136,40 @@ class ApiV2ContractTests(unittest.TestCase):
 
     def test_session_and_courses_contract(self):
         sessions = [op for op in self.catalog["operations"] if op["path"] == "/api/v2/session"]
-        self.assertGreaterEqual(len(sessions), 2)
+        self.assertGreaterEqual(len(sessions), 5)
+        states = set()
+        declined_versions = set()
         for op in sessions:
             data = op["response"]["data"]
             self.assertIn(data["role"], {"student", "admin"})
             self.assertIs(data["verified"], True)
             self.assertEqual(data["allowed_mode"], "workspace")
             self.assertEqual(data["current_notice_version"], self.catalog["notice_version"])
-            self.assertIn(data["notice_version"], {self.catalog["notice_version"], None})
+            self.assertIn(data["consent_state"], {"accepted", "missing", "declined", "stale"})
+            states.add(data["consent_state"])
+            if data["consent_state"] == "accepted":
+                self.assertEqual(data["notice_version"], data["current_notice_version"])
+            elif data["consent_state"] == "missing":
+                self.assertIsNone(data["notice_version"])
+            elif data["consent_state"] == "declined":
+                version = data["notice_version"]
+                declined_versions.add(version)
+                if version is not None:
+                    self.assertIsInstance(version, str)
+                    self.assertTrue(version)
+                    self.assertNotEqual(version, data["current_notice_version"])
+            elif data["consent_state"] == "stale":
+                self.assertIsNotNone(data["notice_version"])
+                self.assertNotEqual(data["notice_version"], data["current_notice_version"])
             self.assertEqual(set(data["prefs"].keys()), {"locale", "theme"})
+        self.assertEqual(states, {"accepted", "missing", "declined", "stale"})
+        self.assertIn(None, declined_versions)
+        self.assertTrue(any(version is not None for version in declined_versions))
+
+        decline = next(op for op in self.catalog["operations"] if op.get("scenario") == "save_current_notice_decline")
+        self.assertEqual(decline["status"], 200)
+        self.assertEqual(decline["request"], {"notice_version": self.catalog["notice_version"], "accepted": False})
+        self.assertEqual(decline["response"]["data"], {"accepted": False})
 
         course_list = next(op for op in self.catalog["operations"] if op["method"] == "GET" and op["path"] == "/api/v2/courses")
         data = course_list["response"]["data"]
@@ -171,7 +196,7 @@ class ApiV2ContractTests(unittest.TestCase):
                 _decode_course_row(data)
             elif path == "/api/v2/courses" and method == "POST":
                 _decode_course_row(data)
-            elif path.endswith("/source") and method == "GET":
+            elif path.partition("?")[0].endswith("/source") and method == "GET":
                 _decode_source_row(data)
             elif path.endswith("/threads") and method in {"GET", "POST"}:
                 rows = data["items"] if method == "GET" else [data]
@@ -193,6 +218,24 @@ class ApiV2ContractTests(unittest.TestCase):
             elif path.endswith("/candidates") and method == "GET":
                 for row in data["items"]:
                     _decode_candidate_row(row, course_id)
+
+    def test_candidate_source_matches_chunk_lookup(self):
+        operations = self.catalog["operations"]
+        lookup = next(op for op in operations if op["method"] == "GET" and "/source?" in op["path"])
+        source = lookup["response"]["data"]
+        self.assertEqual(
+            lookup["path"],
+            f"/api/v2/documents/{source['document_id']}/source?chunk_id={source['chunk_id']}",
+        )
+        candidates = next(op for op in operations if op["method"] == "GET" and op["path"].endswith("/candidates"))
+        # The fixture contains two different full chunks. Chat citations, in
+        # contrast, may quote different substrings of a single chunk.
+        excerpts = {}
+        for row in candidates["response"]["data"]["items"]:
+            item = row["source"]
+            self.assertEqual(excerpts.setdefault(item["chunk_id"], item), item)
+        self.assertEqual(excerpts[source["chunk_id"]], source)
+        self.assertGreaterEqual(len(excerpts), 2)
 
     def test_admin_metrics_json_and_csv_parity(self):
         ops = self.catalog["operations"]
