@@ -260,7 +260,20 @@ def test_answer_validation_label_keeps_normalized_terminal_behavior(lab, monkeyp
     (json.dumps({"status": "grounded", "claims": [], "note": {PRIVATE: PRIVATE}}), "schema_note_shape"),
     (json.dumps({"status": "grounded", "claims": [], "note": "", PRIVATE: PRIVATE}), "schema_extra_field"),
     (json.dumps({"status": "grounded", "claims": [{"text": PRIVATE * 100, "quotes": [PRIVATE]}], "note": ""}),
-     "schema_field_limit"),
+     "schema_claim_text_too_long"),
+    (json.dumps({"status": "grounded", "claims": [{"text": "", "quotes": [PRIVATE]}], "note": ""}),
+     "schema_claim_text_empty"),
+    (json.dumps({"status": "grounded", "claims": [{"text": PRIVATE, "quotes": []}], "note": ""}),
+     "schema_quotes_empty"),
+    (json.dumps({"status": "grounded", "claims": [{"text": PRIVATE, "quotes": [""]}], "note": ""}),
+     "schema_quote_empty"),
+    (json.dumps({"status": "grounded", "claims": [{"text": PRIVATE, "quotes": [PRIVATE * 10]}], "note": ""}),
+     "schema_quote_too_long"),
+    (json.dumps({"status": "grounded", "claims": [{"text": PRIVATE, "quotes": [PRIVATE] * 4}], "note": ""}),
+     "schema_quotes_too_many"),
+    (json.dumps({"status": "grounded", "claims": [{"text": PRIVATE, "quotes": [PRIVATE]}] * 13, "note": ""}),
+     "schema_claims_too_many"),
+    (json.dumps({"status": "missing", "claims": [], "note": PRIVATE * 100}), "schema_note_too_long"),
     (f'{{"{PRIVATE}":', None),
 ])
 def test_schema_details_are_private_and_never_enable_fallback_or_publish(lab, caplog, content, detail):
@@ -296,9 +309,11 @@ def test_schema_details_are_private_and_never_enable_fallback_or_publish(lab, ca
     assert logs(caplog) == expected
 
 
-def test_v6_prompt_example_matches_the_strict_output_contract():
+def test_v7_prompt_example_matches_the_strict_output_contract():
     exemplar = prompt.SYSTEM.split("Format example (do not copy placeholders):\n", 1)[1].splitlines()[0]
-    assert prompt.SYSTEM_VERSION == "full-syllabus-v6"
+    assert prompt.SYSTEM_VERSION == "full-syllabus-v7"
+    assert "one short exact quote per fact" in prompt.SYSTEM
+    assert "Never use empty text, empty quotes" in prompt.SYSTEM
     assert _decode(exemplar).model_dump() == {
         "status": "grounded", "claims": [{"text": "<source clause>", "quotes": ["<source clause>"]}], "note": "",
     }

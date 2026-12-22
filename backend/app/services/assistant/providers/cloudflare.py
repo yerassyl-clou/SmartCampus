@@ -27,6 +27,11 @@ _ACCOUNT_ID = re.compile(r"[0-9a-f]{32}", re.ASCII)
 _MAX_CONTENT_BYTES = 48_000
 
 
+def utf8_token_bound(system: str, user: str) -> int:
+    """Conservative whole-request estimate; includes extra framing headroom."""
+    return (3 * (len(system.encode("utf-8")) + len(user.encode("utf-8"))) + 1) // 2 + 512
+
+
 def neuron_reservation(input_tokens: int, output_tokens: int) -> int:
     """Upper-bound the published unit conversion, separately from actual usage."""
     if any(type(value) is not int or value < 0 for value in (input_tokens, output_tokens)):

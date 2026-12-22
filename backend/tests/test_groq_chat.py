@@ -1,5 +1,6 @@
 """Offline provider transport against the disposable local chat database."""
 import json
+from pathlib import Path
 import time
 from types import SimpleNamespace
 from uuid import uuid4
@@ -24,9 +25,8 @@ def test_no_implicit_provider(monkeypatch):
         assert error.value.status_code == 503
 
 
-def test_groq_dispatch(monkeypatch, synthetic_chat_cluster):
+def _seed_chat(monkeypatch, dsn):
     import psycopg
-    dsn = synthetic_chat_cluster
     monkeypatch.setenv("SMARTCAMPUS_DATABASE_URL", dsn)
     monkeypatch.setenv("SMARTCAMPUS_AI_MODE", "groq")
     monkeypatch.setenv("GROQ_API_KEY", "synthetic")
@@ -43,6 +43,20 @@ def test_groq_dispatch(monkeypatch, synthetic_chat_cluster):
             VALUES (%s,%s,%s,'Outline','ready')""", (document, actor, course))
         db.execute("""INSERT INTO document_chunks(id,owner_key,document_id,chunk_index,locator,excerpt)
             VALUES (%s,%s,%s,0,'p1','Quiz due Monday. Week 3')""", (chunk, actor, document))
+
+    request = SimpleNamespace(method="POST", url=SimpleNamespace(path=f"/threads/{thread}/messages"),
+                              state=SimpleNamespace(request_id="test"))
+    question = pg_chat.Question(question="When is the quiz?")
+    token = verified_claims.set(dict(sub=actor, session_id=str(session), exp=int(time.time())+600,
+        role="authenticated", aud="authenticated", iss="https://staging.supabase.co/auth/v1",
+        is_anonymous=False, amr=[{"method":"oauth"}]))
+    return request, question, actor, thread, chunk, document, course, token
+
+
+def test_groq_dispatch(monkeypatch, synthetic_chat_cluster):
+    import psycopg
+    dsn = synthetic_chat_cluster
+    request, question, actor, thread, chunk, document, course, token = _seed_chat(monkeypatch, dsn)
 
     calls = []
     def transport(request):
@@ -62,12 +76,6 @@ def test_groq_dispatch(monkeypatch, synthetic_chat_cluster):
     sdk = openai.OpenAI
     monkeypatch.setattr(openai, "OpenAI", lambda **opts: sdk(
         **opts, http_client=httpx.Client(transport=httpx.MockTransport(transport))))
-    request = SimpleNamespace(method="POST", url=SimpleNamespace(path=f"/threads/{thread}/messages"),
-                              state=SimpleNamespace(request_id="test"))
-    question = pg_chat.Question(question="When is the quiz?")
-    token = verified_claims.set(dict(sub=actor, session_id=str(session), exp=int(time.time())+600,
-        role="authenticated", aud="authenticated", iss="https://staging.supabase.co/auth/v1",
-        is_anonymous=False, amr=[{"method":"oauth"}]))
     try:
         key = uuid4()
         for _ in range(2):
@@ -183,3 +191,104 @@ def test_hosted_rejects_legacy_groq_admission(monkeypatch, tag, limit, allowed):
     else:
         with pytest.raises(HTTPException, match="provider_unavailable"):
             pg_chat.admit(Db(), uuid4(), uuid4(), 1500)
+
+
+def test_hosted_groq_strict_policy(monkeypatch, synthetic_chat_cluster, caplog):
+    import psycopg
+    from psycopg.rows import dict_row
+
+    dsn = synthetic_chat_cluster
+    monkeypatch.setattr(pg_chat, "_hosted", lambda: True)
+    monkeypatch.setenv("SMARTCAMPUS_ORDINARY_GROQ_ACCOUNT_TAG", "fixture_account")
+    monkeypatch.setenv("SMARTCAMPUS_GROQ_RATE_LIMIT_OBSERVATIONS", "1")
+    request, question, actor, thread, chunk, document, _, token = _seed_chat(monkeypatch, dsn)
+    calls = []
+
+    def transport(req):
+        payload = json.loads(req.content)
+        calls.append(payload)
+        assert payload["service_tier"] == "on_demand" and payload["model"] == "openai/gpt-oss-20b"
+        assert str(document) not in str(payload)
+        headers = {"x-ratelimit-limit-requests": "100", "x-ratelimit-remaining-requests": "81",
+                   "x-ratelimit-limit-tokens": "8000", "x-ratelimit-remaining-tokens": "6023",
+                   "x-untrusted": "never-log-this"}
+        if len(calls) == 2:
+            headers["x-ratelimit-remaining-tokens"] = "0"
+            return httpx.Response(429, headers=headers, json={"error": {"message": "never-log-this"}})
+        return httpx.Response(200, headers=headers, json={
+            "id": "fixture", "object": "chat.completion", "created": 0, "model": payload["model"],
+            "usage": {"total_tokens": 117, "prompt_tokens": 100, "completion_tokens": 17},
+            "choices": [{"index": 0, "finish_reason": "stop", "message": {
+                "role": "assistant", "content": json.dumps({"chunk_id": str(chunk)})}}]})
+
+    sdk = openai.OpenAI
+    monkeypatch.setattr(openai, "OpenAI", lambda **opts: sdk(
+        **opts, http_client=httpx.Client(transport=httpx.MockTransport(transport))))
+    report = (Path(__file__).resolve().parents[2] / "database/supabase/operations/"
+              "ordinary_groq_metrics_readonly.sql").read_text()
+
+    def totals():
+        with psycopg.connect(dsn, row_factory=dict_row) as reader:
+            reader.execute("SET TRANSACTION READ ONLY")
+            return reader.execute(report).fetchone()
+
+    def grounded_turn():
+        key = uuid4()
+        result = pg_chat.send(request, thread, question, key, actor)["data"]
+        assert result["citations"][0]["quote"] == "Quiz due Monday."
+        assert pg_chat.send(request, thread, question, key, actor)["data"] == result
+
+    try:
+        with psycopg.connect(dsn, autocommit=True) as db:
+            assert totals()["proof"] == "off"
+            grounded_turn()
+            db.execute("""UPDATE smartcampus_private.ordinary_groq_policy SET enforced=true,
+                free_no_paid_verified=true,account_tag='fixture_account',evidence_sha256=repeat('a',64),
+                verified_at=now()-interval '10 minutes',valid_until=now()-interval '1 minute',
+                verified_rpd=100,verified_rpm=10,verified_tpd=200000,verified_tpm=8000,
+                external_rpd_bound=9,external_rpm_bound=1,external_tpd_bound=15000,external_tpm_bound=1000""")
+            stale = totals()
+            assert stale["proof"] == "unverified" and stale["global_cap"] is None
+            assert stale["rolling_requests_left_24h"] is None
+            grounded_turn()
+            db.execute("""UPDATE smartcampus_private.ordinary_groq_policy
+                          SET valid_until=now()+interval '1 hour', external_rpm_bound=4""")
+            assert totals()["rolling_requests_left_60s"] == 0
+            grounded_turn()
+            db.execute("UPDATE smartcampus_private.ordinary_groq_policy SET external_rpm_bound=1")
+            with monkeypatch.context() as mismatch:
+                mismatch.setenv("SMARTCAMPUS_ORDINARY_GROQ_ACCOUNT_TAG", "wrong_account")
+                grounded_turn()
+            assert not calls and db.execute("SELECT count(*) FROM ai_usage_ledger").fetchone() == (0,)
+            db.execute("DELETE FROM smartcampus_private.chat_window")
+            with monkeypatch.context() as missing:
+                missing.delenv("GROQ_API_KEY")
+                grounded_turn()
+            assert not calls
+            grounded_turn()
+            assert len(calls) == 1
+            key = uuid4()
+            for _ in range(2):
+                with pytest.raises(HTTPException, match="provider_rate_limit"):
+                    pg_chat.send(request, thread, question, key, actor)
+            assert len(calls) == 2
+            assert "rpd_limit=100 rpd_remaining=81 tpm_limit=8000 tpm_remaining=6023" in caplog.text
+            assert "tpm_remaining=0" in caplog.text and "never-log-this" not in caplog.text
+            used = pg_chat.chat_usage(request, actor)["data"]
+            assert (used["used"], used["daily_limit"]) == (2, 15)
+            summary = totals()
+            assert (summary["proof"], summary["global_cap"], summary["registered_cap"]) == ("current", 81, 66)
+            assert (summary["global_today"], summary["registered_today"]) == (2, 2)
+            assert (summary["settled_success_24h"], summary["known_tokens_24h"]) == (1, 117)
+            assert (summary["unknown_usage_24h"], summary["recorded_upstream_429_24h"]) == (1, 1)
+            assert (summary["rolling_requests_left_24h"], summary["rolling_requests_left_60s"]) == (79, 1)
+            assert (summary["rolling_tokens_left_24h"], summary["rolling_tokens_left_60s"]) == (147000, 2000)
+            db.execute("""INSERT INTO ai_usage_ledger(operation_id,actor_class,subject_key,almaty_day,
+                reserved_tokens,state,send_started_at,charged_tokens,outcome_code,dispatch_almaty_day)
+                SELECT gen_random_uuid(),'registered',%s,(now() at time zone 'Asia/Almaty')::date,
+                  1500,'settled',now()-interval '5 minutes',100,'groq',(now() at time zone 'Asia/Almaty')::date
+                FROM generate_series(1,13)""", (actor,))
+            grounded_turn()
+            assert len(calls) == 2 and pg_chat.chat_usage(request, actor)["data"]["used"] == 15
+    finally:
+        verified_claims.reset(token)

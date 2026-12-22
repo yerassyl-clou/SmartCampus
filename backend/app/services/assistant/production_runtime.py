@@ -48,7 +48,7 @@ class ProductionRuntimeAdapter:
                 raise ValueError("invalid production runtime configuration")
             object.__setattr__(self, name, MappingProxyType(dict(pins)))
 
-    def resolve(self, env):
+    def resolve(self, env, *, read_attestation=None):
         if env.get("VERCEL_ENV") != "production" or env.get("VERCEL_TARGET_ENV") != "production":
             return None
         try:
@@ -67,5 +67,5 @@ class ProductionRuntimeAdapter:
         return _RequestApprovalResolver(
             env, verified_deployment=self.expected, public_keys=self.release_keys,
             token_bounds=self.token_bounds, approved_attestation=self.approved_attestation,
-            identity_alive=identity_alive,
+            identity_alive=identity_alive, read_attestation=read_attestation,
         )

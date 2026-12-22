@@ -64,6 +64,14 @@ class AnswerSchemaDetail(Enum):
     QUOTES = "schema_quotes_shape"
     NOTE = "schema_note_shape"
     EXTRA = "schema_extra_field"
+    CLAIMS_LONG = "schema_claims_too_many"
+    TEXT_EMPTY = "schema_claim_text_empty"
+    TEXT_LONG = "schema_claim_text_too_long"
+    QUOTES_EMPTY = "schema_quotes_empty"
+    QUOTES_LONG = "schema_quotes_too_many"
+    QUOTE_EMPTY = "schema_quote_empty"
+    QUOTE_LONG = "schema_quote_too_long"
+    NOTE_LONG = "schema_note_too_long"
     LIMIT = "schema_field_limit"
     OTHER = "schema_other"
 
@@ -255,6 +263,27 @@ def _schema_detail(error: PydanticValidationError) -> AnswerSchemaDetail:
     if kind == "extra_forbidden":
         return AnswerSchemaDetail.EXTRA
     if kind in ("too_short", "too_long", "string_too_short", "string_too_long"):
+        # Match only known fields and list indices. Keep unknown limits generic.
+        if path == ("claims",) and kind == "too_long":
+            return AnswerSchemaDetail.CLAIMS_LONG
+        if path == ("note",) and kind == "string_too_long":
+            return AnswerSchemaDetail.NOTE_LONG
+        if len(path) >= 3 and path[0] == "claims" and type(path[1]) is int:
+            if path[2:] == ("text",):
+                if kind == "string_too_short":
+                    return AnswerSchemaDetail.TEXT_EMPTY
+                if kind == "string_too_long":
+                    return AnswerSchemaDetail.TEXT_LONG
+            if path[2:] == ("quotes",):
+                if kind == "too_short":
+                    return AnswerSchemaDetail.QUOTES_EMPTY
+                if kind == "too_long":
+                    return AnswerSchemaDetail.QUOTES_LONG
+            if len(path) == 4 and path[2] == "quotes" and type(path[3]) is int:
+                if kind == "string_too_short":
+                    return AnswerSchemaDetail.QUOTE_EMPTY
+                if kind == "string_too_long":
+                    return AnswerSchemaDetail.QUOTE_LONG
         return AnswerSchemaDetail.LIMIT
     if not path and kind == "model_type":
         return AnswerSchemaDetail.ROOT_TYPE
@@ -271,7 +300,7 @@ def _schema_detail(error: PydanticValidationError) -> AnswerSchemaDetail:
     return AnswerSchemaDetail.OTHER
 
 
-def _decode(content: str) -> _Answer:
+def _decode_json(content: str) -> object:
     try:
         if not isinstance(content, str) or len(content.encode()) > MAX_RESPONSE_BYTES:
             raise ValidationError()
@@ -283,15 +312,22 @@ def _decode(content: str) -> _Answer:
             if len(lines) < 3 or lines[0].casefold() not in ("```", "```json") or lines[-1] != "```":
                 raise ValueError()
             clean = "\n".join(lines[1:-1])
-        data = json.loads(clean, object_pairs_hook=_pairs, parse_constant=_bad_constant)
+        return json.loads(clean, object_pairs_hook=_pairs, parse_constant=_bad_constant)
     except (ValueError, RecursionError):
         raise ValidationError(AnswerRejection.JSON) from None
+
+
+def _strict_answer(data: object) -> _Answer:
     try:
         return _Answer.model_validate(data)
     except PydanticValidationError as exc:
         raise ValidationError(AnswerRejection.SCHEMA, schema_detail=_schema_detail(exc)) from None
     except (ValueError, RecursionError):
         raise ValidationError(AnswerRejection.SCHEMA) from None
+
+
+def _decode(content: str) -> _Answer:
+    return _strict_answer(_decode_json(content))
 
 
 def _key(text: str) -> str:
@@ -985,6 +1021,49 @@ def _relevant_excerpt(
     return source
 
 
+def _delivery_claims(content: str, snapshot: FullSyllabusContext) -> tuple[_Answer, AnswerSchemaDetail | None]:
+    """Discard only an entire incomplete item, never repair its evidence.
+
+    Upper bounds, keys, types and source boundaries remain hard errors.
+    Validate the original JSON strictly first. Only the three lower bounds
+    inside a grounded/partial claims list can trigger a second local check.
+    """
+    data = _decode_json(content)
+    try:
+        return _strict_answer(data), None
+    except ValidationError as exc:
+        detail = exc.schema_detail
+        if (detail not in (AnswerSchemaDetail.TEXT_EMPTY, AnswerSchemaDetail.QUOTES_EMPTY,
+                           AnswerSchemaDetail.QUOTE_EMPTY)
+                or type(data) is not dict or data.get("status") not in ("grounded", "partial")
+                or type(data.get("claims")) is not list or not 2 <= len(data["claims"]) <= 12):
+            raise
+        keep = []
+        starts = [span.start for span in snapshot.spans]
+        for item in data["claims"]:
+            # Pydantic may have found more errors after the first. Validate
+            # each discarded row independently, including all nonempty quotes.
+            if type(item) is not dict or item.keys() != {"text", "quotes"}:
+                raise
+            text, quotes = item["text"], item["quotes"]
+            if (type(text) is not str or len(text) > 650 or type(quotes) is not list
+                    or len(quotes) > 3 or any(type(q) is not str or len(q) > 450 for q in quotes)):
+                raise
+            if text and quotes and all(quotes):
+                keep.append(item)
+                continue
+            if (text and (not _safe_quote_for_text(text) or any(ord(c) < 32 for c in text))
+                    or len(set(quotes)) != len(quotes)):
+                raise
+            for quote in quotes:
+                if quote:
+                    _locate(quote, snapshot, starts)
+        if not keep:
+            raise
+        # The original status, note and unknown keys are still checked.
+        return _strict_answer({**data, "claims": keep}), detail
+
+
 def _validate(
     content: str,
     snapshot: FullSyllabusContext,
@@ -996,7 +1075,7 @@ def _validate(
     """Return only verified text and stable citation offsets; ignore all model notes."""
     if locale not in _NOTES:
         raise ValidationError()
-    result = _decode(content)
+    result, dropped = _delivery_claims(content, snapshot) if delivery else (_decode(content), None)
     if result.note.strip() and not _safe_quote_for_text(result.note):
         raise ValidationError()
     notes = _NOTES[locale]
@@ -1017,7 +1096,8 @@ def _validate(
     requested_week = _weeks(question)
     if len(requested_week) > 1:
         raise ValidationError()  # Multi-week aggregation is not inferred.
-    withheld = None
+    withheld = AnswerRejection.SCHEMA if dropped else None
+    verified = False
     for claim in result.claims:
         text = claim.text.strip()
         if not _safe_quote_for_text(text) or any(ord(char) < 32 for char in text):
@@ -1046,6 +1126,8 @@ def _validate(
                 continue
             text = excerpt
             render_text = notes["quote"] + ": «" + excerpt + "»"
+        else:
+            verified = True
 
         used: set[int] = set()
         for quote in quotes:
@@ -1062,6 +1144,8 @@ def _validate(
         texts.append(text)
         rendered.append(render_text + " " + "".join(f"[{index}]" for index in sorted(used)))
 
+    if dropped and not verified:
+        raise ValidationError(AnswerRejection.SCHEMA, schema_detail=dropped)
     if not texts:
         if delivery:
             return ValidatedAnswer("missing", "insufficient", notes["missing"], (), withheld)

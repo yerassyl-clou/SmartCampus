@@ -476,13 +476,21 @@ def send(request: Request, ident: UUID, body: Question, key: Key, actor=Depends(
                                            syllabus_ids=syllabus_ids)
             elif not result:
                 groq = os.getenv("SMARTCAMPUS_AI_MODE") == "groq"
-                if _hosted() and (not groq or not _strict_chat_budget(db)):
-                    # Only ordinary chat can answer from a local excerpt. Never
-                    # send or charge for it when hosted capacity is unverified.
+                secret = os.getenv("GROQ_API_KEY", "").strip() if groq else ""
+                hosted = _hosted()
+                if hosted and (not secret or not _strict_chat_budget(db)):
                     result = extract_answer(body, rows)
                 else:
-                    secret = os.getenv("GROQ_API_KEY", "").strip() if groq else ""
-                    result, tokens = select_answer(body, rows, secret, before_send)
+                    try:
+                        result, tokens = select_answer(body, rows, secret, before_send)
+                    except HTTPException as denied:
+                        # An expired proof or exhausted pool rolls back the
+                        # reservation savepoint. A send, even an ambiguous one,
+                        # must still settle and keep its original error.
+                        if (not hosted or dispatched or
+                                denied.detail not in ("provider_unavailable", "chat_limit")):
+                            raise
+                        result = extract_answer(body, rows)
         except Exception as exc:
             error = exc if isinstance(exc, HTTPException) else HTTPException(503, "provider_unavailable")
         if not dispatched:

@@ -152,7 +152,10 @@ function Usage({ client, t, sending }) {
         {t('chatUsage').replace('{used}', usage.used).replace('{limit}', usage.limit)}
         {near && <strong className="sc-warm">{t('chatNearLimit')}</strong>}
       </summary>
-      <small>{t('chatReset')}</small>
+      <small>
+        {t('chatRemaining').replace('{remaining}', Math.max(0, usage.limit - usage.used))}{' '}
+        {t('chatReset')}
+      </small>
     </details> : usage === undefined ? t('chatUsagePending') : <>
       {t('chatUsageUnknown')}
       <Action className="sc-link" disabled={sending} onClick={() => {

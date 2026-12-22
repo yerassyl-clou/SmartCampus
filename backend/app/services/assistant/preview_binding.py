@@ -16,6 +16,7 @@ from ...routes.v2.assistant import AssistantFailure, DisabledAssistant
 from .audience import SYNTHETIC_CANARY_QUESTIONS
 from .catalog import ServerRouteCatalog, VerifiedCapacity
 from .contracts import ROUTES
+from .providers.cloudflare import utf8_token_bound as _preview_bound
 from .diagnostics import capture_preview_diagnostics
 from .service import SynchronousAssistant
 
@@ -40,12 +41,6 @@ def _json_pairs(items):
             raise ValueError("duplicate")
         row[key] = value
     return row
-
-
-def _preview_bound(system, user):
-    # Preview only, and only for routes whose byte-level bound was separately
-    # checked. Include conservative wrapper/framing headroom; never trim any text.
-    return (3 * (len(system.encode("utf-8")) + len(user.encode("utf-8"))) + 1) // 2 + 512
 
 
 def _protected_preview(env):

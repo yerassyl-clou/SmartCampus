@@ -6,6 +6,8 @@ review, mismatched/expired configuration or two enabled gates means
 revoke-only through the existing independent Preview revoke binding.
 """
 from collections.abc import Mapping
+from contextvars import ContextVar
+from hashlib import sha256
 from inspect import Parameter, signature
 import json
 import re
@@ -44,6 +46,18 @@ _FIELDS = frozenset((
 _ACCOUNT = re.compile(r"[0-9a-f]{32}\Z", re.ASCII)
 
 
+_sent_fingerprint = ContextVar("preview_route_receipt", default=None)
+
+
+def _preview_send(request, *, timeout_seconds):
+    reply = send_once(request, timeout_seconds=timeout_seconds)
+    if request.provider == "cloudflare" and reply.status_code == 200:
+        auth = request.headers.get("Authorization", "")
+        if auth.startswith("Bearer ") and len(auth) >= 23 and auth.isascii():
+            _sent_fingerprint.set(sha256(auth[7:].encode("ascii")).hexdigest())
+    return reply
+
+
 class _DiagnosedFixtureAssistant(HeldPreviewV2Assistant):
     # The synthetic gate accepts neither task context nor follow-up hints.
     def status(self, *, actor):
@@ -56,8 +70,25 @@ class _DiagnosedFixtureAssistant(HeldPreviewV2Assistant):
         return result.model_copy(update={"follow_up_references": False}) if payload.accepted else result
 
     def ask(self, *, actor, key, thread_id, payload):
-        with capture_preview_diagnostics():
-            return super().ask(actor=actor, key=key, thread_id=thread_id, payload=payload)
+        import os
+        token = _sent_fingerprint.set(None)
+        try:
+            with capture_preview_diagnostics():
+                result = super().ask(actor=actor, key=key, thread_id=thread_id, payload=payload)
+            # Bind the exact successful synthetic transport to a private deployment
+            # receipt. Never expose credentials or alter generation/replay semantics.
+            digest = _sent_fingerprint.get()
+            if digest and os.getenv("VERCEL_ENV") == "preview":
+                try:
+                    from ...data.workspace_pg import transaction
+                    with transaction(actor, consent=True) as db:
+                        db.execute("select smartcampus_private.record_preview_route(%s,%s)",
+                                   (os.environ["VERCEL_DEPLOYMENT_ID"], digest))
+                except Exception:
+                    pass  # Missing evidence prevents signing, never repeat a send.
+            return result
+        finally:
+            _sent_fingerprint.reset(token)
 
 
 def _profile(raw, now, fixture_deadline):
@@ -162,6 +193,6 @@ def preview_assistant_v2(env: Mapping[str, str], *, clock=time.time):
     service = SynchronousAssistant(
         {recipient: notice}, gate.wrap_catalog(single_cloudflare),
         hooks_factory=gate.wrap_runtime(ExternalRuntime), enabled=True,
-        send=send_once, production_scope=False, synthetic_routing_v2=True, preview_fixture_guard=gate,
+        send=_preview_send, production_scope=False, synthetic_routing_v2=True, preview_fixture_guard=gate,
     )
     return _DiagnosedFixtureAssistant(gate, service, revoke)
