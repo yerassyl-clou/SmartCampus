@@ -295,6 +295,9 @@ class SynchronousAssistant:
                 checked = validate_delivery(prepared, payload, result)
             except ValidationError as exc:
                 diagnostic(result.provider, "validation", exc.reason.value, usage_known=result.usage_known)
+                if exc.schema_detail is not None:
+                    diagnostic(result.provider, "validation_schema", exc.schema_detail.value,
+                               usage_known=result.usage_known)
                 raise RoutingInvalidOutput() from None
             except AssistantFailure:
                 diagnostic(result.provider, "validation", "delivery_contract_rejected", usage_known=result.usage_known)

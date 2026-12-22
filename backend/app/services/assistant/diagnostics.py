@@ -30,6 +30,12 @@ _LABELS = {
         "answer_schema_invalid", "quote_location_rejected", "numeric_date_evidence_rejected",
         "semantic_evidence_rejected",
     }),
+    "validation_schema": frozenset({
+        "schema_root_type", "schema_status_missing", "schema_claims_missing",
+        "schema_note_missing", "schema_status", "schema_claims_shape", "schema_claim_shape",
+        "schema_quotes_shape", "schema_note_shape", "schema_extra_field", "schema_field_limit",
+        "schema_other",
+    }),
     "routing": frozenset({"transport_exception", "adapter_exception", "invalid_wire_reply",
                           "ambiguous_wire_reply", "invalid_adapter_result"}),
 }

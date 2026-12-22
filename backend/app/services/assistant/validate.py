@@ -17,6 +17,7 @@ from typing import Annotated, Literal
 from uuid import UUID
 
 from pydantic import BaseModel, ConfigDict, Field, StringConstraints
+from pydantic import ValidationError as PydanticValidationError
 
 from ..grading import grades
 from ..syllabus_evidence import passages
@@ -52,11 +53,29 @@ class AnswerRejection(Enum):
     SEMANTIC = "semantic_evidence_rejected"
 
 
+class AnswerSchemaDetail(Enum):
+    ROOT_TYPE = "schema_root_type"
+    STATUS_MISSING = "schema_status_missing"
+    CLAIMS_MISSING = "schema_claims_missing"
+    NOTE_MISSING = "schema_note_missing"
+    STATUS = "schema_status"
+    CLAIMS = "schema_claims_shape"
+    CLAIM = "schema_claim_shape"
+    QUOTES = "schema_quotes_shape"
+    NOTE = "schema_note_shape"
+    EXTRA = "schema_extra_field"
+    LIMIT = "schema_field_limit"
+    OTHER = "schema_other"
+
+
 class ValidationError(ValueError):
     code = "assistant_unverified_answer"
 
-    def __init__(self, reason: AnswerRejection = AnswerRejection.DEFAULT) -> None:
+    def __init__(self, reason: AnswerRejection = AnswerRejection.DEFAULT, *,
+                 schema_detail: AnswerSchemaDetail | None = None) -> None:
         self.reason = reason if type(reason) is AnswerRejection else AnswerRejection.DEFAULT
+        self.schema_detail = schema_detail if (self.reason is AnswerRejection.SCHEMA
+                                                and type(schema_detail) is AnswerSchemaDetail) else None
         # Keep the only public/settlement exception string unchanged.
         super().__init__(self.code)
 
@@ -217,6 +236,30 @@ def _bad_constant(_constant):
     raise ValidationError()
 
 
+def _schema_detail(error: PydanticValidationError) -> AnswerSchemaDetail:
+    # Select one closed label. Never emit Pydantic messages, input, context or
+    # locations: extra-field locations can contain arbitrary provider keys.
+    first = next(iter(error.errors(include_url=False, include_context=False, include_input=False)), {})
+    kind, path = first.get("type"), first.get("loc", ())
+    if kind == "extra_forbidden":
+        return AnswerSchemaDetail.EXTRA
+    if kind in ("too_short", "too_long", "string_too_short", "string_too_long"):
+        return AnswerSchemaDetail.LIMIT
+    if not path and kind == "model_type":
+        return AnswerSchemaDetail.ROOT_TYPE
+    if path == ("status",):
+        return AnswerSchemaDetail.STATUS_MISSING if kind == "missing" else AnswerSchemaDetail.STATUS
+    if path == ("claims",):
+        return AnswerSchemaDetail.CLAIMS_MISSING if kind == "missing" else AnswerSchemaDetail.CLAIMS
+    if path == ("note",):
+        return AnswerSchemaDetail.NOTE_MISSING if kind == "missing" else AnswerSchemaDetail.NOTE
+    if len(path) >= 2 and path[0] == "claims" and type(path[1]) is int:
+        if len(path) >= 3 and path[2] == "quotes":
+            return AnswerSchemaDetail.QUOTES
+        return AnswerSchemaDetail.CLAIM
+    return AnswerSchemaDetail.OTHER
+
+
 def _decode(content: str) -> _Answer:
     try:
         if not isinstance(content, str) or len(content.encode()) > MAX_RESPONSE_BYTES:
@@ -226,6 +269,8 @@ def _decode(content: str) -> _Answer:
         raise ValidationError(AnswerRejection.JSON) from None
     try:
         return _Answer.model_validate(data)
+    except PydanticValidationError as exc:
+        raise ValidationError(AnswerRejection.SCHEMA, schema_detail=_schema_detail(exc)) from None
     except (ValueError, RecursionError):
         raise ValidationError(AnswerRejection.SCHEMA) from None
 

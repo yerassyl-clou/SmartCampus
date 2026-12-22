@@ -1,5 +1,6 @@
 """Diagnostics must never change send/settle behavior or retain provider data."""
 from contextlib import nullcontext
+from dataclasses import replace
 import json
 import logging
 import re
@@ -10,9 +11,9 @@ import pytest
 
 from backend.app.routes.v2.assistant import AssistantFailure
 from backend.app.services.assistant import preview_binding as binding, service
-from backend.app.services.assistant import diagnostics
-from backend.app.services.assistant.validate import AnswerRejection
-from backend.app.services.assistant.contracts import PromptEnvelope, RoutePolicy, WireReply
+from backend.app.services.assistant import diagnostics, prompt
+from backend.app.services.assistant.validate import AnswerRejection, _decode
+from backend.app.services.assistant.contracts import PromptEnvelope, ProviderResult, RoutePolicy, WireReply
 from backend.app.services.assistant.providers import cloudflare, openrouter
 from backend.app.services.assistant.providers._http import send_once
 from backend.tests.test_assistant_preview_binding import fixture as preview_env
@@ -241,3 +242,62 @@ def test_answer_validation_label_keeps_normalized_terminal_behavior(lab, monkeyp
     assert ("hold", "cloudflare") not in outputs[1][1]
     assert logs(caplog) == ["assistant_preview_diagnostic provider=openrouter stage=validation "
                            f"reason={reason.value} status=0 usage=unknown"]
+
+
+
+@pytest.mark.parametrize(("content", "detail"), [
+    (json.dumps([PRIVATE]), "schema_root_type"),
+    (json.dumps({"claims": [], "note": PRIVATE}), "schema_status_missing"),
+    (json.dumps({"status": "grounded", "note": PRIVATE}), "schema_claims_missing"),
+    (json.dumps({"status": "grounded", "claims": []}), "schema_note_missing"),
+    (json.dumps({"status": PRIVATE, "claims": [], "note": ""}), "schema_status"),
+    (json.dumps({"status": "grounded", "claims": PRIVATE, "note": ""}), "schema_claims_shape"),
+    (json.dumps({"status": "grounded", "claims": [PRIVATE], "note": ""}), "schema_claim_shape"),
+    (json.dumps({"status": "grounded", "claims": [{"text": PRIVATE, "quotes": PRIVATE}], "note": ""}),
+     "schema_quotes_shape"),
+    (json.dumps({"status": "grounded", "claims": [{"text": PRIVATE, "quotes": [7]}], "note": ""}),
+     "schema_quotes_shape"),
+    (json.dumps({"status": "grounded", "claims": [], "note": {PRIVATE: PRIVATE}}), "schema_note_shape"),
+    (json.dumps({"status": "grounded", "claims": [], "note": "", PRIVATE: PRIVATE}), "schema_extra_field"),
+    (json.dumps({"status": "grounded", "claims": [{"text": PRIVATE * 100, "quotes": [PRIVATE]}], "note": ""}),
+     "schema_field_limit"),
+    (f'{{"{PRIVATE}":', None),
+])
+def test_schema_details_are_private_and_never_enable_fallback_or_publish(lab, caplog, content, detail):
+    events, args, runtime, make_routes = lab
+
+    def normalized(reply, policy):
+        return ProviderResult(policy.provider, policy.model, finish_reason="stop", content=content,
+                              input_tokens=300, output_tokens=30, usage_known=True)
+
+    def routes(**kw):
+        return {provider: replace(route, parse=normalized) for provider, route in make_routes(**kw).items()}
+
+    sut = service.SynchronousAssistant(NOTICES, routes, hooks_factory=runtime, enabled=True,
+                                       send=lambda *_args, **_kw: WireReply(200, {}))
+    outcomes = []
+    for scoped in (False, True):
+        before = len(events)
+        with (diagnostics.capture_preview_diagnostics() if scoped else nullcontext()), pytest.raises(AssistantFailure) as error:
+            sut.ask(**args)
+        outcomes.append((error.value.code, events[before:]))
+        if not scoped:
+            assert logs(caplog) == []
+    assert outcomes[0] == outcomes[1]
+    assert ("settlement", "openrouter", "invalid_output", False) in outcomes[1][1]
+    assert ("hold", "cloudflare") not in outcomes[1][1]
+    assert ("atomic-publish", "openrouter") not in outcomes[1][1]
+    top = "answer_schema_invalid" if detail else "answer_json_invalid"
+    expected = [f"assistant_preview_diagnostic provider=openrouter stage=validation reason={top} status=0 usage=known"]
+    if detail:
+        expected.append("assistant_preview_diagnostic provider=openrouter stage=validation_schema "
+                        f"reason={detail} status=0 usage=known")
+    assert logs(caplog) == expected
+
+
+def test_v5_prompt_example_matches_the_strict_output_contract():
+    exemplar = prompt.SYSTEM.split("Format example (do not copy placeholders):\n", 1)[1].splitlines()[0]
+    assert prompt.SYSTEM_VERSION == "full-syllabus-v5"
+    assert _decode(exemplar).model_dump() == {
+        "status": "grounded", "claims": [{"text": "<source clause>", "quotes": ["<source clause>"]}], "note": "",
+    }
