@@ -11,7 +11,7 @@ function localReset(value, locale) {
 }
 
 /** State belongs to this verified client, course and thread; no browser persistence. */
-export function useAssistant({client,courseId,conversation,readRows,pendingSourceId}) {
+export function useAssistant({client,courseId,conversation,readRows,pendingSourceId,pendingOrdinary}) {
   const scope = useMemo(()=>({client,courseId,conversation}),[client,courseId,conversation])
   const [statusView,setStatus] = useState(null)
   const [docView,setDocuments] = useState(null)
@@ -25,9 +25,10 @@ export function useAssistant({client,courseId,conversation,readRows,pendingSourc
   const consentEpoch = useRef(0)
   const status = statusView?.scope===scope ? statusView.data : null
   const checking = statusView?.scope!==scope || statusView.checking
-  const prefs = preference?.scope===scope ? preference :
-    pendingSourceId ? {active:true,selected:pendingSourceId} : {}
-  const {active=false,selected='',allowRecent=false,includeRecent=false}=prefs
+  const prefs = preference?.scope===scope ? preference : {}
+  const {allowRecent=false,includeRecent=false}=prefs
+  const active = prefs.active ?? (pendingSourceId ? true : pendingOrdinary ? false : status?.available===true)
+  const resolvingDefault = prefs.active===undefined && !pendingSourceId && !pendingOrdinary && checking && !status
   const docs = docView?.scope===scope ? docView : {}
   const write = writeView?.scope===scope ? writeView : {}
 
@@ -85,11 +86,13 @@ export function useAssistant({client,courseId,conversation,readRows,pendingSourc
     return ()=>controller.abort()
   },[client,courseId,scope,active,status?.available,docsCycle,readRows])
 
+  const readySyllabuses = docs.items?.filter(row=>row.status==='ready') ?? []
+  const selected = prefs.selected ?? pendingSourceId ?? (readySyllabuses.length===1 ? readySyllabuses[0].id : '')
   const selectedDoc = docs.items?.find(row=>row.id===selected) ?? null
 
   async function consent(accepted) {
     if (!status?.noticeVersion || checking || consentIntent.current?.running ||
-        (accepted && (!status.available || !active))) return
+        (accepted && (!status.available || !active || selectedDoc?.status!=='ready'))) return
     const body = {
       notice_version:status.noticeVersion,accepted,
       ...(accepted ? {include_recent_context:status.followUp && allowRecent,include_tasks:false} : {}),
@@ -131,7 +134,7 @@ export function useAssistant({client,courseId,conversation,readRows,pendingSourc
   }
 
   return {
-    status, checking, active, choose, docs, selectedDoc, selected, allowRecent, includeRecent,
+    status, checking, active, resolvingDefault, choose, docs, selectedDoc, selected, allowRecent, includeRecent,
     recheck, consent, write, consentEpoch,
     clearDocs:()=>{
       setDocuments({scope,loading:true})
@@ -157,8 +160,12 @@ function ReceiverList({recipients,a}) {
 
 export function AssistantPanel({value,locale,locked}) {
   const a = key=>assistantLabel(locale,key)
-  const {status,checking,active,choose,docs,selectedDoc,selected,clearDocs,
+  const {status,checking,active,resolvingDefault,choose,docs,selectedDoc,selected,clearDocs,
     allowRecent,includeRecent,consent,write}=value
+  if (resolvingDefault) return <section className="sc-assistant-panel" aria-label={a('title')}>
+    <p role="status">{a('checkingMode')}</p>
+    <Action disabled={locked} onClick={()=>choose({active:false})}>{a('ordinaryMode')}</Action>
+  </section>
   const canManage = !!status?.consent.hasUnrevoked
   if (!active && !status?.available && !canManage) return null
 
@@ -182,6 +189,7 @@ export function AssistantPanel({value,locale,locked}) {
         onChange={event=>choose({active:event.target.checked,includeRecent:false})} />
       <strong>{a('title')}</strong>
     </label>
+    {active && <Action disabled={locked} onClick={()=>choose({active:false,includeRecent:false})}>{a('ordinaryMode')}</Action>}
     {canManage && <Action disabled={checking || write.pending} onClick={()=>consent(false)}>{a('revoke')}</Action>}
     </div>
     {!!write.error && <p role="alert" className="sc-error">{a('consentError')}</p>}

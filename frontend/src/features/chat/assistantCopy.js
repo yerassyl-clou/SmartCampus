@@ -3,6 +3,8 @@ export const providerLabel = {
 }
 
 const copy = {
+  checkingMode:['Checking whether syllabus AI is available…','Проверяем доступность ИИ по силлабусу…','Силлабусқа арналған ЖИ қолжетімділігін тексеріп жатырмыз…'],
+  ordinaryMode:['Use ordinary chat','Использовать обычный чат','Кәдімгі чатты пайдалану'],
   title:['AI for syllabus','ИИ по силлабусу','Силлабусқа арналған ЖИ'],
   explain:['Uses the entire recognized text of one selected syllabus.','Используется весь распознанный текст одного выбранного силлабуса.','Таңдалған бір силлабустың танылған мәтіні толық қолданылады.'],
   disclosure:['If you send a question in this mode, the eligible service below receives your question and all recognized text, not the original file. Services are checked in order. Each is used only where allowed.','При отправке вопроса допущенный сервис из списка получит ваш вопрос и весь распознанный текст, но не исходный файл. Сервисы проверяются по порядку и используются только при разрешении.','Сұрақ жіберілсе, тізімдегі рұқсат етілген қызмет сұрағыңыз бен бүкіл танылған мәтінді алады, түпнұсқа файл емес. Қызметтер ретімен тексеріледі және рұқсат болса ғана қолданылады.'],

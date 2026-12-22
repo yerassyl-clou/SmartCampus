@@ -236,7 +236,8 @@ export function CourseChat({client, courseId, requested, t, locale, draftRef, ma
   // The slot survives URL promotion but changes on a real conversation switch.
   const pending = slot.current?.intent
   const assistant = useAssistant({client,courseId,conversation:slot.current,readRows,
-    pendingSourceId:pending?.fullSyllabus ? pending.input.document_id : undefined})
+    pendingSourceId:pending?.fullSyllabus ? pending.input.document_id : undefined,
+    pendingOrdinary:pending?.fullSyllabus===false})
 
   // Follow replies only while the student is reading the end. A tab hidden
   // with display:none has no scroll geometry and must not reset the anchor.
@@ -419,6 +420,7 @@ export function CourseChat({client, courseId, requested, t, locale, draftRef, ma
     const {signal} = controller.current
     if (signal.aborted) return
     const retry = !!entry.intent
+    if (!retry && assistant.resolvingDefault) return
     const fullSyllabus = retry ? entry.intent.fullSyllabus : assistant.active
     if (fullSyllabus && (!selectedReady || (retry ? !assistantRetryAllowed : !assistant.canSend))) return
     const operation = entry.intent ??= {
@@ -539,8 +541,9 @@ export function CourseChat({client, courseId, requested, t, locale, draftRef, ma
     assistant.selectedDoc.id===pending.input.document_id && assistant.selectedDoc.version===pending.version &&
     (!pending.input.include_recent_context || (assistant.status.followUp && assistant.status.consent.recent))
   const assistantPending = retrying && pending?.fullSyllabus
-  const submitBlocked = !ready.length || composerLocked || (assistantPending && !assistantRetryAllowed) ||
-    (!retrying && assistant.active && !assistant.canSend) || ((assistantPending || assistant.active) && !selectedReady)
+  const submitBlocked = !ready.length || composerLocked ||
+    (pending ? pending.fullSyllabus && (!assistantRetryAllowed || !selectedReady) :
+      assistant.resolvingDefault || (assistant.active && (!assistant.canSend || !selectedReady)))
   const a = key=>assistantLabel(locale,key)
 
   const waiting = materials?.documents?.filter(row=>row.status!=='ready') ?? []

@@ -12,7 +12,7 @@ const result={id:message,role:'assistant',text:'The final exam is worth 40%.',lo
   outcome:'grounded',provider:'openrouter',model:'z-ai/glm-5.3:free'}
 const operatingFixture={provider:'openrouter',model:'z-ai/glm-5.3:free',operator:'Approved operator',privacy_summary:'Fixture data policy.'}
 
-async function setup(page,{off=false,legacy=false,accepted=false,stale=false,hiddenSource=false,followUp=true,first=false,gate,malformed=false,technical=false}={}) {
+async function setup(page,{off=false,legacy=false,accepted=false,stale=false,hiddenSource=false,followUp=true,first=false,gate,malformed=false,technical=false,statusGate}={}) {
   await page.addInitScript(()=>localStorage.setItem('sb-127-auth-token',JSON.stringify({
     access_token:'test-access',refresh_token:'test-refresh',token_type:'bearer',
     expires_at:Math.floor(Date.now()/1000)+3600,user:{id:'fake'},
@@ -30,6 +30,7 @@ async function setup(page,{off=false,legacy=false,accepted=false,stale=false,hid
     })
     if (url.pathname.endsWith('/assistant/status')) {
       calls.reads++
+      if (statusGate) await statusGate
       if (legacy) return error(404,'not_found')
       return reply({available:!off,follow_up_references:!off&&followUp,notice_version:off?null:'assistant-v1',used:off?null:rows.length,
         daily_limit:15,resets_at:'2026-12-23T00:00:00+05:00',server_time:'2026-12-22T19:00:00+05:00',
@@ -99,6 +100,30 @@ async function setup(page,{off=false,legacy=false,accepted=false,stale=false,hid
   return calls
 }
 
+test('first course chat waits for mode and requires explicit consent before either send',async({page})=>{
+  let resolveStatus
+  const statusGate=new Promise(resolve=>{resolveStatus=resolve})
+  const calls=await setup(page,{first:true,statusGate})
+  await expect(page.getByRole('button',{name:'Use ordinary chat',exact:true})).toBeVisible()
+  const field=page.getByRole('textbox')
+  const send=page.getByRole('button',{name:'Send',exact:true})
+  await field.fill('Summarize the syllabus')
+  await expect(send).toBeDisabled()
+  await field.evaluate(el=>el.form.requestSubmit())
+  resolveStatus()
+  await expect(page.getByRole('checkbox',{name:'AI for syllabus',exact:true})).toBeChecked()
+  await expect(page.getByRole('combobox',{name:'Syllabus',exact:true})).toHaveValue(document)
+  await expect(send).toBeDisabled()
+  await field.evaluate(el=>el.form.requestSubmit())
+  expect(calls.threads).toHaveLength(0)
+  expect(calls.assistant).toHaveLength(0)
+  expect(calls.legacy).toHaveLength(0)
+  expect(calls.consent).toHaveLength(0)
+  await page.getByRole('button',{name:'Use ordinary chat',exact:true}).click()
+  await expect(field).toHaveValue('Summarize the syllabus')
+  await expect(send).toBeEnabled()
+})
+
 test('explicit consent, specific document, exact request retry and canonical source history',async({page})=>{
   const calls=await setup(page)
   await page.getByRole('checkbox',{name:'AI for syllabus',exact:true}).check()
@@ -106,6 +131,7 @@ test('explicit consent, specific document, exact request retry and canonical sou
   await expect(page.getByText('Fixture data policy.')).toBeVisible()
   const choice=page.getByRole('combobox',{name:'Syllabus',exact:true})
   await expect(choice).toBeEnabled()
+  await expect(choice).toHaveValue(document)
   await page.getByRole('textbox').fill('What is the final grade weight?')
   await expect(page.getByRole('button',{name:'Send',exact:true})).toBeDisabled()
   await choice.selectOption(otherDoc)
@@ -131,11 +157,13 @@ test('explicit consent, specific document, exact request retry and canonical sou
   await page.keyboard.press('Escape')
   await page.reload()
   await expect(page.getByText(result.text)).toBeVisible()
-  await expect(page.getByRole('checkbox',{name:'AI for syllabus',exact:true})).not.toBeChecked()
+  await expect(page.getByRole('checkbox',{name:'AI for syllabus',exact:true})).toBeChecked()
   const details=page.getByText('AI service and model',{exact:true})
   await details.click()
   await expect(page.locator('.sc-assistant-receipt')).toContainText(result.model)
   await expect(page.getByText('Supported by the syllabus',{exact:true})).toBeVisible()
+  await page.getByRole('button',{name:'Use ordinary chat',exact:true}).click()
+  await expect(page.getByRole('checkbox',{name:'AI for syllabus',exact:true})).not.toBeChecked()
   await page.getByRole('textbox').fill('Use the ordinary chat again')
   await page.getByRole('button',{name:'Send',exact:true}).click()
   await expect(page.getByText('Ordinary response')).toBeVisible()
@@ -278,7 +306,7 @@ test('pending first AI question survives Back without automatic resubmission',as
   await expect(page.getByRole('button',{name:'Retry',exact:true})).toBeEnabled()
   await page.getByRole('button',{name:'New conversation'}).click()
   await expect(page.getByRole('textbox')).toHaveValue('')
-  await expect(page.getByRole('checkbox',{name:'AI for syllabus',exact:true})).not.toBeChecked()
+  await expect(page.getByRole('checkbox',{name:'AI for syllabus',exact:true})).toBeChecked()
   await page.goBack()
   await expect(page.getByRole('textbox')).toHaveValue('How much is the final exam worth?')
   await expect(page.getByRole('combobox',{name:'Syllabus',exact:true})).toHaveValue(document)
@@ -331,7 +359,7 @@ test('a new verified account and logout cannot recover the previous AI draft',as
   })
   await checked
   await expect(page.getByRole('textbox')).toHaveValue('')
-  await expect(page.getByRole('checkbox',{name:'AI for syllabus',exact:true})).not.toBeChecked()
+  await expect(page.getByRole('checkbox',{name:'AI for syllabus',exact:true})).toBeChecked()
   await page.getByRole('textbox').fill('Draft for the second login')
   await page.evaluate(async()=>{
     const {authClient}=await import('/src/features/auth/client.js')
