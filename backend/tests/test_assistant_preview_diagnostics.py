@@ -309,9 +309,12 @@ def test_schema_details_are_private_and_never_enable_fallback_or_publish(lab, ca
     assert logs(caplog) == expected
 
 
-def test_v7_prompt_example_matches_the_strict_output_contract():
+def test_v8_prompt_covers_multipart_questions_and_retains_the_strict_output_contract():
     exemplar = prompt.SYSTEM.split("Format example (do not copy placeholders):\n", 1)[1].splitlines()[0]
-    assert prompt.SYSTEM_VERSION == "full-syllabus-v7"
+    assert prompt.SYSTEM_VERSION == "full-syllabus-v8"
+    assert "identify each requested field" in prompt.SYSTEM
+    assert "Do not stop after the first match" in prompt.SYSTEM
+    assert "grounded only if every requested field is covered" in prompt.SYSTEM
     assert "one short exact quote per fact" in prompt.SYSTEM
     assert "Never use empty text, empty quotes" in prompt.SYSTEM
     assert _decode(exemplar).model_dump() == {

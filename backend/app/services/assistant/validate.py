@@ -882,6 +882,135 @@ def _require_complete_breakdown(question: str, texts: list[str], grading) -> Non
             raise ValidationError()
 
 
+_EXPLICIT_OVERVIEW_FIELDS = {
+    "objective": re.compile(r"\b(?:course objectives?|learning objectives?|learning outcomes?|course aims?)\b", re.I),
+    "deadline": re.compile(r"\b(?:deadlines?|submission cutoff|due date)\b", re.I),
+    "deliverable": re.compile(r"\b(?:closing deliverable|final deliverable|capstone deliverable)\b", re.I),
+}
+_OVERVIEW_OBJECTIVE_CLAIM = re.compile(
+    r"^(?:course objectives?|learning objectives?|learning outcomes?|course aims?)\s*(?::|\||[—–-])\s*\S+"
+    r"|\b(?:this|the) course (?:teaches|introduces|covers|explores)\s+\S+", re.I,
+)
+_OVERVIEW_DELIVERABLE_CLAIM = re.compile(
+    r"^(?:final line:\s*)?(?:(?:closing|final|capstone) deliverable\s*(?::|\||[—–-])\s*"
+    r"|(?:the )?capstone (?:project )?(?:is|consists of)\s+)"
+    r"(?!due\b|worth\b|required\b|optional\b|graded\b|submitted\b)\S+", re.I,
+)
+
+
+def _concrete_overview_deliverable(text: str) -> bool:
+    match = _OVERVIEW_DELIVERABLE_CLAIM.search(text)
+    if not match or _flags(text) & {"negated", "pass", "penalty", "bonus", "exception"}:
+        return False
+    if re.search(r"\b(?:not yet|not specified|to be (?:announced|determined|set|communicated|confirmed)|will be (?:announced|determined|set|communicated|confirmed)|pending|tba|tbd)\b", text, re.I):
+        return False
+    if {unit for _,unit in _values(text)} & {"percent","points"}:
+        return False
+    remainder = text[match.end()-1:]
+    stripped = _NUMBER.sub(" ", _WEEK_IDENT.sub(" ", _DATE.sub(" ", remainder)))
+    return bool(_words(stripped) - {"a","an","the","week","on","in","by","at","and","due"})
+
+
+def _require_complete_explicit_overview(question: str, texts: list[str], snapshot: FullSyllabusContext) -> None:
+    """A grounded compound overview is not complete merely because its facts are true."""
+    if not (_OVERVIEW_QUERY.search(question) and _BREAKDOWN.search(question)):
+        return
+    requested = {name for name, pattern in _EXPLICIT_OVERVIEW_FIELDS.items() if pattern.search(question)}
+    if not requested:
+        return  # Do not change implicit/general summaries or single-field questions.
+    clauses = [part for text in texts for part in _clauses(text)]
+    missing = requested.copy()
+    for clause in clauses:
+        statements = clause.strip("«» ")
+        if _OVERVIEW_OBJECTIVE_CLAIM.search(statements):
+            missing.discard("objective")
+        if (_ALIASES["deadline"].search(statements)
+                or re.search(r"\b(?:submitted|submit|deliver) (?:by|on|in)\b", statements, re.I)):
+            if any(unit == "date" for _, unit in _values(statements)) or _weeks(statements):
+                missing.discard("deadline")
+        if _concrete_overview_deliverable(statements):
+            missing.discard("deliverable")
+    has_grading = any((_labels(clause) & _ASSESSMENTS)
+                      and any(unit in ("percent", "points") for _, unit in _values(clause))
+                      for clause in clauses)
+    weights = _coherent_overview_weights([line.strip() for line in snapshot.full_text.split("\n") if line.strip()],
+                                         require_declared_total=False)
+    all_known_weights = all(any(_overview_weight_asserted(line,clause) for clause in clauses) for line in weights)
+    if missing or not has_grading or not all_known_weights:
+        raise _Unsupported(AnswerRejection.SEMANTIC)
+
+
+_OVERVIEW_ASSESSMENT_HEADER = re.compile(r"^(?:assessment|grading) breakdown\s*:?$", re.I)
+_OVERVIEW_ASSESSMENT_ROW = re.compile(r"^([A-Za-z][A-Za-z .-]{0,49})\s*\|\s*([0-9]{1,3})\s*%$")
+_OVERVIEW_EXACT_DEADLINE = re.compile(r"^(?:project deadline|submission deadline|submission cutoff)\s*:", re.I)
+
+
+def _overview_weight_asserted(line: str, claim: str) -> bool:
+    # Broad role aliases collapse different projects/labs. Match the actual
+    # contiguous row label and value in one already verified assertion.
+    name = _key(line.split("|",1)[0].strip())
+    return bool(name and re.search(r"(?<!\w)" + re.escape(name) + r"(?!\w)", _key(claim))
+                and _values(line)==_values(claim) and _labels(line)==_labels(claim))
+
+
+def _coherent_overview_weights(lines: list[str], *, require_declared_total: bool = True) -> tuple[str,...]:
+    headers = [i for i,line in enumerate(lines) if _OVERVIEW_ASSESSMENT_HEADER.fullmatch(line)]
+    if len(headers)!=1:
+        return ()
+    weights: list[tuple[str,int]] = []
+    unique_labels: set[str] = set()
+    total = None
+    for line in lines[headers[0]+1:headers[0]+8]:
+        row = _OVERVIEW_ASSESSMENT_ROW.fullmatch(line)
+        if not row:
+            break
+        label, number = row[1].strip(), int(row[2])
+        if label.casefold()=="total":
+            total=number
+            break
+        if label.casefold() in unique_labels or not 1<=number<=100 or not (_labels(label) & _ASSESSMENTS):
+            return ()
+        unique_labels.add(label.casefold())
+        weights.append((line,number))
+    if (not (total==100 or total is None and not require_declared_total)
+            or not 2<=len(weights)<=6 or sum(number for _,number in weights)!=100):
+        return ()
+    return tuple(line for line,_ in weights)
+
+
+def _verified_outline_excerpts(question: str, snapshot: FullSyllabusContext, texts: list[str]) -> tuple[str, ...]:
+    """Offer only bounded original lines from one unambiguous, explicitly requested outline."""
+    if (not _OVERVIEW_QUERY.search(question) or not _BREAKDOWN.search(question)
+            or not all(p.search(question) for p in _EXPLICIT_OVERVIEW_FIELDS.values())):
+        return ()
+    lines = [line.strip() for line in snapshot.full_text.split("\n") if line.strip()]
+    objectives = [line for line in lines if _OVERVIEW_OBJECTIVE_CLAIM.search(line)]
+    deadlines = [line for line in lines if _OVERVIEW_EXACT_DEADLINE.search(line)
+                 and len(_values(line))==1 and _values(line)[0][1]=="date" and not _flags(line)]
+    deliverables = [line for line in lines if _concrete_overview_deliverable(line) and not _flags(line)]
+    if any(len(found)!=1 for found in (objectives,deadlines,deliverables)):
+        return ()
+    weights = _coherent_overview_weights(lines)
+    if not weights:
+        return ()
+    verified = [part.strip("«» ") for text in texts for part in _clauses(text)]
+    chosen = []
+    if not any(_OVERVIEW_OBJECTIVE_CLAIM.search(text) for text in verified):
+        chosen.extend(objectives)
+    for line in weights:
+        if not any(_overview_weight_asserted(line,text) for text in verified):
+            chosen.append(line)
+    if not any(any(unit=="date" for _,unit in _values(text))
+               and (_ALIASES["deadline"].search(text) or re.search(r"\bsubmitted (?:by|on|in)\b",text,re.I))
+               for text in verified):
+        chosen.extend(deadlines)
+    if not any(_concrete_overview_deliverable(text) for text in verified):
+        chosen.extend(deliverables)
+    if any(not _safe_quote_for_text(line) or len(line)>300 or lines.count(line)!=1 for line in chosen):
+        return ()
+    return tuple(chosen)
+
+
 def _conflicts(texts: list[str]) -> bool:
     for index, a in enumerate(texts):
         for b in texts[index + 1:]:
@@ -1159,13 +1288,56 @@ def _validate(
         _require_requested_fields(question, texts, status)
         if grading and status != "partial":
             _require_complete_breakdown(question, texts, grading)
+        if status == "grounded" and locale=="en":
+            _require_complete_explicit_overview(question, texts, snapshot)
     except ValidationError:
         # A known incomplete table must not be presented as complete.
         if not delivery or status == "conflict":
             raise
         status, withheld = "partial", AnswerRejection.SEMANTIC
     if status == "partial":
-        rendered.append(notes["partial"])
+        supplemental = []
+        if delivery and verified and not dropped and locale=="en" and not requested_week:
+            try:
+                excerpts = _verified_outline_excerpts(question,snapshot,texts)
+                _require_conflicts("partial", texts + list(excerpts), snapshot)
+            except ValidationError:
+                # A questionable source hint must not discard already verified claims.
+                excerpts = ()
+            for line in excerpts:
+                try:
+                    quote = _locate(line,snapshot,starts)
+                    _, render = _verify_claim(line,(quote,),snapshot,locale=locale,question=question,
+                                              status="partial",requested_week=requested_week,grading=grading)
+                except ValidationError:
+                    supplemental = []
+                    break
+                supplemental.append((line,render,quote))
+        added = False
+        if supplemental:
+            # Stage the excerpts atomically. Widening a same-chunk citation
+            # can include unsafe intervening text; that must not discard
+            # an already verified answer or change its original citations.
+            merged_candidate, ordinals_candidate = merged.copy(), ordinals.copy()
+            rendered_candidate = rendered + ["The AI reply was incomplete. Additional exact excerpts from the syllabus:"]
+            for line,_,quote in supplemental:
+                used: set[int] = set()
+                for span_index,start,end in quote.ranges:
+                    if span_index not in merged_candidate:
+                        ordinals_candidate[span_index] = len(ordinals_candidate)+1
+                        merged_candidate[span_index]=(start,end)
+                    else:
+                        a,b=merged_candidate[span_index]
+                        merged_candidate[span_index]=(min(a,start),max(b,end))
+                    used.add(ordinals_candidate[span_index])
+                rendered_candidate.append("«"+line+"» "+"".join(f"[{i}]" for i in sorted(used)))
+            if (len(merged_candidate)<=MAX_CITATIONS and len("\n".join(rendered_candidate))<=12_000
+                    and all(_safe_quote_for_text(snapshot.spans[i].excerpt[start:end])
+                            for i,(start,end) in merged_candidate.items())):
+                merged, ordinals, rendered = merged_candidate, ordinals_candidate, rendered_candidate
+                added = True
+        if not added:
+            rendered.append(notes["partial"])
     if status == "conflict":
         rendered.insert(0, notes["conflict"])
 
