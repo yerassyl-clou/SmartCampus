@@ -110,7 +110,7 @@ export default function ServiceCourseDocuments({
 
   function remove(event,row) {
     openMutation(event, 'delete-document:' + row.id, {
-      title:t('deleteDoc'), text:row.title + ' · ' + t('confirmDoc'), action:t('deleteDoc'),
+      title:t('deleteDoc'), text:row.title + ' · ' + t('confirmServiceDoc'), action:t('deleteDoc'),
     }, () => null, (_, options) => client.deleteDocument(row.id,options), data => {
       if (data?.status !== 'deleted') throw new Error('Invalid delete receipt')
       // The server may also remove derived deadlines and redact chat history.

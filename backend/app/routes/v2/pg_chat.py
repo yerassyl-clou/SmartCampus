@@ -69,14 +69,18 @@ def threads(request: Request, ident: UUID, cursor: UUID | None = None,
         return response(request, page(rows.fetchall(), limit))
 
 
-SOURCES = """
+SOURCE_SELECT = """
     SELECT d.course_id::text, d.id::text AS document_id, x.id::text AS chunk_id,
-           x.locator AS page_or_section, x.excerpt AS quote
+           x.locator AS page_or_section, x.excerpt AS quote"""
+SOURCE_FROM = """
     FROM document_chunks x JOIN documents d ON d.owner_key=x.owner_key AND d.id=x.document_id
     JOIN courses c ON c.owner_key=d.owner_key AND c.id=d.course_id
     WHERE x.owner_key=%s AND c.deleted_at IS NULL AND x.deleted_at IS NULL
       AND d.deleted_at IS NULL AND d.ingestion_status='ready'
 """
+
+SOURCES = SOURCE_SELECT + SOURCE_FROM
+STRUCTURED_SOURCES = SOURCE_SELECT + ", d.is_syllabus" + SOURCE_FROM
 
 
 @router.get("/documents/{ident}/source")
@@ -355,13 +359,16 @@ def send(request: Request, ident: UUID, body: Question, key: Key, actor=Depends(
             WHERE owner_key=%s AND course_id=%s AND deleted_at IS NULL""", (actor, course_id))}
         result = state_answer(states, request_plan.locale)
         rows, tokens = [], 0
+        syllabus_ids = set()
         if not result and request_plan.fields:
             # At most five live documents, 500 bounded chunks each. Preserve
             # adjacency for legacy cells. Do not use a whole-question AND
             # search, which discards independent sections and translations.
-            rows = db.execute(SOURCES + """
+            rows = db.execute(STRUCTURED_SOURCES + """
                 AND d.course_id=%s ORDER BY d.is_syllabus DESC,d.created_at DESC,d.id,x.chunk_index
                 LIMIT 2500 FOR SHARE OF c,d,x""", (actor, course_id)).fetchall()
+            # Do not misinterpret supplemental worksheets as course metadata.
+            syllabus_ids = {r["document_id"] for r in rows if r.pop("is_syllabus")}
         elif not result:
             rows = db.execute("""
                 SELECT chunk_id::text, document_id::text, locator AS page_or_section, excerpt AS quote
@@ -379,7 +386,8 @@ def send(request: Request, ident: UUID, body: Question, key: Key, actor=Depends(
 
         try:
             if not result and request_plan.fields:
-                result = structured_answer(request_plan, rows, states, course_title=active["course_title"])
+                result = structured_answer(request_plan, rows, states, course_title=active["course_title"],
+                                           syllabus_ids=syllabus_ids)
             elif not result:
                 secret = (os.getenv("GROQ_API_KEY", "").strip()
                           if os.getenv("SMARTCAMPUS_AI_MODE") == "groq" else "")

@@ -98,6 +98,26 @@ def needs_ocr(page, native, image_type):
     return False
 
 
+def low_resolution_scan(page, image_type):
+    """Check the page-size source raster, not the upsampled OCR rendering.
+
+    A digit lost in the source cannot be recovered by upscaling. Ignore icons;
+    metadata-only operations avoid decoding a second bitmap.
+    """
+    width, height = page.get_size()
+    for obj in page.get_objects(filter=[image_type]):
+        left, bottom, right, top = obj.get_bounds()
+        area = max(0, min(right, width) - max(0, left)) * max(0, min(top, height) - max(0, bottom))
+        if area < width * height * .35:
+            continue
+        px, py = obj.get_px_size()
+        m = obj.get_matrix()
+        x, y = math.hypot(m.a, m.b), math.hypot(m.c, m.d)
+        if x and y and min(72 * px / x, 72 * py / y) < 110:
+            return True
+    return False
+
+
 def decode(data):
     from pypdf import PdfReader
     import pypdfium2 as pdfium
@@ -130,10 +150,14 @@ def decode(data):
                     scans += 1
                     if scans > MAX_SCANS:
                         raise Rejected("document_too_complex")
+                    from scan_ocr import Recognizer, UncertainPercentage
                     if recognizer is None:
-                        from scan_ocr import Recognizer
                         recognizer = Recognizer(stack)
-                    parts = list(recognizer.read(render(page), locator))
+                    try:
+                        parts = list(recognizer.read(render(page), locator, low_resolution=
+                                     low_resolution_scan(page, pdfium.raw.FPDF_PAGEOBJ_IMAGE)))
+                    except UncertainPercentage:
+                        raise Rejected("document_ocr_uncertain") from None
                     if (native.strip() and not native.strip().isdigit()
                             and native.strip() not in "\n".join(t for _, t in parts)):
                         parts.insert(0, (locator, native))

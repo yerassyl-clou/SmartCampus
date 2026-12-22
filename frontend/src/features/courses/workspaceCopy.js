@@ -45,6 +45,11 @@ const copy = {
   uploadError: ['Transfer failed. Retry or select a new file.', 'Загрузка не удалась. Повторите или выберите новый файл.', 'Жүктеу сәтсіз. Қайталаңыз немесе жаңа файл таңдаңыз.'],
   deleteDoc: ['Delete document', 'Удалить документ', 'Құжатты жою'],
   confirmDoc: ['Delete this document and its unreviewed suggestions?', 'Удалить документ и его нерассмотренные предложения?', 'Құжатты және қаралмаған ұсыныстарын жою керек пе?'],
+  confirmServiceDoc: [
+    'Deleting this document also removes its unreviewed suggestions and any confirmed deadlines created from it. Deadlines added manually are kept.',
+    'Вместе с документом будут удалены непроверенные предложения и все подтверждённые сроки, созданные из этого документа. Сроки, добавленные вручную, сохранятся.',
+    'Бұл құжатпен бірге оның қаралмаған ұсыныстары және осы құжаттан жасалған расталған мерзімдер де жойылады. Қолмен қосылған мерзімдер сақталады.',
+  ],
   noExcerpt: ['This locally uploaded file has no extracted excerpt.', 'Из этого локального файла фрагмент не извлекался.', 'Бұл жергілікті файлдан үзінді алынбады.'],
   sourceGone: ['Source unavailable', 'Источник недоступен', 'Дереккөз қолжетімсіз'],
   newDeadline: ['New deadline', 'Новый срок', 'Жаңа мерзім'],
