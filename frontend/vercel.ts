@@ -13,7 +13,9 @@ const ref = env.SMARTCAMPUS_PRODUCTION_REF || ''
 const project = env.SMARTCAMPUS_PRODUCTION_SUPABASE_REF || ''
 const previewProject = env.SMARTCAMPUS_PREVIEW_SUPABASE_REF || ''
 const assistantPreviewBranch = 'feature/full-syllabus-assistant'
-const assistantPreview = env.VERCEL_ENV === 'preview' && env.VERCEL_GIT_COMMIT_REF === assistantPreviewBranch
+const integrationBranch = 'integration/smartcampus-course-ai-v2'
+const assistantPreview = env.VERCEL_ENV === 'preview' &&
+  [assistantPreviewBranch, integrationBranch].includes(env.VERCEL_GIT_COMMIT_REF)
 const immutableBackend = /^https:\/\/smartcampus-backend-[a-z0-9]{9}-yerassyl-clous-projects\.vercel\.app$/
 if (assistantPreview && (
   env.VERCEL !== '1' || !workspace || env.VITE_SMARTCAMPUS_WORKSPACE_SERVICE !== '1' ||
@@ -51,7 +53,7 @@ const connect = workspace ? "connect-src 'self' " + auth : "connect-src 'self'"
 
 const host = production ? {has: [{type: 'host', value: 'smartcampus.live'}]} : {}
 const deploymentConfig = {
-  git: {deploymentEnabled: {main: false, [assistantPreviewBranch]: false}},
+  git: {deploymentEnabled: {main: false, [assistantPreviewBranch]: false, [integrationBranch]: false}},
   buildCommand: production
     ? [
         'test "$VERCEL_ENV" = production',

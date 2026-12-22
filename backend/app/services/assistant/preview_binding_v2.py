@@ -45,6 +45,16 @@ _ACCOUNT = re.compile(r"[0-9a-f]{32}\Z", re.ASCII)
 
 
 class _DiagnosedFixtureAssistant(HeldPreviewV2Assistant):
+    # The synthetic gate accepts neither task context nor follow-up hints.
+    def status(self, *, actor):
+        if not self._guard.ready(actor):
+            return self._revoke.status(actor=actor)
+        return self._assistant.status(actor=actor).model_copy(update={"follow_up_references": False})
+
+    def consent(self, *, actor, key, payload):
+        result = super().consent(actor=actor, key=key, payload=payload)
+        return result.model_copy(update={"follow_up_references": False}) if payload.accepted else result
+
     def ask(self, *, actor, key, thread_id, payload):
         with capture_preview_diagnostics():
             return super().ask(actor=actor, key=key, thread_id=thread_id, payload=payload)

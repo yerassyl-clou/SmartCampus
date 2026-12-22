@@ -32,7 +32,7 @@ EXTRACTED = sha256(HELLO.encode()).hexdigest()
 def env():
     return {
         "VERCEL": "1", "VERCEL_ENV": "preview", "VERCEL_TARGET_ENV": "preview",
-        "VERCEL_GIT_COMMIT_REF": "feature/full-syllabus-assistant", "VERCEL_GIT_COMMIT_SHA": COMMIT,
+        "VERCEL_GIT_COMMIT_REF": "integration/smartcampus-course-ai-v2", "VERCEL_GIT_COMMIT_SHA": COMMIT,
         "SMARTCAMPUS_RELEASE_MODE": "workspace", "SMARTCAMPUS_WORKSPACE_SERVICE": "1", "SMARTCAMPUS_WORKSPACE_AUTH": "1",
         "SMARTCAMPUS_PREVIEW_SUPABASE_REF": REF, "SMARTCAMPUS_SUPABASE_URL": f"https://{REF}.supabase.co",
         "SMARTCAMPUS_ASSISTANT_PREVIEW_V2_GATE": "protected-synthetic-v2",

@@ -61,7 +61,7 @@ def values(now):
     }
     env = SpyEnv({
         "VERCEL": "1", "VERCEL_ENV": "preview", "VERCEL_TARGET_ENV": "preview",
-        "VERCEL_GIT_COMMIT_REF": "feature/full-syllabus-assistant", "VERCEL_GIT_COMMIT_SHA": COMMIT,
+        "VERCEL_GIT_COMMIT_REF": "integration/smartcampus-course-ai-v2", "VERCEL_GIT_COMMIT_SHA": COMMIT,
         "SMARTCAMPUS_RELEASE_MODE": "workspace", "SMARTCAMPUS_WORKSPACE_SERVICE": "1",
         "SMARTCAMPUS_WORKSPACE_AUTH": "1", "SMARTCAMPUS_PREVIEW_SUPABASE_REF": REF,
         "SMARTCAMPUS_SUPABASE_URL": f"https://{REF}.supabase.co",
@@ -382,3 +382,29 @@ def test_actual_finite_boot_is_resolved_by_fastapi_and_not_in_production(monkeyp
     assert type(revoke) is preview_binding.PreviewRevocationAssistant
     app.state.bound_syllabus_assistant = revoke
     assert get_assistant_service(request) is revoke
+
+
+def test_integration_never_issues_v1_or_reuses_another_branch_approval():
+    from backend.app.routes.v2.application import _bind_hosted_preview_assistant
+
+    env, _ = values(int(time.time()))
+    env["VERCEL_GIT_COMMIT_REF"] = "feature/full-syllabus-assistant"
+    assert mount.preview_assistant_v2(env) is None
+    env["VERCEL_GIT_COMMIT_REF"] = "integration/smartcampus-course-ai-v2"
+    env.pop("SMARTCAMPUS_ASSISTANT_PREVIEW_V2_GATE")
+    env["SMARTCAMPUS_ASSISTANT_PREVIEW_GATE"] = "protected-synthetic-v1"
+    assert type(_bind_hosted_preview_assistant(env)) is preview_binding.PreviewRevocationAssistant
+    assert not env.secret_reads
+
+
+def test_held_gate_does_not_advertise_follow_up(monkeypatch):
+    from backend.app.routes.v2.assistant import DisabledAssistant
+
+    env, _ = values(int(time.time()))
+    assistant = mount.preview_assistant_v2(env)
+    advertised = DisabledAssistant().status(actor=OWNER).model_copy(update={"follow_up_references": True})
+    monkeypatch.setattr(assistant._assistant, "status", lambda **kw: advertised)
+    monkeypatch.setattr(assistant._assistant, "consent", lambda **kw: advertised)
+    assert not assistant.status(actor=OWNER).follow_up_references
+    assert not assistant.consent(actor=OWNER, key=KEY,
+                                 payload=ConsentWrite(accepted=True, notice_version="qa")).follow_up_references

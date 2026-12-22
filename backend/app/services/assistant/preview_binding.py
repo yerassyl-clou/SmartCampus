@@ -20,6 +20,7 @@ from .diagnostics import capture_preview_diagnostics
 from .service import SynchronousAssistant
 
 _BRANCH = "feature/full-syllabus-assistant"
+_INTEGRATION_BRANCH = "integration/smartcampus-course-ai-v2"
 _SUPPORTED = frozenset(("openrouter", "cloudflare"))
 _FIELDS = frozenset((
     "recipient_id", "provider", "model", "operator", "privacy_summary",
@@ -49,7 +50,7 @@ def _preview_bound(system, user):
 
 def _protected_preview(env):
     if (env.get("VERCEL") != "1" or env.get("VERCEL_ENV") != "preview"
-            or env.get("VERCEL_GIT_COMMIT_REF") != _BRANCH
+            or env.get("VERCEL_GIT_COMMIT_REF") not in (_BRANCH, _INTEGRATION_BRANCH)
             or env.get("SMARTCAMPUS_RELEASE_MODE") != "workspace"
             or env.get("SMARTCAMPUS_WORKSPACE_SERVICE") != "1"
             or env.get("SMARTCAMPUS_PRODUCTION_SUPABASE_REF")
@@ -110,7 +111,8 @@ class _TimedPreviewAssistant(SynchronousAssistant):
 
 def preview_assistant(env: Mapping[str, str], *, clock=time.time):
     def issue_host():
-        return _protected_preview(env) and env.get("SMARTCAMPUS_ASSISTANT_PREVIEW_GATE") == "protected-synthetic-v1"
+        return (_protected_preview(env) and env.get("VERCEL_GIT_COMMIT_REF") == _BRANCH
+                and env.get("SMARTCAMPUS_ASSISTANT_PREVIEW_GATE") == "protected-synthetic-v1")
 
     if not issue_host():
         return None

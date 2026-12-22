@@ -26,7 +26,7 @@ from .routing_v2 import SyntheticRoutingPlan
 
 QUESTION = ("Please summarize the syllabus: course objective, grading breakdown, "
             "submission cutoff, and closing deliverable.")
-_BRANCH = "feature/full-syllabus-assistant"
+_BRANCH = "integration/smartcampus-course-ai-v2"
 _GATE = "protected-synthetic-v2"
 _EXPIRE_SECONDS = 3 * 60 * 60
 _SHA = re.compile(r"[a-f0-9]{40}\Z", re.ASCII)
