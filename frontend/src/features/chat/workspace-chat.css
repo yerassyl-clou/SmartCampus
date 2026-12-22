@@ -58,3 +58,19 @@
   .sc-thread .sc-chat-transcript { margin-bottom:4px }
   .sc-thread .sc-history a { min-height:44px }
 }
+
+/* Full-syllabus controls stay within the existing conversation, never the picker. */
+.sc-assistant-panel { display:grid; gap:5px; min-width:0; overflow-wrap:anywhere; padding:8px; margin-bottom:6px; border:1px solid var(--sc-edge); border-radius:12px; max-height:35vh; overflow:auto }
+.sc-assistant-panel p,.sc-assistant-receivers { margin:0; font-size:.875rem }
+.sc-assistant-panel label,.sc-assistant-panel button { justify-self:start }
+.sc-assistant-panel label:has(input) { display:flex; align-items:start; gap:6px }
+.sc-assistant-panel input { margin-top:.25em }
+.sc-assistant-panel select { display:block; width:min(100%,32rem); min-height:40px; text-overflow:ellipsis }
+.sc-assistant-document { width:100%; min-width:0 }
+.sc-assistant-receivers { overflow-wrap:anywhere; padding-inline-start:1.4rem }
+.sc-assistant-usage { color:var(--sc-muted); font-variant-numeric:tabular-nums }
+.sc-assistant-receipt { font-size:.875rem; overflow-wrap:anywhere }
+.sc-chat-transcript li p { overflow-wrap:anywhere }
+[data-short] .sc-assistant-panel { max-height:22vh }
+
+.sc-assistant-dispatch { font-size:.8rem; overflow-wrap:anywhere; margin:0 0 5px; color:var(--sc-muted) }

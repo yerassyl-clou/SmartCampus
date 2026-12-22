@@ -1,0 +1,838 @@
+"""Verify model output against the authorized, immutable source snapshot.
+
+Exact quotes prove provenance, not logical entailment. The checks here add
+conservative category, number, unit, date and qualifier verification. Keep
+independent human QA for novel wording, OCR errors and cross-language nuance.
+"""
+
+from bisect import bisect_right
+from dataclasses import dataclass, field
+from datetime import date
+from decimal import Decimal
+from hashlib import sha256
+import json
+import re
+from typing import Annotated, Literal
+from uuid import UUID
+
+from pydantic import BaseModel, ConfigDict, Field, StringConstraints
+from pydantic import ValidationError as SchemaError
+
+from ..grading import grades
+from ..syllabus_evidence import passages
+from .context import FullSyllabusContext
+
+Status = Literal["grounded", "partial", "conflict", "missing", "clarify", "social"]
+Locale = Literal["en", "ru", "kk"]
+MAX_RESPONSE_BYTES = 65_536
+MAX_CITATIONS = 32
+ClaimText = Annotated[str, StringConstraints(min_length=1, max_length=650)]
+QuoteText = Annotated[str, StringConstraints(min_length=1, max_length=450)]
+
+
+class _Claim(BaseModel):
+    model_config = ConfigDict(extra="forbid", strict=True)
+    text: ClaimText
+    quotes: Annotated[list[QuoteText], Field(min_length=1, max_length=3)]
+
+
+class _Answer(BaseModel):
+    model_config = ConfigDict(extra="forbid", strict=True)
+    status: Status
+    claims: Annotated[list[_Claim], Field(max_length=12)]
+    note: Annotated[str, StringConstraints(max_length=650)]
+
+
+class ValidationError(ValueError):
+    code = "assistant_unverified_answer"
+
+    def __init__(self) -> None:
+        super().__init__(self.code)
+
+
+@dataclass(frozen=True, slots=True)
+class Citation:
+    chunk_id: UUID
+    locator: str = field(repr=False)
+    quote_start: int
+    quote_end: int
+    digest: str = field(repr=False)
+
+
+@dataclass(frozen=True, slots=True)
+class ValidatedAnswer:
+    status: Status
+    kind: Literal["grounded", "insufficient"]
+    text: str = field(repr=False)
+    citations: tuple[Citation, ...] = field(repr=False)
+
+
+_NOTES = {
+    "en": {
+        "quote": "From the syllabus",
+        "overview": "Relevant excerpts from the syllabus",
+        "missing": "The selected syllabus does not confirm that information.",
+        "clarify": "Could you clarify which part of the course you mean?",
+        "social": "Hello! Ask me about topics, grading, or deadlines in this syllabus.",
+        "partial": "Part of the question was not confirmed by the selected syllabus.",
+        "conflict": "The selected syllabus gives conflicting information:",
+    },
+    "ru": {
+        "quote": "Из силлабуса",
+        "overview": "Подтверждённые выдержки из силлабуса",
+        "missing": "Выбранный силлабус не подтверждает эту информацию.",
+        "clarify": "Уточни, пожалуйста, о какой части курса ты спрашиваешь.",
+        "social": "Привет! Спроси о темах, оценивании или сроках из этого силлабуса.",
+        "partial": "Часть вопроса не удалось подтвердить по выбранному силлабусу.",
+        "conflict": "В выбранном силлабусе есть противоречащая информация:",
+    },
+    "kk": {
+        "quote": "Силлабустан",
+        "overview": "Силлабустағы расталған үзінділер",
+        "missing": "Таңдалған силлабус бұл ақпаратты растамайды.",
+        "clarify": "Курстың қай бөлігі туралы сұрап тұрғаныңызды нақтылаңыз.",
+        "social": "Сәлем! Осы силлабустағы тақырыптар, бағалау немесе мерзімдер туралы сұраңыз.",
+        "partial": "Сұрақтың бір бөлігі таңдалған силлабуспен расталмады.",
+        "conflict": "Таңдалған силлабуста бір-біріне қайшы ақпарат бар:",
+    },
+}
+
+# Fixed multilingual aliases used only to verify label/value associations.
+_ROLES = {
+    "final": r"\b(?:final|итогов\w*|финал\w*|қорытынды\w*)\b",
+    "midterm": r"\b(?:mid[\s-]?term|мидтерм\w*|промежуточн\w*|аралық\w*)\b",
+    "project": r"\b(?:projects?|проект\w*|жоба\w*)\b",
+    "lab": r"\b(?:labs?|laborator\w*|лаборатор\w*|зертхан\w*)\b",
+    "homework": r"\b(?:homework|домашн\w*|үй\s+тапсырма\w*)\b",
+    "assignment": r"\b(?:assignments?|задани\w*|тапсырма\w*)\b",
+    "quiz": r"\b(?:quiz(?:zes)?|квиз\w*|тест\w*|tests?)\b",
+    "exam": r"\b(?:exams?|examinations?|экзамен\w*|емтихан\w*)\b",
+    "attendance": r"\b(?:attendance|посеща\w*|қатысу\w*)\b",
+    "participation": r"\b(?:participation|участи\w*|белсенділік\w*)\b",
+    "practice": r"\b(?:practice|практик\w*|тәжіриб\w*)\b",
+    "presentation": r"\b(?:presentation\w*|презентаци\w*|таныстырылым\w*)\b",
+    "essay": r"\b(?:essays?|эссе)\b",
+    "duration": r"\b(?:duration|длительност\w*|ұзақтығ\w*)\b",
+    "credits": r"\b(?:ects|credits?|кредит\w*)\b",
+    "deadline": r"\b(?:due|deadlines?|срок\w*|дедлайн\w*|мерзім\w*)\b",
+    "week": r"\b(?:weeks?|недел\w*|апта\w*)\b",
+    "total": r"\b(?:total|overall|итого|всего|барлығы)\b",
+}
+_ALIASES = {name: re.compile(pattern, re.I) for name, pattern in _ROLES.items()}
+_POLICIES = {name: re.compile(pattern, re.I) for name, pattern in {
+    "before": r"\b(?:before|earlier than|раньше|перед|дейін)\b",
+    "after": r"\b(?:after|later than|после|позже|кейін)\b",
+    "min": r"\b(?:at least|no less than|minimum|больше|не менее|минимум|кем емес)\b|≥",
+    "max": r"\b(?:at most|no more than|maximum|меньше|не более|максимум|артық емес)\b|≤",
+    "negated": r"\b(?:not|never|without|no|не|без|жоқ|емес)\b",
+    "mandatory": r"\b(?:mandatory|required|must|обязательн\w*|должн\w*|міндетті\w*)\b",
+    "optional": r"\b(?:optional|elective|необязательн\w*|қосымша)\b",
+    "pass": r"\b(?:passing|pass|проходн\w*|өтпел\w*)\b",
+    "penalty": r"\b(?:penalt\w*|штраф\w*|айыппұл\w*)\b",
+    "bonus": r"\b(?:bonus\w*|бонус\w*)\b",
+    "denominator": r"\b(?:out of|из|ішінен)\b|(?<=\d)\s*/\s*(?=\d)",
+    "per_item": r"\b(?:each|per item|per assignment|кажд\w*|әрқайсыс\w*)\b",
+    "exception": r"\b(?:unless|except|if|however|subject to|may|might|"
+                 r"если|кроме|однако|может|в случае|егер|бірақ|мүмкін)\b",
+}.items()}
+
+_MONTHS = (
+    "january jan январь января қаңтар қаңтардың",
+    "february feb февраль февраля ақпан ақпанның",
+    "march mar март марта наурыз наурыздың",
+    "april apr апрель апреля сәуір сәуірдің",
+    "may май мая мамыр мамырдың",
+    "june jun июнь июня маусым маусымның",
+    "july jul июль июля шілде шілденің",
+    "august aug август августа тамыз тамыздың",
+    "september sep sept сентябрь сентября қыркүйек қыркүйектің",
+    "october oct октябрь октября қазан қазанның",
+    "november nov ноябрь ноября қараша қарашаның",
+    "december dec декабрь декабря желтоқсан желтоқсанның",
+)
+_MONTH_NUMBER = {alias: i for i, aliases in enumerate(_MONTHS, 1) for alias in aliases.split()}
+_MONTH = "(?:" + "|".join(sorted(_MONTH_NUMBER, key=len, reverse=True)) + ")"
+_DATE = re.compile(
+    rf"(?<!\w)(?:(?P<iso>\d{{4}}-\d{{2}}-\d{{2}})|"
+    rf"(?P<day>[0-9]{{1,2}})(?:st|nd|rd|th)?[ .-]+(?P<month>{_MONTH})(?:[ ,]+(?P<year>[0-9]{{4}}))?|"
+    rf"(?P<mfirst>{_MONTH})[ .-]+(?P<dfirst>[0-9]{{1,2}})(?:st|nd|rd|th)?(?:[ ,]+(?P<yfirst>[0-9]{{4}}))?)(?!\w)", re.I,
+)
+_UNITS = {
+    "percent": r"%|percent(?:age)?s?|процент\w*|пайыз\w*",
+    "points": r"points?|marks?|балл\w*|ұпай\w*",
+    "ects": r"ects(?:[ 	]+credits?)?|credits?[ 	]*\([ 	]*ects[ 	]*\)",
+    "credits": r"credits?|кредит\w*",
+    "week": r"weeks?|недел\w*|апта\w*",
+    "hour": r"hours?|hrs?|час\w*|сағат\w*",
+    "minute": r"minutes?|mins?|минут\w*|мин\.?|минут\w*",
+    "day": r"days?|дн(?:я|ей)|день|күн\w*",
+}
+_UNIT = "|".join(rf"(?P<{name}>{pattern})(?!\w)" for name, pattern in _UNITS.items())
+_NUMBER = re.compile(rf"(?<!\d)(?P<value>\d{{1,9}}(?:[.,]\d{{1,5}})?)(?!\d)(?:[ \t]*?(?:{_UNIT}))?", re.I)
+_SPLIT = re.compile(r"(?<!\d)[.!?;]+|[!?;]+|\.(?!\d)|,(?![ \t]*\d)|[\n\r]+")
+_ACTIVE = re.compile(
+    r"https?\s*:|www\.|(?:javascript|data|mailto)\s*:|<[^>]*>|"
+    r"&(?:lt|gt|#\d+|#x[\da-f]+);|\]\s*\(|\[\^|!\[|\[\d+\]|\x60|[\u202a-\u202e\u2066-\u2069]",
+    re.I,
+)
+_WORD = re.compile(r"[^\W\d_]+", re.UNICODE)
+_STOP = set((
+    "this that these those with from into about based only same course of in of the for and or "
+    "to is are has have will can may worth costs requires says syllabus selected over below under "
+    "account accounts counts carry carries make makes include includes covers receive receives "
+    "august schedule just follows following percent points assessment assessments weight "
+    "курс курса курсе силлабус силлабусе этот это есть только лишь для или также который можно "
+    "предмет предмета предмету должен которые указано содержит даёт дает составляет оценивается "
+    "учитывается составляет вес весит получает получит оценка оценивания рамках проходит "
+    "осы бұл және немесе тек үшін бойынша туралы пән пәннің пәнге силлабус берілген"
+).split())
+
+
+def response_schema() -> dict:
+    """Return the fixed JSON Schema for known-compatible providers."""
+    return _Answer.model_json_schema()
+
+
+def _pairs(items):
+    output = {}
+    for key, value in items:
+        if key in output:
+            raise ValidationError()
+        output[key] = value
+    return output
+
+
+def _bad_constant(_constant):
+    raise ValidationError()
+
+
+def _decode(content: str) -> _Answer:
+    try:
+        if not isinstance(content, str) or len(content.encode()) > MAX_RESPONSE_BYTES:
+            raise ValidationError()
+        data = json.loads(content, object_pairs_hook=_pairs, parse_constant=_bad_constant)
+        return _Answer.model_validate(data)
+    except (ValueError, SchemaError, RecursionError):
+        raise ValidationError() from None
+
+
+def _key(text: str) -> str:
+    return " ".join(text.casefold().split())
+
+
+def _words(text: str) -> set[str]:
+    return {word for word in _WORD.findall(text.casefold()) if len(word) > 2 and word not in _STOP}
+
+
+def _labels(text: str) -> frozenset[str]:
+    roles = {name for name, rule in _ALIASES.items() if rule.search(text)}
+    if roles & {"final", "midterm"}:
+        roles.discard("exam")
+    if "homework" in roles:
+        roles.discard("assignment")
+    return frozenset(roles)
+
+
+def _flags(text: str) -> frozenset[str]:
+    text = _DATE.sub(" ", text)
+    return frozenset(name for name, rule in _POLICIES.items() if rule.search(text))
+
+
+def _date_key(match: re.Match) -> str:
+    if match["iso"]:
+        return date.fromisoformat(match["iso"]).isoformat()
+    year = match["year"] or match["yfirst"]
+    month = _MONTH_NUMBER[(match["month"] or match["mfirst"]).casefold()]
+    day = int(match["day"] or match["dfirst"])
+    value = date(int(year or 2000), month, day).isoformat()
+    return value if year else value[5:]
+
+
+def _values(text: str) -> tuple[tuple[str, str], ...]:
+    found: list[tuple[str, str]] = []
+    previous = 0
+    try:
+        dates = list(_DATE.finditer(text))
+        for match in [*dates, None]:
+            end = match.start() if match else len(text)
+            for number in _NUMBER.finditer(text, previous, end):
+                value = format(Decimal(number["value"].replace(",", ".")).normalize(), "f")
+                unit = next((name for name in _UNITS if number[name]), "number")
+                pair = value, unit
+                if pair not in found:
+                    found.append(pair)
+            if match:
+                found.append((_date_key(match), "date"))
+                previous = match.end()
+    except ValueError:
+        raise ValidationError() from None
+    return tuple(found)
+
+
+def _clauses(text: str) -> tuple[str, ...]:
+    return tuple(item.strip() for item in _SPLIT.split(text) if item.strip())
+
+
+@dataclass(frozen=True, slots=True)
+class _LocatedQuote:
+    text: str = field(repr=False)
+    surrounding: str = field(repr=False)
+    ranges: tuple[tuple[int, int, int], ...] = field(repr=False)
+
+
+_FOLLOWING_QUALIFIER = re.compile(
+    r"\s*(?:unless|except|however|only if|subject to|но только|кроме|однако|если|бірақ|егер)\b", re.I,
+)
+
+
+def _locate(quote: str, snapshot: FullSyllabusContext, starts: list[int]) -> _LocatedQuote:
+    if not quote.strip():
+        raise ValidationError()
+    first = snapshot.full_text.find(quote)
+    if first < 0 or snapshot.full_text.find(quote, first + 1) >= 0:
+        raise ValidationError()
+    last = first + len(quote)
+    cursor = max(0, bisect_right(starts, first) - 1)
+    ranges = []
+    while cursor < len(snapshot.spans):
+        span = snapshot.spans[cursor]
+        if span.start >= last:
+            break
+        start = max(0, first - span.start)
+        end = min(len(span.excerpt), last - span.start)
+        if start < end and span.excerpt[start:end].strip():
+            ranges.append((cursor, start, end))
+        cursor += 1
+    if not ranges:
+        raise ValidationError()
+
+    # Inspect containing lines, not only the model's excerpt. A selected
+    # substring can omit an exception, limitation or opposing qualifier.
+    first_span, last_span = snapshot.spans[ranges[0][0]], snapshot.spans[ranges[-1][0]]
+    start = snapshot.full_text.rfind("\n", first_span.start, first) + 1
+    start = max(start, first_span.start)
+    end = snapshot.full_text.find("\n", last, last_span.end)
+    end = last_span.end if end < 0 else end
+    # A qualification belongs to its own cited source, never another page.
+    if end < last_span.end:
+        next_end = snapshot.full_text.find("\n", end + 1, last_span.end)
+        next_end = last_span.end if next_end < 0 else next_end
+        following = snapshot.full_text[end + 1:next_end]
+        if _FOLLOWING_QUALIFIER.match(following):
+            end = next_end
+    return _LocatedQuote(quote, snapshot.full_text[start:end], tuple(ranges))
+
+
+def _numeric_residual(text: str) -> set[str]:
+    text = _DATE.sub(" ", text)
+    text = _NUMBER.sub(" ", text)
+    for pattern in (*_ALIASES.values(), *_POLICIES.values()):
+        text = pattern.sub(" ", text)
+    return _words(text)
+
+
+def _related(claim: str, source: str, *, numeric: bool) -> bool:
+    claim_roles, source_roles = _labels(claim), _labels(source)
+    if claim_roles:
+        if not claim_roles <= source_roles:
+            return False
+        # Distinct numbered components can't borrow evidence from a nearby
+        # assessment. A clause with mixed grading labels is ambiguous.
+        components = frozenset({
+            "final", "midterm", "project", "lab", "assignment", "homework",
+            "quiz", "attendance", "participation", "practice", "presentation",
+            "essay", "exam", "total",
+        })
+        if numeric and (source_roles & components) - claim_roles and claim_roles & components:
+            return False
+        if numeric:
+            remaining = _numeric_residual(claim)
+            return not remaining or remaining <= _numeric_residual(source)
+    words, present = _words(claim), _words(source)
+    common = len(words & present)
+    return bool(words and (common >= 2 or numeric and common >= 1)
+                and common * 2 >= len(words))
+
+
+def _candidate_sources(quote: _LocatedQuote) -> tuple[str, ...]:
+    # Clause-local matching avoids cross-label value borrowing. Permit an
+    # explicitly quoted multi-record table row only when its chunks are close
+    # and the complete quote supplies both the label and the numeric unit.
+    alternatives = _clauses(quote.text)
+    if len(alternatives) == 1:
+        return alternatives
+    if len(quote.ranges) > 1 and "\n" in quote.text and not re.search(r"[!?;]", quote.text):
+        index_a, index_b = quote.ranges[0][0], quote.ranges[-1][0]
+        if index_b - index_a <= 2 and len(_values(quote.text)) == 1:
+            return (*alternatives, quote.text)
+    return alternatives
+
+
+def _matched_values(
+    claimed: tuple[tuple[str, str], ...], source: tuple[tuple[str, str], ...]
+) -> bool:
+    # Keep ordered ratios, ranges and denominators. A single claimed value
+    # must not pick one of several competing values of the same unit.
+    if len(claimed) > 1:
+        claimed_units = {kind for _, kind in claimed}
+        return tuple(item for item in source if item[1] in claimed_units) == claimed
+    return claimed == tuple(item for item in source if item[1] == claimed[0][1])
+
+
+def _supported(clause: str, quotes: tuple[_LocatedQuote, ...]) -> bool:
+    facts = _values(clause)
+    flags = _flags(clause)
+    for quote in quotes:
+        for source in _candidate_sources(quote):
+            if not flags == _flags(source) or flags != _flags(quote.surrounding):
+                continue
+            if _key(clause) == _key(source):
+                return True
+            if facts and _matched_values(facts, _values(source)) and _related(clause, source, numeric=True):
+                return True
+    return False
+
+
+_BREAKDOWN = re.compile(
+    r"\b(?:breakdown|how (?:is|are).{0,15}(?:graded|distributed)|grading scheme|"
+    r"разбалл?овк\w*|распредел\w*.{0,20}(?:балл\w*|процент\w*)|"
+    r"бағалау жүйес\w*|бөлін\w*.{0,20}(?:ұпай\w*|пайыз\w*))\b", re.I,
+)
+
+
+_OVERVIEW_QUERY = re.compile(
+    r"\b(?:summari[sz]e|summary|overview|what (?:is|does).{0,30}(?:course|subject)|"
+    r"обзор|саммари|о ч[её]м|что (?:ты )?знаешь|расскажи.{0,25}курс\w*|содержани\w* курс\w*|"
+    r"пән не туралы|қысқаша|тақырыптар)\b", re.I,
+)
+_OVERVIEW_SOURCE = re.compile(
+    r"\b(?:course overview|course description|learning outcomes?|course objectives?|"
+    r"course (?:introduces|covers|explores|describes)|this course|main topics?|"
+    r"курс знакомит|курс охватывает|описание курса|цель курса|темы курса|"
+    r"оқу мақсаты|пәннің мақсаты|пән тақырыптары|пәнді оқудың)\b", re.I,
+)
+_CYRILLIC = re.compile(r"[А-Яа-яЁёӘәІіҢңҒғҮүҰұҚқӨөҺһ]")
+_LATIN = re.compile(r"[A-Za-z]")
+_ASSESSMENTS = frozenset({
+    "final", "midterm", "project", "lab", "homework", "assignment", "quiz",
+    "exam", "attendance", "participation", "practice", "presentation", "essay",
+})
+_ASSESS_PROBE = re.compile(
+    r"\b(?:weights?|points?|marks?|worth|percent\w*|how much|grad\w*|"
+    r"сколько|какая доля|вес\w*|балл\w*|процент\w*|оцен\w*|"
+    r"қанша|пайыз\w*|ұпай\w*|салмақ\w*|баға\w*)\b|%", re.I,
+)
+_MEASUREMENTS = {"percent", "points", "ects", "credits", "date", "hour", "minute"}
+
+_WEEK_WORD = r"(?:weeks?|недел\w*|апта\w*)"
+_WEEK_NAMES = (
+    r"first one перв\w* бірінші",
+    r"second two втор\w* екінші",
+    r"third three треть\w* трет\w* үшінші",
+    r"fourth four четв[её]рт\w* төртінші",
+    r"fifth five пят\w* бесінші",
+    r"sixth six шест\w* алтыншы",
+    r"seventh seven седьм\w* жетінші",
+    r"eighth eight восьм\w* сегізінші",
+    r"ninth nine девят\w* тоғызыншы",
+    r"tenth ten десят\w* оныншы",
+    r"eleventh eleven одиннадцат\w* он\s+бірінші",
+    r"twelfth twelve двенадцат\w* он\s+екінші",
+    r"thirteenth thirteen тринадцат\w* он\s+үшінші",
+    r"fourteenth fourteen четырнадцат\w* он\s+төртінші",
+    r"fifteenth fifteen пятнадцат\w* он\s+бесінші",
+)
+_WEEK_ORDINALS = {
+    index: re.compile("(?:" + "|".join(group.split()) + ")", re.I)
+    for index, group in enumerate(_WEEK_NAMES, 1)
+}
+_WEEK_NUM = r"[1-9]\d?(?:st|nd|rd|th|[-‐‑–](?:я|ю|й|ой|ші|шы))?"
+_WEEK_KEY = r"(?:" + "|".join([
+    _WEEK_NUM, r"last|final|последн\w*|финальн\w*|соңғы",
+    *sorted((name for group in _WEEK_NAMES for name in group.split()), key=len, reverse=True),
+]) + ")"
+# Prefer multiword ordinals and the whole labeled entry rather than inferring a
+# week from a page number, a bare date, or the greatest index in the document.
+_WEEK_IDENT = re.compile(
+    rf"(?<!\w)(?:(?P<before>{_WEEK_KEY})[ \t‐‑–-]+{_WEEK_WORD}|"
+    rf"{_WEEK_WORD}[ \t:№‐‑–-]+(?P<after>{_WEEK_KEY}))(?!\w)", re.I,
+)
+_WEEK_FINAL = re.compile(r"(?:last|final|последн\w*|финальн\w*|соңғы)", re.I)
+_WEEK_ON_DATE = re.compile(r"\b(?:date|when|какого числа|когда|қай күні|қашан)\b", re.I)
+
+
+def _weeks(text: str) -> set[str]:
+    values = set()
+    for match in _WEEK_IDENT.finditer(text):
+        token = match["before"] or match["after"]
+        match_number = re.match(r"[0-9]+", token)
+        if match_number:
+            number = int(match_number[0])
+            if 1 <= number <= 53:
+                values.add(str(number))
+            continue
+        if _WEEK_FINAL.fullmatch(token):
+            values.add("last")
+            continue
+        for number, ordinal in _WEEK_ORDINALS.items():
+            if ordinal.fullmatch(token):
+                values.add(str(number))
+                break
+    return values
+
+
+def _week_scope(
+    quote: _LocatedQuote, wanted: set[str], snapshot: FullSyllabusContext,
+) -> tuple[str, ...]:
+    if len(wanted) != 1 or _weeks(quote.surrounding) != wanted:
+        return ()
+    # One authoritatively numbered line or one physically same table row.
+    # Never derive a week for a neighboring line/page or undocumented date.
+    locators = {snapshot.spans[index].locator.split(",cell:", 1)[0] for index, _, _ in quote.ranges}
+    if len(locators) != 1:
+        return ()
+    clauses = _clauses(quote.text)
+    anchored = tuple(clause for clause in clauses if _weeks(clause) == wanted)
+    if "\n" in quote.text and len(quote.ranges) > 1 and _weeks(quote.text) == wanted:
+        row = next(iter(locators))
+        if re.fullmatch(r"table:\d+,row:\d+", row):
+            return (*anchored, quote.text.replace("\n", " | "))
+    return anchored
+
+
+def _week_topic(text: str, source: str, wanted: set[str]) -> bool:
+    if _weeks(source) != wanted or _flags(source):
+        return False
+    parts = re.split(r"\s*[:|]\s*", source, maxsplit=1)
+    return bool(len(parts) == 2 and _weeks(parts[0]) == wanted
+                and _key(parts[1]).rstrip(".") == _key(text).rstrip("."))
+
+
+def _requested_fields(question: str) -> tuple[frozenset[str], frozenset[str]]:
+    labels = _labels(question)
+    kinds = set()
+    if _ALIASES["deadline"].search(question) or re.search(
+        r"\b(?:when|когда|қашан)\b", question, re.I
+    ):
+        kinds.add("date")
+    if _ALIASES["duration"].search(question) or re.search(
+        r"\b(?:how long|сколько длится|қанша уақыт)\b", question, re.I
+    ):
+        kinds.update(("hour", "minute"))
+    if _ALIASES["credits"].search(question):
+        kinds.update(("ects",) if re.search(r"\bects\b", question, re.I) else ("ects", "credits"))
+    if _ASSESS_PROBE.search(question) and labels & _ASSESSMENTS:
+        if not kinds or re.search(r"\b(?:points?|weight|балл\w*|процент\w*|ұпай\w*)\b|%", question, re.I):
+            kinds.update(("percent", "points"))
+    return (labels & _ASSESSMENTS, frozenset(kinds)) if kinds else (frozenset(), frozenset())
+
+
+def _require_requested_fields(question: str, texts: list[str], status: Status) -> None:
+    roles, allowed_units = _requested_fields(question)
+    if not allowed_units:
+        return
+    found = set()
+    requested_overview = bool(re.search(
+        r"\b(?:what is covered|what (?:does|will) (?:the |this )?course cover|course overview|"
+        r"о ч[её]м (?:этот|данный) курс|что изучают|что охватывает курс|курс не туралы)\b",
+        question, re.I,
+    ))
+    overview_found = False
+    relative_due = bool(_weeks(question) and allowed_units == {"date"} and not _WEEK_ON_DATE.search(question))
+    for text in texts:
+        labels = _labels(text) & _ASSESSMENTS
+        measures = {unit for _, unit in _values(text) if unit in _MEASUREMENTS}
+        if not measures and relative_due and _weeks(text) == _weeks(question) and _ALIASES["deadline"].search(text):
+            found.update(labels)
+            continue
+        if not measures and requested_overview and _OVERVIEW_SOURCE.search(text):
+            # The claim has already passed same-source, exact-quote validation.
+            # An explicitly requested course overview need not contain a grade.
+            overview_found = True
+            continue
+        if not measures or not measures & allowed_units or measures - allowed_units:
+            raise ValidationError()
+        if roles and not labels & roles:
+            raise ValidationError()
+        if labels - roles and roles and labels & roles != roles:
+            raise ValidationError()
+        found.update(labels)
+    if status == "grounded" and (roles - found or requested_overview and not overview_found):
+        raise ValidationError()
+
+
+def _field_values(text: str):
+    labels = _labels(text)
+    assessments = labels & _ASSESSMENTS
+    if assessments:
+        identity = assessments
+    else:
+        identity = labels & {"credits", "duration", "deadline"}
+    if not identity:
+        return
+    values = _values(text)
+    for kind in {unit for _, unit in values} & _MEASUREMENTS:
+        specific = {value for value, unit in values if unit == kind}
+        flags = _flags(text)
+        if len(specific) == 1 or "denominator" not in flags:
+            for value in specific:
+                yield (identity, kind, flags), value
+
+
+def _require_conflicts(status: Status, texts: list[str], snapshot: FullSyllabusContext) -> None:
+    # Inspect the whole selected version, not only the model's selected quotes.
+    # Distinguish components, measurement units and scope/qualifiers. Unlabeled
+    # comparisons, nested subgroups and general prose are not interpreted here.
+    selected: dict[tuple, set[str]] = {}
+    for text in texts:
+        for clause in _clauses(text):
+            for key, value in _field_values(clause):
+                selected.setdefault(key, set()).add(value)
+    if not selected:
+        return
+    possible: dict[tuple, set[str]] = {}
+    for span in snapshot.spans:
+        for clause in _clauses(span.excerpt):
+            if not any(char.isdecimal() for char in clause):
+                continue
+            for key, value in _field_values(clause):
+                if key in selected:
+                    possible.setdefault(key, set()).add(value)
+    for key, values in possible.items():
+        if len(values) > 1 and (status != "conflict" or values - selected[key]):
+            raise ValidationError()
+
+
+def _wrong_script(text: str, locale: Locale) -> bool:
+    if locale == "en":
+        return bool(_CYRILLIC.search(text) and not _LATIN.search(text))
+    return bool(_LATIN.search(text) and not _CYRILLIC.search(text))
+
+
+def _safe_quote_for_text(text: str) -> bool:
+    return bool(text.strip() and not _ACTIVE.search(text)
+                and not any(ord(char) < 32 and char not in "\n\r\t" for char in text))
+
+
+def _grading_facts(snapshot: FullSyllabusContext):
+    sources = [
+        {"document_id": str(snapshot.document_id), "chunk_id": str(span.chunk_id),
+         "page_or_section": span.locator, "quote": span.excerpt}
+        for span in snapshot.spans
+    ]
+    return grades(list(passages(sources)), False, calculation=False)
+
+
+def _numeric_table_support(
+    clause: str, quotes: tuple[_LocatedQuote, ...], snapshot: FullSyllabusContext, facts
+) -> set[int]:
+    values, labels = _values(clause), _labels(clause)
+    if not values or not labels:
+        return set()
+    by_chunk = {str(span.chunk_id): index for index, span in enumerate(snapshot.spans)}
+    for fact in facts:
+        if values != _values(fact.text) or labels != _labels(fact.text):
+            continue
+        if _numeric_residual(clause) - _numeric_residual(fact.text):
+            continue
+        if _flags(clause) != _flags(fact.text):
+            continue
+        relied_on: set[int] = set()
+        origin_ok = True
+        for passage in fact.evidence:
+            for reference in passage.refs:
+                index = by_chunk.get(reference.get("chunk_id"))
+                if index is None:
+                    origin_ok = False
+                    break
+                excerpt, proof = snapshot.spans[index].excerpt, reference.get("quote", "")
+                first = excerpt.find(proof)
+                if not proof or first < 0 or excerpt.find(proof, first + 1) >= 0:
+                    origin_ok = False
+                    break
+                matching = {
+                    i for i, quote in enumerate(quotes) if _flags(quote.surrounding) == _flags(clause)
+                    and any(chunk == index and start <= first and first + len(proof) <= end
+                            for chunk, start, end in quote.ranges)
+                }
+                if not matching:
+                    origin_ok = False
+                    break
+                relied_on.update(matching)
+            if not origin_ok:
+                break
+        if origin_ok and relied_on:
+            return relied_on
+    return set()
+
+
+def _require_complete_breakdown(question: str, texts: list[str], grading) -> None:
+    if not _BREAKDOWN.search(question):
+        return
+    expected, complete = grading
+    if not complete:
+        return
+    for item in expected:
+        values, labels = set(_values(item.text)), _labels(item.text)
+        if not values:
+            continue
+        if not any(
+            values <= set(_values(clause)) and (
+                bool(labels and labels == _labels(clause)) or
+                not labels and _related(item.text, clause, numeric=True)
+            )
+            for text in texts for clause in _clauses(text)
+        ):
+            raise ValidationError()
+
+
+def _conflicts(texts: list[str]) -> bool:
+    for index, a in enumerate(texts):
+        for b in texts[index + 1:]:
+            a_labels, b_labels = _labels(a), _labels(b)
+            if not (a_labels and a_labels == b_labels) and len(_words(a) & _words(b)) < 2:
+                continue
+            if ("negated" in _flags(a)) != ("negated" in _flags(b)):
+                return True
+            for kind in {unit for _, unit in _values(a)} & {unit for _, unit in _values(b)}:
+                a_value = {value for value, unit in _values(a) if unit == kind}
+                b_value = {value for value, unit in _values(b) if unit == kind}
+                if a_value.isdisjoint(b_value):
+                    return True
+    return False
+
+
+def validate_answer(
+    content: str,
+    snapshot: FullSyllabusContext,
+    *,
+    locale: Locale,
+    question: str = "",
+) -> ValidatedAnswer:
+    """Return only verified text and stable citation offsets; ignore all model notes."""
+    if locale not in _NOTES:
+        raise ValidationError()
+    result = _decode(content)
+    notes = _NOTES[locale]
+    if result.status in ("missing", "clarify", "social"):
+        if result.claims:
+            raise ValidationError()
+        return ValidatedAnswer(result.status, "insufficient", notes[result.status], ())
+    if not result.claims:
+        raise ValidationError()
+
+    starts = [span.start for span in snapshot.spans]
+    merged: dict[int, tuple[int, int]] = {}
+    rendered: list[str] = []
+    texts: list[str] = []
+    seen_claims: set[str] = set()
+    ordinals: dict[int, int] = {}
+    grading = _grading_facts(snapshot) if _BREAKDOWN.search(question) else None
+    requested_week = _weeks(question)
+    if len(requested_week) > 1:
+        raise ValidationError()  # Multi-week aggregation is not inferred.
+    for claim in result.claims:
+        text = claim.text.strip()
+        if not text or any(ord(char) < 32 for char in text) or _ACTIVE.search(text):
+            raise ValidationError()
+        if _key(text) in seen_claims or len(set(claim.quotes)) != len(claim.quotes):
+            raise ValidationError()
+        seen_claims.add(_key(text))
+
+        quotes = tuple(_locate(quote, snapshot, starts) for quote in claim.quotes)
+        clauses = _clauses(text)
+        if not clauses:
+            raise ValidationError()
+        render_text = text
+        exact_original = any(_key(text) == _key(quote.text) for quote in quotes)
+        different_script = _wrong_script(text, locale)
+        numeric_values = _values(text)
+        week_heading_only = requested_week and exact_original and all(
+            unit in ("week", "number") and number in requested_week for number, unit in numeric_values
+        )
+        if different_script and numeric_values and not week_heading_only:
+            # Exact foreign-language grading rows remain visible in their
+            # citations, but are not accepted as the answer assertion.
+            raise ValidationError()
+        if requested_week and _weeks(text) and _weeks(text) != requested_week:
+            raise ValidationError()
+        week_scopes = tuple(_week_scope(quote, requested_week, snapshot) for quote in quotes)
+        if requested_week and not any(week_scopes):
+            raise ValidationError()
+
+        quote_fallback = False
+        if (
+            result.status in ("grounded", "partial")
+            and not requested_week and not _values(text) and not exact_original and _OVERVIEW_QUERY.search(question)
+            and all(_OVERVIEW_SOURCE.search(quote.surrounding) and _safe_quote_for_text(quote.text)
+                    and not _values(quote.text) for quote in quotes)
+        ):
+            # Never display an unverified paraphrase. Show visibly original
+            # source excerpts, limited to descriptions/objectives, instead.
+            quote_fallback = True
+            render_text = notes["overview"] + ": " + " ".join(
+                "«" + " ".join(quote.text.split()) + "»" for quote in quotes
+            )
+        elif different_script and (exact_original or (
+            requested_week and any(_week_topic(text, source, requested_week)
+                                   for scopes in week_scopes for source in scopes)
+        )):
+            render_text = notes["quote"] + ": «" + text + "»"
+
+        relied_on = set(range(len(quotes))) if quote_fallback else set()
+        for clause in () if quote_fallback else clauses:
+            if requested_week:
+                local = {
+                    i for i, (quote, scopes) in enumerate(zip(quotes, week_scopes))
+                    if any(
+                        _supported(clause, (_LocatedQuote(source, quote.surrounding, quote.ranges),))
+                        or _week_topic(clause, source, requested_week)
+                        for source in scopes
+                    )
+                }
+            else:
+                local = {i for i, quote in enumerate(quotes) if _supported(clause, (quote,))}
+            if not local and not requested_week and _values(clause) and len(quotes) > 1:
+                if grading is None:
+                    grading = _grading_facts(snapshot)
+                local = _numeric_table_support(clause, quotes, snapshot, grading[0])
+            if not local:
+                raise ValidationError()
+            relied_on.update(local)
+        if len(relied_on) != len(quotes):
+            raise ValidationError()
+
+        used: set[int] = set()
+        for quote in quotes:
+            for span_index, start, end in quote.ranges:
+                if span_index not in merged:
+                    if len(merged) == MAX_CITATIONS:
+                        raise ValidationError()
+                    merged[span_index] = (start, end)
+                    ordinals[span_index] = len(ordinals) + 1
+                else:
+                    old_start, old_end = merged[span_index]
+                    merged[span_index] = min(old_start, start), max(old_end, end)
+                used.add(ordinals[span_index])
+        texts.append(text)
+        rendered.append(render_text + " " + "".join(f"[{index}]" for index in sorted(used)))
+
+    _require_requested_fields(question, texts, result.status)
+    _require_conflicts(result.status, texts, snapshot)
+    if grading:
+        _require_complete_breakdown(question, texts, grading)
+    if result.status == "conflict" and not _conflicts(texts):
+        raise ValidationError()
+
+    if result.status == "partial":
+        rendered.append(notes["partial"])
+    if result.status == "conflict":
+        rendered.insert(0, notes["conflict"])
+
+    citations = []
+    for index, (start, end) in merged.items():
+        span = snapshot.spans[index]
+        exact = span.excerpt[start:end]
+        digest = sha256((span.locator + "\x00" + exact).encode()).hexdigest()
+        citations.append(Citation(span.chunk_id, span.locator, start, end, digest))
+    return ValidatedAnswer(result.status, "grounded", "\n".join(rendered), tuple(citations))

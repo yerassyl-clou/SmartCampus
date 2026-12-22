@@ -36,7 +36,101 @@ export function messageRow(row) {
   if (row.role !== 'assistant' || !locales.has(row.locale) || !Array.isArray(row.citations) ||
       !((row.kind === 'grounded' && row.citations.length && row.citations.length <= 32) ||
         (['insufficient', 'processing', 'failed'].includes(row.kind) && row.citations.length === 0))) throw new ChatApiError()
-  return { id, role: row.role, text: row.text, locale: row.locale, citations: row.citations.map(sourceRow) }
+  const assistant = assistantHistoryMetadata(row)
+  return { id, role: row.role, text: row.text, locale: row.locale, citations: row.citations.map(sourceRow),
+    ...(assistant ? {assistant} : {}) }
+}
+
+
+const assistantProviders = Object.freeze({
+  openrouter: new Set(['z-ai/glm-5.3:free', 'nvidia/nemotron-3.5-super-vl:free']),
+  gemini: new Set(['gemini-3.1-flash-lite']),
+  cloudflare: new Set(['@cf/zai-org/glm-4.7-flash']),
+  groq: new Set(['openai/gpt-oss-120b']),
+})
+const assistantProviderOrder = ['openrouter', 'gemini', 'cloudflare', 'groq']
+const notice = value => typeof value === 'string' && /^[0-9A-Za-z._-]{1,64}$/.test(value)
+const textValue = (value, max) => typeof value === 'string' && value.trim() && [...value].length <= max
+
+const sourcedAssistantOutcomes = new Set(['grounded','partial','conflict'])
+const unsourcedAssistantOutcomes = new Set(['missing','clarify','social'])
+
+function assistantHistoryMetadata(value) {
+  const {provider, model, outcome, kind} = value
+  const outcomes = kind === 'grounded' ? sourcedAssistantOutcomes :
+    kind === 'insufficient' ? unsourcedAssistantOutcomes : null
+  return typeof provider === 'string' && Object.hasOwn(assistantProviders, provider) &&
+      assistantProviders[provider].has(model) && outcomes?.has(outcome) ? {provider, model, outcome} : null
+}
+
+export function assistantStatusRow(data) {
+  const resetIn = Date.parse(data?.resets_at) - Date.parse(data?.server_time)
+  if (typeof data?.available !== 'boolean' || (data.notice_version !== null && !notice(data.notice_version)) ||
+      (data.available && !notice(data.notice_version)) ||
+      (data.used !== null && (!Number.isSafeInteger(data.used) || data.used < 0)) ||
+      (data.available && data.used === null) || data.daily_limit !== 15 ||
+      !Number.isFinite(resetIn) || resetIn <= 0 || resetIn > 86400000 ||
+      !Array.isArray(data.recipients) || data.recipients.length > assistantProviderOrder.length) {
+    throw new ChatApiError()
+  }
+  const inConsent = data.consent ?? {accepted:false}
+  if (!inConsent || typeof inConsent.accepted !== 'boolean' ||
+      (inConsent.accepted && !notice(inConsent.notice_version)) ||
+      [inConsent.has_unrevoked,inConsent.include_recent_context,inConsent.include_tasks].some(value =>
+        value !== undefined && typeof value !== 'boolean')) throw new ChatApiError()
+  const consent = {
+    accepted: inConsent.accepted,
+    hasUnrevoked: inConsent.has_unrevoked === true || inConsent.accepted,
+    current: inConsent.accepted && inConsent.notice_version === data.notice_version,
+    recent: inConsent.include_recent_context === true,
+    tasks: inConsent.include_tasks === true,
+  }
+  let previous = -1
+  const recipients = data.recipients.map(item => {
+    const {provider, operator, model, privacy_summary:handling} = item ?? {}
+    const index = assistantProviderOrder.indexOf(provider)
+    if (index <= previous || !textValue(operator,120) ||
+        !assistantProviders[provider].has(model) || !textValue(handling,1500)) throw new ChatApiError()
+    previous = index
+    return {provider, operator, model, handling}
+  })
+  return {
+    available: data.available && recipients.length > 0,
+    noticeVersion: data.notice_version ?? inConsent.notice_version ?? null,
+    consent, recipients, used:data.used, limit:data.daily_limit,
+    resetsAt:data.resets_at,
+  }
+}
+
+export function assistantDocumentRow(row) {
+  if (!textValue(row?.title,300) || !Number.isSafeInteger(row.version) || row.version < 1 ||
+      !['reserved','processing','ready','failed','uploading','uploaded'].includes(row.status)) throw new ChatApiError()
+  return {id:requireUuid(row.id),title:row.title,status:row.status,version:row.version}
+}
+
+const assistantErrors = {
+  assistant_disabled:'unavailable', assistant_unavailable:'unavailable',
+  assistant_consent_required:'needConsent', text_incomplete:'incomplete',
+  assistant_text_incomplete:'incomplete', processing:'processing', assistant_processing:'processing',
+  assistant_low_quality:'incomplete', document_changed:'changed', assistant_document_changed:'changed',
+  consent_version_changed:'needConsent', assistant_notice_changed:'needConsent',
+  context_too_large:'oversize', assistant_context_too_large:'oversize',
+  assistant_rate_limit:'quickLimit', assistant_daily_limit:'dailyLimit',
+  assistant_busy:'busy', assistant_delivery_uncertain:'uncertain', assistant_operation_closed:'closed',
+  assistant_budget_limit:'globalLimit', assistant_provider_limit:'globalLimit',
+  assistant_validation_failed:'unverified', assistant_invalid_output:'unverified', idempotency_conflict:'changed', operation_conflict:'changed',
+  assistant_content_blocked:'blocked', invalid_input:'invalid', 'invalid-input':'invalid',
+}
+const assistantPending = new Set(['assistant_pending','send_pending','assistant_timeout','protocol'])
+export function assistantFailure(error) {
+  if (assistantPending.has(error?.code) || !error?.status && error?.code !== 'invalid-input' ||
+      error?.status === 408 || error?.status === 504 ||
+      (error?.status >= 500 && !Object.hasOwn(assistantErrors,error?.code))) {
+    return {key:'pending',retry:true}
+  }
+  const key = Object.hasOwn(assistantErrors,error?.code) ? assistantErrors[error.code] :
+    error?.status === 404 ? 'changed' : error?.status === 422 ? 'invalid' : error?.status === 429 ? 'globalLimit' : 'unavailable'
+  return {key,retry:false}
 }
 
 function pageQuery({ cursor, limit }) {
@@ -84,6 +178,51 @@ export function createChatClient(call) {
       return call('POST', '/threads/' + requireUuid(threadId) + '/messages', {
         body: { question, locale }, idempotencyKey: requireUuid(idempotencyKey), signal,
       })
+    },
+
+    async assistantStatus({signal} = {}) {
+      const {data} = await call('GET','/assistant/status',{signal})
+      return assistantStatusRow(data)
+    },
+    async assistantConsent(input, {idempotencyKey, signal} = {}) {
+      const {notice_version,accepted,include_recent_context,include_tasks} = input ?? {}
+      if (!notice(notice_version) || typeof accepted !== 'boolean' ||
+          [include_recent_context,include_tasks].some(value => value !== undefined && typeof value !== 'boolean')) {
+        throw new ChatApiError()
+      }
+      const body = {notice_version,accepted}
+      if (accepted && include_recent_context !== undefined) body.include_recent_context = include_recent_context
+      if (accepted && include_tasks !== undefined) body.include_tasks = include_tasks
+      return call('POST','/assistant/consent',{body,idempotencyKey:requireUuid(idempotencyKey),signal})
+    },
+    async listAssistantDocuments(courseId, options = {}) {
+      return call('GET', '/courses/' + requireUuid(courseId) + '/documents' + pageQuery(options), { signal:options.signal })
+    },
+    async sendAssistantMessage(threadId, input, {idempotencyKey,signal} = {}) {
+      const {question,locale,document_id,include_recent_context} = input ?? {}
+      if (!textValue(question,600) || !locales.has(locale) ||
+          [...question].some(char => /[\p{Cc}\p{Cs}\u202a-\u202e\u2066-\u2069]/u.test(char) && !['\n','\t'].includes(char)) ||
+          (include_recent_context !== undefined && typeof include_recent_context !== 'boolean')) {
+        throw new ChatApiError()
+      }
+      const body = {question:question.trim(),locale,document_id:requireUuid(document_id)}
+      if (include_recent_context !== undefined) body.include_recent_context = include_recent_context
+      const response = await call('POST','/threads/' + requireUuid(threadId) + '/assistant/messages', {
+        body,idempotencyKey:requireUuid(idempotencyKey),signal,
+      })
+      if (response?.data?.pending === true || ['pending','sending','uncertain'].includes(response?.data?.state)) {
+        const error = new ChatApiError()
+        error.code = 'assistant_pending'
+        throw error
+      }
+      try {
+        if (messageRow(response?.data).role !== 'assistant') throw new ChatApiError()
+      } catch {
+        const error = new ChatApiError()
+        error.code = 'protocol'
+        throw error
+      }
+      return response
     },
     async getSource(documentId, { chunkId, signal } = {}) {
       return call('GET', '/documents/' + requireUuid(documentId) + '/source?chunk_id=' + requireUuid(chunkId), { signal })

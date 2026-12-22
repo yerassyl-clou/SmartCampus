@@ -2,7 +2,9 @@ import React, { useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { Glyph } from '../../app/Glyph.jsx'
 import { Action, Card, Loading, Reader } from '../../app/components.jsx'
 import { v2Routes } from '../../app/v2Routes.js'
-import { messageRow, sourceRow, threadRow } from './chatClient.js'
+import { assistantFailure, messageRow, sourceRow, threadRow } from './chatClient.js'
+import {AssistantPanel, useAssistant} from './AssistantPanel.jsx'
+import {assistantLabel,providerLabel} from './assistantCopy.js'
 import './workspace-chat.css'
 
 const courseHref = id => v2Routes.course.path.replace(':id', id)
@@ -263,12 +265,17 @@ export function ThreadChat({ embedded, client, route, locale, t, signOut, draftR
     if (draftRef) draftRef.current = text ? {courseId, threadId, text} : null
     setQuestion(text)
   }
+  const initialDraft = draftRef?.current
+  const savedIntent = initialDraft?.threadId===threadId && initialDraft?.courseId===courseId ? initialDraft.pending : null
   const [sending, setSending] = useState(false)
-  const [retrying, setRetrying] = useState(false)
+  const [retrying, setRetrying] = useState(()=>!!savedIntent)
   const [refreshing, setRefreshing] = useState(false)
   const controller = useRef(null)
-  const intent = useRef(null)
+  const intent = useRef(savedIntent ? {...savedIntent,running:false} : null)
   const acknowledgement = useRef(null)
+  const assistant = useAssistant({client,courseId,threadId,readRows,
+    pendingSourceId:savedIntent?.fullSyllabus ? savedIntent.input?.document_id : undefined})
+  const [assistantProblem,setAssistantProblem] = useState(()=>savedIntent?'pending':'')
 
   // Follow replies only while the student is reading the end. A tab hidden
   // with display:none has no scroll geometry and must not reset the anchor.
@@ -344,6 +351,7 @@ export function ThreadChat({ embedded, client, route, locale, t, signOut, draftR
     setSending(false)
     setRetrying(false)
     setRefreshing(false)
+    setAssistantProblem('')
     setProblem(problemKey)
   }
 
@@ -380,24 +388,47 @@ export function ThreadChat({ embedded, client, route, locale, t, signOut, draftR
       setProblem('chatInvalidQuestion')
       return
     }
-    const operation = intent.current ?? {
-      key: crypto.randomUUID(), input: { question: question.trim(), locale },
+    const prior = intent.current
+    const fullSyllabus = prior ? prior.fullSyllabus : assistant.active
+    if (fullSyllabus && (!prior ? !assistant.canSend : !assistantRetryAllowed)) return
+    const operation = prior ?? {
+      key: crypto.randomUUID(), fullSyllabus, input: fullSyllabus ? {
+        question:question.trim(),locale,document_id:assistant.selectedDoc.id,
+        include_recent_context:assistant.status.consent.recent && assistant.includeRecent,
+      } : { question: question.trim(), locale },
     }
     intent.current = operation
     operation.running = true
-    // Submitted text belongs to the idempotent send, never a fresh draft.
-    if (draftRef) draftRef.current = null
+    // A same-session verifier remount may recover the exact AI operation from
+    // memory, not a fresh key or a different course's context.
+    if (draftRef) draftRef.current = operation.fullSyllabus ? {
+      courseId,threadId,text:operation.input.question,pending:{...operation,running:false},
+    } : null
     const { signal } = controller.current
     setSending(true)
     setProblem('')
+    setAssistantProblem('')
     let response
     try {
-      response = await client.sendMessage(threadId, operation.input, { signal, idempotencyKey: operation.key })
+      const options = {signal,idempotencyKey:operation.key}
+      response = await (operation.fullSyllabus ? client.sendAssistantMessage(threadId,operation.input,options)
+        : client.sendMessage(threadId,operation.input,options))
     } catch (error) {
       if (signal.aborted) return
       const access = accessProblem(error)
-      if (access) {
+      if (access && (!operation.fullSyllabus || error.status!==404)) {
         deny(access)
+        return
+      }
+      if (operation.fullSyllabus) {
+        const outcome = assistantFailure(error)
+        operation.running = false
+        intent.current = outcome.retry ? operation : null
+        if (!outcome.retry) editQuestion(question)
+        setRetrying(outcome.retry)
+        setAssistantProblem(outcome.key)
+        if (outcome.key==='changed') assistant.clearDocs()
+        assistant.recheck()
         return
       }
       const provider = providerErrors.has(error.code)
@@ -423,6 +454,7 @@ export function ThreadChat({ embedded, client, route, locale, t, signOut, draftR
       // A successful POST envelope acknowledges the write. Recover from canonical history.
     }
     acknowledgement.current = { assistantId, refreshing: false }
+    if (operation.fullSyllabus) assistant.recheck()
     intent.current = null
     editQuestion('')
     setRetrying(false)
@@ -431,6 +463,13 @@ export function ThreadChat({ embedded, client, route, locale, t, signOut, draftR
 
   const historyUnavailable = problem === 'chatHistoryUnavailable'
   const composerLocked = sending || refreshing || historyUnavailable
+  const assistantRetryAllowed = !assistant.checking && !assistant.write.pending &&
+    !assistant.write.revokedRequested && assistant.status?.available===true && assistant.status.consent.current===true &&
+    assistant.selectedDoc?.status==='ready' && assistant.selectedDoc.id===intent.current?.input.document_id
+  const assistantPending = retrying && intent.current?.fullSyllabus
+  const submitBlocked = composerLocked || (assistantPending && !assistantRetryAllowed) ||
+    (!retrying && assistant.active && !assistant.canSend)
+  const a = key=>assistantLabel(locale,key)
 
   return <div className="sc-workspace-chat sc-thread">
     {embedded ? <div className="sc-history">
@@ -454,6 +493,11 @@ export function ThreadChat({ embedded, client, route, locale, t, signOut, draftR
             {/* The API supplies citations but no answer offsets. Preserve
                 literal brackets and number only verified source controls. */}
             <p lang={message.locale} dir="auto">{message.text}</p>
+            {message.assistant && <details className="sc-assistant-receipt">
+              <summary>{a('details')}</summary>
+              <span>{providerLabel[message.assistant.provider]} · </span><code>{message.assistant.model}</code>
+              <div>{a(`outcome_${message.assistant.outcome}`)}</div>
+            </details>}
             {!!message.citations?.length && <div className="sc-chat-sources" role="group" aria-label={t('chatOpenSource')}>
               {message.citations.map((citation, index) => <VerifiedSource key={citation.chunk_id + ':' + index}
                 client={client} citation={citation} t={t} number={index+1} multiple={message.citations.length > 1}
@@ -462,19 +506,33 @@ export function ThreadChat({ embedded, client, route, locale, t, signOut, draftR
           </li>)}
         </ol> : <p className="sc-chat-empty">{t('chatEmpty')}</p>}
         <div className="sc-dock" data-sending={sending}>
+        <AssistantPanel value={assistant} locale={locale} locked={composerLocked || retrying}/>
+        {assistant.active && assistant.selectedDoc?.status==='ready' && assistant.status?.recipients.length>0 &&
+          <p className="sc-assistant-dispatch" dir="auto">
+            {a('chosenSend').replace('{document}',assistant.selectedDoc.title)}{ ' ' }
+            {assistant.status.recipients.map(({provider,operator})=>providerLabel[provider]+' · '+operator).join(' → ')}
+          </p>}
+        {assistantPending && !sending && !refreshing && <Action onClick={()=>{
+          intent.current=null
+          editQuestion(question)
+          setRetrying(false)
+          setAssistantProblem('')
+          assistant.choose({active:false,includeRecent:false})
+        }}>{a('dismissPending')}</Action>}
         {problem && <p role="alert" className="sc-error">{t(problem)}</p>}
+        {assistantProblem && <p role="alert" className="sc-error">{a(assistantProblem)}</p>}
         <form className="sc-chat-composer" onSubmit={send}>
           <label className="sc-sr" htmlFor="sc-chat-question">{t('chatQuestion')}</label>
           <textarea ref={questionField} id="sc-chat-question" rows="2" placeholder={t('askCourse')} value={question}
             onKeyDown={event=>{
               if (event.key==='Enter' && !event.shiftKey && !event.nativeEvent.isComposing && event.keyCode !== 229 &&
-                  matchMedia('(pointer:fine)').matches && !composerLocked && question.trim()) {
+                  matchMedia('(pointer:fine)').matches && !submitBlocked && question.trim()) {
                 event.preventDefault()
                 if (!event.repeat) event.currentTarget.form.requestSubmit()
               }
             }}
             readOnly={composerLocked || retrying} onChange={event => editQuestion(event.target.value)} />
-          <Action type="submit" primary disabled={composerLocked || !question.trim()}
+          <Action type="submit" primary disabled={submitBlocked || !question.trim()}
             aria-label={t(retrying ? 'retry' : 'send')}>
             <Glyph n={retrying?'replay':'send'}/>{retrying && t('retry')}
           </Action>

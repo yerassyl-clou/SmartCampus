@@ -28,6 +28,9 @@ export function requireWorkspaceUuid(value) {
 const routes = [
   ['/session/consent', ['POST']],
   ['/chat/usage', ['GET']],
+  ['/assistant/status', ['GET']],
+  ['/assistant/consent', ['POST']],
+  ['/threads/' + uuidSegment + '/assistant/messages', ['POST']],
   ['/profile', ['PATCH']],
   ['/account', ['DELETE']],
   ['/admin/metrics', ['GET', 'POST']],
@@ -53,6 +56,9 @@ function requireOwnedPath(method, path) {
     throw new WorkspaceApiError('invalid-input')
   }
   const [pathname] = path.split('?', 1)
+  if (pathname !== path && (pathname.startsWith('/assistant/') || pathname.endsWith('/assistant/messages'))) {
+    throw new WorkspaceApiError('invalid-input')
+  }
   if (!routes.some(([route, methods]) => methods.includes(method) && route.test(pathname))) {
     throw new WorkspaceApiError('invalid-input')
   }

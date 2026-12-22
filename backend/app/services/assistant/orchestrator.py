@@ -1,0 +1,322 @@
+"""Fail-closed synchronous routing for the full-syllabus assistant.
+
+This module owns provider ordering, not SQL, consent, billing proof, or message
+storage. Every RoutingHooks call must release its DB connection before returning.
+It is safe to pass synthetic wires for tests; the default transport sends once.
+"""
+
+from collections.abc import Callable, Mapping
+from dataclasses import dataclass, field, replace
+import time
+from typing import Any
+
+from .contracts import (
+    PromptEnvelope, ProviderResult, RoutePolicy, WireReply, WireRequest, require_policy,
+)
+from .providers._http import send_once
+
+
+PROVIDER_ORDER = ("openrouter", "gemini", "cloudflare", "groq")
+REQUEST_SECONDS = 28.0
+FINALIZE_RESERVE_SECONDS = 4.0
+
+_GLOBAL_STOPS = {
+    "access_denied", "auth_required", "consent_required", "consent_revoked",
+    "assistant_consent_required", "assistant_consent_revoked", "assistant_disabled",
+    "operation_conflict", "operation_pending", "assistant_daily_limit",
+    "assistant_rate_limit", "assistant_quota", "rollout_off", "source_missing",
+    "source_changed", "document_missing", "document_not_ready", "context_missing",
+    "resource_missing", "assistant_notice_changed", "text_incomplete", "send_pending", "deadline", "provider_cooldown_unavailable",
+}
+_LOCAL_SKIPS = {
+    "skipped_disabled", "skipped_policy", "skipped_limit", "skipped_billing",
+    "no_key", "cooldown", "rate_limit", "context_too_large",
+    "capacity_unverified", "route_unverified", "auth",
+    "openrouter_endpoint_not_approved", "openrouter_secret_missing",
+    "assistant_gemini_secret_invalid", "cloudflare_secret_invalid",
+    "cloudflare_account_unavailable", "cloudflare_key_unavailable",
+}
+_PUBLIC_ERRORS = {
+    "rate_limit", "provider_unavailable", "auth", "skipped_billing",
+    "provider_blocked", "invalid_output", "uncertain",
+}
+
+
+class RoutingStop(ValueError):
+    """An authoritative global block; the operation must not use another route."""
+
+
+class RoutingSkip(ValueError):
+    """An authoritative route-only pre-send skip that created no attempt."""
+
+
+class RoutingInvalidOutput(ValueError):
+    """Validation rejected the result before writing any messages."""
+
+
+@dataclass(frozen=True)
+class ProviderRoute:
+    policy: RoutePolicy
+    prompt: PromptEnvelope = field(repr=False)
+    build: Callable[[], WireRequest] = field(repr=False)
+    parse: Callable[[WireReply, RoutePolicy], ProviderResult] = field(repr=False)
+
+
+@dataclass(frozen=True)
+class RoutingHooks:
+    # revalidate(None) checks the global gate; revalidate(provider) checks
+    # the global gate and consent/policy for the selected exact recipient.
+    revalidate: Callable[[str | None], None]
+    # Atomically repeat all authoritative checks, enforce the operation's
+    # unique lease, reserve quota, and commit a sending receipt. Return its
+    # opaque ID. RoutingSkip from begin guarantees that no receipt was created.
+    begin: Callable[[WireRequest], Any]
+    # Release a pre-dispatch hold on deadline if the network sender was never
+    # called. Otherwise keep its ledger record and use settle exactly once.
+    abandon_before_send: Callable[[Any], None]
+    # Settle failed/unpublishable outcomes only. A publishable success must
+    # settle in validate_and_commit together with the pair and durable receipt.
+    # Store only sanitized counters and state, never result.content.
+    settle: Callable[[Any, ProviderResult], None]
+    skip: Callable[[str, str], None]
+    cooldown: Callable[[str, int | None], None]
+    disable: Callable[[str], None]
+    # Verify grounding/citations, then atomically recheck access and the exact
+    # source and active lease before publishing a single pair. Do not put the
+    # raw provider result in the returned client receipt. Hooks should apply
+    # bounded SQL statement/lock timeouts within the 28s request budget.
+    validate_and_commit: Callable[[Any, ProviderResult], Any]
+    # The explicit runtime must commit a unique dispatch marker before any HTTP.
+    # None supports pure legacy mock callers; do not use it in a wired service.
+    mark: Callable[[Any, WireRequest], None] | None = None
+    # Supply the same authoritative classifier outcome that gates fallback,
+    # rather than re-inferring it from sanitized result data in the service.
+    settle_classified: Callable[[Any, ProviderResult, bool], None] | None = None
+
+
+@dataclass(frozen=True)
+class RoutingOutcome:
+    code: str
+    value: Any = field(default=None, repr=False)
+    attempted: tuple[str, ...] = ()
+    skipped: tuple[tuple[str, str], ...] = ()
+
+
+def _code(exc, allowed, default):
+    return (exc.args[0] if len(exc.args) == 1 and isinstance(exc.args[0], str)
+            and exc.args[0] in allowed else default)
+
+
+def _reply_is_pre_generation(reply, result):
+    """Fallback requires both a positively classified rejection and no generation."""
+    if (reply.delivery_uncertain or result.delivery_uncertain or result.usage_known
+            or result.content is not None or result.finish_reason is not None):
+        return False
+    body = reply.body if isinstance(reply.body, Mapping) else {}
+    if (body.get("choices") or body.get("candidates") or body.get("provider")
+            or body.get("usage") is not None or body.get("usageMetadata") is not None
+            or body.get("promptFeedback") is not None or body.get("result") is not None):
+        return False
+    status = reply.status_code
+    if result.error_class == "rate_limit":
+        return status == 429
+    if result.error_class == "auth":
+        return type(status) is int and status in (400, 401, 403)
+    if result.error_class == "provider_unavailable":
+        return ((status is None and reply.error_class in ("connect_failed", "provider_unavailable"))
+                or (type(status) is int and status in (404, 503)))
+    return False
+
+
+def _unknown(request):
+    return ProviderResult(
+        provider=request.provider, model=request.model,
+        error_class="uncertain", delivery_uncertain=True,
+    )
+
+
+def _normalize(reply, route, request):
+    if not isinstance(reply, WireReply) or reply.delivery_uncertain:
+        return _unknown(request)
+    result = route.parse(reply, route.policy)
+    if (not isinstance(result, ProviderResult) or result.provider != request.provider
+            or result.model != request.model or result.delivery_uncertain):
+        return _unknown(request)
+    return result
+
+
+def run_assistant(
+    routes: Mapping[str, ProviderRoute],
+    hooks: RoutingHooks,
+    *,
+    send: Callable[..., WireReply] = send_once,
+    monotonic: Callable[[], float] = time.monotonic,
+    started_at: float | None = None,
+) -> RoutingOutcome:
+    """Run strictly ordered, nonparallel attempts for one durable operation.
+
+    The budget covers the complete call from entry. External sends end by 24s,
+    leaving a four-second reserve for the final checked write. A statement
+    timeout or equivalent in the hooks is still required; Python cannot undo
+    a timed out transaction or interrupt a user-provided hook safely.
+    """
+    now = monotonic()
+    deadline = min(now, started_at) + REQUEST_SECONDS if started_at is not None else now + REQUEST_SECONDS
+    dispatch_deadline = deadline - FINALIZE_RESERVE_SECONDS
+    attempted: list[str] = []
+    skipped: list[tuple[str, str]] = []
+
+    def outcome(code, value=None):
+        return RoutingOutcome(code, value, tuple(attempted), tuple(skipped))
+
+    def record_skip(provider, reason):
+        hooks.skip(provider, reason)
+        skipped.append((provider, reason))
+
+    def settle_result(attempt, result, definite=False):
+        if hooks.settle_classified is not None:
+            hooks.settle_classified(attempt, result, definite)
+        else:
+            hooks.settle(attempt, result)
+
+    def checked_revalidate(provider):
+        # A validator's false value is not an authorization. None is the
+        # hook's explicit success convention; denials raise typed exceptions.
+        if hooks.revalidate(provider) is not None:
+            raise RoutingStop("access_denied")
+
+    try:
+        checked_revalidate(None)
+        for provider in PROVIDER_ORDER:
+            if monotonic() >= dispatch_deadline:
+                return outcome("deadline")
+            route = routes.get(provider)
+            if route is None:
+                record_skip(provider, "skipped_disabled")
+                continue
+            try:
+                checked_revalidate(provider)
+                require_policy(route.policy, route.prompt, provider=provider, models=(route.policy.model,))
+                request = route.build()
+                if (not isinstance(request, WireRequest) or request.provider != provider
+                        or request.model != route.policy.model
+                        or request.policy != route.policy or request.prompt != route.prompt):
+                    return outcome("adapter_invalid")
+                if monotonic() >= dispatch_deadline:
+                    return outcome("deadline")
+            except RoutingSkip as exc:
+                record_skip(provider, _code(exc, _LOCAL_SKIPS, "skipped_policy"))
+                continue
+            except RoutingStop:
+                raise
+            except ValueError as exc:
+                # Only known pre-send error classes may skip. Never expose
+                # arbitrary exception text, which may contain request content.
+                skip = _code(exc, _LOCAL_SKIPS, None)
+                if skip is None:
+                    return outcome("adapter_invalid")
+                record_skip(provider, skip)
+                continue
+            try:
+                attempt = hooks.begin(request)
+            except RoutingSkip as exc:
+                record_skip(provider, _code(exc, _LOCAL_SKIPS, "skipped_policy"))
+                continue
+            # A generic begin exception may have followed commit; only the
+            # typed RoutingSkip certifies that no receipt was created.
+            if attempt is None:
+                return outcome("operation_pending")
+            remaining = dispatch_deadline - monotonic()
+            if remaining <= 0:
+                hooks.abandon_before_send(attempt)
+                return outcome("deadline")
+
+            if hooks.mark is not None:
+                try:
+                    if hooks.mark(attempt, request) is not None:
+                        # A lost/malformed acknowledgement cannot authorize HTTP.
+                        return outcome("operation_pending")
+                except RoutingSkip as exc:
+                    # The runtime proved this hold had not been marked.
+                    hooks.abandon_before_send(attempt)
+                    record_skip(provider, _code(exc, _LOCAL_SKIPS, "skipped_policy"))
+                    continue
+                except RoutingStop:
+                    # Only the SQL barrier can reverse an unmarked reservation;
+                    # a replayed/ambiguous commit is never refunded by this path.
+                    hooks.abandon_before_send(attempt)
+                    raise
+                except Exception:
+                    return outcome("operation_pending")
+                remaining = dispatch_deadline - monotonic()
+                if remaining <= 0:
+                    # A committed marker cannot be rescinded, even if this
+                    # process didn't reach the transport after that commit.
+                    settle_result(attempt, _unknown(request))
+                    return outcome("deadline")
+
+            attempted.append(provider)
+            try:
+                reply = send(request, timeout_seconds=remaining)
+                result = _normalize(reply, route, request)
+            except Exception:
+                # The network call may have been accepted. Keep the original
+                # hold and never fall back after this ambiguous boundary.
+                reply, result = None, _unknown(request)
+            error = result.error_class
+            pre_generation = isinstance(reply, WireReply) and _reply_is_pre_generation(reply, result)
+            valid_success_shape = (error is None and isinstance(reply, WireReply)
+                                   and reply.status_code == 200 and result.finish_reason in ("stop", "STOP")
+                                   and isinstance(result.content, str) and bool(result.content.strip()))
+            if not valid_success_shape:
+                if error is None:
+                    error = "invalid_output"
+                try:
+                    settle_result(attempt, replace(result, content=None, error_class=error), pre_generation)
+                except Exception:
+                    # In doubt leave the durable hold and never forward.
+                    return outcome("operation_pending")
+            if result.delivery_uncertain or error == "uncertain":
+                return outcome("uncertain")
+            if not isinstance(reply, WireReply):
+                return outcome("uncertain")
+            if error == "auth":
+                hooks.disable(provider)
+            if error is not None:
+                if not pre_generation:
+                    return outcome(error if isinstance(error, str) and error in _PUBLIC_ERRORS
+                                   else "invalid_output")
+                if error in ("rate_limit", "provider_unavailable"):
+                    retry = result.retry_after_seconds
+                    hooks.cooldown(provider, retry if type(retry) is int and retry >= 0 else None)
+                continue
+
+            if monotonic() >= deadline:
+                settle_result(attempt, replace(result, content=None, error_class="publication_deadline"))
+                return outcome("deadline")
+            try:
+                checked_revalidate(provider)
+            except RoutingSkip:
+                settle_result(attempt, replace(result, content=None, error_class="publication_denied"))
+                return outcome("publication_denied")
+            except RoutingStop:
+                settle_result(attempt, replace(result, content=None, error_class="publication_denied"))
+                raise
+            if monotonic() >= deadline:
+                settle_result(attempt, replace(result, content=None, error_class="publication_deadline"))
+                return outcome("deadline")
+            try:
+                value = hooks.validate_and_commit(attempt, result)
+            except RoutingStop:
+                settle_result(attempt, replace(result, content=None, error_class="publication_denied"))
+                raise
+            except RoutingInvalidOutput:
+                settle_result(attempt, replace(result, content=None, error_class="invalid_output"))
+                return outcome("invalid_output")
+            return outcome("completed", value)
+    except RoutingStop as exc:
+        return outcome(_code(exc, _GLOBAL_STOPS, "access_denied"))
+    except Exception:
+        return outcome("operation_pending")
+
+    return outcome("provider_unavailable")

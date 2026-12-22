@@ -1,0 +1,235 @@
+"""Full-syllabus API transport. Implementation is fail-closed until the DB service is bound.
+
+No provider, secrets, environment-controlled bypass, or production database is
+used by this module. The service owns admission/retention and transaction rules.
+"""
+from contextvars import ContextVar
+from datetime import datetime, time, timedelta, timezone
+import re
+import unicodedata
+from typing import Annotated, Literal, Protocol
+from uuid import UUID
+from zoneinfo import ZoneInfo
+
+from fastapi import APIRouter, Depends, Request
+from pydantic import Field, StrictBool, field_validator, model_validator
+from starlette.responses import JSONResponse
+
+from ...auth_v2 import require_actor
+from .workspace import Key, Payload, response
+
+router = APIRouter()
+request_start_monotonic: ContextVar[float | None] = ContextVar("assistant_request_start_monotonic", default=None)
+ALMATY = ZoneInfo("Asia/Almaty")
+Locale = Literal["ru", "en", "kk"]
+Provider = Literal["openrouter", "gemini", "cloudflare", "groq"]
+Notice = Annotated[str, Field(strict=True, min_length=1, max_length=64, pattern=r"^[a-zA-Z0-9_.-]+$")]
+Identifier = Annotated[str, Field(strict=True, min_length=1, max_length=120)]
+ERRORS = {
+    "session_required": 401,
+    "workspace_denied": 403,
+    "consent_required": 403,  # existing workspace consent only
+    "resource_missing": 404,
+    "assistant_disabled": 409,
+    "assistant_consent_required": 409,  # independent external AI agreement
+    "assistant_notice_changed": 409,
+    "processing": 409,
+    "text_incomplete": 409,
+    "idempotency_conflict": 409,
+    "operation_conflict": 409,
+    "send_pending": 409,
+    "assistant_delivery_uncertain": 409,
+    "assistant_operation_closed": 409,
+    "context_too_large": 422,
+    "assistant_rate_limit": 429,
+    "assistant_daily_limit": 429,
+    "assistant_busy": 429,
+    "assistant_unavailable": 503,
+    "assistant_timeout": 504,
+}
+
+
+class ConsentWrite(Payload):
+    notice_version: Notice
+    accepted: StrictBool
+    include_recent_context: StrictBool = False
+    include_tasks: StrictBool = False
+
+    @model_validator(mode="after")
+    def reject_scopes_on_revocation(self):
+        if not self.accepted and (self.include_recent_context or self.include_tasks):
+            raise ValueError("revocation has no scopes")
+        return self
+
+
+class AssistantQuestion(Payload):
+    question: Annotated[str, Field(strict=True, min_length=1, max_length=600)]
+    locale: Locale
+    document_id: UUID
+    include_recent_context: StrictBool = False
+
+    @field_validator("question", mode="before")
+    @classmethod
+    def clean_question(cls, value):
+        if not isinstance(value, str):
+            return value
+        if any((unicodedata.category(ch) in {"Cc", "Cs"} and ch not in "\n\t")
+               or ch in "\u202a\u202b\u202c\u202d\u202e\u2066\u2067\u2068\u2069" for ch in value):
+            raise ValueError("invalid question characters")
+        return value.strip()
+
+    @field_validator("document_id", mode="before")
+    @classmethod
+    def require_uuid(cls, value):
+        if not isinstance(value, str) or not re.fullmatch(
+            r"[0-9a-fA-F]{8}(-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}", value
+        ):
+            raise ValueError("document_id must be a UUID string")
+        return value
+
+
+class ConsentState(Payload):
+    accepted: StrictBool = False
+    has_unrevoked: StrictBool = False
+    notice_version: Notice | None = None
+    include_recent_context: StrictBool = False
+    include_tasks: StrictBool = False
+
+
+class Recipient(Payload):
+    provider: Provider
+    model: Identifier
+    operator: Identifier
+    privacy_summary: Annotated[str, Field(strict=True, min_length=1, max_length=1500)]
+
+
+class AssistantStatus(Payload):
+    available: StrictBool = False
+    notice_version: Notice | None = None
+    consent: ConsentState = Field(default_factory=ConsentState)
+    recipients: Annotated[list[Recipient], Field(max_length=4)] = Field(default_factory=list)
+    used: Annotated[int, Field(strict=True, ge=0)] | None = None
+    daily_limit: Annotated[int, Field(strict=True, ge=1)] = 15
+    resets_at: datetime
+    server_time: datetime
+
+
+class Citation(Payload):
+    document_id: UUID
+    chunk_id: UUID
+    page_or_section: Annotated[str, Field(strict=True, min_length=1, max_length=300)]
+    quote: Annotated[str, Field(strict=True, min_length=1, max_length=12000)]
+
+
+class AssistantMessage(Payload):
+    id: UUID
+    role: Literal["assistant"]
+    text: Annotated[str, Field(strict=True, min_length=1, max_length=12000)]
+    locale: Locale
+    # Keep legacy messageRow consumer working: map partial/conflict→grounded
+    # and missing/clarify/social→insufficient, while preserving outcome separately.
+    kind: Literal["grounded", "insufficient"]
+    citations: Annotated[list[Citation], Field(max_length=32)]
+    outcome: Literal["grounded", "partial", "conflict", "missing", "clarify", "social"]
+    provider: Provider
+    model: Identifier
+
+    @model_validator(mode="after")
+    def check_result_shape(self):
+        sourced = self.outcome in ("grounded", "partial", "conflict")
+        if sourced != (self.kind == "grounded") or sourced != bool(self.citations):
+            raise ValueError("inconsistent result shape")
+        return self
+
+
+class AssistantFailure(Exception):
+    """Only this closed vocabulary is projected as a service-level problem."""
+    def __init__(self, code: str, *, retry_after_seconds: int | None = None):
+        self.code = code if code in ERRORS else "assistant_unavailable"
+        self.retry_after_seconds = (
+            retry_after_seconds if type(retry_after_seconds) is int and 0 < retry_after_seconds <= 86400
+            and self.code in {"assistant_rate_limit", "assistant_daily_limit", "assistant_busy", "assistant_unavailable"}
+            else None
+        )
+        super().__init__(self.code)
+
+
+class AssistantService(Protocol):
+    """Only the explicit server service may persist writes and dispatch.
+
+    status: verify active workspace consent, invitation/mode and current notice.
+    consent: authorize current actor; mutate atomically by key, with revocation
+      still available while off. Never copy or update legacy consent.
+    ask: authorize source/thread, validate consent scopes, use durable attempts
+      and finalized receipt with same key; no network inside database transaction.
+    """
+    def status(self, *, actor: str) -> AssistantStatus: ...
+    def consent(self, *, actor: str, key: UUID, payload: ConsentWrite) -> AssistantStatus: ...
+    def ask(self, *, actor: str, key: UUID, thread_id: UUID, payload: AssistantQuestion) -> AssistantMessage: ...
+
+
+class DisabledAssistant:
+    """Idle installation. It cannot claim an unrecorded acceptance or revocation."""
+    def status(self, *, actor: str) -> AssistantStatus:
+        now = datetime.now(timezone.utc)
+        tomorrow = now.astimezone(ALMATY).date() + timedelta(days=1)
+        return AssistantStatus(server_time=now, resets_at=datetime.combine(tomorrow, time.min, ALMATY))
+
+    def consent(self, *, actor: str, key: UUID, payload: ConsentWrite) -> AssistantStatus:
+        if payload.accepted:
+            raise AssistantFailure("assistant_disabled")
+        raise AssistantFailure("assistant_unavailable")
+
+    def ask(self, *, actor: str, key: UUID, thread_id: UUID, payload: AssistantQuestion) -> AssistantMessage:
+        raise AssistantFailure("assistant_disabled")
+
+
+def get_assistant_service(request: Request) -> AssistantService:
+    # The composition is a trusted in-process server object, never an HTTP,
+    # database-supplied class name or environment-only enablement.
+    bound = getattr(request.app.state, "bound_syllabus_assistant", None)
+    if bound is None:
+        return DisabledAssistant()
+    from ...services.assistant.service import SynchronousAssistant
+    return bound if isinstance(bound, SynchronousAssistant) else DisabledAssistant()
+
+
+def assistant_problem(request: Request, failure: AssistantFailure):
+    headers = {"Cache-Control": "no-store"}
+    error = {"code": failure.code, "message_key": "errors." + failure.code}
+    if failure.retry_after_seconds is not None:
+        headers["Retry-After"] = str(failure.retry_after_seconds)
+        error["retry_after_seconds"] = failure.retry_after_seconds
+    return JSONResponse({"error": error, "request_id": request.state.request_id},
+                        status_code=ERRORS[failure.code], headers=headers)
+
+
+@router.get("/assistant/status")
+def status(request: Request, actor=Depends(require_actor), service=Depends(get_assistant_service)):
+    try:
+        data = service.status(actor=actor)
+    except AssistantFailure as exc:
+        return assistant_problem(request, exc)
+    return response(request, data.model_dump(mode="json"))
+
+
+@router.post("/assistant/consent")
+def write_consent(request: Request, payload: ConsentWrite, key: Key,
+                  actor=Depends(require_actor), service=Depends(get_assistant_service)):
+    try:
+        data = service.consent(actor=actor, key=key, payload=payload)
+    except AssistantFailure as exc:
+        return assistant_problem(request, exc)
+    return response(request, data.model_dump(mode="json"))
+
+
+@router.post("/threads/{ident}/assistant/messages")
+def ask(request: Request, ident: UUID, payload: AssistantQuestion, key: Key,
+        actor=Depends(require_actor), service=Depends(get_assistant_service)):
+    try:
+        data = service.ask(actor=actor, key=key, thread_id=ident, payload=payload)
+        if any(citation.document_id != payload.document_id for citation in data.citations):
+            raise AssistantFailure("assistant_unavailable")
+    except AssistantFailure as exc:
+        return assistant_problem(request, exc)
+    return response(request, data.model_dump(mode="json"))

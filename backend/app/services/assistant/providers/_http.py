@@ -1,0 +1,260 @@
+"""Shared bounded one-shot server transport and normalizers. No provider discovery or retries."""
+import asyncio
+from dataclasses import replace
+import json
+import math
+import re
+from datetime import datetime, timezone
+from email.utils import parsedate_to_datetime
+from urllib.parse import urlsplit
+import httpx
+
+from ..contracts import AdmissionError, ProviderResult, WireReply, WireRequest, require_policy
+
+MAX_RESPONSE = 131072
+_PATHS = {
+    "openrouter": ("openrouter.ai", "/api/v1/chat/completions"),
+    "gemini": ("generativelanguage.googleapis.com", "/v1beta/models/gemini-3.1-flash-lite:generateContent"),
+    "groq": ("api.groq.com", "/openai/v1/chat/completions"),
+}
+_CF = re.compile(r"/client/v4/accounts/[0-9a-f]{32}/ai/run/@cf/zai-org/glm-4\.7-flash\Z", re.ASCII)
+_PAYLOAD_FIELDS = {
+    "openrouter": {"model", "messages", "max_tokens", "temperature", "reasoning",
+                   "response_format", "transforms", "stream", "provider"},
+    "gemini": {"systemInstruction", "contents", "generationConfig"},
+    "cloudflare": {"messages", "temperature", "max_completion_tokens", "n", "stream", "store"},
+    "groq": {"model", "messages", "max_completion_tokens", "reasoning_effort",
+             "include_reasoning", "service_tier", "stream", "response_format"},
+}
+_FREE_PRICE = {"prompt": 0, "completion": 0, "request": 0, "image": 0}
+
+
+def _destination(provider, url):
+    if not isinstance(url, str) or len(url) > 512:
+        raise AdmissionError("invalid_destination")
+    parts = urlsplit(url)
+    if (parts.scheme != "https" or parts.query or parts.fragment or "?" in url or "#" in url
+            or re.search(r"[\x00-\x20\x7f]", url)):
+        raise AdmissionError("invalid_destination")
+    if provider == "cloudflare":
+        if parts.netloc != "api.cloudflare.com" or not _CF.fullmatch(parts.path):
+            raise AdmissionError("invalid_destination")
+    elif _PATHS.get(provider) != (parts.netloc, parts.path):
+        raise AdmissionError("invalid_destination")
+
+
+def _validate_binding(r, now=None):
+    require_policy(r.policy, r.prompt, provider=r.provider, models=(r.model,), now=now)
+    _destination(r.provider, r.url)
+    hdr = {str(k).lower(): v for k, v in r.headers.items()}
+    key = "x-goog-api-key" if r.provider == "gemini" else "authorization"
+    if (len(hdr) != len(r.headers) or set(hdr) - {key, "content-type", "accept"}
+            or key not in hdr or not isinstance(hdr[key], str)
+            or not hdr[key].strip() or any(not isinstance(v, str) or re.search(r"[\r\n]", v) for v in hdr.values())
+            or (key == "authorization" and (not hdr[key].startswith("Bearer ") or not hdr[key][7:].strip()))):
+        raise AdmissionError("invalid_headers")
+    p = r.payload
+    if (not isinstance(p, dict) or set(p) != _PAYLOAD_FIELDS[r.provider]
+            or (r.provider in {"openrouter", "groq"} and p.get("model") != r.model)):
+        raise AdmissionError("invalid_payload")
+    if r.provider == "gemini":
+        config = p["generationConfig"]
+        if (p["systemInstruction"] != {"parts": [{"text": r.prompt.system}]}
+                or p["contents"] != [{"role": "user", "parts": [{"text": r.prompt.user}]}]
+                or not isinstance(config, dict) or set(config) != {
+                    "candidateCount", "maxOutputTokens", "temperature", "responseMimeType",
+                    "responseJsonSchema", "thinkingConfig"}
+                or config["candidateCount"] != 1 or config["responseMimeType"] != "application/json"
+                or config["thinkingConfig"] != {"thinkingLevel": "MINIMAL", "includeThoughts": False}
+                or config["maxOutputTokens"] != r.prompt.max_output_tokens):
+            raise AdmissionError("invalid_payload")
+    else:
+        if (p["messages"] != [{"role": "system", "content": r.prompt.system},
+                              {"role": "user", "content": r.prompt.user}]
+                or p["stream"] is not False
+                or p["max_tokens" if r.provider == "openrouter" else "max_completion_tokens"]
+                != r.prompt.max_output_tokens):
+            raise AdmissionError("invalid_payload")
+    if r.provider == "cloudflare" and (p["store"] is not False or p["n"] != 1):
+        raise AdmissionError("invalid_payload")
+    if r.provider == "groq" and (p["service_tier"] != "on_demand" or p["include_reasoning"] is not False
+            or p["reasoning_effort"] != "low" or r.prompt.input_tokens + r.prompt.max_output_tokens > 1500):
+        raise AdmissionError("invalid_payload")
+    if r.provider == "openrouter":
+        routing = {"only": [r.policy.operator], "allow_fallbacks": False, "require_parameters": True,
+                   "data_collection": "deny", "zdr": True, "max_price": _FREE_PRICE}
+        sent_routing = p["provider"]
+        if (sent_routing != routing or sent_routing["allow_fallbacks"] is not False
+                or sent_routing["require_parameters"] is not True or sent_routing["zdr"] is not True
+                or any(type(v) is not int for v in sent_routing["max_price"].values())
+                or p["transforms"] != [] or p["reasoning"] != {"effort": "low", "exclude": True}):
+            raise AdmissionError("route_unverified")
+
+
+def bind_request(*, provider, model, url, headers, payload, policy, prompt, now=None):
+    r = WireRequest(provider, model, url, dict(headers), payload, policy, prompt)
+    _validate_binding(r, now)
+    return r
+
+
+def _pairs(items):
+    out = {}
+    for key, value in items:
+        if not key.strip() or key in out:
+            raise ValueError("invalid json key")
+        out[key] = value
+    return out
+
+
+def strict_json(body):
+    """Parse one UTF-8 JSON object; reject duplicate/blank keys and nonfinite values."""
+    def bad(_):
+        raise ValueError("invalid number")
+    if isinstance(body, (bytes, bytearray)):
+        if len(body) > MAX_RESPONSE:
+            raise ValueError("response too large")
+        body = body.decode("utf-8", "strict")
+    if not isinstance(body, str) or len(body.encode("utf-8")) > MAX_RESPONSE:
+        raise ValueError("invalid response size")
+    obj = json.loads(body, object_pairs_hook=_pairs, parse_constant=bad)
+    if not isinstance(obj, dict):
+        raise ValueError("not an object")
+    return obj
+
+
+def _retry_after(s, now=None):
+    if not s:
+        return None
+    if re.fullmatch("[0-9]{1,10}", s):
+        return int(s)
+    try:
+        date = parsedate_to_datetime(s)
+        if date.tzinfo is None:
+            return None
+        return max(0, math.ceil((date - (now or datetime.now(timezone.utc))).total_seconds()))
+    except (TypeError, ValueError, OverflowError):
+        return None
+
+
+def _is_quota(provider, body):
+    error = body.get("error") if isinstance(body, dict) else None
+    if not isinstance(error, dict):
+        return False
+    # Only explicit provider machine codes. A retry header alone does not prove
+    # that the content was rejected before generation.
+    if provider == "openrouter":
+        return error.get("code") == 429
+    if provider == "gemini":
+        return error.get("status") == "RESOURCE_EXHAUSTED"
+    if provider == "groq":
+        return error.get("code") == "rate_limit_exceeded" or error.get("type") in ("tokens", "rate_limit_exceeded")
+    # Unknown Cloudflare envelope: be conservative rather than send twice.
+    return False
+
+
+async def _send(r, seconds, transport):
+    async def go():
+        async with httpx.AsyncClient(transport=transport, timeout=seconds, follow_redirects=False,
+                                     trust_env=False) as client:
+            async with client.stream("POST", r.url, headers={**r.headers, "Accept-Encoding": "identity"}, json=r.payload) as res:
+                status = res.status_code
+                retry = _retry_after(res.headers.get("retry-after"))
+                if 300 <= status < 400:
+                    return WireReply(status, error_class="uncertain", delivery_uncertain=True)
+                if res.headers.get("content-encoding", "identity").lower() != "identity":
+                    return WireReply(status, error_class="uncertain", delivery_uncertain=True)
+                data = bytearray()
+                async for part in res.aiter_bytes(chunk_size=8192):
+                    if len(data) + len(part) > MAX_RESPONSE:
+                        return WireReply(status, error_class="invalid_output", delivery_uncertain=status >= 500)
+                    data.extend(part)
+                try:
+                    body = strict_json(data)
+                except (ValueError, UnicodeError, RecursionError):
+                    body = None
+                # The provider adapters know their own error envelopes. A bounded,
+                # parsed reply is not itself proof that no inference occurred.
+                if r.provider in ("openrouter", "gemini", "cloudflare") and isinstance(body, dict) and status < 500:
+                    return WireReply(status, body, retry_after_seconds=retry)
+                if status == 429 and _is_quota(r.provider, body):
+                    return WireReply(status, retry_after_seconds=retry, error_class="rate_limit")
+                if status == 401:
+                    return WireReply(status, error_class="auth")
+                if status == 403:
+                    return WireReply(status, error_class="provider_blocked")
+                if status >= 500 or status in (408, 425, 429):
+                    return WireReply(status, error_class="uncertain", delivery_uncertain=True)
+                if status != 200 or body is None:
+                    return WireReply(status, error_class="invalid_output")
+                return WireReply(status, body)
+    try:
+        return await asyncio.wait_for(go(), timeout=seconds)
+    except (httpx.ConnectTimeout, httpx.ConnectError, httpx.PoolTimeout):
+        return WireReply(error_class="provider_unavailable")  # before a request body was delivered
+    except (TimeoutError, httpx.HTTPError):
+        return WireReply(error_class="uncertain", delivery_uncertain=True)
+
+
+def send_once(request, *, timeout_seconds, transport=None):
+    """Call once from a synchronous worker. No I/O on invalid/expired policy."""
+    try:
+        # Seal the compiler's outgoing shape before the last policy evaluation.
+        # The HTTP worker receives its own copy, not the caller's mutable dicts.
+        serial = json.dumps(request.payload, ensure_ascii=False, allow_nan=False)
+        if len(serial.encode("utf-8")) > 4_194_304:
+            raise AdmissionError("invalid_payload")
+        request = replace(request, headers=dict(request.headers), payload=json.loads(serial))
+        _validate_binding(request)
+    except (ValueError, TypeError, AttributeError):
+        return WireReply(error_class="skipped_policy")
+    if (isinstance(timeout_seconds, bool) or not isinstance(timeout_seconds, (int, float))
+            or not math.isfinite(timeout_seconds) or not 0 < timeout_seconds <= 28):
+        return WireReply(error_class="deadline")
+    try:
+        asyncio.get_running_loop()
+    except RuntimeError:
+        return asyncio.run(_send(request, timeout_seconds, transport))
+    return WireReply(error_class="sync_worker_required")
+
+
+def failed(reply, *, provider, model):
+    return ProviderResult(provider, model, error_class=reply.error_class or "invalid_output",
+                          delivery_uncertain=reply.delivery_uncertain, retry_after_seconds=reply.retry_after_seconds)
+
+
+def count_tokens(n):
+    return n if type(n) is int and 0 <= n <= 2**31-1 else None
+
+
+def parse_openai(reply, *, provider, model):
+    """Parse exactly one OpenAI-style text generation; never disclose raw response/errors."""
+    if reply.error_class or reply.status_code != 200 or not isinstance(reply.body, dict):
+        return failed(reply, provider=provider, model=model)
+    body = reply.body
+    usage = body.get("usage")
+    usage = usage if isinstance(usage, dict) else {}
+    details = usage.get("completion_tokens_details")
+    inp, out = count_tokens(usage.get("prompt_tokens")), count_tokens(usage.get("completion_tokens"))
+    reasoning = count_tokens(details.get("reasoning_tokens")) if isinstance(details, dict) else None
+    if reasoning is not None and (out is None or reasoning > out):
+        inp = out = reasoning = None
+    def result(**kwargs):
+        return ProviderResult(provider, model, input_tokens=inp, output_tokens=out,
+                              reasoning_tokens=reasoning, usage_known=inp is not None and out is not None, **kwargs)
+    if body.get("model") != model or body.get("error"):
+        return result(error_class="invalid_output")
+    choices = body.get("choices")
+    if not isinstance(choices, list) or len(choices) != 1 or not isinstance(choices[0], dict):
+        return result(error_class="invalid_output")
+    choice = choices[0]
+    reason = choice.get("finish_reason")
+    message = choice.get("message")
+    if not isinstance(message, dict):
+        return result(error_class="invalid_output")
+    if reason in ("content_filter", "safety") or message.get("refusal"):
+        return result(finish_reason="refusal", error_class="provider_blocked")
+    if (reason != "stop" or message.get("role") != "assistant" or message.get("tool_calls")
+            or message.get("function_call") or not isinstance(message.get("content"), str)
+            or not message["content"].strip() or len(message["content"].encode("utf-8")) > MAX_RESPONSE):
+        return result(error_class="invalid_output")
+    return result(finish_reason="stop", content=message["content"])

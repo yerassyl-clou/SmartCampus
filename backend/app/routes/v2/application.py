@@ -1,5 +1,6 @@
 import os
 import re
+import time
 from uuid import uuid4
 
 from fastapi import FastAPI, Request
@@ -14,6 +15,7 @@ service = os.getenv("SMARTCAMPUS_WORKSPACE_SERVICE") == "1"
 api = FastAPI(docs_url=None, redoc_url=None, openapi_url=None)
 api.include_router(demo_router)
 if service:
+    from .assistant import router as assistant_router
     from .pg_chat import router as pg_chat_router
     from .files import router as files_router
     from .reports import router as reports_router
@@ -21,6 +23,12 @@ if service:
     api.include_router(files_router)
     api.include_router(pg_router)
     api.include_router(pg_chat_router)
+    api.include_router(assistant_router)
+    if os.getenv("VERCEL_ENV") == "preview" and os.getenv("SMARTCAMPUS_ASSISTANT_PREVIEW_GATE"):
+        from ...services.assistant.preview_binding import preview_assistant
+        bound = preview_assistant(os.environ)
+        if bound is not None:
+            api.state.bound_syllabus_assistant = bound
 
 
 def problem(request, status, code):
@@ -31,6 +39,7 @@ def problem(request, status, code):
 
 @api.middleware("http")
 async def boundary(request: Request, call_next):
+    assistant_started = time.monotonic()
     request.state.request_id = str(uuid4())
     if request.method in {"POST","PATCH","PUT","DELETE"}:
         size = 0
@@ -44,7 +53,17 @@ async def boundary(request: Request, call_next):
         request._body = b"".join(chunks)
         if size and request.headers.get("content-type","").split(";")[0].strip() != "application/json":
             return problem(request,415,"json_required")
-    reply = await call_next(request)
+    if service and request.method == "POST" and re.fullmatch(
+        r"(?:/api/v2)?/threads/[^/]+/assistant/messages", request.url.path
+    ):
+        from .assistant import request_start_monotonic
+        token = request_start_monotonic.set(assistant_started)
+        try:
+            reply = await call_next(request)
+        finally:
+            request_start_monotonic.reset(token)
+    else:
+        reply = await call_next(request)
     reply.headers["Cache-Control"] = "no-store"
     return reply
 

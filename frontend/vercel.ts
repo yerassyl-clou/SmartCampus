@@ -40,7 +40,7 @@ const connect = workspace ? "connect-src 'self' " + auth : "connect-src 'self'"
 
 const host = production ? {has: [{type: 'host', value: 'smartcampus.live'}]} : {}
 const deploymentConfig = {
-  git: {deploymentEnabled: {main: false}},
+  git: {deploymentEnabled: {main: false, 'feature/full-syllabus-assistant': false}},
   buildCommand: production
     ? [
         'test "$VERCEL_ENV" = production',
