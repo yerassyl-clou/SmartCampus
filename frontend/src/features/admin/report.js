@@ -72,7 +72,7 @@ export function normalizeReport(rows, synthetic = false) {
   return { ...Object.fromEntries(scope.map(key => [key, first[key]])), metrics }
 }
 
-function matchesCounter(data, metric) {
+function matchesCounter(data, metric, omitted) {
   if (!metric || ['coverage_status','effective_from','effective_until','limitation']
     .some(key => data[key] !== metric[key])) return false
   let sum = 0
@@ -81,8 +81,8 @@ function matchesCounter(data, metric) {
     if (!count(value) || (value === null) !== (metric.value === null)) return false
     if (value !== null) sum += value
   }
-  // A partial page can bound a total, but only the entire roster can verify it.
-  return metric.value === null || (data.accounts.length === data.total
+  // Only a full, unredacted roster must add up to its historical aggregate.
+  return metric.value === null || (omitted === 0 && data.accounts.length === data.total
     ? sum === metric.value : sum <= metric.value)
 }
 
@@ -114,13 +114,16 @@ export function createAdminSource(call) {
       const { data } = await call('GET', '/admin/metrics/accounts?snapshot_id=' + report.snapshot_id
         + '&page=' + page + '&page_size=' + size, { signal })
       const expected = report.metrics.find(row => row.metric === 'total_registered')?.value
+      const omitted = Object.hasOwn(data, 'omitted_accounts') ? data.omitted_accounts : 0
       if (scope.some(key => data[key] !== report[key]) || data.page !== page || data.page_size !== size
-        || !Number.isSafeInteger(data.total) || data.total !== expected || !Array.isArray(data.accounts)
-        || data.accounts.length !== Math.min(size, Math.max(0, expected - (page - 1) * size))
+        || !Number.isSafeInteger(data.total) || data.total < 0 || !Number.isSafeInteger(expected)
+        || !Number.isSafeInteger(omitted) || omitted < 0 || data.total !== expected - omitted
+        || !Array.isArray(data.accounts)
+        || data.accounts.length !== Math.min(size, Math.max(0, data.total - (page - 1) * size))
         || data.accounts.some(row => typeof row?.account_id !== 'string' || !uuid.test(row.account_id))
         || new Set(data.accounts.map(row => row.account_id.toLowerCase())).size !== data.accounts.length
         || ['document_uploaded','user_messages'].some(key =>
-          !matchesCounter(data, report.metrics.find(row => row.metric === key)))) {
+          !matchesCounter(data, report.metrics.find(row => row.metric === key), omitted))) {
         throw new Error('Invalid account report')
       }
       return data

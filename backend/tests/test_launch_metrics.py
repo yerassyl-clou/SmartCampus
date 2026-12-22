@@ -157,6 +157,17 @@ def test_frozen_accounts(database, monkeypatch):
     for row, account in zip(csv_rows, accounts, strict=True):
         assert row["snapshot_id"] == str(sid) and row["classification"] == "synthetic"
         assert all(row[key] == str(value) for key, value in account.items())
+    # Simulate the lease-bound scrub of a single frozen per-account row without
+    # changing the authorized, already frozen numeric metrics or the other row.
+    db.execute("""DELETE FROM smartcampus_private.report_accounts
+                  WHERE snapshot_id=%s AND account_id=%s""", (sid, empty))
+    remaining = reports.account_page(OPERATOR, sid, 1, 1)
+    assert remaining["total"] == remaining["omitted_accounts"] == 1
+    assert [row["account_id"] for row in remaining["accounts"]] == [str(STUDENT)]
+    exhausted = reports.account_page(OPERATOR, sid, 2, 1)
+    assert exhausted["total"] == exhausted["omitted_accounts"] == 1 and exhausted["accounts"] == []
+    assert len(list(csv.DictReader(StringIO(reports.export_accounts(sid, OPERATOR).body.decode())))) == 1
+    assert {r["metric"]: r["value"] for r in reports.replay(db, sid, *args[:2])} == rows
     with pytest.raises(HTTPException) as denied:
         reports.account_page(STUDENT, sid, 1, 1)
     assert denied.value.status_code == 403
