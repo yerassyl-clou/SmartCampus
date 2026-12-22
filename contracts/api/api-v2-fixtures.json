@@ -126,6 +126,34 @@
     },
     {
       "case_ids": ["T02", "T13"],
+      "scenario": "verified_actor_declined_current_consent_after_prior_acceptance",
+      "method": "GET",
+      "path": "/api/v2/session",
+      "role": "student",
+      "headers": {},
+      "request": null,
+      "status": 200,
+      "response_headers": {
+        "Cache-Control": "no-store"
+      },
+      "response": {
+        "data": {
+          "role": "student",
+          "verified": true,
+          "allowed_mode": "workspace",
+          "current_notice_version": "v2.0.0",
+          "notice_version": "v1.9.0",
+          "consent_state": "declined",
+          "prefs": {
+            "locale": "en",
+            "theme": "light"
+          }
+        },
+        "request_id": "00000000-0000-0000-0000-000000000068"
+      }
+    },
+    {
+      "case_ids": ["T02", "T13"],
       "scenario": "verified_actor_stale_prior_consent",
       "method": "GET",
       "path": "/api/v2/session",

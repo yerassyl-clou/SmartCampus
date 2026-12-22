@@ -136,8 +136,9 @@ class ApiV2ContractTests(unittest.TestCase):
 
     def test_session_and_courses_contract(self):
         sessions = [op for op in self.catalog["operations"] if op["path"] == "/api/v2/session"]
-        self.assertGreaterEqual(len(sessions), 4)
+        self.assertGreaterEqual(len(sessions), 5)
         states = set()
+        declined_versions = set()
         for op in sessions:
             data = op["response"]["data"]
             self.assertIn(data["role"], {"student", "admin"})
@@ -148,13 +149,22 @@ class ApiV2ContractTests(unittest.TestCase):
             states.add(data["consent_state"])
             if data["consent_state"] == "accepted":
                 self.assertEqual(data["notice_version"], data["current_notice_version"])
-            elif data["consent_state"] in {"missing", "declined"}:
+            elif data["consent_state"] == "missing":
                 self.assertIsNone(data["notice_version"])
+            elif data["consent_state"] == "declined":
+                version = data["notice_version"]
+                declined_versions.add(version)
+                if version is not None:
+                    self.assertIsInstance(version, str)
+                    self.assertTrue(version)
+                    self.assertNotEqual(version, data["current_notice_version"])
             elif data["consent_state"] == "stale":
                 self.assertIsNotNone(data["notice_version"])
                 self.assertNotEqual(data["notice_version"], data["current_notice_version"])
             self.assertEqual(set(data["prefs"].keys()), {"locale", "theme"})
         self.assertEqual(states, {"accepted", "missing", "declined", "stale"})
+        self.assertIn(None, declined_versions)
+        self.assertTrue(any(version is not None for version in declined_versions))
 
         decline = next(op for op in self.catalog["operations"] if op.get("scenario") == "save_current_notice_decline")
         self.assertEqual(decline["status"], 200)
