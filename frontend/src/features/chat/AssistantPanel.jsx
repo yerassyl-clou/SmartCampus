@@ -11,20 +11,22 @@ function localReset(value, locale) {
 }
 
 /** State belongs to this verified client, course and thread; no browser persistence. */
-export function useAssistant({client,courseId,threadId,readRows,pendingSourceId}) {
-  const scope = useMemo(()=>({client,courseId,threadId}),[client,courseId,threadId])
+export function useAssistant({client,courseId,conversation,readRows,pendingSourceId}) {
+  const scope = useMemo(()=>({client,courseId,conversation}),[client,courseId,conversation])
   const [statusView,setStatus] = useState(null)
   const [docView,setDocuments] = useState(null)
-  const [preference,setPreference] = useState(()=>pendingSourceId ? {scope,active:true,selected:pendingSourceId} : null)
+  const [preference,setPreference] = useState(null)
   const [statusCycle,refresh] = useState(0)
   const [docsCycle,refreshDocs] = useState(0)
   const [writeView,setWrite] = useState(null)
   const statusController = useRef(null)
   const writeController = useRef(null)
   const consentIntent = useRef(null)
+  const consentEpoch = useRef(0)
   const status = statusView?.scope===scope ? statusView.data : null
   const checking = statusView?.scope!==scope || statusView.checking
-  const prefs = preference?.scope===scope ? preference : {}
+  const prefs = preference?.scope===scope ? preference :
+    pendingSourceId ? {active:true,selected:pendingSourceId} : {}
   const {active=false,selected='',allowRecent=false,includeRecent=false}=prefs
   const docs = docView?.scope===scope ? docView : {}
   const write = writeView?.scope===scope ? writeView : {}
@@ -40,6 +42,7 @@ export function useAssistant({client,courseId,threadId,readRows,pendingSourceId}
   }
 
   useEffect(()=>{
+    if (!conversation) return
     const controller = new AbortController()
     statusController.current = controller
     client.assistantStatus({signal:controller.signal}).then(data=>{
@@ -75,7 +78,7 @@ export function useAssistant({client,courseId,threadId,readRows,pendingSourceId}
     setDocuments({scope,loading:true})
     readRows(options=>client.listAssistantDocuments(courseId,options),assistantDocumentRow,controller.signal)
       .then(items=>{
-        if (!controller.signal.aborted) setDocuments({scope,items})
+        if (!controller.signal.aborted) setDocuments({scope,items:items.filter(row=>row.syllabus)})
       }).catch(()=>{
         if (!controller.signal.aborted) setDocuments({scope,error:true})
       })
@@ -101,7 +104,10 @@ export function useAssistant({client,courseId,threadId,readRows,pendingSourceId}
     const controller = new AbortController()
     writeController.current = controller
     setWrite({scope,pending:true})
-    if (!accepted) choose({active:false,selected:'',allowRecent:false,includeRecent:false})
+    if (!accepted) {
+      consentEpoch.current++
+      choose({active:false,selected:'',allowRecent:false,includeRecent:false})
+    }
     try {
       await client.assistantConsent(body,{idempotencyKey:operation.key,signal:controller.signal})
       if (!controller.signal.aborted) {
@@ -126,7 +132,7 @@ export function useAssistant({client,courseId,threadId,readRows,pendingSourceId}
 
   return {
     status, checking, active, choose, docs, selectedDoc, selected, allowRecent, includeRecent,
-    recheck, consent, write,
+    recheck, consent, write, consentEpoch,
     clearDocs:()=>{
       setDocuments({scope,loading:true})
       refreshDocs(value=>value+1)
@@ -156,24 +162,38 @@ export function AssistantPanel({value,locale,locked}) {
   const canManage = !!status?.consent.hasUnrevoked
   if (!active && !status?.available && !canManage) return null
 
+  const compact = active && status?.available && status.consent.current && selectedDoc?.status==='ready'
+  const notice = active && status?.available && <>
+      <p>{a('explain')}</p>
+      <p>{a('budget')}</p>
+      <Action disabled={locked || docs.loading} onClick={clearDocs}>{a('docsRefresh')}</Action>
+      <p>{a('disclosure')}</p>
+      {selectedDoc?.status==='ready' && <p dir="auto">{a('chosenSend').replace('{document}',selectedDoc.title)}</p>}
+      <ReceiverList recipients={status.recipients} a={a}/>
+      <p>{a('privacy')}</p>
+      <p>{a('noFact')}</p>
+      <p>{a(status.followUp ? 'consentRecent' : 'noMemory')}</p>
+  </>
+
   return <section className="sc-assistant-panel" aria-label={a('title')}>
+    <div className="sc-assistant-controls">
     <label className="sc-assistant-toggle">
       <input type="checkbox" checked={active} disabled={locked || (!active && (!status?.available || checking))}
         onChange={event=>choose({active:event.target.checked,includeRecent:false})} />
       <strong>{a('title')}</strong>
     </label>
     {canManage && <Action disabled={checking || write.pending} onClick={()=>consent(false)}>{a('revoke')}</Action>}
+    </div>
     {!!write.error && <p role="alert" className="sc-error">{a('consentError')}</p>}
     {active && !status?.available && <p role="status">{a('unavailable')}</p>}
     {active && status?.available && <>
-      <p>{a('explain')}</p>
       <p className="sc-assistant-usage" aria-live="polite">
         {a('usage').replace('{used}',status.used).replace('{limit}',status.limit)}
         <small> · {a('reset').replace('{time}', localReset(status.resetsAt,locale))}</small>
       </p>
-      <p>{a(status.used>=status.limit?'dailyLimit':'budget')}</p>
+      {status.used>=status.limit && <p role="status">{a('dailyLimit')}</p>}
       <label className="sc-assistant-document">
-        {a('document')}
+        <span className={compact?'sc-sr':undefined}>{a('document')}</span>
         <select value={selectedDoc?.id??selected} disabled={locked || !docs.items?.length}
           onChange={event=>choose({selected:event.target.value,includeRecent:false})}>
           <option value="">{a('choose')}</option>
@@ -184,13 +204,10 @@ export function AssistantPanel({value,locale,locked}) {
       {docs.error && <p role="alert">{a('unavailable')}</p>}
       {docs.items?.length===0 && <p role="status">{a('empty')}</p>}
       {selectedDoc?.status && selectedDoc.status!=='ready' && <p role="status">{a(docState(selectedDoc.status))}</p>}
-      <Action disabled={locked || docs.loading} onClick={clearDocs}>{a('docsRefresh')}</Action>
-      <p>{a('disclosure')}</p>
-      {selectedDoc?.status==='ready' && <p dir="auto">{a('chosenSend').replace('{document}',selectedDoc.title)}</p>}
-      <ReceiverList recipients={status.recipients} a={a}/>
-      <p>{a('privacy')}</p>
-      <p>{a('noFact')}</p>
-      <p>{a(status.followUp ? 'consentRecent' : 'noMemory')}</p>
+      {compact ? <details>
+        <summary>{a('sharing')}</summary>
+        {notice}
+      </details> : notice}
       {!status.consent.current && <>
         <p role="status">{a('needConsent')}</p>
         {status.followUp && <label><input type="checkbox" checked={allowRecent} disabled={write.pending || locked}

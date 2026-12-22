@@ -834,3 +834,68 @@ test('latest activity, direct link, upload menu, last deletion and failed status
   await expect(page.locator('.sc-chat-transcript')).toContainText('Original topic')
   expect(writes).toEqual(['DELETE'])
 })
+
+for (const fault of ['saved','not saved','ack on wrong page']) {
+  test('first question with malformed successful response · '+fault, async ({page})=>{
+    await page.setViewportSize(fault==='saved'?{width:1440,height:900}:{width:390,height:844})
+    const path='/app/courses/'+course
+    const creates=[],sends=[],reads=[]
+    const answer={id:crypto.randomUUID(),role:'assistant',kind:'insufficient',locale:'en',citations:[],text:'Canonical answer'}
+    const row={id:thread,course_id:course}
+    const question='What is the final deadline?'
+    await page.route('**/api/v2/**',async route=>{
+      const req=route.request()
+      const url=new URL(req.url())
+      const key=req.headers()['idempotency-key']
+      const reply=data=>route.fulfill({json:{request_id:'test',data}})
+      const rows=items=>reply({items,next_cursor:null})
+      if(url.pathname.endsWith('/session'))return reply(acceptedSession)
+      if(url.pathname.endsWith('/'+course))return reply({id:course,name:'Statistics'})
+      if(url.pathname.endsWith('/documents'))return reply(readyPage)
+      if(url.pathname.endsWith('/threads')){
+        if(req.method()==='GET')return rows(creates.length?[row]:[])
+        creates.push(key)
+        return reply(row)
+      }
+      if(url.pathname.endsWith('/messages')){
+        expect(url.pathname).toBe('/api/v2/threads/'+thread+'/messages')
+        if(req.method()==='POST'){
+          sends.push({key,body:req.postDataJSON()})
+          return reply(sends.length===1?{id:answer.id,role:'assistant',text:null}:answer)
+        }
+        reads.push(key)
+        if(sends.length===1 && fault==='not saved')return rows([])
+        if(sends.length===1 && fault==='ack on wrong page'){
+          if(!url.searchParams.has('cursor'))return reply({items:[],next_cursor:'2',acknowledged_id:answer.id})
+          return rows([answer])
+        }
+        return reply({items:[answer],next_cursor:null,acknowledged_id:key===sends[0].key?answer.id:undefined})
+      }
+      return rows([])
+    })
+    await page.goto(path)
+    const field=page.getByRole('textbox')
+    await field.fill(question)
+    await field.evaluate(el=>{el.form.requestSubmit();el.form.requestSubmit()})
+    await expect(page).toHaveURL(path+'/chats/'+thread)
+    await expect.poll(()=>reads.length).toBeGreaterThan(0)
+    if(fault!=='saved'){
+      await expect(field).toHaveValue(question)
+      await expect(field).not.toBeEditable()
+      await page.getByRole('button',{name:'New conversation'}).click()
+      await expect(field).toHaveValue('')
+      await page.goBack()
+      await expect(field).toHaveValue(question)
+      expect(sends).toHaveLength(1)
+      await page.getByRole('button',{name:'Retry',exact:true}).click()
+    }
+    await expect(page.locator('.sc-chat-transcript')).toContainText(answer.text)
+    await expect(field).toHaveValue('')
+    expect(creates).toHaveLength(1)
+    expect(sends).toHaveLength(fault==='saved'?1:2)
+    expect(sends[0].key).toBeTruthy()
+    expect(creates[0]).not.toBe(sends[0].key)
+    for(const send of sends)expect(send).toEqual({key:sends[0].key,body:{question,locale:'en'}})
+    expect(new Set(reads)).toEqual(new Set([sends[0].key]))
+  })
+}

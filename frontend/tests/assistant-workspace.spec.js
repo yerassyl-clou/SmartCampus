@@ -12,12 +12,12 @@ const result={id:message,role:'assistant',text:'The final exam is worth 40%.',lo
   outcome:'grounded',provider:'openrouter',model:'z-ai/glm-5.3:free'}
 const operatingFixture={provider:'openrouter',model:'z-ai/glm-5.3:free',operator:'Approved operator',privacy_summary:'Fixture data policy.'}
 
-async function setup(page,{off=false,legacy=false,accepted=false,stale=false,hiddenSource=false,followUp=true}={}) {
+async function setup(page,{off=false,legacy=false,accepted=false,stale=false,hiddenSource=false,followUp=true,first=false,gate,malformed=false,technical=false}={}) {
   await page.addInitScript(()=>localStorage.setItem('sb-127-auth-token',JSON.stringify({
     access_token:'test-access',refresh_token:'test-refresh',token_type:'bearer',
     expires_at:Math.floor(Date.now()/1000)+3600,user:{id:'fake'},
   })))
-  const calls={assistant:[],legacy:[],consent:[],reads:0,source:0}
+  const calls={assistant:[],legacy:[],consent:[],reads:0,source:0,threads:[],checks:[]}
   let current=accepted, rows=[], recentPermission=false
   await page.route('**/api/v2/**',async route=>{
     const req=route.request()
@@ -47,6 +47,11 @@ async function setup(page,{off=false,legacy=false,accepted=false,stale=false,hid
     }
     if (url.pathname.endsWith('/assistant/messages')) {
       calls.assistant.push([req.postDataJSON(),req.headers()['idempotency-key']])
+      if (technical) return error(503,'assistant_unavailable')
+      if (malformed) {
+        rows=[{...result,outcome:'partial',provider:'cloudflare',model:'@cf/zai-org/glm-4.7-flash'}]
+        return reply({role:'assistant'})
+      }
       if (calls.assistant.length===1) return error(409,'send_pending')
       rows=[hiddenSource ? {id:message,role:'assistant',text:'[Source removed]',locale:'en',
         kind:'insufficient',citations:[]} : result]
@@ -60,12 +65,24 @@ async function setup(page,{off=false,legacy=false,accepted=false,stale=false,hid
         rows=[...rows,ordinary]
         return reply(ordinary)
       }
-      return reply({items:rows,next_cursor:null})
+      const key=req.headers()['idempotency-key']
+      if (key) calls.checks.push(key)
+      const acknowledged_id=malformed && key && key===calls.assistant[0]?.[1]?message:undefined
+      return reply({items:rows,next_cursor:null,acknowledged_id})
     }
-    if (url.pathname.endsWith('/threads')) return reply({items:[{id:thread,course_id:course}],next_cursor:null})
+    if (url.pathname.endsWith('/threads')) {
+      const row={id:thread,course_id:course}
+      if (req.method()==='POST') {
+        calls.threads.push(req.headers()['idempotency-key'])
+        if (gate) await gate
+        return reply(row)
+      }
+      return reply({items:first&&!calls.threads.length?[]:[row],next_cursor:null})
+    }
     if (url.pathname.endsWith('/documents')) return reply({items:[
       {id:document,title:'Syllabus for one course '+ 'long-name '.repeat(20),version:1,status:'ready'},
       {id:otherDoc,title:'Second syllabus',version:1,status:'processing'},
+      {id:chunk,title:'Ordinary lecture',version:1,status:'ready',is_syllabus:false},
     ],next_cursor:null})
     if (url.pathname.endsWith('/source')) {
       calls.source++
@@ -76,7 +93,7 @@ async function setup(page,{off=false,legacy=false,accepted=false,stale=false,hid
     if (url.pathname.endsWith('/courses/'+course)) return reply({id:course,name:'Fixture Classroom'})
     return reply({items:[],next_cursor:null})
   })
-  await page.goto(path)
+  await page.goto(first ? '/app/courses/'+course : path)
   await expect(page.getByRole('heading',{name:'Fixture Classroom'})).toBeVisible()
   await expect(page.getByRole('textbox')).toBeVisible()
   return calls
@@ -177,8 +194,9 @@ test('long syllabus names and localized assistant fit supported viewport widths'
     await page.locator('header select').selectOption(locale)
     const toggle=page.getByRole('checkbox',{name,exact:true})
     if (!await toggle.isChecked()) await toggle.check()
-    for (const width of [360,390,768,1440]) {
-      await page.setViewportSize({width,height:740})
+    if (locale==='kk') await page.getByRole('button',{name:'Тақырып · Жарық'}).click()
+    for (const [width,height] of [[320,640],[360,740],[390,844],[768,740],[1440,900]]) {
+      await page.setViewportSize({width,height})
       await expect(toggle).toBeVisible()
       expect(await page.evaluate(()=>document.documentElement.scrollWidth)).toBeLessThanOrEqual(width)
     }
@@ -218,4 +236,111 @@ test('mixed-version backend does not promise or offer continuity',async({page})=
   await page.getByRole('checkbox',{name:'AI for syllabus',exact:true}).check()
   await expect(page.getByText(/This mode does not send earlier chat messages/)).toBeVisible()
   await expect(page.getByRole('checkbox',{name:/Allow numbered references/})).toHaveCount(0)
+})
+
+async function firstQuestion(page,options) {
+  const calls=await setup(page,{first:true,accepted:true,...options})
+  await page.getByRole('checkbox',{name:'AI for syllabus',exact:true}).check()
+  const choices=page.getByRole('combobox',{name:'Syllabus',exact:true})
+  await choices.selectOption(document)
+  await expect(choices.getByRole('option',{name:/Ordinary lecture/})).toHaveCount(0)
+  const field=page.getByRole('textbox')
+  await field.fill('How much is the final exam worth?')
+  expect(calls.threads).toHaveLength(0)
+  expect(calls.assistant).toHaveLength(0)
+  await field.evaluate(el=>{el.form.requestSubmit(); el.form.requestSubmit()})
+  await expect.poll(()=>calls.threads.length).toBe(1)
+  return calls
+}
+
+test('first AI question with a damaged response recovers by keyed history only',async({page})=>{
+  const calls=await firstQuestion(page,{malformed:true})
+  await expect(page).toHaveURL(path)
+  await expect(page.getByText(result.text)).toBeVisible()
+  await expect(page.getByText('Partially supported by the syllabus')).toBeVisible()
+  await expect(page.getByText('AI explanation',{exact:true})).toBeVisible()
+  await expect(page.getByRole('textbox')).toHaveValue('')
+  await page.getByRole('button',{name:'Open source'}).click()
+  await expect(page.getByRole('dialog')).toContainText(citation.quote)
+  await page.reload()
+  await expect(page.getByText(result.text)).toBeVisible()
+  await page.getByText('AI service and model',{exact:true}).click()
+  await expect(page.locator('.sc-assistant-receipt')).toContainText('Cloudflare Workers AI')
+  expect(calls.threads).toHaveLength(1)
+  expect(calls.assistant).toHaveLength(1)
+  expect(calls.assistant[0][1]).not.toBe(calls.threads[0])
+  expect(calls.checks).toEqual([calls.assistant[0][1]])
+  expect(calls.legacy).toHaveLength(0)
+})
+
+test('pending first AI question survives Back without automatic resubmission',async({page})=>{
+  const calls=await firstQuestion(page)
+  await expect(page.getByRole('button',{name:'Retry',exact:true})).toBeEnabled()
+  await page.getByRole('button',{name:'New conversation'}).click()
+  await expect(page.getByRole('textbox')).toHaveValue('')
+  await expect(page.getByRole('checkbox',{name:'AI for syllabus',exact:true})).not.toBeChecked()
+  await page.goBack()
+  await expect(page.getByRole('textbox')).toHaveValue('How much is the final exam worth?')
+  await expect(page.getByRole('combobox',{name:'Syllabus',exact:true})).toHaveValue(document)
+  expect(calls.assistant).toHaveLength(1)
+  await page.getByRole('button',{name:'Retry',exact:true}).click()
+  await expect(page.getByText(result.text)).toBeVisible()
+  expect(calls.assistant[1]).toEqual(calls.assistant[0])
+  expect(calls.threads).toHaveLength(1)
+  expect(calls.legacy).toHaveLength(0)
+})
+
+test('revoking consent while creating the first thread prevents AI dispatch',async({page})=>{
+  let release
+  const gate=new Promise(resolve=>{release=resolve})
+  const calls=await firstQuestion(page,{gate})
+  await page.getByRole('button',{name:'Revoke AI consent'}).click()
+  await expect.poll(()=>calls.consent.length).toBe(1)
+  release()
+  await expect(page).toHaveURL(path)
+  await expect(page.getByText('Separate consent is required for this AI mode.')).toBeVisible()
+  await expect(page.getByRole('textbox')).toHaveValue('How much is the final exam worth?')
+  expect(calls.assistant).toHaveLength(0)
+  expect(calls.legacy).toHaveLength(0)
+})
+
+test('technical failure leaves the first question editable and does not substitute ordinary chat',async({page})=>{
+  const calls=await firstQuestion(page,{technical:true})
+  await expect(page.getByRole('alert')).toContainText('Technical error.')
+  await expect(page.getByRole('textbox')).toHaveValue('How much is the final exam worth?')
+  await expect(page.getByRole('textbox')).toBeEditable()
+  expect(calls.assistant).toHaveLength(1)
+  expect(calls.legacy).toHaveLength(0)
+})
+
+test('a new verified account and logout cannot recover the previous AI draft',async({page})=>{
+  const calls=await firstQuestion(page)
+  await expect(page.getByRole('button',{name:'Retry',exact:true})).toBeEnabled()
+  await page.route('**/auth/v1/token?**',route=>route.fulfill({json:{
+    access_token:'second-fixture', refresh_token:'second-refresh', token_type:'bearer',
+    expires_at:Math.floor(Date.now()/1000)+3600, expires_in:3600, user:{id:otherDoc},
+  }}))
+  await page.route('**/auth/v1/logout**',route=>route.fulfill({status:204}))
+  const checked=page.waitForRequest(req=>new URL(req.url()).pathname==='/api/v2/session' &&
+    req.headers().authorization==='Bearer second-fixture')
+  await page.evaluate(async()=>{
+    const {authClient}=await import('/src/features/auth/client.js')
+    const {authConfig}=await import('/src/features/auth/WorkspaceAuth.jsx')
+    const {error}=await authClient(authConfig).auth.signInWithIdToken({provider:'google',token:'local-synthetic-id'})
+    if(error) throw Error('Fixture login failed')
+  })
+  await checked
+  await expect(page.getByRole('textbox')).toHaveValue('')
+  await expect(page.getByRole('checkbox',{name:'AI for syllabus',exact:true})).not.toBeChecked()
+  await page.getByRole('textbox').fill('Draft for the second login')
+  await page.evaluate(async()=>{
+    const {authClient}=await import('/src/features/auth/client.js')
+    const {authConfig}=await import('/src/features/auth/WorkspaceAuth.jsx')
+    const {error}=await authClient(authConfig).auth.signOut({scope:'local'})
+    if(error) throw Error('Fixture logout failed')
+  })
+  await expect(page.getByRole('link',{name:'Sign in',exact:true}).first()).toBeVisible()
+  await expect(page.getByRole('textbox')).toHaveCount(0)
+  expect(calls.assistant).toHaveLength(1)
+  expect(calls.legacy).toHaveLength(0)
 })

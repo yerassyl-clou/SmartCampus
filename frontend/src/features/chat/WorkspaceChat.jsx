@@ -230,8 +230,9 @@ export function CourseChat({client, courseId, requested, t, locale, draftRef, ma
   },[options])
 
   const [assistantProblem,setAssistantProblem] = useState('')
+  // The slot survives URL promotion but changes on a real conversation switch.
   const pending = slot.current?.intent
-  const assistant = useAssistant({client,courseId,threadId:slot.current,readRows,
+  const assistant = useAssistant({client,courseId,conversation:slot.current,readRows,
     pendingSourceId:pending?.fullSyllabus ? pending.input.document_id : undefined})
 
   // Follow replies only while the student is reading the end. A tab hidden
@@ -259,7 +260,12 @@ export function CourseChat({client, courseId, requested, t, locale, draftRef, ma
     opened.current = true
     if (!list) return
     const align = () => {
-      if (list.clientHeight && follow.current) list.scrollTop = list.scrollHeight
+      if (!list.clientHeight || !follow.current) return
+      const latest = list.lastElementChild
+      // Keep the beginning of long explanations visible above the source links.
+      if (latest?.querySelector('.sc-answer-status') && latest.offsetHeight>list.clientHeight) {
+        list.scrollTop += latest.getBoundingClientRect().top-list.getBoundingClientRect().top
+      } else list.scrollTop = list.scrollHeight
     }
     const track = () => {
       if (list.clientHeight) follow.current = list.scrollHeight - list.clientHeight - list.scrollTop < 16
@@ -275,15 +281,33 @@ export function CourseChat({client, courseId, requested, t, locale, draftRef, ma
   }, [messages])
 
   async function loadMessages(id, signal, operation) {
-    let ack
+    // A successful HTTP envelope is not a receipt. The key belongs to
+    // one send, and an acknowledgement is meaningful only on its own page.
+    let acknowledged
     const rows = await readRows(async options => {
       const response = await client.listMessages(id, {...options, idempotencyKey:operation?.key})
-      if (response.data.acknowledged_id) ack = response.data.acknowledged_id
+      const {items,acknowledged_id:ack} = response.data
+      if (operation && ack && items.some(row=>row.id===ack && row.role==='assistant')) {
+        if (acknowledged && ack!==acknowledged) throw new Error('Conflicting receipts')
+        acknowledged = ack
+      }
       return response
     }, messageRow, signal)
     signal.throwIfAborted()
-    const confirmed = !!ack && rows.some(row=>row.role==='assistant' && row.id===ack)
-    return {rows, confirmed}
+    const receipt = operation?.receipt
+    if (receipt && acknowledged && receipt!==acknowledged) throw new Error('Receipt mismatch')
+    const confirmed = rows.some(row=>row.role==='assistant' && row.id===(acknowledged ?? receipt))
+    if (receipt && !confirmed) throw new Error('Missing receipt')
+    return {rows,confirmed}
+  }
+
+  function confirm(entry) {
+    entry.text = ''
+    entry.intent = null
+    setQuestion('')
+    setRetrying(false)
+    setAssistantProblem('')
+    setProblem('')
   }
 
   function remember(rows, id) {
@@ -331,14 +355,10 @@ export function CourseChat({client, courseId, requested, t, locale, draftRef, ma
       if (id && !requested) promote(id)
       const result = id ? await loadMessages(id, signal, entry.intent) : {rows:[]}
       signal.throwIfAborted()
-      if (result.confirmed) {
-        entry.text = ''
-        entry.intent = null
-      }
-      if (entry.receipt && !result.rows.some(row=>row.id===entry.receipt)) throw new Error('Missing receipt')
-      entry.receipt = null
+      if (result.confirmed) confirm(entry)
       setRetrying(!!entry.intent)
-      if (entry.intent) setProblem(id?'chatRetryPending':'chatCreateFailed')
+      if (entry.intent?.fullSyllabus && id) setAssistantProblem('pending')
+      else if (entry.intent) setProblem(id?'chatRetryPending':'chatCreateFailed')
       setQuestion(entry.text)
       remember(result.rows,id)
     }
@@ -354,7 +374,9 @@ export function CourseChat({client, courseId, requested, t, locale, draftRef, ma
 
   function deny(reason) {
     controller.current?.abort()
-    draftRef.current.delete(keyFor(active))
+    for (const [key,value] of draftRef.current) {
+      if (value===slot.current) draftRef.current.delete(key)
+    }
     setMessages(null)
     setProblem(reason)
     setSending(false)
@@ -369,11 +391,8 @@ export function CourseChat({client, courseId, requested, t, locale, draftRef, ma
     setRefreshing(true)
     setProblem('')
     try {
-      const {rows} = await loadMessages(id, signal)
-      if (entry.receipt && !rows.some(row=>row.id===entry.receipt && row.role==='assistant')) {
-        throw new Error('Message not persisted')
-      }
-      entry.receipt = null
+      const {rows,confirmed} = await loadMessages(id, signal, entry.intent)
+      if (confirmed) confirm(entry)
       remember(rows,id)
     } catch (error) {
       if (signal.aborted) return
@@ -389,7 +408,7 @@ export function CourseChat({client, courseId, requested, t, locale, draftRef, ma
   async function send(event) {
     event.preventDefault()
     const entry = slot.current
-    if (!ready.length || entry.intent?.running || entry.receipt || entry.reading || composerLocked) return
+    if (!ready.length || entry.intent?.running || entry.intent?.receipt || entry.reading || composerLocked) return
     if (!question.trim() || [...question.trim()].length > 600) {
       setProblem('chatInvalidQuestion')
       return
@@ -398,13 +417,17 @@ export function CourseChat({client, courseId, requested, t, locale, draftRef, ma
     if (signal.aborted) return
     const retry = !!entry.intent
     const fullSyllabus = retry ? entry.intent.fullSyllabus : assistant.active
-    if (fullSyllabus && (retry ? !assistantRetryAllowed : !assistant.canSend)) return
+    if (fullSyllabus && (!selectedReady || (retry ? !assistantRetryAllowed : !assistant.canSend))) return
     const operation = entry.intent ??= {
-      threadKey:crypto.randomUUID(), key:crypto.randomUUID(), fullSyllabus, input: fullSyllabus ? {
+      threadKey:crypto.randomUUID(), key:crypto.randomUUID(), fullSyllabus,
+      notice:fullSyllabus ? assistant.status.noticeVersion : undefined,
+      version:fullSyllabus ? assistant.selectedDoc.version : undefined,
+      input:fullSyllabus ? {
         question:question.trim(),locale,document_id:assistant.selectedDoc.id,
         include_recent_context:assistant.status.followUp && assistant.status.consent.recent && assistant.includeRecent,
       } : {question:question.trim(),locale},
     }
+    const consentEpoch = assistant.consentEpoch.current
     operation.running = true
     if (!retry && fullSyllabus && assistant.includeRecent) assistant.choose({includeRecent:false})
     setAssistantProblem('')
@@ -429,55 +452,49 @@ export function CourseChat({client, courseId, requested, t, locale, draftRef, ma
         promote(id)
       }
       if (operation.dispatched) {
-        const {rows,confirmed} = await loadMessages(id,signal,operation)
-        remember(rows,id)
-        if (confirmed) {
-          entry.intent = null
-          editQuestion('')
-          setRetrying(false)
+        // A failed history check never changes the send outcome or its key.
+        try {
+          const {rows,confirmed} = await loadMessages(id,signal,operation)
+          remember(rows,id)
+          if (confirmed) return confirm(entry)
+        } catch (error) {
+          if (signal.aborted) return
+          if (accessProblem(error)) return deny(accessProblem(error))
+          if (fullSyllabus) setAssistantProblem('pending')
+          else setProblem('chatRetryPending')
           return
         }
       }
       signal.throwIfAborted()
+      // Revocation remains possible while the new thread is being created.
+      if (fullSyllabus && consentEpoch !== assistant.consentEpoch.current) {
+        entry.intent = null
+        setRetrying(false)
+        setAssistantProblem('needConsent')
+        return
+      }
       operation.dispatched = true
       const options = {signal,idempotencyKey:operation.key}
       const response = await (fullSyllabus ? client.sendAssistantMessage(id,operation.input,options)
         : client.sendMessage(id,operation.input,options))
       signal.throwIfAborted()
-      try {
-        entry.receipt = messageRow({...response.data,role:'assistant'}).id
-      } catch {
-        // A successful envelope still acknowledges the write. Read only.
-      }
-      entry.intent = null
-      editQuestion('')
-      setRetrying(false)
+      const receipt = messageRow(response.data)
+      if (receipt.role!=='assistant') throw new Error('Invalid receipt')
+      operation.receipt = receipt.id
       await refreshHistory(id)
     } catch (error) {
       if (signal.aborted) return
       const access = accessProblem(error)
       if (access && (!fullSyllabus || !operation.dispatched || error.status!==404)) return deny(access)
-      if (fullSyllabus && operation.dispatched) {
-        const outcome = assistantFailure(error)
-        if (!outcome.retry) entry.intent = null
-        setRetrying(outcome.retry)
-        setAssistantProblem(outcome.key)
-        if (outcome.key==='changed') assistant.clearDocs()
-        return
-      }
+      const outcome = fullSyllabus && operation.dispatched ? assistantFailure(error) : null
       const provider = providerErrors.has(error.code)
-      const uncertain = !provider && (!error.status || error.status >= 500 || error.status===408 ||
-        error.code==='protocol' || error.code==='send_pending')
+      const uncertain = outcome ? outcome.retry : !provider && (!error.status || error.status >= 500 ||
+        error.status===408 || error.code==='protocol' || error.code==='send_pending')
       if (uncertain && id && operation.dispatched) {
         try {
           const {rows,confirmed} = await loadMessages(id,signal,operation)
           remember(rows,id)
-          if (confirmed) {
-            entry.intent = null
-            editQuestion('')
-            setRetrying(false)
-            return
-          }
+          if (confirmed) return confirm(entry)
         } catch (readError) {
           if (signal.aborted) return
           if (accessProblem(readError)) return deny(accessProblem(readError))
@@ -485,6 +502,11 @@ export function CourseChat({client, courseId, requested, t, locale, draftRef, ma
       }
       if (!uncertain) entry.intent = null
       setRetrying(uncertain)
+      if (outcome) {
+        setAssistantProblem(outcome.key)
+        if (outcome.key==='changed') assistant.clearDocs()
+        return
+      }
       setProblem(error.code==='chat_rate_limit'?'chatSlow':error.code==='chat_limit'?'chatAiLimit':
         error.status===429?'chatLimit':!id?'chatCreateFailed':provider?'chatProviderUnavailable':
           uncertain?'chatRetryPending':'chatSendFailed')
@@ -507,12 +529,15 @@ export function CourseChat({client, courseId, requested, t, locale, draftRef, ma
   }
   const historyUnavailable = problem==='chatHistoryUnavailable'
   const composerLocked = sending || refreshing || historyUnavailable
-  const assistantRetryAllowed = !assistant.checking && !assistant.write.pending &&
+  const selectedReady = ready.some(row=>row.id===assistant.selectedDoc?.id)
+  const assistantRetryAllowed = !!pending?.fullSyllabus && !assistant.checking && !assistant.write.pending &&
     !assistant.write.revokedRequested && assistant.status?.available===true && assistant.status.consent.current===true &&
-    assistant.selectedDoc?.status==='ready' && assistant.selectedDoc.id===pending?.input.document_id
+    assistant.status.noticeVersion===pending?.notice && assistant.selectedDoc?.status==='ready' &&
+    assistant.selectedDoc.id===pending.input.document_id && assistant.selectedDoc.version===pending.version &&
+    (!pending.input.include_recent_context || (assistant.status.followUp && assistant.status.consent.recent))
   const assistantPending = retrying && pending?.fullSyllabus
   const submitBlocked = !ready.length || composerLocked || (assistantPending && !assistantRetryAllowed) ||
-    (!retrying && assistant.active && !assistant.canSend)
+    (!retrying && assistant.active && !assistant.canSend) || ((assistantPending || assistant.active) && !selectedReady)
   const a = key=>assistantLabel(locale,key)
 
   const waiting = materials?.documents?.filter(row=>row.status!=='ready') ?? []
@@ -568,6 +593,8 @@ export function CourseChat({client, courseId, requested, t, locale, draftRef, ma
         {!ready.length && <span>{t(processing?'draftNow':'needReady')}</span>}
         {!!waiting.length && !ready.length && <Action onClick={openMaterials}>{t('viewFiles')}</Action>}
       </div>}
+      {!showEditor && messages && assistant.status?.consent.hasUnrevoked &&
+        <AssistantPanel value={assistant} locale={locale} locked/>}
       {showEditor && <>
         {!!messages.length && <ol ref={transcript} className="sc-chat-transcript" tabIndex="0" role="list" aria-label={t('chatTranscript')}>
           {messages.map(message => <li key={message.id} data-role={message.role}>
@@ -575,10 +602,12 @@ export function CourseChat({client, courseId, requested, t, locale, draftRef, ma
             {/* The API supplies citations but no answer offsets. Preserve
                 literal brackets and number only verified source controls. */}
             <p lang={message.locale} dir="auto">{message.text}</p>
+            {message.assistant && <div className="sc-answer-status">
+              <span>{a('explanation')}</span> · <span>{a(`outcome_${message.assistant.outcome}`)}</span>
+            </div>}
             {message.assistant && <details className="sc-assistant-receipt">
               <summary>{a('details')}</summary>
               <span>{providerLabel[message.assistant.provider]} · </span><code>{message.assistant.model}</code>
-              <div>{a(`outcome_${message.assistant.outcome}`)}</div>
             </details>}
             {!!message.citations?.length && <div className="sc-chat-sources" role="group" aria-label={t('chatOpenSource')}>
               {message.citations.map((citation, index) => <VerifiedSource key={citation.chunk_id + ':' + index}
@@ -596,18 +625,22 @@ export function CourseChat({client, courseId, requested, t, locale, draftRef, ma
         <AssistantPanel value={assistant} locale={locale} locked={composerLocked || retrying}/>
         {assistant.active && assistant.selectedDoc?.status==='ready' && assistant.status?.recipients.length>0 &&
           <p className="sc-assistant-dispatch" dir="auto">
-            {a('chosenSend').replace('{document}',assistant.selectedDoc.title)}{ ' ' }
+            {a('dispatch')}{' '}
             {assistant.status.recipients.map(({provider,operator})=>providerLabel[provider]+' · '+operator).join(' → ')}
           </p>}
-        {assistantPending && !sending && !refreshing && <Action onClick={()=>{
+        {assistantPending && !composerLocked && <Action onClick={()=>{
           slot.current.intent=null
           editQuestion(question)
           setRetrying(false)
           setAssistantProblem('')
+          setProblem('')
           assistant.choose({active:false,includeRecent:false})
         }}>{a('dismissPending')}</Action>}
         {problem && <p role="alert" className="sc-error">{t(problem)}</p>}
-        {assistantProblem && <p role="alert" className="sc-error">{a(assistantProblem)}</p>}
+        {assistantProblem && <p role="alert" className="sc-error">
+          {['closed','unverified','unavailable','uncertain'].includes(assistantProblem) && a('technical')+' '}
+          {a(assistantProblem)}
+        </p>}
         <form className="sc-chat-composer" onSubmit={send}>
           <div ref={menu} className="sc-attach" onKeyDown={event=>{
             if (event.key==='Escape' && options) {
@@ -638,7 +671,8 @@ export function CourseChat({client, courseId, requested, t, locale, draftRef, ma
             <Glyph n={retrying?'replay':'send'}/>{retrying && t('retry')}
           </Action>
         </form>
-        {upload && <Usage client={client} t={t} sending={sending}/>}
+        {assistant.active ? sending && <span role="status">{t('chatSending')}</span>
+          : upload && <Usage client={client} t={t} sending={sending}/>}
         </div>
       </>}
     </Card>

@@ -76,7 +76,7 @@ def documents(ident: UUID, request: Request, actor=Depends(require_actor)):
         db.execute("SELECT smartcampus_private.api_sweep()")
         pg.owned_course(db, actor, ident)
         items = db.execute("""
-            SELECT id, title, 1 AS version,
+            SELECT id, title, is_syllabus, 1 AS version,
               CASE WHEN ingestion_status='pending' THEN 'reserved' ELSE ingestion_status END AS status
             FROM public.documents WHERE owner_key=%s AND course_id=%s AND deleted_at IS NULL
             ORDER BY created_at,id""", (actor, ident)).fetchall()

@@ -61,6 +61,12 @@
 
 /* Full-syllabus controls stay within the existing conversation, never the picker. */
 .sc-assistant-panel { display:grid; gap:5px; min-width:0; overflow-wrap:anywhere; padding:8px; margin-bottom:6px; border:1px solid var(--sc-edge); border-radius:12px; max-height:35vh; overflow:auto }
+.sc-assistant-controls { display:flex; align-items:center; flex-wrap:wrap; justify-content:space-between; gap:4px }
+.sc-assistant-controls .sc-action { font-size:.875rem; padding:4px; min-height:36px; color:var(--sc-accent); border:0 }
+.sc-assistant-panel summary { font-size:.875rem; color:var(--sc-accent) }
+.sc-assistant-panel details[open] { display:grid; gap:6px }
+.sc-assistant-panel select { min-width:0 }
+.sc-thread:has(.sc-assistant-panel) .sc-chat-transcript { min-height:13rem }
 .sc-assistant-panel p,.sc-assistant-receivers { margin:0; font-size:.875rem }
 .sc-assistant-panel label,.sc-assistant-panel button { justify-self:start }
 .sc-assistant-panel label:has(input) { display:flex; align-items:start; gap:6px }
@@ -69,6 +75,7 @@
 .sc-assistant-document { width:100%; min-width:0 }
 .sc-assistant-receivers { overflow-wrap:anywhere; padding-inline-start:1.4rem }
 .sc-assistant-usage { color:var(--sc-muted); font-variant-numeric:tabular-nums }
+.sc-answer-status { margin:6px 0; font-size:.875rem; color:var(--sc-muted) }
 .sc-assistant-receipt { font-size:.875rem; overflow-wrap:anywhere }
 .sc-chat-transcript li p { overflow-wrap:anywhere }
 [data-short] .sc-assistant-panel { max-height:22vh }

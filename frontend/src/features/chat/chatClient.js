@@ -108,9 +108,10 @@ export function assistantStatusRow(data) {
 }
 
 export function assistantDocumentRow(row) {
-  if (!textValue(row?.title,300) || !Number.isSafeInteger(row.version) || row.version < 1 ||
+  if (!textValue(row?.title,300) || (row.is_syllabus!==undefined && typeof row.is_syllabus!=='boolean') ||
+      !Number.isSafeInteger(row.version) || row.version < 1 ||
       !['reserved','processing','ready','failed','uploading','uploaded'].includes(row.status)) throw new ChatApiError()
-  return {id:requireUuid(row.id),title:row.title,status:row.status,version:row.version}
+  return {id:requireUuid(row.id),title:row.title,status:row.status,version:row.version,syllabus:row.is_syllabus!==false}
 }
 
 const assistantErrors = {
