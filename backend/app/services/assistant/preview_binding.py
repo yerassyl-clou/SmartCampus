@@ -16,6 +16,7 @@ from ...routes.v2.assistant import AssistantFailure, DisabledAssistant
 from .audience import SYNTHETIC_CANARY_QUESTIONS
 from .catalog import ServerRouteCatalog, VerifiedCapacity
 from .contracts import ROUTES
+from .diagnostics import capture_preview_diagnostics
 from .service import SynchronousAssistant
 
 _BRANCH = "feature/full-syllabus-assistant"
@@ -103,7 +104,8 @@ class _TimedPreviewAssistant(SynchronousAssistant):
     def ask(self, *, actor, key, thread_id, payload):
         if not self._ready():
             raise AssistantFailure("assistant_disabled")
-        return super().ask(actor=actor, key=key, thread_id=thread_id, payload=payload)
+        with capture_preview_diagnostics():
+            return super().ask(actor=actor, key=key, thread_id=thread_id, payload=payload)
 
 
 def preview_assistant(env: Mapping[str, str], *, clock=time.time):

@@ -13,6 +13,7 @@ from ..contracts import (
     WireRequest,
     AdmissionError,
 )
+from ..diagnostics import diagnostic
 from ._http import bind_request
 
 PROVIDER = "cloudflare"
@@ -45,10 +46,10 @@ def build_request(
 ) -> WireRequest:
     """Build but never send an untruncated direct REST message to the pinned model.
 
-    GLM's advertised JSON-Schema compatibility is not equally documented across
-    Cloudflare's model and JSON-mode pages. Until proven in Preview, the common
-    system prompt requests structured JSON and the shared validator enforces it.
-    There is no inference retry to negotiate optional parameters.
+    Request the exact model's documented JSON-object mode and disable its
+    default thinking template. The existing application schema, claim and
+    citation validator remain authoritative; no second inference negotiates
+    options or retries rejected output.
     """
     if not isinstance(account_id, str) or _ACCOUNT_ID.fullmatch(account_id) is None:
         raise AdmissionError("cloudflare_account_unavailable")
@@ -72,6 +73,8 @@ def build_request(
                 {"role": "user", "content": prompt.user},
             ],
             "temperature": 0.1,
+            "chat_template_kwargs": {"enable_thinking": False},
+            "response_format": {"type": "json_object"},
             "max_completion_tokens": prompt.max_output_tokens,
             "n": 1,
             "stream": False,
@@ -101,6 +104,18 @@ def _usage(result: dict[str, Any]) -> tuple[int | None, int | None, int | None]:
         return None, None, None
     return input_tokens, output_tokens, reasoning_tokens
 
+
+def _reasoning_label(result: dict[str, Any], output: int | None, reasoning: int | None) -> str:
+    """Report only a usage category, not reasoning text or an exact token count."""
+    usage = result.get("usage")
+    detail = usage.get("completion_tokens_details") if isinstance(usage, dict) else None
+    if detail is None or isinstance(detail, dict) and "reasoning_tokens" not in detail:
+        return "reasoning_unreported"
+    if output is None or reasoning is None:
+        return "reasoning_usage_invalid"
+    if reasoning == 0:
+        return "reasoning_zero"
+    return "reasoning_all" if reasoning == output else "reasoning_some"
 
 def _codes(body: object) -> set[int]:
     errors = body.get("errors") if isinstance(body, dict) else None
@@ -144,8 +159,12 @@ def parse_response(reply: WireReply, policy: RoutePolicy) -> ProviderResult:
         reasoning_tokens: int | None = None,
         error_class: str | None = None,
         uncertain: bool = False,
+        label: str | None = None,
     ) -> ProviderResult:
         retry = reply.retry_after_seconds if error_class == "rate_limit" else None
+        if label is not None:
+            diagnostic(PROVIDER, "adapter", label, status=reply.status_code,
+                       usage_known=input_tokens is not None and output_tokens is not None)
         return ProviderResult(
             provider=PROVIDER,
             model=MODEL,
@@ -161,41 +180,51 @@ def parse_response(reply: WireReply, policy: RoutePolicy) -> ProviderResult:
         )
 
     if policy.provider != PROVIDER or policy.model != MODEL:
-        return normalized(error_class="invalid_output", uncertain=True)
+        return normalized(error_class="invalid_output", uncertain=True, label="policy_mismatch")
     if reply.delivery_uncertain:
-        return normalized(error_class="uncertain", uncertain=True)
+        return normalized(error_class="uncertain", uncertain=True, label="wire_uncertain")
     if reply.error_class is not None:
         # Wire-level failures are preclassified by the common transport.
         # A network failure not explicitly proved before sending is uncertain.
         if reply.error_class in ("connect_failed", "pre_send_unavailable", "provider_unavailable") and reply.status_code is None:
-            return normalized(error_class="provider_unavailable")
-        return normalized(error_class="uncertain", uncertain=True)
+            return normalized(error_class="provider_unavailable", label="wire_rejected")
+        return normalized(error_class="uncertain", uncertain=True, label="wire_rejected")
     body = reply.body
     status = reply.status_code
     if not isinstance(status, int) or not 200 <= status < 300:
         kind, uncertain = _failure(status, _codes(body))
-        return normalized(error_class=kind, uncertain=uncertain)
+        return normalized(error_class=kind, uncertain=uncertain,
+                          label="error_shape_unrecognized" if uncertain else "gateway_rejected")
     if not isinstance(body, dict) or body.get("success") is not True or body.get("errors"):
-        return normalized(error_class="uncertain", uncertain=True)
+        return normalized(error_class="uncertain", uncertain=True, label="provider_envelope_invalid")
     result = body.get("result")
     if not isinstance(result, dict):
-        return normalized(error_class="invalid_output")
+        return normalized(error_class="invalid_output", label="result_shape_invalid")
     inp, out, reasoning = _usage(result)
     usage = dict(input_tokens=inp, output_tokens=out, reasoning_tokens=reasoning)
+    diagnostic(PROVIDER, "reasoning", _reasoning_label(result, out, reasoning),
+               status=status, usage_known=inp is not None and out is not None)
     if result.get("model") != MODEL or (out is not None and out > min(MAX_OUTPUT_TOKENS, policy.max_output_tokens)):
-        return normalized(error_class="invalid_output", **usage)
+        label = ("model_missing" if "model" not in result else
+                 "model_mismatch" if result.get("model") != MODEL else "completion_cap_exceeded")
+        return normalized(error_class="invalid_output", label=label, **usage)
 
     choices = result.get("choices")
     if not isinstance(choices, list) or len(choices) != 1 or not isinstance(choices[0], dict):
-        return normalized(error_class="invalid_output", **usage)
+        alternate = result.get("response")
+        label = ("alternate_json_object_without_choices" if isinstance(alternate, dict) else
+                 "alternate_response_without_choices" if isinstance(alternate, str) else "choices_shape_invalid")
+        return normalized(error_class="invalid_output", label=label, **usage)
     choice = choices[0]
     finish_reason = choice.get("finish_reason")
     if finish_reason in ("content_filter", "safety"):
-        return normalized(finish_reason="content_filter", error_class="provider_blocked", **usage)
+        return normalized(finish_reason="content_filter", error_class="provider_blocked", label="refused", **usage)
     if finish_reason != "stop":
         return normalized(
             finish_reason=finish_reason if finish_reason in ("length", "tool_calls") else None,
             error_class="invalid_output",
+            label=("finish_length" if finish_reason == "length" else
+                   "finish_tools" if finish_reason == "tool_calls" else "finish_not_stop"),
             **usage,
         )
     message = choice.get("message")
@@ -207,13 +236,21 @@ def parse_response(reply: WireReply, policy: RoutePolicy) -> ProviderResult:
         or message.get("refusal")
     ):
         error = "provider_blocked" if isinstance(message, dict) and message.get("refusal") else "invalid_output"
-        return normalized(finish_reason="stop", error_class=error, **usage)
+        return normalized(finish_reason="stop", error_class=error,
+                          label="refused" if error == "provider_blocked" else "message_shape_invalid", **usage)
     content = message.get("content")
-    if (
-        not isinstance(content, str)
-        or not content.strip()
-        or len(content) > _MAX_CONTENT_BYTES
-        or len(content.encode("utf-8", errors="replace")) > _MAX_CONTENT_BYTES
-    ):
-        return normalized(finish_reason="stop", error_class="invalid_output", **usage)
-    return normalized(finish_reason="stop", content=content, **usage)
+    if "content" not in message:
+        label = "content_field_missing"
+    elif content is None:
+        label = "content_null"
+    elif not isinstance(content, str):
+        label = "content_non_text"
+    elif not content.strip():
+        label = "content_empty"
+    elif len(content) > _MAX_CONTENT_BYTES or len(content.encode("utf-8", errors="replace")) > _MAX_CONTENT_BYTES:
+        label = "content_too_large"
+    else:
+        label = None
+    if label:
+        return normalized(finish_reason="stop", error_class="invalid_output", label=label, **usage)
+    return normalized(finish_reason="stop", content=content, label="parsed_completion", **usage)

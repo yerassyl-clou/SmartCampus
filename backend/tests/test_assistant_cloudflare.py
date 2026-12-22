@@ -1,10 +1,15 @@
 """Mock-only fixtures for the direct Workers AI adapter and Neuron estimates."""
 
 from dataclasses import replace
+import json
+from uuid import UUID
 
 import pytest
 
+from app.services.assistant.context import assemble_context
 from app.services.assistant.contracts import AdmissionError, PromptEnvelope, RoutePolicy, WireReply
+from app.services.assistant.providers._http import _validate_binding
+from app.services.assistant.validate import ValidationError, validate_answer
 from app.services.assistant.providers.cloudflare import (
     MODEL,
     build_request,
@@ -63,7 +68,9 @@ def test_build_preserves_entire_context_and_direct_no_storage_route():
     ]
     assert request.payload["max_completion_tokens"] == 2_000
     assert request.payload["store"] is request.payload["stream"] is False
-    assert {"response_format", "tools", "model", "metadata"}.isdisjoint(request.payload)
+    assert request.payload["chat_template_kwargs"] == {"enable_thinking": False}
+    assert request.payload["response_format"] == {"type":"json_object"}
+    assert {"tools", "model", "metadata"}.isdisjoint(request.payload)
     assert FIXTURE_KEY not in repr(request)
     assert request.prompt is prompt and request.policy is policy
 
@@ -162,3 +169,42 @@ def test_unambiguous_connect_failure_is_the_only_transport_fallback():
     ambiguous = parse_response(WireReply(error_class="unknown"), _policy())
     assert available.error_class == "provider_unavailable" and not available.delivery_uncertain
     assert ambiguous.error_class == "uncertain" and ambiguous.delivery_uncertain
+
+
+@pytest.mark.parametrize("changes", [
+    {"chat_template_kwargs": {"enable_thinking": True}},
+    {"chat_template_kwargs": {"enable_thinking": 0}},
+    {"chat_template_kwargs": {"enable_thinking": False, "clear_thinking": True}},
+    {"response_format": {"type": "text"}}, {"response_format": {"type": "json_schema"}},
+    {"response_format": {"type": "json_object", "extra": True}},
+    {"n": True}, {"store": True}, {"stream": True}, {"tools": []},
+])
+def test_native_request_shape_has_one_exact_privacy_safe_mode(changes):
+    wire = build_request(_prompt(), _policy(), secret=FIXTURE_KEY, now=FIXTURE_NOW, account_id=FIXTURE_ACCOUNT)
+    with pytest.raises(AdmissionError):
+        _validate_binding(replace(wire, payload={**wire.payload, **changes}), FIXTURE_NOW)
+
+
+def test_native_json_still_requires_the_verified_literal_citation():
+    expected = "Final line: The capstone is a two-page illustrated water-budget memo submitted in Week 14."
+    span = {"id":UUID(int=2), "chunk_index":0, "locator":"paragraph:130", "excerpt":expected}
+    prior = {"id":UUID(int=3), "chunk_index":0, "locator":"paragraph:129", "excerpt":"Fictional course overview."}
+    source = assemble_context(UUID(int=1), [prior, {**span, "chunk_index":1}])
+    claim = expected.removeprefix("Final line: ")
+    question = "What does the final line say about the capstone?"
+    usage = {"prompt_tokens":11972, "completion_tokens":850}
+    for quote in (expected, expected.replace("Week 14", "Week 15")):
+        content = json.dumps({"status":"grounded","claims":[{"text":claim,"quotes":[quote]}],"note":""})
+        reply = _response(choices=[{"finish_reason":"stop","message":{"role":"assistant","content":content,
+            "refusal":None}}], usage=usage)
+        parsed = parse_response(reply, _policy())
+        assert parsed.error_class is None and parsed.usage_known
+        if quote == expected:
+            checked = validate_answer(parsed.content, source, locale="en", question=question)
+            assert [cite.locator for cite in checked.citations] == ["paragraph:130"]
+        else:
+            with pytest.raises(ValidationError):
+                validate_answer(parsed.content, source, locale="en", question=question)
+    legacy_shape = _response(choices=None, response={"status":"grounded","claims":[],"note":""},usage=usage)
+    result = parse_response(legacy_shape, _policy())
+    assert result.error_class == "invalid_output" and result.content is None and result.usage_known

@@ -10,6 +10,7 @@ from urllib.parse import urlsplit
 import httpx
 
 from ..contracts import AdmissionError, ProviderResult, WireReply, WireRequest, require_policy
+from ..diagnostics import diagnostic
 
 MAX_RESPONSE = 131072
 # An inert plan marker, never a provider credential. Materialize only after
@@ -25,7 +26,8 @@ _PAYLOAD_FIELDS = {
     "openrouter": {"model", "messages", "max_tokens", "temperature", "reasoning",
                    "response_format", "transforms", "stream", "provider"},
     "gemini": {"systemInstruction", "contents", "generationConfig"},
-    "cloudflare": {"messages", "temperature", "max_completion_tokens", "n", "stream", "store"},
+    "cloudflare": {"messages", "temperature", "max_completion_tokens", "n", "stream", "store",
+                   "chat_template_kwargs", "response_format"},
     "groq": {"model", "messages", "max_completion_tokens", "reasoning_effort",
              "include_reasoning", "service_tier", "stream", "response_format"},
 }
@@ -78,7 +80,11 @@ def _validate_binding(r, now=None):
                 or p["max_tokens" if r.provider == "openrouter" else "max_completion_tokens"]
                 != r.prompt.max_output_tokens):
             raise AdmissionError("invalid_payload")
-    if r.provider == "cloudflare" and (p["store"] is not False or p["n"] != 1):
+    if r.provider == "cloudflare" and (
+            p["store"] is not False or type(p["n"]) is not int or p["n"] != 1
+            or p["chat_template_kwargs"] != {"enable_thinking": False}
+            or p["chat_template_kwargs"]["enable_thinking"] is not False
+            or p["response_format"] != {"type": "json_object"}):
         raise AdmissionError("invalid_payload")
     if r.provider == "groq" and (p["service_tier"] != "on_demand" or p["include_reasoning"] is not False
             or p["reasoning_effort"] != "low" or r.prompt.input_tokens + r.prompt.max_output_tokens > 1500):
@@ -156,25 +162,37 @@ def _is_quota(provider, body):
 
 
 async def _send(r, seconds, transport):
+    status = None
+
+    def observe(reason):
+        diagnostic(r.provider, "transport", reason, status=status)
+
     async def go():
+        nonlocal status
         async with httpx.AsyncClient(transport=transport, timeout=seconds, follow_redirects=False,
                                      trust_env=False) as client:
             async with client.stream("POST", r.url, headers={**r.headers, "Accept-Encoding": "identity"}, json=r.payload) as res:
                 status = res.status_code
                 retry = _retry_after(res.headers.get("retry-after"))
                 if 300 <= status < 400:
+                    observe("redirect")
                     return WireReply(status, error_class="uncertain", delivery_uncertain=True)
                 if res.headers.get("content-encoding", "identity").lower() != "identity":
+                    observe("unsupported_encoding")
                     return WireReply(status, error_class="uncertain", delivery_uncertain=True)
                 data = bytearray()
                 async for part in res.aiter_bytes(chunk_size=8192):
                     if len(data) + len(part) > MAX_RESPONSE:
+                        observe("response_limit")
                         return WireReply(status, error_class="invalid_output", delivery_uncertain=status >= 500)
                     data.extend(part)
                 try:
                     body = strict_json(data)
                 except (ValueError, UnicodeError, RecursionError):
+                    observe("invalid_json")
                     body = None
+                if status != 200:
+                    observe("http_status")
                 # The provider adapters know their own error envelopes. A bounded,
                 # parsed reply is not itself proof that no inference occurred.
                 if r.provider in ("openrouter", "gemini", "cloudflare") and isinstance(body, dict) and status < 500:
@@ -192,9 +210,17 @@ async def _send(r, seconds, transport):
                 return WireReply(status, body)
     try:
         return await asyncio.wait_for(go(), timeout=seconds)
-    except (httpx.ConnectTimeout, httpx.ConnectError, httpx.PoolTimeout):
+    except (httpx.ConnectTimeout, httpx.ConnectError, httpx.PoolTimeout) as exc:
+        observe("connect_timeout" if isinstance(exc, httpx.ConnectTimeout) else
+                "connect_error" if isinstance(exc, httpx.ConnectError) else "pool_timeout")
         return WireReply(error_class="provider_unavailable")  # before a request body was delivered
-    except (TimeoutError, httpx.HTTPError):
+    except (TimeoutError, httpx.HTTPError) as exc:
+        observe("request_timeout" if isinstance(exc, TimeoutError) else
+                "read_timeout" if isinstance(exc, httpx.ReadTimeout) else
+                "write_timeout" if isinstance(exc, httpx.WriteTimeout) else
+                "read_error" if isinstance(exc, httpx.ReadError) else
+                "write_error" if isinstance(exc, httpx.WriteError) else
+                "protocol_error" if isinstance(exc, httpx.ProtocolError) else "http_error")
         return WireReply(error_class="uncertain", delivery_uncertain=True)
 
 
@@ -212,14 +238,18 @@ def send_once(request, *, timeout_seconds, transport=None):
                for name, value in request.headers.items()):
             raise AdmissionError("unmaterialized_credential")
     except (ValueError, TypeError, AttributeError):
+        if type(request) is WireRequest:
+            diagnostic(request.provider, "transport", "request_rejected")
         return WireReply(error_class="skipped_policy")
     if (isinstance(timeout_seconds, bool) or not isinstance(timeout_seconds, (int, float))
             or not math.isfinite(timeout_seconds) or not 0 < timeout_seconds <= 28):
+        diagnostic(request.provider, "transport", "invalid_timeout")
         return WireReply(error_class="deadline")
     try:
         asyncio.get_running_loop()
     except RuntimeError:
         return asyncio.run(_send(request, timeout_seconds, transport))
+    diagnostic(request.provider, "transport", "sync_worker_required")
     return WireReply(error_class="sync_worker_required")
 
 

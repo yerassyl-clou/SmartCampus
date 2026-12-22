@@ -10,6 +10,8 @@ from ..contracts import (
     require_policy,
 )
 
+from ..diagnostics import diagnostic
+
 PROVIDER = "openrouter"
 URL = "https://openrouter.ai/api/v1/chat/completions"
 # Policy stores the provider slug, but the response names the serving organization.
@@ -91,7 +93,9 @@ def parse_response(reply: WireReply, policy: RoutePolicy) -> ProviderResult:
     """Collapse transport output into safe, bounded, no-fallback-by-default categories."""
     def result(*, error=None, uncertain=False, finish=None, content=None,
                input_tokens=None, output_tokens=None, reasoning=None,
-               known=False, retry=None):
+               known=False, retry=None, label=None):
+        if label is not None:
+            diagnostic(PROVIDER, "adapter", label, status=reply.status_code, usage_known=known)
         return ProviderResult(
             provider=PROVIDER, model=policy.model, finish_reason=finish, content=content,
             input_tokens=input_tokens, output_tokens=output_tokens,
@@ -100,11 +104,11 @@ def parse_response(reply: WireReply, policy: RoutePolicy) -> ProviderResult:
         )
 
     if reply.delivery_uncertain:
-        return result(error="uncertain", uncertain=True)
+        return result(error="uncertain", uncertain=True, label="wire_uncertain")
     if reply.error_class:
         if reply.error_class == "provider_unavailable":
-            return result(error=reply.error_class, retry=reply.retry_after_seconds)
-        return result(error="uncertain", uncertain=True)
+            return result(error=reply.error_class, retry=reply.retry_after_seconds, label="wire_rejected")
+        return result(error="uncertain", uncertain=True, label="wire_rejected")
 
     status = reply.status_code
     data = reply.body if isinstance(reply.body, dict) else {}
@@ -121,24 +125,26 @@ def parse_response(reply: WireReply, policy: RoutePolicy) -> ProviderResult:
             and not data.get("usage") and (details is None or details == {})
         )
         if status == 403 or code == 403:
-            return result(error="provider_blocked")
+            return result(error="provider_blocked", label="gateway_rejected")
         if gateway_only and type(code) is int and code == status:
             if status == 429:
-                return result(error="rate_limit", retry=reply.retry_after_seconds)
+                return result(error="rate_limit", retry=reply.retry_after_seconds, label="gateway_rejected")
             if status == 401:
-                return result(error="auth")
+                return result(error="auth", label="gateway_rejected")
             if status == 402:
-                return result(error="skipped_billing")
+                return result(error="skipped_billing", label="gateway_rejected")
             if status in {404, 503} and isinstance(message, str) and message in _MISSING_ROUTE:
-                return result(error="provider_unavailable", retry=reply.retry_after_seconds)
-        return result(error="uncertain", uncertain=True)
+                return result(error="provider_unavailable", retry=reply.retry_after_seconds, label="gateway_rejected")
+        reason = ("gateway_code_unrecognized" if gateway_only else
+                  "upstream_or_usage_shape" if isinstance(error, dict) else "error_shape_unrecognized")
+        return result(error="uncertain", uncertain=True, label=reason)
 
     allowed = _ALLOWED.get(policy.model)
     if allowed is None or policy.operator != allowed[0]:
-        return result(error="provider_blocked")
+        return result(error="provider_blocked", label="policy_mismatch")
     operator = data.get("provider")
     if data.get("model") != policy.model or not isinstance(operator, str) or operator.casefold() != allowed[1].casefold():
-        return result(error="provider_blocked")
+        return result(error="provider_blocked", label="operator_or_model_mismatch")
 
     usage = data.get("usage") if isinstance(data.get("usage"), dict) else {}
     in_tokens = _tokens(usage.get("prompt_tokens"))
@@ -160,20 +166,21 @@ def parse_response(reply: WireReply, policy: RoutePolicy) -> ProviderResult:
         "known": counts_known,
     }
     if not _zero_cost(usage.get("cost")):
-        return result(error="provider_blocked", **counts)
+        return result(error="provider_blocked", label="missing_or_nonzero_cost", **counts)
     if not isinstance(choices, list) or len(choices) != 1 or not isinstance(choices[0], dict):
-        return result(error="invalid_output", **counts)
+        return result(error="invalid_output", label="choices_shape_invalid", **counts)
     choice = choices[0]
     finish = choice.get("finish_reason")
     msg = choice.get("message")
     if finish == "content_filter" or (isinstance(msg, dict) and msg.get("refusal")):
-        return result(error="provider_blocked", finish="content_filter", **counts)
+        return result(error="provider_blocked", finish="content_filter", label="refused", **counts)
     if (choice.get("error") or finish != "stop" or not isinstance(msg, dict)
             or msg.get("role") != "assistant" or msg.get("tool_calls") or msg.get("function_call")):
-        return result(error="invalid_output", **counts)
+        return result(error="invalid_output", label=("finish_not_stop" if finish != "stop"
+                                                      else "message_shape_invalid"), **counts)
     content = msg.get("content")
     if not isinstance(content, str) or not content.strip() or len(content) > _MAX_CONTENT:
-        return result(error="invalid_output", **counts)
+        return result(error="invalid_output", label="content_shape_invalid", **counts)
     if out_tokens is not None and out_tokens > min(2_000, policy.max_output_tokens):
-        return result(error="invalid_output", **counts)
-    return result(finish="stop", content=content, **counts)
+        return result(error="invalid_output", label="completion_cap_exceeded", **counts)
+    return result(finish="stop", content=content, label="parsed_completion", **counts)

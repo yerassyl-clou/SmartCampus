@@ -9,6 +9,7 @@ from bisect import bisect_right
 from dataclasses import dataclass, field
 from datetime import date
 from decimal import Decimal
+from enum import Enum
 from hashlib import sha256
 import json
 import re
@@ -16,7 +17,6 @@ from typing import Annotated, Literal
 from uuid import UUID
 
 from pydantic import BaseModel, ConfigDict, Field, StringConstraints
-from pydantic import ValidationError as SchemaError
 
 from ..grading import grades
 from ..syllabus_evidence import passages
@@ -43,10 +43,21 @@ class _Answer(BaseModel):
     note: Annotated[str, StringConstraints(max_length=650)]
 
 
+class AnswerRejection(Enum):
+    DEFAULT = "answer_rejected"
+    JSON = "answer_json_invalid"
+    SCHEMA = "answer_schema_invalid"
+    QUOTE = "quote_location_rejected"
+    NUMERIC_DATE = "numeric_date_evidence_rejected"
+    SEMANTIC = "semantic_evidence_rejected"
+
+
 class ValidationError(ValueError):
     code = "assistant_unverified_answer"
 
-    def __init__(self) -> None:
+    def __init__(self, reason: AnswerRejection = AnswerRejection.DEFAULT) -> None:
+        self.reason = reason if type(reason) is AnswerRejection else AnswerRejection.DEFAULT
+        # Keep the only public/settlement exception string unchanged.
         super().__init__(self.code)
 
 
@@ -211,9 +222,12 @@ def _decode(content: str) -> _Answer:
         if not isinstance(content, str) or len(content.encode()) > MAX_RESPONSE_BYTES:
             raise ValidationError()
         data = json.loads(content, object_pairs_hook=_pairs, parse_constant=_bad_constant)
+    except (ValueError, RecursionError):
+        raise ValidationError(AnswerRejection.JSON) from None
+    try:
         return _Answer.model_validate(data)
-    except (ValueError, SchemaError, RecursionError):
-        raise ValidationError() from None
+    except (ValueError, RecursionError):
+        raise ValidationError(AnswerRejection.SCHEMA) from None
 
 
 def _key(text: str) -> str:
@@ -265,7 +279,7 @@ def _values(text: str) -> tuple[tuple[str, str], ...]:
                 found.append((_date_key(match), "date"))
                 previous = match.end()
     except ValueError:
-        raise ValidationError() from None
+        raise ValidationError(AnswerRejection.NUMERIC_DATE) from None
     return tuple(found)
 
 
@@ -739,7 +753,10 @@ def validate_answer(
             raise ValidationError()
         seen_claims.add(_key(text))
 
-        quotes = tuple(_locate(quote, snapshot, starts) for quote in claim.quotes)
+        try:
+            quotes = tuple(_locate(quote, snapshot, starts) for quote in claim.quotes)
+        except ValidationError:
+            raise ValidationError(AnswerRejection.QUOTE) from None
         clauses = _clauses(text)
         if not clauses:
             raise ValidationError()
@@ -797,7 +814,10 @@ def validate_answer(
                     grading = _grading_facts(snapshot)
                 local = _numeric_table_support(clause, quotes, snapshot, grading[0])
             if not local:
-                raise ValidationError()
+                # This labels the evidence class, not a definitive diagnosis of
+                # which number, unit, scope or qualifier caused the rejection.
+                reason = AnswerRejection.NUMERIC_DATE if _values(clause) else AnswerRejection.SEMANTIC
+                raise ValidationError(reason)
             relied_on.update(local)
         if len(relied_on) != len(quotes):
             raise ValidationError()

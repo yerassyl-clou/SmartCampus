@@ -13,6 +13,7 @@ from typing import Any
 from .contracts import (
     PromptEnvelope, ProviderResult, RoutePolicy, WireReply, WireRequest, require_policy,
 )
+from .diagnostics import diagnostic
 from .providers._http import send_once
 
 
@@ -137,10 +138,16 @@ def _unknown(request):
 
 def _normalize(reply, route, request):
     if not isinstance(reply, WireReply) or reply.delivery_uncertain:
+        diagnostic(request.provider, "routing",
+                   "ambiguous_wire_reply" if isinstance(reply, WireReply) else "invalid_wire_reply",
+                   status=reply.status_code if isinstance(reply, WireReply) else None, usage_known=False)
         return _unknown(request)
     result = route.parse(reply, route.policy)
     if (not isinstance(result, ProviderResult) or result.provider != request.provider
             or result.model != request.model or result.delivery_uncertain):
+        # Delivery uncertainty returned by a real adapter has its own label.
+        if not isinstance(result, ProviderResult) or result.provider != request.provider or result.model != request.model:
+            diagnostic(request.provider, "routing", "invalid_adapter_result", status=reply.status_code)
         return _unknown(request)
     return result
 
@@ -256,12 +263,15 @@ def run_assistant(
                     return outcome("deadline")
 
             attempted.append(provider)
+            reply = None
             try:
                 reply = send(request, timeout_seconds=remaining)
                 result = _normalize(reply, route, request)
             except Exception:
                 # The network call may have been accepted. Keep the original
                 # hold and never fall back after this ambiguous boundary.
+                diagnostic(provider, "routing", "adapter_exception" if reply is not None else "transport_exception",
+                           status=reply.status_code if type(reply) is WireReply else None)
                 reply, result = None, _unknown(request)
             error = result.error_class
             pre_generation = isinstance(reply, WireReply) and _reply_is_pre_generation(reply, result)

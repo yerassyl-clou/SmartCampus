@@ -20,6 +20,7 @@ from ...data.assistant_release_pg import ReleaseSequencePin
 from ...data.workspace_pg import transaction
 from ...routes.v2.assistant import AssistantFailure, AssistantMessage, request_start_monotonic
 from .contracts import PromptEnvelope, ProviderResult, RoutePolicy, WireReply, WireRequest
+from .diagnostics import diagnostic
 from .orchestrator import (
     ProviderRoute, REQUEST_SECONDS, RoutingHooks, RoutingInvalidOutput, RoutingStop,
     run_assistant,
@@ -245,9 +246,11 @@ class SynchronousAssistant:
                 raise RoutingStop("operation_pending")
             try:
                 checked = validate_delivery(prepared, payload, result)
-            except ValidationError:
+            except ValidationError as exc:
+                diagnostic(result.provider, "validation", exc.reason.value, usage_known=result.usage_known)
                 raise RoutingInvalidOutput() from None
             except AssistantFailure:
+                diagnostic(result.provider, "validation", "delivery_contract_rejected", usage_known=result.usage_known)
                 raise RoutingInvalidOutput() from None
             try:
                 return publish_external(actor=actor, key=key, operation=operation, thread=thread_id,
