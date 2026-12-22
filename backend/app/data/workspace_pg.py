@@ -160,7 +160,23 @@ def transaction(actor, consent=True, *, repeatable=False):
 
 
 def cleanup_enabled():
-    return not os.getenv("VERCEL") and os.getenv("SMARTCAMPUS_ACCOUNT_CLEANUP") == "1"
+    if os.getenv("SMARTCAMPUS_ACCOUNT_CLEANUP") != "1":
+        return False
+    vercel_env = os.getenv("VERCEL_ENV", "")
+    if not os.getenv("VERCEL") and not vercel_env:
+        return True  # Existing disposable Unix-socket integration tests.
+    if vercel_env != "preview":
+        return False
+    preview_ref = os.getenv("SMARTCAMPUS_PREVIEW_SUPABASE_REF", "")
+    cleanup_ref = os.getenv("SMARTCAMPUS_ACCOUNT_CLEANUP_PREVIEW_REF", "")
+    production_ref = os.getenv("SMARTCAMPUS_ACCOUNT_CLEANUP_DENIED_PRODUCTION_REF", "")
+    return bool(
+        re.fullmatch(r"[a-z0-9]{20}", preview_ref)
+        and re.fullmatch(r"[a-z0-9]{20}", production_ref)
+        and preview_ref == cleanup_ref
+        and preview_ref != production_ref
+        and os.getenv("SMARTCAMPUS_SUPABASE_URL") == f"https://{preview_ref}.supabase.co"
+    )
 
 
 def may_delete_account(db):
