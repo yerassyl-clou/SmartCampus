@@ -17,7 +17,10 @@ function requireUuid(value) {
 export function threadRow(row, courseId) {
   const id = requireUuid(row?.id)
   if (id === courseId || requireUuid(row.course_id) !== courseId) throw new ChatApiError()
-  return { id }
+  const title = typeof row.title === 'string' ? row.title.trim() : ''
+  const preview = typeof row.preview === 'string' ? row.preview : ''
+  const rank = Number.isSafeInteger(row.activity_rank) ? row.activity_rank : Infinity
+  return { id, title, preview, rank }
 }
 
 export function sourceRow(row) {
@@ -74,7 +77,8 @@ export function createChatClient(call) {
       })
     },
     async listMessages(threadId, options = {}) {
-      return call('GET', '/threads/' + requireUuid(threadId) + '/messages' + pageQuery(options), { signal: options.signal })
+      return call('GET', '/threads/' + requireUuid(threadId) + '/messages' + pageQuery(options),
+        {signal:options.signal, idempotencyKey:options.idempotencyKey})
     },
     async sendMessage(threadId, input, { idempotencyKey, signal } = {}) {
       const { question, locale = 'en' } = input ?? {}

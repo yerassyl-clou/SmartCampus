@@ -67,7 +67,18 @@ def new_thread(request: Request,ident:UUID,key:Key,actor=Depends(consented),sour
 def threads(request:Request,ident:UUID,cursor:UUID|None=None,limit:int=Query(20,ge=1,le=50),actor=Depends(consented),source=Depends(store)):
     with source.connection() as db:
         owned_course(db,actor,ident)
-        rows=db.execute("SELECT * FROM threads WHERE course_id=? AND id>? ORDER BY id LIMIT ?",(str(ident),str(cursor or ""),limit+1))
+        rows = db.execute("""
+            WITH ranked AS (
+                SELECT t.id, t.course_id,
+                       (SELECT substr(json_extract(m.payload,'$.text'),1,100) FROM messages m
+                        WHERE m.thread_id=t.id AND json_extract(m.payload,'$.role')='user'
+                        ORDER BY m.seq LIMIT 1) AS preview,
+                       dense_rank() OVER (ORDER BY max(turn.seq) DESC) AS activity_rank
+                FROM threads t LEFT JOIN messages turn ON turn.thread_id=t.id
+                WHERE t.course_id=? GROUP BY t.id,t.course_id
+            )
+            SELECT * FROM ranked WHERE id>? ORDER BY id LIMIT ?
+        """, (str(ident), str(cursor or ""), limit+1))
         return response(request,page([dict(r) for r in rows],limit))
 
 
@@ -76,8 +87,18 @@ def history(request:Request,ident:UUID,cursor:int=Query(0,ge=0),limit:int=Query(
     with source.connection() as db:
         owned_thread(db,actor,ident)
         rows=db.execute("SELECT seq,payload FROM messages WHERE thread_id=? AND seq>? ORDER BY seq LIMIT ?",(str(ident),cursor,limit+1)).fetchall()
-        return response(request,{"items":[json.loads(r["payload"]) for r in rows[:limit]],
-            "next_cursor":str(rows[limit-1]["seq"]) if len(rows)>limit else None})
+        data = {"items": [json.loads(r["payload"]) for r in rows[:limit]],
+                "next_cursor": str(rows[limit-1]["seq"]) if len(rows)>limit else None}
+        key = request.headers.get("Idempotency-Key")
+        if key:
+            receipt = db.execute("""
+                SELECT result FROM sends WHERE owner=? AND thread_id=? AND key=? AND failure IS NULL
+            """, (actor, str(ident), key)).fetchone()
+            if receipt and receipt["result"]:
+                saved = json.loads(receipt["result"])["id"]
+                if any(m["role"] == "assistant" and m["id"] == saved for m in data["items"]):
+                    data["acknowledged_id"] = saved
+        return response(request, data)
 
 
 @router.post("/threads/{ident}/messages")

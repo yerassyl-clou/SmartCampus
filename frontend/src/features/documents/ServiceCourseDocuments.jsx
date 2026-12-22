@@ -1,14 +1,27 @@
 import React, { useEffect, useLayoutEffect, useRef, useState } from 'react'
-import ServiceUpload, {documentTranslator} from './ServiceUpload.jsx'
-import { Action, Card, Loading } from '../../app/components.jsx'
+import {useUploadDraft} from './UploadDraft.jsx'
+import {Glyph} from '../../app/Glyph.jsx'
+import { Action, Card, Loading, MoreActions } from '../../app/components.jsx'
 import { requireWorkspaceUuid } from '../auth/verifiedWorkspace.js'
 import { formatDemoDate } from '../demo/syntheticReplay.js'
 
-function rows(response, parse) {
-  if (!Array.isArray(response.data?.items) || response.data.next_cursor !== null) {
-    throw new Error('Invalid fixture document page')
-  }
-  return response.data.items.map(parse)
+async function pages(read, parse, signal) {
+  const seen = new Set()
+  const items = new Map()
+  let cursor
+  do {
+    const {data} = await read({cursor, signal})
+    signal.throwIfAborted()
+    cursor = data?.next_cursor
+    if (!Array.isArray(data?.items) || (cursor !== null &&
+        (!cursor || typeof cursor !== 'string' || seen.has(cursor)))) throw new Error('Invalid document page')
+    seen.add(cursor)
+    for (const item of data.items) {
+      const row = parse(item)
+      items.set(row.id,row)
+    }
+  } while (cursor !== null)
+  return [...items.values()]
 }
 
 function excerpt(row) {
@@ -34,9 +47,9 @@ function parseCandidate(row, courseId, documentIds) {
 }
 
 export default function ServiceCourseDocuments({
-  active, client, courseId, locale, t:translate, accessToken, consentGranted, denied, perform, openSource, openMutation, updateDeadline, documentRemoved, pending, onCount,
+  active, client, courseId, locale, t, upload, ask, hasHistory, revision, denied, perform, openSource, openMutation, updateDeadline, documentRemoved, pending, onMaterials,
 }) {
-  const t = documentTranslator(locale, translate)
+  const draft = useUploadDraft()
   const [snapshot, setSnapshot] = useState(null)
   const [attempt, setAttempt] = useState(0)
   const [problem, setProblem] = useState('')
@@ -47,39 +60,47 @@ export default function ServiceCourseDocuments({
     setProblem('')
     let timer
     let interval = 1600
+    let remaining = 60
+    let loaded = false
     function failed(error) {
-      if (!signal.aborted && !denied(error)) setProblem('serviceDocumentsError')
+      if (!signal.aborted && !denied(error)) {
+        if (!loaded) onMaterials({error:true})
+        setProblem('serviceDocumentsError')
+      }
     }
     async function load() {
       // Poll only the read endpoint. A reload must never replay an upload
       // or start another recognition task.
-      const docsPage = await client.listDocuments(courseId, { signal })
-      const documents = rows(docsPage, row => {
+      loaded = false
+      const documents = await pages(options=>client.listDocuments(courseId,options), row => {
         if (!row?.title?.trim() || !Number.isSafeInteger(row.version) || row.version < 1 ||
             !['reserved','processing','ready','failed','uploading','uploaded'].includes(row.status)) {
           throw new Error('Invalid document')
         }
         return {id:requireWorkspaceUuid(row.id),title:row.title,status:row.status}
-      })
+      }, signal)
       if (signal.aborted) return
-      onCount?.(documents.length)
-      if (documents.some(row => row.status === 'processing')) {
-        setSnapshot(previous => ({ documents, candidates: previous?.candidates ?? [] }))
+      loaded = true
+      const processing = documents.some(row => row.status === 'processing')
+      const paused = processing && remaining-- <= 0
+      onMaterials({documents,paused})
+      setSnapshot({documents, candidates:[],paused})
+      if (processing && !paused) {
         timer = setTimeout(() => load().catch(failed), interval)
         interval = Math.min(interval + 600, 4500)
         return
       }
-      const candidatesPage = await client.listCandidates(courseId, { signal })
       const documentIds = new Set(documents.map(row => row.id))
-      const candidates = rows(candidatesPage, row => parseCandidate(row, courseId, documentIds))
-      if (!signal.aborted) setSnapshot({ documents, candidates })
+      const candidates = await pages(options=>client.listCandidates(courseId,options),
+        row => parseCandidate(row, courseId, documentIds), signal)
+      if (!signal.aborted) setSnapshot({ documents, candidates, paused })
     }
     load().catch(failed)
     return () => {
       clearTimeout(timer)
       controller.abort()
     }
-  }, [client, courseId, attempt, denied, onCount])
+  }, [client, courseId, attempt, denied, onMaterials, revision])
 
   // Leave uploads and polling mounted, but cancel a reader opened from a pane we left.
   const reader = useRef(null)
@@ -130,26 +151,37 @@ export default function ServiceCourseDocuments({
     }, 'serviceSaveError', confirm ? 'saved' : 'rejected')
   }
 
+  const count = snapshot?.documents.length
+  const ready = snapshot?.documents.some(row=>row.status==='ready')
+  const adding = draft.expanded || draft.file || draft.problem || count === 0
   return <Card className="sc-work-pane" id="documents">
-    <h2>{t('documents')}</h2>
-    {accessToken && consentGranted
-      ? <ServiceUpload {...{client,courseId,accessToken,t,perform,pending}}
-        refresh={()=>{setSnapshot(null); setAttempt(n=>n+1)}}/>
-      : <a href={location.pathname}>{t('reloadNotice')}</a>}
+    <div className="sc-heading">
+      <h2>{t('documents')}{snapshot && ' (' + count + ')'}</h2>
+      {!!count && !draft.file && !draft.problem && <Action aria-expanded={!!adding} onClick={()=>draft.setExpanded(!adding)}>
+        <Glyph n="plus"/>{t(adding?'cancel':'addMaterial')}
+      </Action>}
+    </div>
+    {adding && upload}
+    {ready && !hasHistory && !adding && <div className="sc-ready" role="status">
+      <Glyph n="check"/>{t('ready')}<Action onClick={ask}>{t('askNow')}</Action>
+    </div>}
+    {snapshot?.paused && <Action onClick={()=>setAttempt(n=>n+1)}>{t('refreshDocs')}</Action>}
     {problem && <p role="alert" className="sc-error">{t(problem)}</p>}
     {!snapshot && !problem && <Loading>{t('loading')}</Loading>}
     {problem === 'serviceDocumentsError' && <Action onClick={() => setAttempt(value => value + 1)}>{t('retry')}</Action>}
     {snapshot && <>
-      {snapshot.documents.length === 0 && <p>{t('emptyDocs')}</p>}
       <ul className="sc-work-list">
         {snapshot.documents.map(row => <li key={row.id}>
-          <strong dir="auto">{row.title}</strong>
-          <span key={row.status} className="sc-document-state" role="status">{t(['uploaded','uploading'].includes(row.status)?'processing':row.status)}</span>
+          <div><small className="sc-file-type">{/\.(pdf|docx)$/i.exec(row.title)?.[1].toUpperCase() ?? t('serviceDocument')}</small>
+            <strong dir="auto">{row.title}</strong></div>
+          <span key={row.status} className="sc-document-state" role="status">{t(['uploaded','uploading'].includes(row.status)?'reserved':row.status)}</span>
           <div className="sc-actions">
             {row.status === 'ready' && <>
               <Action disabled={pending} onClick={event => showSource(event, row.id)}>{t('source')}</Action>
             </>}
-            <Action className="sc-danger" disabled={pending} onClick={event=>remove(event,row)}>{t('deleteDoc')}</Action>
+            <MoreActions label={t('fileActions')+' — '+row.title}>
+              <Action className="sc-danger" disabled={pending} onClick={event=>remove(event,row)}>{t('deleteDoc')}</Action>
+            </MoreActions>
           </div>
         </li>)}
       </ul>

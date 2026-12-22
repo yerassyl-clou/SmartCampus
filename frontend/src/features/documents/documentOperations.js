@@ -2,7 +2,7 @@ import { maxFileBytes } from './tusUpload.js'
 
 // Control requests from the v2 playbook, with request examples pinned to PR #55.
 // Storage transfer uses a separately authorized TUS resource.
-const mimeTypes = {
+export const mimeTypes = {
   pdf: 'application/pdf',
   docx: 'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
 }
