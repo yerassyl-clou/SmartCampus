@@ -303,6 +303,21 @@ def search_slot(db, thread_id, *, local):
         return False
 
 
+def _hosted():
+    return bool(os.getenv("VERCEL")) or os.getenv("VERCEL_ENV") in ("preview", "production")
+
+
+def _strict_chat_budget(db):
+    # The deployed chat_usage RPC returns 15 only for the enforced policy.
+    # This rejects the legacy 110/90/6 path. The actual free-account proof,
+    # rolling headroom and holds are validated by BOTH admission functions.
+    tag = os.getenv("SMARTCAMPUS_ORDINARY_GROQ_ACCOUNT_TAG", "")
+    if not re.fullmatch(r"[a-z0-9][a-z0-9_-]{7,63}", tag):
+        return False
+    row = db.execute("SELECT daily_limit FROM smartcampus_private.chat_usage()").fetchone()
+    return bool(row and row["daily_limit"] == 15)
+
+
 def admit(db, actor, operation, budget):
     from psycopg.errors import RaiseException
 
@@ -316,6 +331,10 @@ def admit(db, actor, operation, budget):
             raise HTTPException(409, "operation_conflict")
         if not db.execute("SELECT smartcampus_private.begin_ai_send(%s) AS ok", (operation,)).fetchone()["ok"]:
             raise HTTPException(429, "chat_limit")
+        # reserve/begin hold the policy row FOR SHARE through commit. Recheck
+        # under that lock so a concurrent rollback cannot permit legacy spend.
+        if _hosted() and not _strict_chat_budget(db):
+            raise HTTPException(503, "provider_unavailable")
     except RaiseException as exc:
         if exc.diag.message_primary in ("ai_quota_reached", "ai_in_flight_limit_reached"):
             raise HTTPException(429, "chat_limit") from None
@@ -456,9 +475,14 @@ def send(request: Request, ident: UUID, body: Question, key: Key, actor=Depends(
                 result = structured_answer(request_plan, rows, states, course_title=active["course_title"],
                                            syllabus_ids=syllabus_ids)
             elif not result:
-                secret = (os.getenv("GROQ_API_KEY", "").strip()
-                          if os.getenv("SMARTCAMPUS_AI_MODE") == "groq" else "")
-                result, tokens = select_answer(body, rows, secret, before_send)
+                groq = os.getenv("SMARTCAMPUS_AI_MODE") == "groq"
+                if _hosted() and (not groq or not _strict_chat_budget(db)):
+                    # Only ordinary chat can answer from a local excerpt. Never
+                    # send or charge for it when hosted capacity is unverified.
+                    result = extract_answer(body, rows)
+                else:
+                    secret = os.getenv("GROQ_API_KEY", "").strip() if groq else ""
+                    result, tokens = select_answer(body, rows, secret, before_send)
         except Exception as exc:
             error = exc if isinstance(exc, HTTPException) else HTTPException(503, "provider_unavailable")
         if not dispatched:

@@ -160,3 +160,26 @@ def test_groq_dispatch(monkeypatch, synthetic_chat_cluster):
 
     finally:
         verified_claims.reset(token)
+
+
+@pytest.mark.parametrize("tag,limit,allowed", [
+    ("", 15, False), ("invalid tag", 15, False), ("fixture_account", 6, False),
+    ("fixture_account", 15, True),
+])
+def test_hosted_rejects_legacy_groq_admission(monkeypatch, tag, limit, allowed):
+    monkeypatch.setenv("VERCEL_ENV", "preview")
+    monkeypatch.setenv("SMARTCAMPUS_ORDINARY_GROQ_ACCOUNT_TAG", tag)
+    calls = []
+
+    class Db:
+        def execute(self, sql, *args):
+            calls.append(sql)
+            return SimpleNamespace(fetchone=lambda: {"created": True, "ok": True, "daily_limit": limit})
+
+    assert pg_chat._strict_chat_budget(Db()) is allowed
+    if allowed:
+        pg_chat.admit(Db(), uuid4(), uuid4(), 1500)
+        assert "chat_usage" in calls[-1] and "begin_ai_send" in calls[-2]
+    else:
+        with pytest.raises(HTTPException, match="provider_unavailable"):
+            pg_chat.admit(Db(), uuid4(), uuid4(), 1500)
