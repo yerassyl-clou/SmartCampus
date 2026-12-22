@@ -5,13 +5,16 @@ import { formatDemoDate } from '../demo/syntheticReplay.js'
 import ServiceCourseDocuments from '../documents/ServiceCourseDocuments.jsx'
 import WorkspaceDialog from './WorkspaceDialog.jsx'
 import { workspaceTranslator } from './workspaceCopy.js'
+import {useUploadDraft} from '../documents/UploadDraft.jsx'
+import ServiceUpload, {documentTranslator} from '../documents/ServiceUpload.jsx'
+import NewCourse from './NewCourse.jsx'
 import './workspace.css'
 
 const uuid = /^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/i
 const deadlineGroups = { overdue: 'overdue', due_today: 'today', upcoming: 'upcoming', completed: 'completed' }
 
 function courseRow(row) {
-  if (!uuid.test(row?.id) || typeof row.name !== 'string') throw new Error('Invalid course')
+  if (typeof row?.id !== 'string' || !uuid.test(row.id) || typeof row.name !== 'string') throw new Error('Invalid course')
   return row
 }
 
@@ -54,8 +57,12 @@ export default function ServiceWorkspace(props) {
   return <ServiceWorkspaceView key={scope.version} {...props}/>
 }
 
-function ServiceWorkspaceView({ client, route, paneRef, locale, translate, inspectDocuments, documentProps, conversation, courseContent }) {
-  const t = workspaceTranslator(locale, translate)
+function ServiceWorkspaceView({ client, route, paneRef, locale, translate, inspectDocuments, documentProps, courseContent }) {
+  const t = documentTranslator(locale, workspaceTranslator(locale, translate))
+  const draft = useUploadDraft()
+  const trigger = useRef(null)
+  const [revision, refresh] = useState(0)
+  const [hasHistory, setHasHistory] = useState(false)
   const courseId = route.id === 'course' ? route.params.id.toLowerCase() : null
   const listCourses = route.id === 'courses'
   const [fullTitle,setFullTitle] = useState(false)
@@ -67,6 +74,9 @@ function ServiceWorkspaceView({ client, route, paneRef, locale, translate, inspe
   function setPane(value) {
     if (paneRef && courseId) paneRef.current = {courseId, pane:value}
     selectPane(value)
+    if (value==='chat' && materials?.documents?.length===0 && !hasHistory) {
+      requestAnimationFrame(()=>document.querySelector('#work-chat [data-document-picker]')?.focus())
+    }
   }
   const [snapshot, setSnapshot] = useState(null)
   const [attempt, setAttempt] = useState(0)
@@ -212,16 +222,15 @@ function ServiceWorkspaceView({ client, route, paneRef, locale, translate, inspe
   }
 
   function editCourse(event, row) {
-    openMutation(event, row ? 'rename-course:' + row.id : 'new-course', {
-      title: t(row ? 'rename' : 'newCourse'),
+    openMutation(event, 'rename-course:' + row.id, {
+      title: t('rename'),
       fields: [{ name: 'name', label: t('courseName'), value: row?.name }],
     }, form => ({ name: form.get('name').trim().normalize('NFC') }),
-    (fields, options) => row ? client.renameCourse(row.id, fields, options) : client.createCourse(fields, options),
+    (fields, options) => client.renameCourse(row.id, fields, options),
     data => {
       const course = courseRow(data)
-      setSnapshot(previous => listCourses
-        ? { ...previous, items: replaceRow(previous.items, course) }
-        : { ...previous, courses: [course] })
+      if (course.id !== row.id) throw new Error('Course mismatch')
+      setSnapshot(previous => ({ ...previous, courses: [course] }))
     }, 'invalidName')
   }
 
@@ -300,9 +309,12 @@ function ServiceWorkspaceView({ client, route, paneRef, locale, translate, inspe
   }
 
   const course = courseId && snapshot?.courses?.[0]
-  function addMaterials() {
-    setPane('documents')
-    requestAnimationFrame(()=>document.querySelector('#documents [data-document-picker]:not(:disabled)')?.focus())
+  const upload = course && <ServiceUpload {...documentProps} {...{client,courseId,t,perform,pending}}
+    refresh={()=>refresh(n=>n+1)}/>
+  const ready = materials?.documents?.filter(row=>row.status==='ready') ?? []
+  function ask() {
+    setPane('chat')
+    requestAnimationFrame(()=>document.getElementById('sc-chat-question')?.focus())
   }
   useEffect(()=>{
     if (!notice) return
@@ -326,7 +338,7 @@ function ServiceWorkspaceView({ client, route, paneRef, locale, translate, inspe
             <span>{title}</span><Glyph n="down"/>
           </button> : title}
       </h1>
-      {listCourses && snapshot && <Action primary disabled={pending} onClick={event => editCourse(event)}>
+      {listCourses && snapshot && <Action primary disabled={pending} onClick={event => {trigger.current=event.currentTarget; draft.setDialog(true)}}>
         <Glyph n="plus"/>{t('newCourse')}
       </Action>}
       {course && <MoreActions label={t('courseActions')}>
@@ -342,6 +354,7 @@ function ServiceWorkspaceView({ client, route, paneRef, locale, translate, inspe
     {!snapshot && !problem && <Loading>{t('loading')}</Loading>}
     {!snapshot && problem==='serviceLoadError' && <Action onClick={()=>setAttempt(attempt+1)}>{t('retry')}</Action>}
     {snapshot && listCourses && <>
+      {draft.dialog && <NewCourse {...{t,client,trigger}} validate={courseRow}/>}
       <img className="sc-echo" src="/campus.png" alt=""/>
       {!snapshot.items.length && <p className="sc-first">{t('emptyCourses')}</p>}
       <div className="sc-course-list">
@@ -352,22 +365,28 @@ function ServiceWorkspaceView({ client, route, paneRef, locale, translate, inspe
     </>}
     {course && failedRow && pane !== 'deadlines' &&
       <p role="alert" className="sc-error"><bdi>{failedRow.title}</bdi> · {t(failedToggle.reason)}</p>}
+    {course && draft.status==='duplicate' && <p role="status" className="sc-muted">{t('duplicate')}</p>}
+    {course && pane==='deadlines' && draft.status && ready.length>0 && !hasHistory &&
+      <div className="sc-ready" role="status">{t('ready')}<Action onClick={ask}>{t('askNow')}</Action></div>}
     {course && <CourseTabs value={pane} change={setPane} prefix="work-" t={t}/>}
     <div className={course ? 'sc-course-grid' : undefined}>
     {course && <div id="work-documents" data-active={pane==='documents'}>
       {inspectDocuments && <ServiceCourseDocuments {...documentProps} key={course.id} client={client}
         courseId={course.id} locale={locale} t={t} denied={deny} perform={perform} pending={pending}
-        active={pane==='documents'} onCount={setMaterials}
+        active={pane==='documents'} onMaterials={setMaterials} revision={revision}
+        upload={pane==='documents' && upload} ask={ask} hasHistory={hasHistory}
         openSource={(trigger, source) => setSpec({ title:t('source'), trigger, source })}
         openMutation={openMutation} updateDeadline={updateDeadline}
         documentRemoved={()=>{
+          draft.setStatus('')
           setMaterials(null)
           setSnapshot(null)
           setAttempt(value=>value+1)
         }}/>}
     </div>}
     {course && <div id="work-chat" data-active={pane==='chat'}>
-      {conversation || courseContent?.(course,{materials,addMaterials})}
+      {courseContent?.(course,{t,materials,ready,upload:pane==='chat' && upload,
+        openMaterials:()=>setPane('documents'), setHasHistory, retryMaterials:()=>refresh(n=>n+1)})}
     </div>}
     {snapshot && !listCourses && <div id="work-deadlines" data-active={!course || pane==='deadlines'}>
       {courseId && datesState!=='ready' ? (datesState==='loading'

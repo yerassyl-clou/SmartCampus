@@ -14,6 +14,7 @@ from ...data.activity import record
 from ...data.workspace_pg import mutate, owned_deadline, transaction
 from ...services.chat_v2 import answer, groq_selector, LEAD
 from ...services.deadline_candidates import extract_candidates
+from ...services.ordinary_groq_limits import log_groq_limits
 from ...services.syllabus_answers import plan, state_answer, structured_answer
 
 router = APIRouter()
@@ -63,9 +64,24 @@ def threads(request: Request, ident: UUID, cursor: UUID | None = None,
     with transaction(actor, consent=True) as db:
         course(db, actor, ident)
         rows = db.execute("""
-            SELECT t.id::text, t.course_id::text FROM threads t
-            WHERE owner_key=%s AND course_id=%s AND deleted_at IS NULL AND t.id>%s
-            ORDER BY t.id LIMIT %s""", (actor, ident, cursor or UUID(int=0), limit+1))
+            WITH owned AS (
+                SELECT t.id, t.course_id, nullif(t.title, 'Chat') AS title,
+                       (SELECT left(m.content, 100) FROM messages m
+                        WHERE m.owner_key=t.owner_key AND m.thread_id=t.id
+                          AND m.deleted_at IS NULL AND m.role='user'
+                        ORDER BY m.chat_seq LIMIT 1) AS preview,
+                       (SELECT max(m.chat_seq) FROM messages m
+                        WHERE m.owner_key=t.owner_key AND m.thread_id=t.id
+                          AND m.deleted_at IS NULL) AS last_turn
+                FROM threads t
+                WHERE t.owner_key=%s AND t.course_id=%s AND t.deleted_at IS NULL
+            ), ranked AS (
+                SELECT id, course_id, title, preview,
+                       dense_rank() OVER (ORDER BY last_turn DESC NULLS LAST) AS activity_rank
+                FROM owned
+            )
+            SELECT r.id::text, r.course_id::text, title, preview, activity_rank FROM ranked r
+            WHERE r.id>%s ORDER BY r.id LIMIT %s""", (actor, ident, cursor or UUID(int=0), limit+1))
         return response(request, page(rows.fetchall(), limit))
 
 
@@ -98,16 +114,43 @@ def digest(locator, text):
     return sha256((locator + "\0" + text).encode()).hexdigest()
 
 
-def restore_message(rows):
+def history_metadata(db, actor, thread_id, message_ids):
+    # Ordinary deployments/rollback may not have this additive migration or
+    # its fresh-install API grant. Do not reference the table until available.
+    if not message_ids or not db.execute("""
+        SELECT pg_catalog.has_table_privilege(
+          pg_catalog.to_regclass('smartcampus_private.assistant_message_metadata'), 'SELECT') AS allowed
+        """).fetchone()["allowed"]:
+        return {}
+    rows = db.execute("""
+        SELECT a.message_id::text AS id, a.provider, a.model, a.outcome, (d.id IS NOT NULL) AS source_live
+        FROM smartcampus_private.assistant_message_metadata a
+        JOIN public.threads t ON (t.owner_key,t.id)=(a.owner_key,a.thread_id) AND t.deleted_at IS NULL
+        JOIN public.courses c ON (c.owner_key,c.id)=(t.owner_key,t.course_id) AND c.deleted_at IS NULL
+        LEFT JOIN public.documents d ON (d.owner_key,d.course_id,d.id)=(c.owner_key,c.id,a.document_id)
+          AND d.deleted_at IS NULL AND d.ingestion_status='ready'
+        WHERE a.owner_key=%s AND a.thread_id=%s AND a.message_id=ANY(%s::uuid[])
+        """, (actor, thread_id, message_ids)).fetchall()
+    return {row["id"]: row for row in rows}
+
+
+def restore_message(rows, metadata=None):
     row = rows[0]
     item = {k: row[k] for k in ("id", "role", "text")}
     if row["role"] != "assistant":
         return item
     locale = row["locale"] or "en"
     item.update(locale=locale, kind=row["answer_kind"] or "insufficient", citations=[])
+    # Never project an AI label or hidden document association after source
+    # removal. Non-AI rows retain their exact existing envelope.
+    if metadata and not metadata["source_live"]:
+        item.update(kind="insufficient", text="[Source removed]")
+        return item
+    details = {k: metadata[k] for k in ("provider", "model", "outcome")} if metadata else {}
     prefix = LEAD[locale] + ": «"
     legacy = row["answer_kind"] is None and row["text"].startswith(prefix)
     if not legacy and item["kind"] != "grounded":
+        item.update(details)
         return item
 
     expected = 1 if legacy else row["citation_count"]
@@ -130,7 +173,7 @@ def restore_message(rows):
     if not expected or len(citations) != expected or len(rows) != expected:
         item.update(kind="insufficient", text="[Source removed]")
     else:
-        item.update(kind="grounded", citations=citations)
+        item.update(kind="grounded", citations=citations, **details)
     return item
 
 
@@ -155,7 +198,10 @@ def messages(db, actor, ident, cursor=0, limit=1, message_id=None):
              AND x.id=mc.chunk_id AND x.deleted_at IS NULL
         ORDER BY m.chat_seq,mc.ordinal""", (actor, ident, cursor, message_id, message_id, limit+1))
     groups = [(seq, list(group)) for seq, group in groupby(rows, lambda item: item["chat_seq"])]
-    items = [restore_message(group) for _, group in groups[:limit]]
+    groups_page = groups[:limit]
+    metadata = history_metadata(db, actor, ident,
+        [group[0]["id"] for _, group in groups_page if group[0]["role"] == "assistant"])
+    items = [restore_message(group, metadata.get(group[0]["id"])) for _, group in groups_page]
     return {"items": items, "next_cursor": str(groups[limit-1][0]) if len(groups)>limit else None}
 
 
@@ -186,7 +232,18 @@ def history(request: Request, ident: UUID, cursor: int = Query(0, ge=0),
             limit: int = Query(20, ge=1, le=50), actor=Depends(require_actor)):
     with transaction(actor, consent=True) as db:
         thread(db, actor, ident)
-        return response(request, messages(db, actor, ident, cursor, limit))
+        data = messages(db, actor, ident, cursor, limit)
+        # A lost POST can be reconciled without replaying it. Only acknowledge
+        # an assistant row already visible on this owner's current page.
+        key = request.headers.get("Idempotency-Key")
+        if key:
+            receipt = db.execute("""
+                SELECT result->>'id' AS id FROM smartcampus_private.workspace_requests
+                WHERE owner_key=%s AND operation_id::text=%s
+            """, (actor, key)).fetchone()
+            if receipt and any(m["role"] == "assistant" and m["id"] == receipt["id"] for m in data["items"]):
+                data["acknowledged_id"] = receipt["id"]
+        return response(request, data)
 
 
 STOP = set("the is are do does did a an on for to of my in and what when where how who which "
@@ -246,9 +303,27 @@ def search_slot(db, thread_id, *, local):
         return False
 
 
+def _hosted():
+    return bool(os.getenv("VERCEL")) or os.getenv("VERCEL_ENV") in ("preview", "production")
+
+
+def _strict_chat_budget(db):
+    # The deployed chat_usage RPC returns 15 only for the enforced policy.
+    # This rejects the legacy 110/90/6 path. The actual free-account proof,
+    # rolling headroom and holds are validated by BOTH admission functions.
+    tag = os.getenv("SMARTCAMPUS_ORDINARY_GROQ_ACCOUNT_TAG", "")
+    if not re.fullmatch(r"[a-z0-9][a-z0-9_-]{7,63}", tag):
+        return False
+    row = db.execute("SELECT daily_limit FROM smartcampus_private.chat_usage()").fetchone()
+    return bool(row and row["daily_limit"] == 15)
+
+
 def admit(db, actor, operation, budget):
     from psycopg.errors import RaiseException
 
+    account_tag = os.getenv("SMARTCAMPUS_ORDINARY_GROQ_ACCOUNT_TAG", "")
+    if re.fullmatch(r"[a-z0-9][a-z0-9_-]{7,63}", account_tag):
+        db.execute("SELECT pg_catalog.set_config('smartcampus.groq_account_tag',%s,true)", (account_tag,))
     try:
         reservation = db.execute("SELECT * FROM smartcampus_private.reserve_ai(%s,'registered',%s,%s)",
                                  (operation, actor, budget)).fetchone()
@@ -256,9 +331,15 @@ def admit(db, actor, operation, budget):
             raise HTTPException(409, "operation_conflict")
         if not db.execute("SELECT smartcampus_private.begin_ai_send(%s) AS ok", (operation,)).fetchone()["ok"]:
             raise HTTPException(429, "chat_limit")
+        # reserve/begin hold the policy row FOR SHARE through commit. Recheck
+        # under that lock so a concurrent rollback cannot permit legacy spend.
+        if _hosted() and not _strict_chat_budget(db):
+            raise HTTPException(503, "provider_unavailable")
     except RaiseException as exc:
         if exc.diag.message_primary in ("ai_quota_reached", "ai_in_flight_limit_reached"):
             raise HTTPException(429, "chat_limit") from None
+        if exc.diag.message_primary == "groq_capacity_unverified":
+            raise HTTPException(503, "provider_unavailable") from None
         raise
 
 
@@ -285,7 +366,12 @@ def select_answer(body, rows, secret, before_send):
 
     with OpenAI(api_key=secret, base_url="https://api.groq.com/openai/v1",
                 max_retries=0, timeout=8) as client:
-        result = extract_answer(body, rows, groq_selector(client, usage, before_send))
+        report_limits = (log_groq_limits if os.getenv("SMARTCAMPUS_GROQ_RATE_LIMIT_OBSERVATIONS") == "1"
+                         else None)
+        pin_tier = re.fullmatch(r"[a-z0-9][a-z0-9_-]{7,63}",
+                                os.getenv("SMARTCAMPUS_ORDINARY_GROQ_ACCOUNT_TAG", "")) is not None
+        result = extract_answer(body, rows, groq_selector(
+            client, usage, before_send, report_limits, pin_service_tier=pin_tier))
     return result, tokens
 
 
@@ -389,9 +475,14 @@ def send(request: Request, ident: UUID, body: Question, key: Key, actor=Depends(
                 result = structured_answer(request_plan, rows, states, course_title=active["course_title"],
                                            syllabus_ids=syllabus_ids)
             elif not result:
-                secret = (os.getenv("GROQ_API_KEY", "").strip()
-                          if os.getenv("SMARTCAMPUS_AI_MODE") == "groq" else "")
-                result, tokens = select_answer(body, rows, secret, before_send)
+                groq = os.getenv("SMARTCAMPUS_AI_MODE") == "groq"
+                if _hosted() and (not groq or not _strict_chat_budget(db)):
+                    # Only ordinary chat can answer from a local excerpt. Never
+                    # send or charge for it when hosted capacity is unverified.
+                    result = extract_answer(body, rows)
+                else:
+                    secret = os.getenv("GROQ_API_KEY", "").strip() if groq else ""
+                    result, tokens = select_answer(body, rows, secret, before_send)
         except Exception as exc:
             error = exc if isinstance(exc, HTTPException) else HTTPException(503, "provider_unavailable")
         if not dispatched:
@@ -400,7 +491,9 @@ def send(request: Request, ident: UUID, body: Question, key: Key, actor=Depends(
     if dispatched:
         # Re-authorize after network I/O. A deleted source must not reappear.
         with transaction(actor) as db:
-            settle(db, operation, None if error else tokens, "provider_error" if error else "groq")
+            outcome = ("provider_rate_limit" if error and error.detail == "provider_rate_limit"
+                       else "provider_error" if error else "groq")
+            settle(db, operation, None if error else tokens, outcome)
             if not error:
                 try:
                     thread(db, actor, ident)

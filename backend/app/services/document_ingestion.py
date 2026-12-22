@@ -4,10 +4,11 @@ from __future__ import annotations
 
 import json
 import os
+import re
 from pathlib import Path
 import subprocess
 import sys
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from hashlib import sha256
 from io import BytesIO
 from typing import Iterable, Optional, Tuple
@@ -57,6 +58,40 @@ class IngestedDocument:
     sha256: str
     page_count: int | None
     chunks: Tuple[Tuple[str, str], ...]
+    source_proof: dict | None = field(default=None, repr=False)
+
+
+_PDF_PROOF_LOCATOR = re.compile(r"page:([1-9][0-9]{0,2})(?:,row:([1-9][0-9]{0,5}))?\Z", re.ASCII)
+_PROOF_SHA256 = re.compile(r"[0-9a-f]{64}\Z", re.ASCII)
+
+
+def _pdf_source_proof(page_count, chunks, page_modes, source_sha):
+    if (type(page_count) is not int or not 1 <= page_count <= MAX_PDF_PAGES
+            or type(page_modes) is not list or page_modes != ["native_text"] * page_count
+            or type(source_sha) is not str or not _PROOF_SHA256.fullmatch(source_sha)):
+        return None
+    pages = set()
+    previous_page = previous_row = 0
+    for locator, excerpt in chunks:
+        if type(locator) is not str or type(excerpt) is not str or not excerpt.strip():
+            return None
+        match = _PDF_PROOF_LOCATOR.fullmatch(locator)
+        if not match:
+            return None
+        page = int(match[1])
+        row = int(match[2]) if match[2] else None
+        if not previous_page <= page <= page_count:
+            return None
+        if page != previous_page:
+            previous_page, previous_row = page, 0
+        if row is not None:
+            if row < previous_row:
+                return None
+            previous_row = row
+        pages.add(page)
+    if pages != set(range(1, page_count + 1)):
+        return None
+    return {"version": 1, "format": "pdf", "source_sha256": source_sha, "pages": page_modes}
 
 
 def _chunks_for_unit(locator: str, text: str) -> Iterable[tuple[str, str]]:
@@ -111,7 +146,7 @@ def _validate_docx_archive(data: bytes) -> None:
         raise IngestionError("malformed_document") from error
 
 
-def _extract_pdf(data: bytes) -> Tuple[int, list[tuple[str, str]]]:
+def _extract_pdf(data: bytes, *, include_source_proof=False) -> Tuple[int, list[tuple[str, str]], list | None]:
     if not data.startswith(b"%PDF-"):
         raise IngestionError("malformed_document")
     worker = Path(__file__).resolve().with_name("pdf_worker.py")
@@ -124,8 +159,11 @@ def _extract_pdf(data: bytes) -> Tuple[int, list[tuple[str, str]]]:
     if os.name == "nt":
         env["SYSTEMROOT"] = os.environ["SYSTEMROOT"]
     try:
+        args = [sys.executable, "-B", str(worker)]
+        if include_source_proof is True:
+            args.append("--source-proof-v1")
         child = subprocess.run(
-            [sys.executable, "-B", str(worker)], env=env, input=data,
+            args, env=env, input=data,
             stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, timeout=PDF_TIMEOUT,
             check=True,
         )
@@ -136,13 +174,17 @@ def _extract_pdf(data: bytes) -> Tuple[int, list[tuple[str, str]]]:
         raise IngestionError("document_processing_failed") from None
     if isinstance(result, str):
         raise IngestionError(result)
-    page_count, units = result
+    if (not isinstance(result, list)
+            or len(result) != (3 if include_source_proof is True else 2)):
+        raise IngestionError("document_processing_failed")
+    page_count, units = result[:2]
+    page_modes = result[2] if include_source_proof is True else None
     chunks = []
     for locator, text in units:
         chunks.extend(_chunks_for_unit(locator, text))
         if len(chunks) > MAX_INGESTION_CHUNKS:
             raise IngestionError("document_too_complex")
-    return page_count, chunks
+    return page_count, chunks, page_modes
 
 
 def _extract_docx(data: bytes) -> list[tuple[str, str]]:
@@ -200,25 +242,28 @@ def _extract_docx(data: bytes) -> list[tuple[str, str]]:
     return chunks
 
 
-def ingest_document(data: bytes, filename: str, media_type: str) -> IngestedDocument:
+def ingest_document(data: bytes, filename: str, media_type: str, *, include_source_proof=False) -> IngestedDocument:
     try:
         normalized_type = validate_upload_request(filename, media_type, len(data))
     except RepositoryError as error:
         raise IngestionError(str(error)) from error
     file_format = SUPPORTED_MEDIA_TYPES[normalized_type][0]
+    page_modes = None
     if file_format == "pdf":
-        page_count, chunks = _extract_pdf(data)
+        page_count, chunks, page_modes = _extract_pdf(data, include_source_proof=include_source_proof)
     else:
         page_count = None
         chunks = _extract_docx(data)
     if not chunks:
         raise IngestionError("document_has_no_extractable_text")
+    digest = sha256(data).hexdigest()
     return IngestedDocument(
         file_format=file_format,
         actual_bytes=len(data),
-        sha256=sha256(data).hexdigest(),
+        sha256=digest,
         page_count=page_count,
         chunks=tuple(chunks),
+        source_proof=_pdf_source_proof(page_count, chunks, page_modes, digest),
     )
 
 

@@ -1,52 +1,90 @@
-import React, { createContext, useContext, useId, useRef, useState } from 'react'
+import React, { createContext, useContext, useId, useLayoutEffect, useRef, useState } from 'react'
 import { maxFileBytes } from './tusUpload.js'
+import { mimeTypes } from './documentOperations.js'
 
 const UploadDraft = createContext(null)
 export const useUploadDraft = () => useContext(UploadDraft)
 
-// The native picker may deliver change before, during, or after revalidation.
-// Keep its actual input and File in this memory-only, course-and-session-keyed
-// form. The private view and its actionable controls still unmount completely.
-export function CourseUploadDraft({ children, accessSignal }) {
+export function suggestedName(filename) {
+  const name = filename.normalize('NFC').replace(/\.(pdf|docx)$/i, '')
+    .replace(/^\d{1,3}[-_.\s]+/u, '').replace(/_+/g, ' ').replace(/\s+/gu, ' ').trim()
+  return /\p{L}/u.test(name) && !/^(scan|document|untitled|img|file)[- .\d]*$/i.test(name) ? name : ''
+}
+
+function selectionError(files) {
+  if (files.length !== 1) return 'oneFile'
+  const file = files[0]
+  if ([...file.name].length > 200 || /[\\/\x00-\x1f\x7f]/.test(file.name)) return 'invalidFilename'
+  const ext = /\.(pdf|docx)$/i.exec(file.name)?.[1].toLowerCase()
+  if (!ext || (file.type && file.type !== mimeTypes[ext])) return 'invalidType'
+  if (!file.size || file.size > maxFileBytes) return 'invalidSize'
+  return ''
+}
+
+// This provider survives a check of the same login, even when the private view
+// is absent. A change event may arrive anywhere in that interval.
+export function CourseUploadDraft({ children, accessSignal, courseId, handoff }) {
   const formId = useId()
   const input = useRef(null)
   const armed = useRef(false)
   const transfer = useRef(null)
-  const [file, setFile] = useState(null)
-  const [syllabus, setSyllabus] = useState(false)
+  const creation = useRef(null)
+  const [initial, release] = useState(() => courseId && handoff?.current?.courseId === courseId ? handoff.current : null)
+  useLayoutEffect(() => {
+    if (initial && handoff?.current === initial) handoff.current = null
+    if (initial) release(null)
+  }, [initial, handoff])
+  const automatic = useRef(!!initial)
+  const [created, setCreated] = useState(!!initial)
+  const [dialog, setDialog] = useState(false)
+  const [name, setName] = useState(null)
+  const [expanded, setExpanded] = useState(false)
+  const [file, setFile] = useState(initial?.file ?? null)
+  const [syllabus, setSyllabus] = useState(initial?.syllabus ?? false)
   const [problem, setProblem] = useState('')
   const [status, setStatus] = useState('')
   const [progress, setProgress] = useState(null)
+  useLayoutEffect(()=>{
+    if (!accessSignal && transfer.current) {
+      setProgress(null)
+      setProblem('uploadError')
+    }
+  },[accessSignal])
   const verified = () => !!accessSignal && !accessSignal.aborted
   function clear() {
     armed.current = false
     transfer.current = null
     if (input.current) input.current.value = ''
     setFile(null)
+    setCreated(false)
     setSyllabus(false)
     setProblem('')
     setStatus('')
     setProgress(null)
+    setExpanded(false)
   }
   function choose() {
     if (!verified() || transfer.current) return
     armed.current = true
+    input.current.value = ''
     input.current.click()
   }
-  function change(event) {
-    const next = event.currentTarget.files[0]
-    const acceptResult = armed.current || verified()
-    armed.current = false
-    if (!acceptResult || transfer.current || !next) return
-    const error = !/\.(pdf|docx)$/i.test(next.name) ? 'invalidType'
-      : !next.size || next.size > maxFileBytes ? 'invalidSize' : ''
+  function select(files) {
+    if (transfer.current || !files.length) return
+    const error = selectionError(files)
     setProblem(error)
     setProgress(null)
     setStatus('')
-    setFile(error ? null : next)
-    if (error) event.currentTarget.value = ''
+    setFile(error ? null : files[0])
+  }
+  function change(event) {
+    const acceptResult = armed.current || verified()
+    armed.current = false
+    if (acceptResult) select(event.currentTarget.files)
   }
   return <UploadDraft.Provider value={{ formId, accessSignal, verified, choose, clear, transfer,
+    drop: files => { if (verified()) select(files) }, creation, handoff, created, automatic,
+    name: name ?? (file ? suggestedName(file.name) : ''), setName, dialog, setDialog, expanded, setExpanded,
     file, syllabus, setSyllabus, problem, setProblem, status, setStatus, progress, setProgress }}>
     <form id={formId} hidden onSubmit={e=>e.preventDefault()}>
       <input ref={input} type="file" accept=".pdf,.docx" tabIndex={-1}

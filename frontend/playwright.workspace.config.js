@@ -3,7 +3,7 @@ import { defineConfig } from '@playwright/test'
 const baseURL = 'http://127.0.0.1:5287'
 export default defineConfig({
   testDir: './tests',
-  testMatch: 'workspace-service.spec.js',
+  testMatch: ['workspace-service.spec.js','assistant-workspace.spec.js'],
   use: { baseURL },
   webServer: {
     command: 'npm run dev -- --host 127.0.0.1 --port 5287 --strictPort',

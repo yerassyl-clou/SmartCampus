@@ -2,7 +2,10 @@ import React, { useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { Glyph } from '../../app/Glyph.jsx'
 import { Action, Card, Loading, Reader } from '../../app/components.jsx'
 import { v2Routes } from '../../app/v2Routes.js'
-import { messageRow, sourceRow, threadRow } from './chatClient.js'
+import { assistantFailure, messageRow, sourceRow, threadRow } from './chatClient.js'
+import {AssistantPanel, useAssistant} from './AssistantPanel.jsx'
+import {assistantLabel,providerLabel} from './assistantCopy.js'
+import {useUploadDraft} from '../documents/UploadDraft.jsx'
 import './workspace-chat.css'
 
 const courseHref = id => v2Routes.course.path.replace(':id', id)
@@ -39,101 +42,18 @@ function accessProblem(error) {
   return ''
 }
 
-export function CourseChat(props) {
-  const { client, courseId } = props
-  const [scope, setScope] = useState({ client, courseId, version: 0 })
-  if (scope.client !== client || scope.courseId !== courseId) {
-    setScope({ client, courseId, version: scope.version + 1 })
-    return null
-  }
-  return <CourseChatView key={scope.version} {...props} />
+export function shortTitle(text) {
+  const clean = text.trim().replace(/\s+/gu, ' ')
+  const chars = typeof Intl.Segmenter === 'function'
+    ? Array.from(new Intl.Segmenter().segment(clean), item=>item.segment) : [...clean]
+  if (chars.length <= 54) return clean
+  const prefix = chars.slice(0,53).join('')
+  return (prefix.replace(/\s+\S*$/u,'') || prefix) + '…'
 }
 
-function CourseChatView({ client, courseId, t, materials, addMaterials }) {
-  const [threads, setThreads] = useState(null)
-  const [problem, setProblem] = useState('')
-  const [attempt, setAttempt] = useState(0)
-  const [creating, setCreating] = useState(false)
-  const controller = useRef(null)
-  const creation = useRef(null)
-
-  useEffect(() => {
-    const scope = new AbortController()
-    controller.current = scope
-    setProblem('')
-    readThreads(client, courseId, scope.signal).then(rows => {
-      if (!scope.signal.aborted) setThreads(rows)
-    }).catch(error => {
-      if (!scope.signal.aborted) setProblem(accessProblem(error) || 'chatHistoryUnavailable')
-    })
-    return () => scope.abort()
-  }, [client, courseId, attempt])
-
-  useEffect(() => {
-    function restore(event) {
-      if (event.persisted && !creation.current) setCreating(false)
-    }
-    window.addEventListener('pageshow', restore)
-    return () => window.removeEventListener('pageshow', restore)
-  }, [])
-
-  async function create() {
-    if (creation.current?.running) return
-    const { signal } = controller.current
-    // The verified client, course and empty request body are fixed for this view.
-    const operation = creation.current ?? { key: crypto.randomUUID() }
-    creation.current = operation
-    operation.running = true
-    setCreating(true)
-    setProblem('')
-    let receivedEnvelope = false
-    let row
-    try {
-      const { data } = await client.createThread(courseId, { signal, idempotencyKey: operation.key })
-      receivedEnvelope = true
-      row = threadRow(data, courseId)
-    } catch (error) {
-      if (signal.aborted) return
-      const localValidation = !receivedEnvelope && error.code === 'invalid-input' && error.status === undefined
-      const rejected = error.status >= 400 && error.status < 500 && error.status !== 408
-      if (localValidation || rejected) creation.current = null
-      else operation.running = false
-      const access = accessProblem(error)
-      if (access) setThreads(null)
-      setProblem(access || (error.status === 429 ? 'chatLimit' : 'chatCreateFailed'))
-      setCreating(false)
-      return
-    }
-    if (signal.aborted) return
-    creation.current = null
-    location.assign(threadHref(courseId, row.id))
-  }
-
-  return <Card className="sc-workspace-chat" aria-labelledby="sc-saved-chats">
-    {threads?.length===0 && materials===0 && <div className="sc-first">
-      <p>{t('firstFile')}</p>
-      <Action primary onClick={addMaterials}><Glyph n="file"/>{t('addFile')}</Action>
-    </div>}
-    <div className="sc-heading">
-      <h2 id="sc-saved-chats">{t('savedChats')}</h2>
-      {threads && <Action primary={!!(materials || threads.length)} disabled={creating} onClick={create}>
-        <Glyph n="plus"/>{t(creating?'loading':'newChat')}
-      </Action>}
-    </div>
-    {problem && <p role="alert" className="sc-error">{t(problem)}</p>}
-    {!threads && !problem && <p role="status">{t('authChecking')}</p>}
-    {!threads && problem === 'chatHistoryUnavailable' &&
-      <Action onClick={() => setAttempt(value => value + 1)}>{t('retry')}</Action>}
-    {threads && <>
-      {!threads.length && <p>{t('emptyChats')}</p>}
-      <ul className="sc-list">
-        {threads.map((row, index) => <li key={row.id}>
-          <a href={threadHref(courseId, row.id)}><Glyph n="chat"/>{t('chat')} {index + 1}</a>
-        </li>)}
-      </ul>
-
-    </>}
-  </Card>
+function navigate(url, replace=false, fresh=false) {
+  window.history[replace?'replaceState':'pushState'](fresh ? {fresh:true} : null, '', url)
+  window.dispatchEvent(new PopStateEvent('popstate'))
 }
 
 function sourceLabel(locator, t) {
@@ -178,8 +98,8 @@ function VerifiedSource({ client, citation, t, onDenied, number, multiple }) {
   const quote = result?.source?.quote
   const start = quote?.indexOf(citation.quote)
   return <>
-    <Action aria-label={multiple ? undefined : t('chatOpenSource')} aria-haspopup="dialog" aria-expanded={!!trigger} onClick={open}>
-      <Glyph n="file"/><span><mark>[{number}]</mark> {multiple ? sourceLabel(citation.page_or_section,t) : t('chatOpenSource')}</span>
+    <Action aria-haspopup="dialog" aria-expanded={!!trigger} onClick={open}>
+      <Glyph n="file"/><span><mark aria-hidden={!multiple}>[{number}]</mark> {multiple ? sourceLabel(citation.page_or_section,t) : t('chatOpenSource')}</span>
     </Action>
     {trigger && <Reader {...{t,trigger,close,number}}>
       {!result && <p role="status">{t('loading')}</p>}
@@ -247,28 +167,73 @@ function Usage({ client, t, sending }) {
 
 const providerErrors = new Set(['provider_unavailable', 'provider_timeout', 'provider_rate_limit', 'provider_invalid_response'])
 
-export function ThreadChat({ embedded, client, route, locale, t, signOut, draftRef }) {
-  const courseId = route.params.courseId.toLowerCase()
-  const threadId = route.params.threadId.toLowerCase()
+function AddMaterial({t, upload, close, trigger}) {
+  const dialog = useRef(null)
+  const {file,problem} = useUploadDraft()
+  useLayoutEffect(()=>{
+    const node = dialog.current
+    const previous = trigger.current
+    node.showModal()
+    node.querySelector('[data-document-picker]')?.focus()
+    return ()=>{
+      node.close()
+      previous?.focus({preventScroll:true})
+    }
+  },[trigger])
+  return <dialog ref={dialog} className="sc-dialog sc-attachment" aria-labelledby="attach-heading"
+    onCancel={event=>{event.preventDefault(); close()}}>
+    <h2 id="attach-heading">{t('attach')}</h2>
+    {upload}
+    {!file && !problem && <Action onClick={close}>{t('cancel')}</Action>}
+  </dialog>
+}
+
+export function CourseChat({client, courseId, requested, t, locale, draftRef, materials, ready,
+  upload, openMaterials, retryMaterials, setHasHistory}) {
+  const draft = useUploadDraft()
   const [history, setHistory] = useState([])
+  const [active, setActive] = useState(null)
   const transcript = useRef(null)
   const [messages, setMessages] = useState(null)
   const [problem, setProblem] = useState('')
   const [attempt, setAttempt] = useState(0)
-  const [question, setQuestion] = useState(() => {
-    const draft = draftRef?.current
-    return draft?.threadId === threadId && draft.courseId === courseId ? draft.text : ''
-  })
-  function editQuestion(text) {
-    if (draftRef) draftRef.current = text ? {courseId, threadId, text} : null
-    setQuestion(text)
-  }
+  const [question, setQuestion] = useState('')
   const [sending, setSending] = useState(false)
   const [retrying, setRetrying] = useState(false)
   const [refreshing, setRefreshing] = useState(false)
   const controller = useRef(null)
-  const intent = useRef(null)
-  const acknowledgement = useRef(null)
+  const slot = useRef(null)
+  const routeId = useRef()
+  const menu = useRef(null)
+  const historyMenu = useRef(null)
+  const addButton = useRef(null)
+  const [options, setOptions] = useState(false)
+  const keyFor = id => courseId + '/' + (id ?? 'new')
+  const lastKey = courseId + '/last'
+  function editQuestion(text) {
+    slot.current.text = text
+    setQuestion(text)
+  }
+
+  useEffect(() => {
+    function close(event) {
+      if (options && !menu.current?.contains(event.target)) setOptions(false)
+      const panel = historyMenu.current
+      if (panel?.open && !panel.contains(event.target)) panel.open = false
+    }
+    document.addEventListener('pointerdown',close)
+    document.addEventListener('focusin',close)
+    return () => {
+      document.removeEventListener('pointerdown',close)
+      document.removeEventListener('focusin',close)
+    }
+  },[options])
+
+  const [assistantProblem,setAssistantProblem] = useState('')
+  // The slot survives URL promotion but changes on a real conversation switch.
+  const pending = slot.current?.intent
+  const assistant = useAssistant({client,courseId,conversation:slot.current,readRows,
+    pendingSourceId:pending?.fullSyllabus ? pending.input.document_id : undefined})
 
   // Follow replies only while the student is reading the end. A tab hidden
   // with display:none has no scroll geometry and must not reset the anchor.
@@ -295,7 +260,12 @@ export function ThreadChat({ embedded, client, route, locale, t, signOut, draftR
     opened.current = true
     if (!list) return
     const align = () => {
-      if (list.clientHeight && follow.current) list.scrollTop = list.scrollHeight
+      if (!list.clientHeight || !follow.current) return
+      const latest = list.lastElementChild
+      // Keep the beginning of long explanations visible above the source links.
+      if (latest?.querySelector('.sc-answer-status') && latest.offsetHeight>list.clientHeight) {
+        list.scrollTop += latest.getBoundingClientRect().top-list.getBoundingClientRect().top
+      } else list.scrollTop = list.scrollHeight
     }
     const track = () => {
       if (list.clientHeight) follow.current = list.scrollHeight - list.clientHeight - list.scrollTop < 16
@@ -310,176 +280,399 @@ export function ThreadChat({ embedded, client, route, locale, t, signOut, draftR
     }
   }, [messages])
 
-  const loadMessages = signal => readRows(options => client.listMessages(threadId, options), messageRow, signal)
-
-  useEffect(() => {
-    const scope = new AbortController()
-    const { signal } = scope
-    controller.current = scope
-    setProblem('')
-    async function load() {
-      const threads = await readThreads(client, courseId, signal)
-      if (!threads.some(thread => thread.id === threadId)) {
-        if (!signal.aborted) setProblem('chatMissing')
-        return
+  async function loadMessages(id, signal, operation) {
+    // A successful HTTP envelope is not a receipt. The key belongs to
+    // one send, and an acknowledgement is meaningful only on its own page.
+    let acknowledged
+    const rows = await readRows(async options => {
+      const response = await client.listMessages(id, {...options, idempotencyKey:operation?.key})
+      const {items,acknowledged_id:ack} = response.data
+      if (operation && ack && items.some(row=>row.id===ack && row.role==='assistant')) {
+        if (acknowledged && ack!==acknowledged) throw new Error('Conflicting receipts')
+        acknowledged = ack
       }
-      const rows = await loadMessages(signal)
-      if (!signal.aborted) {
-        setHistory(threads)
-        setMessages(rows)
-      }
-    }
-    load().catch(error => {
-      if (!signal.aborted) setProblem(accessProblem(error) || 'chatHistoryUnavailable')
-    })
-    return () => scope.abort()
-  }, [client, courseId, threadId, attempt])
-
-  function deny(problemKey) {
-    controller.current?.abort()
-    intent.current = null
-    acknowledgement.current = null
-    setMessages(null)
-    editQuestion('')
-    setSending(false)
-    setRetrying(false)
-    setRefreshing(false)
-    setProblem(problemKey)
+      return response
+    }, messageRow, signal)
+    signal.throwIfAborted()
+    const receipt = operation?.receipt
+    if (receipt && acknowledged && receipt!==acknowledged) throw new Error('Receipt mismatch')
+    const confirmed = rows.some(row=>row.role==='assistant' && row.id===(acknowledged ?? receipt))
+    if (receipt && !confirmed) throw new Error('Missing receipt')
+    return {rows,confirmed}
   }
 
-  async function refreshHistory() {
-    const receipt = acknowledgement.current
-    if (!receipt || receipt.refreshing) return
-    const { signal } = controller.current
-    receipt.refreshing = true
+  function confirm(entry) {
+    entry.text = ''
+    entry.intent = null
+    setQuestion('')
+    setRetrying(false)
+    setAssistantProblem('')
+    setProblem('')
+  }
+
+  function remember(rows, id) {
+    const first = rows.find(row=>row.role==='user')
+    if (first) setHistory(previous=>previous.map(row=>row.id===id ? {...row,preview:first.text} : row))
+    setMessages(rows)
+  }
+
+  // A canonical URL promotion belongs to the running operation. Only a real
+  // conversation switch should cancel it and read a different transcript.
+  useEffect(()=>()=>controller.current?.abort(),[])
+  useEffect(() => {
+    if (requested === routeId.current && controller.current && !controller.current.signal.aborted) return
+    controller.current?.abort()
+    const scope = new AbortController()
+    const {signal} = scope
+    controller.current = scope
+    routeId.current = requested
+    setMessages(null)
+    setProblem('')
+    setOptions(false)
+    setAssistantProblem('')
+    setSending(false)
+    setRefreshing(false)
+    follow.current = true
+    async function load() {
+      const threads = await readThreads(client, courseId, signal)
+      signal.throwIfAborted()
+      threads.sort((a,b)=>a.rank-b.rank)
+      setHasHistory(!!threads.length)
+      setHistory(threads)
+      const fresh = window.history.state?.fresh || draftRef.current.get(keyFor(null))?.intent
+      const last = draftRef.current.get(lastKey)
+      const fallback = threads.every(row=>!Number.isFinite(row.rank)) && threads.find(row=>row.id===last)
+      const id = requested ?? (fresh ? null : fallback?.id ?? threads[0]?.id ?? null)
+      if (id && !threads.some(thread=>thread.id===id)) {
+        setProblem('chatMissing')
+        return
+      }
+      const entry = draftRef.current.get(keyFor(id)) ?? {text:''}
+      draftRef.current.set(keyFor(id),entry)
+      slot.current = entry
+      setActive(id)
+      if (id) draftRef.current.set(lastKey,id)
+      if (id && !requested) promote(id)
+      const result = id ? await loadMessages(id, signal, entry.intent) : {rows:[]}
+      signal.throwIfAborted()
+      if (result.confirmed) confirm(entry)
+      setRetrying(!!entry.intent)
+      if (entry.intent?.fullSyllabus && id) setAssistantProblem('pending')
+      else if (entry.intent) setProblem(id?'chatRetryPending':'chatCreateFailed')
+      setQuestion(entry.text)
+      remember(result.rows,id)
+    }
+    load().catch(error=>{
+      if (!signal.aborted) setProblem(accessProblem(error) || 'chatHistoryUnavailable')
+    })
+  }, [client, courseId, requested, attempt])
+
+  function promote(id) {
+    routeId.current = id
+    navigate(threadHref(courseId,id),true)
+  }
+
+  function deny(reason) {
+    controller.current?.abort()
+    for (const [key,value] of draftRef.current) {
+      if (value===slot.current) draftRef.current.delete(key)
+    }
+    setMessages(null)
+    setProblem(reason)
+    setSending(false)
+    setRefreshing(false)
+  }
+
+  async function refreshHistory(id=active) {
+    const entry = slot.current
+    if (entry.reading) return
+    const {signal} = controller.current
+    entry.reading = true
     setRefreshing(true)
     setProblem('')
     try {
-      const rows = await loadMessages(signal)
-      if (signal.aborted) return
-      if (receipt.assistantId && !rows.some(row => row.id === receipt.assistantId && row.role === 'assistant')) {
-        throw new Error('Message not persisted')
-      }
-      setMessages(rows)
-      acknowledgement.current = null
+      const {rows,confirmed} = await loadMessages(id, signal, entry.intent)
+      if (confirmed) confirm(entry)
+      remember(rows,id)
     } catch (error) {
       if (signal.aborted) return
       const access = accessProblem(error)
       if (access) deny(access)
       else setProblem('chatHistoryUnavailable')
     } finally {
-      receipt.refreshing = false
+      entry.reading = false
       if (!signal.aborted) setRefreshing(false)
     }
   }
 
   async function send(event) {
     event.preventDefault()
-    if (intent.current?.running || acknowledgement.current) return
+    const entry = slot.current
+    if (!ready.length || entry.intent?.running || entry.intent?.receipt || entry.reading || composerLocked) return
     if (!question.trim() || [...question.trim()].length > 600) {
       setProblem('chatInvalidQuestion')
       return
     }
-    const operation = intent.current ?? {
-      key: crypto.randomUUID(), input: { question: question.trim(), locale },
+    const {signal} = controller.current
+    if (signal.aborted) return
+    const retry = !!entry.intent
+    const fullSyllabus = retry ? entry.intent.fullSyllabus : assistant.active
+    if (fullSyllabus && (!selectedReady || (retry ? !assistantRetryAllowed : !assistant.canSend))) return
+    const operation = entry.intent ??= {
+      threadKey:crypto.randomUUID(), key:crypto.randomUUID(), fullSyllabus,
+      notice:fullSyllabus ? assistant.status.noticeVersion : undefined,
+      version:fullSyllabus ? assistant.selectedDoc.version : undefined,
+      input:fullSyllabus ? {
+        question:question.trim(),locale,document_id:assistant.selectedDoc.id,
+        include_recent_context:assistant.status.followUp && assistant.status.consent.recent && assistant.includeRecent,
+      } : {question:question.trim(),locale},
     }
-    intent.current = operation
+    const consentEpoch = assistant.consentEpoch.current
     operation.running = true
-    // Submitted text belongs to the idempotent send, never a fresh draft.
-    if (draftRef) draftRef.current = null
-    const { signal } = controller.current
+    if (!retry && fullSyllabus && assistant.includeRecent) assistant.choose({includeRecent:false})
+    setAssistantProblem('')
     setSending(true)
     setProblem('')
-    let response
+    let id = active
     try {
-      response = await client.sendMessage(threadId, operation.input, { signal, idempotencyKey: operation.key })
+      if (!id) {
+        // Never guess which new row is ours after a lost response.
+        if (retry) await readThreads(client,courseId,signal)
+        signal.throwIfAborted()
+        const {data} = await client.createThread(courseId,{signal,idempotencyKey:operation.threadKey})
+        signal.throwIfAborted()
+        const row = threadRow(data,courseId)
+        id = row.id
+        draftRef.current.delete(keyFor(null))
+        draftRef.current.set(keyFor(id),entry)
+        setActive(id)
+        draftRef.current.set(lastKey,id)
+        setHistory(previous=>[row,...previous.filter(item=>item.id!==id)])
+        setHasHistory(true)
+        promote(id)
+      }
+      if (operation.dispatched) {
+        // A failed history check never changes the send outcome or its key.
+        try {
+          const {rows,confirmed} = await loadMessages(id,signal,operation)
+          remember(rows,id)
+          if (confirmed) return confirm(entry)
+        } catch (error) {
+          if (signal.aborted) return
+          if (accessProblem(error)) return deny(accessProblem(error))
+          if (fullSyllabus) setAssistantProblem('pending')
+          else setProblem('chatRetryPending')
+          return
+        }
+      }
+      signal.throwIfAborted()
+      // Revocation remains possible while the new thread is being created.
+      if (fullSyllabus && consentEpoch !== assistant.consentEpoch.current) {
+        entry.intent = null
+        setRetrying(false)
+        setAssistantProblem('needConsent')
+        return
+      }
+      operation.dispatched = true
+      const options = {signal,idempotencyKey:operation.key}
+      const response = await (fullSyllabus ? client.sendAssistantMessage(id,operation.input,options)
+        : client.sendMessage(id,operation.input,options))
+      signal.throwIfAborted()
+      const receipt = messageRow(response.data)
+      if (receipt.role!=='assistant') throw new Error('Invalid receipt')
+      operation.receipt = receipt.id
+      await refreshHistory(id)
     } catch (error) {
       if (signal.aborted) return
       const access = accessProblem(error)
-      if (access) {
-        deny(access)
+      if (access && (!fullSyllabus || !operation.dispatched || error.status!==404)) return deny(access)
+      const outcome = fullSyllabus && operation.dispatched ? assistantFailure(error) : null
+      const provider = providerErrors.has(error.code)
+      const uncertain = outcome ? outcome.retry : !provider && (!error.status || error.status >= 500 ||
+        error.status===408 || error.code==='protocol' || error.code==='send_pending')
+      if (uncertain && id && operation.dispatched) {
+        try {
+          const {rows,confirmed} = await loadMessages(id,signal,operation)
+          remember(rows,id)
+          if (confirmed) return confirm(entry)
+        } catch (readError) {
+          if (signal.aborted) return
+          if (accessProblem(readError)) return deny(accessProblem(readError))
+        }
+      }
+      if (!uncertain) entry.intent = null
+      setRetrying(uncertain)
+      if (outcome) {
+        setAssistantProblem(outcome.key)
+        if (outcome.key==='changed') assistant.clearDocs()
         return
       }
-      const provider = providerErrors.has(error.code)
-      const uncertain = !provider && (!error.status || error.status >= 500 ||
-        error.code === 'protocol' || error.code === 'send_pending')
-      operation.running = false
-      intent.current = uncertain ? operation : null
-      if (!uncertain) editQuestion(question)
-      setRetrying(uncertain)
-      setProblem(error.code === 'chat_rate_limit' ? 'chatSlow' :
-        error.code === 'chat_limit' ? 'chatAiLimit' : provider ? 'chatProviderUnavailable' : uncertain ? 'chatRetryPending' :
-        error.status === 429 ? 'chatLimit' : 'chatSendFailed')
-      return
+      setProblem(error.code==='chat_rate_limit'?'chatSlow':error.code==='chat_limit'?'chatAiLimit':
+        error.status===429?'chatLimit':!id?'chatCreateFailed':provider?'chatProviderUnavailable':
+          uncertain?'chatRetryPending':'chatSendFailed')
     } finally {
-      if (!signal.aborted) setSending(false)
+      operation.running = false
+      if (!signal.aborted) {
+        setSending(false)
+        if (fullSyllabus && operation.dispatched) assistant.recheck()
+      }
     }
-    if (signal.aborted) return
-
-    let assistantId
-    try {
-      assistantId = messageRow({ ...response.data, role: 'assistant' }).id
-    } catch {
-      // A successful POST envelope acknowledges the write. Recover from canonical history.
-    }
-    acknowledgement.current = { assistantId, refreshing: false }
-    intent.current = null
-    editQuestion('')
-    setRetrying(false)
-    await refreshHistory()
   }
 
-  const historyUnavailable = problem === 'chatHistoryUnavailable'
+  function choosePrompt(key) {
+    editQuestion(t(key))
+    questionField.current.focus()
+  }
+  function pickMaterial() {
+    setOptions(false)
+    draft.setExpanded('chat')
+  }
+  const historyUnavailable = problem==='chatHistoryUnavailable'
   const composerLocked = sending || refreshing || historyUnavailable
+  const selectedReady = ready.some(row=>row.id===assistant.selectedDoc?.id)
+  const assistantRetryAllowed = !!pending?.fullSyllabus && !assistant.checking && !assistant.write.pending &&
+    !assistant.write.revokedRequested && assistant.status?.available===true && assistant.status.consent.current===true &&
+    assistant.status.noticeVersion===pending?.notice && assistant.selectedDoc?.status==='ready' &&
+    assistant.selectedDoc.id===pending.input.document_id && assistant.selectedDoc.version===pending.version &&
+    (!pending.input.include_recent_context || (assistant.status.followUp && assistant.status.consent.recent))
+  const assistantPending = retrying && pending?.fullSyllabus
+  const submitBlocked = !ready.length || composerLocked || (assistantPending && !assistantRetryAllowed) ||
+    (!retrying && assistant.active && !assistant.canSend) || ((assistantPending || assistant.active) && !selectedReady)
+  const a = key=>assistantLabel(locale,key)
 
+  const waiting = materials?.documents?.filter(row=>row.status!=='ready') ?? []
+  const processing = waiting.some(row=>row.status==='processing') || draft.progress !== null
+  const empty = materials?.documents?.length===0 && draft.progress === null && !draft.status && !active && !question
+  const attaching = draft.expanded==='chat' && !draft.transfer.current
+  const adding = !attaching && !!(draft.file || draft.problem || draft.automatic.current)
+  const first = !!messages && (empty || (waiting.length > 0 && !processing && !ready.length && !active && !question))
+  const showEditor = messages && materials && !empty && (!materials.error || !!active || !!question)
   return <div className="sc-workspace-chat sc-thread">
-    {embedded ? <div className="sc-history">
-      <a href={courseHref(courseId)}><Glyph n="history"/>{t('savedChats')}</a>
-      {!!history.length && <strong>{t('chat')} {history.findIndex(row=>row.id===threadId)+1}</strong>}
-    </div> : <div className="sc-heading">
-      <div><a href={courseHref(courseId)}>{t('backCourse')}</a><h1>{t('chat')}</h1></div>
-      <Action onClick={signOut}>{t('logout')}</Action>
+    {!!history.length && <div className="sc-history">
+      <details ref={historyMenu} onKeyDown={event=>{
+        if (event.key==='Escape') {
+          event.currentTarget.open=false
+          event.currentTarget.querySelector('summary').focus()
+        }
+      }}>
+        <summary><Glyph n="history"/>{t('savedChats')} ({history.length})</summary>
+        <nav aria-label={t('savedChats')}>
+          {history.map(row=><a key={row.id} href={threadHref(courseId,row.id)} aria-current={active===row.id?'page':undefined}
+            onClick={event=>{
+              if (event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return
+              event.preventDefault()
+              event.currentTarget.closest('details').open=false
+              navigate(threadHref(courseId,row.id))
+            }}>{row.title || shortTitle(row.preview) || t('emptyTitle')}</a>)}
+        </nav>
+      </details>
+      {active && <Action disabled={sending} onClick={()=>navigate(courseHref(courseId),false,true)}>
+        <Glyph n="plus"/>{t('newChat')}
+      </Action>}
     </div>}
     <Card aria-busy={refreshing || undefined}>
       {!messages && problem && <p role="alert" className="sc-error">{t(problem)}</p>}
-      {!messages && !problem && <Loading>{t('loading')}</Loading>}
+      {(!messages && !problem || !materials) && <Loading>{t('loading')}</Loading>}
       {historyUnavailable && <Action onClick={() => {
-        if (acknowledgement.current) refreshHistory()
-        else setAttempt(value => value + 1)
+        if (messages) refreshHistory()
+        else {routeId.current=undefined; setAttempt(n=>n+1)}
       }}>{t('retry')}</Action>}
-      {messages && <>
-        {messages.length ? <ol ref={transcript} className="sc-chat-transcript" tabIndex="0" role="list" aria-label={t('chatTranscript')}>
+      {materials?.error && <div role="alert" className="sc-error">
+        {t('serviceDocumentsError')} <Action onClick={retryMaterials}>{t('retry')}</Action>
+      </div>}
+      {first && <div className="sc-first-material"><h2>{t('firstMaterial')}</h2><p>{t('introFile')}</p></div>}
+      {attaching && upload && <AddMaterial t={t} upload={upload} trigger={addButton} close={draft.clear}/>}
+      {!attaching && (first || adding) && upload}
+      {materials && !materials.error && !empty && <div className="sc-availability" role="status" id="sc-chat-status">
+        {!!ready.length && <Action onClick={openMaterials}><Glyph n="check"/>
+          <bdi>{ready.length===1 ? ready[0].title : t('documents')+' ('+ready.length+')'}</bdi>
+        </Action>}
+        {waiting.map(row=><span key={row.id}><bdi>{row.title}</bdi> · {t(row.status==='failed'?'failed':row.status==='processing'?'processing':'reserved')}</span>)}
+        {materials.paused && <Action onClick={retryMaterials}>{t('refreshDocs')}</Action>}
+        {!!ready.length && (waiting.length>0 || processing) && <span>{t('onlyReady')}</span>}
+        {!ready.length && <span>{t(processing?'draftNow':'needReady')}</span>}
+        {!!waiting.length && !ready.length && <Action onClick={openMaterials}>{t('viewFiles')}</Action>}
+      </div>}
+      {!showEditor && messages && assistant.status?.consent.hasUnrevoked &&
+        <AssistantPanel value={assistant} locale={locale} locked/>}
+      {showEditor && <>
+        {!!messages.length && <ol ref={transcript} className="sc-chat-transcript" tabIndex="0" role="list" aria-label={t('chatTranscript')}>
           {messages.map(message => <li key={message.id} data-role={message.role}>
             <strong>{t(message.role === 'user' ? 'chatYou' : 'chatAssistant')}</strong>
             {/* The API supplies citations but no answer offsets. Preserve
                 literal brackets and number only verified source controls. */}
             <p lang={message.locale} dir="auto">{message.text}</p>
+            {message.assistant && <div className="sc-answer-status">
+              <span>{a('explanation')}</span> · <span>{a(`outcome_${message.assistant.outcome}`)}</span>
+            </div>}
+            {message.assistant && <details className="sc-assistant-receipt">
+              <summary>{a('details')}</summary>
+              <span>{providerLabel[message.assistant.provider]} · </span><code>{message.assistant.model}</code>
+            </details>}
             {!!message.citations?.length && <div className="sc-chat-sources" role="group" aria-label={t('chatOpenSource')}>
               {message.citations.map((citation, index) => <VerifiedSource key={citation.chunk_id + ':' + index}
                 client={client} citation={citation} t={t} number={index+1} multiple={message.citations.length > 1}
                 onDenied={() => deny('denied')} />)}
             </div>}
           </li>)}
-        </ol> : <p className="sc-chat-empty">{t('chatEmpty')}</p>}
+        </ol>}
+        {!messages.length && !!ready.length && !adding && <div className="sc-prompts">
+          <h2>{t('promptTitle')}</h2>
+          {['gradePrompt','topicPrompt','taskPrompt'].map(key=>
+            <Action key={key} disabled={composerLocked || retrying} onClick={()=>choosePrompt(key)}>{t(key)}</Action>)}
+        </div>}
         <div className="sc-dock" data-sending={sending}>
+        <AssistantPanel value={assistant} locale={locale} locked={composerLocked || retrying}/>
+        {assistant.active && assistant.selectedDoc?.status==='ready' && assistant.status?.recipients.length>0 &&
+          <p className="sc-assistant-dispatch" dir="auto">
+            {a('dispatch')}{' '}
+            {assistant.status.recipients.map(({provider,operator})=>providerLabel[provider]+' · '+operator).join(' → ')}
+          </p>}
+        {assistantPending && !composerLocked && <Action onClick={()=>{
+          slot.current.intent=null
+          editQuestion(question)
+          setRetrying(false)
+          setAssistantProblem('')
+          setProblem('')
+          assistant.choose({active:false,includeRecent:false})
+        }}>{a('dismissPending')}</Action>}
         {problem && <p role="alert" className="sc-error">{t(problem)}</p>}
+        {assistantProblem && <p role="alert" className="sc-error">
+          {['closed','unverified','unavailable','uncertain'].includes(assistantProblem) && a('technical')+' '}
+          {a(assistantProblem)}
+        </p>}
         <form className="sc-chat-composer" onSubmit={send}>
+          <div ref={menu} className="sc-attach" onKeyDown={event=>{
+            if (event.key==='Escape' && options) {
+              setOptions(false)
+              addButton.current.focus()
+            }
+          }}>
+            <button disabled={!!draft.transfer.current} ref={addButton} className="sc-action" type="button" aria-label={t('attach')}
+              aria-expanded={options} onClick={()=>setOptions(!options)}><Glyph n="plus"/></button>
+            {options && <div className="sc-options">
+              <Action onClick={pickMaterial}>{t('attachFile')}</Action>
+              <Action onClick={()=>{setOptions(false); openMaterials()}}>{t('viewFiles')}</Action>
+              <small>{t('attach')}</small>
+            </div>}
+          </div>
           <label className="sc-sr" htmlFor="sc-chat-question">{t('chatQuestion')}</label>
-          <textarea ref={questionField} id="sc-chat-question" rows="2" placeholder={t('askCourse')} value={question}
+          <textarea ref={questionField} id="sc-chat-question" rows="2" aria-describedby={ready.length || materials.error ? undefined : 'sc-chat-status'} placeholder={t('askCourse')} value={question}
             onKeyDown={event=>{
               if (event.key==='Enter' && !event.shiftKey && !event.nativeEvent.isComposing && event.keyCode !== 229 &&
-                  matchMedia('(pointer:fine)').matches && !composerLocked && question.trim()) {
+                  matchMedia('(pointer:fine)').matches && !submitBlocked && question.trim()) {
                 event.preventDefault()
                 if (!event.repeat) event.currentTarget.form.requestSubmit()
               }
             }}
             readOnly={composerLocked || retrying} onChange={event => editQuestion(event.target.value)} />
-          <Action type="submit" primary disabled={composerLocked || !question.trim()}
+          <Action type="submit" primary disabled={submitBlocked || !question.trim()}
             aria-label={t(retrying ? 'retry' : 'send')}>
             <Glyph n={retrying?'replay':'send'}/>{retrying && t('retry')}
           </Action>
         </form>
-        <Usage client={client} t={t} sending={sending}/>
+        {assistant.active ? sending && <span role="status">{t('chatSending')}</span>
+          : upload && <Usage client={client} t={t} sending={sending}/>}
         </div>
       </>}
     </Card>

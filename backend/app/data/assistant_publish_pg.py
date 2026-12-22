@@ -1,0 +1,316 @@
+"""Unbound success-publication prerequisite; no network or route registration."""
+from dataclasses import dataclass, field
+import json
+
+from .activity import record
+from .assistant_audience_pg import check_production_audience
+from .assistant_follow_up_pg import check_references
+from .assistant_pg import (PreparedRequest, _assemble_locked_source, _consent_state,
+                           _current_consent_epoch, _hash, _notice, _receipt, _synthetic_allowed,
+                           matches_prepared_source, require_pinned_preview_fixture)
+from .assistant_release_pg import lock_production_release
+from .workspace_pg import transaction
+from ..routes.v2.assistant import AssistantFailure, AssistantMessage
+from ..routes.v2.pg_chat import digest, messages
+from ..services.assistant.context import ContextError, MAX_CHUNKS
+from ..services.assistant.contracts import ProviderResult
+from ..services.assistant.diagnostics import diagnostic
+from ..services.assistant.validate import ValidatedAnswer, validate_for_delivery
+
+
+@dataclass(frozen=True)
+class CheckedDelivery:
+    provider: str
+    model: str
+    input_tokens: int | None
+    output_tokens: int | None
+    source_fingerprint: str = field(repr=False)
+    request_fingerprint: str = field(repr=False)
+    body: ValidatedAnswer = field(repr=False)
+
+
+def validate_delivery(source: PreparedRequest, payload, result: ProviderResult) -> CheckedDelivery:
+    if (result.provider not in ("openrouter", "gemini", "cloudflare")
+            or result.finish_reason not in ("stop", "STOP") or not result.content
+            or result.error_class or result.delivery_uncertain):
+        raise AssistantFailure("assistant_unavailable")
+    if result.usage_known and (
+        type(result.input_tokens) is not int or not 1 <= result.input_tokens <= 4_000_000
+        or type(result.output_tokens) is not int or not 1 <= result.output_tokens <= 4_000_000
+    ):
+        raise AssistantFailure("assistant_unavailable")
+    body = validate_for_delivery(result.content, source.source, locale=payload.locale, question=payload.question)
+    if body.withheld:
+        diagnostic(result.provider, "validation", body.withheld.value, usage_known=result.usage_known)
+    return CheckedDelivery(
+        result.provider, result.model, result.input_tokens if result.usage_known else None,
+        result.output_tokens if result.usage_known else None, source.source.fingerprint,
+        source.request_fingerprint, body,
+    )
+
+
+def _fresh_source(db, actor, thread_id, document_id, *, require_extraction_proof=False):
+    metadata = ",d.source_format,d.page_count" if require_extraction_proof is True else ""
+    row = db.execute(f"""
+        SELECT d.ingestion_status,d.source_sha256{metadata}
+        FROM public.threads t
+        JOIN public.courses c ON (c.owner_key,c.id)=(t.owner_key,t.course_id)
+        JOIN public.documents d ON (d.owner_key,d.course_id)=(c.owner_key,c.id)
+        WHERE t.owner_key=%s AND t.id=%s AND d.id=%s
+          AND t.deleted_at IS NULL AND c.deleted_at IS NULL AND d.deleted_at IS NULL
+        FOR SHARE OF c,t,d
+        """, (actor, thread_id, document_id)).fetchone()
+    if not row:
+        raise AssistantFailure("resource_missing")
+    if row["ingestion_status"] != "ready":
+        raise AssistantFailure("text_incomplete")
+    values = db.execute("""
+        SELECT id AS chunk_id,document_id,chunk_index,locator,excerpt
+        FROM public.document_chunks WHERE owner_key=%s AND document_id=%s
+          AND deleted_at IS NULL ORDER BY chunk_index LIMIT %s FOR SHARE
+        """, (actor, document_id, MAX_CHUNKS + 1)).fetchall()
+    try:
+        proof = ({"require_extraction_proof": True, "source_format": row["source_format"],
+                  "source_page_count": row["page_count"]} if require_extraction_proof is True else {})
+        return _assemble_locked_source(db, actor, document_id, values, row["source_sha256"], **proof)
+    except ContextError as exc:
+        raise AssistantFailure(exc.code) from None
+
+
+def _check_offsets(checked, source):
+    by_id = {span.chunk_id: span for span in source.spans}
+    seen = set()
+    for citation in checked.body.citations:
+        span = by_id.get(citation.chunk_id)
+        if (span is None or citation.chunk_id in seen or span.locator != citation.locator
+                or not 0 <= citation.quote_start < citation.quote_end <= len(span.excerpt)
+                or digest(span.locator, span.excerpt[citation.quote_start:citation.quote_end]) != citation.digest):
+            raise AssistantFailure("assistant_unavailable")
+        seen.add(citation.chunk_id)
+
+
+def _load_saved(db, actor, thread, message_id):
+    items = messages(db, actor, thread, message_id=message_id)["items"]
+    if len(items) != 1 or "outcome" not in items[0]:
+        raise AssistantFailure("resource_missing")
+    return AssistantMessage.model_validate(items[0])
+
+
+def _persist_verified(db, *, actor, key, thread, payload, source, checked):
+    _check_offsets(checked, source)
+    db.execute("""
+        INSERT INTO public.messages(owner_key,thread_id,role,content,locale)
+        VALUES (%s,%s,'user',%s,%s)
+        """, (actor, thread, payload.question, payload.locale))
+    msg = db.execute("""
+        INSERT INTO public.messages(owner_key,thread_id,role,content,locale,answer_kind,citation_count)
+        VALUES (%s,%s,'assistant',%s,%s,%s,%s) RETURNING id::text
+        """, (actor, thread, checked.body.text, payload.locale, checked.body.kind,
+                len(checked.body.citations))).fetchone()["id"]
+    for ordinal, citation in enumerate(checked.body.citations, 1):
+        db.execute("""
+            INSERT INTO public.message_citations(owner_key,message_id,document_id,chunk_id,
+                                                 ordinal,quote_start,quote_end,quote_hash)
+            VALUES (%s,%s,%s,%s,%s,%s,%s,%s)
+            """, (actor, msg, payload.document_id, citation.chunk_id, ordinal, citation.quote_start,
+                    citation.quote_end, citation.digest))
+    db.execute("""
+        INSERT INTO smartcampus_private.assistant_message_metadata
+            (message_id,owner_key,thread_id,document_id,provider,model,outcome)
+        VALUES (%s,%s,%s,%s,%s,%s,%s)
+        """, (msg, actor, thread, payload.document_id, checked.provider, checked.model, checked.body.status))
+    # Preserve registered-user/release-scope metrics. Neither retry nor
+    # ungrounded answers create a new grounded-chat activity.
+    record(db, actor, key, "user_messages")
+    record(db, actor, key, "assistant_messages")
+    if checked.body.citations:
+        record(db, actor, msg, "grounded_chat")
+    return {"id": msg, "assistant": True, "outcome": checked.body.status,
+            "provider": checked.provider, "model": checked.model}
+
+
+def publish_external(*, actor, key, operation, thread, payload, prepared, checked,
+                     approved_notices, latency_ms, countdown_timeout_ms):
+    """Atomic settlement, validated pair, canonical metrics, and id-only receipt.
+
+    Unbound until the future controller handles all failed/uncertain settlements.
+    The legacy Groq ledger has different rules and is intentionally not used here.
+    """
+    if (type(latency_ms) is not int or not 0 <= latency_ms <= 600_000
+            or type(countdown_timeout_ms) is not int or not 0 < countdown_timeout_ms <= 4_000
+            or checked.provider not in ("openrouter", "gemini", "cloudflare")):
+        raise AssistantFailure("assistant_unavailable")
+    fingerprint = _hash(["POST", "/api/v2/threads/" + str(thread) + "/assistant/messages",
+                         payload.model_dump(mode="json")])
+    if (checked.request_fingerprint != prepared.request_fingerprint or fingerprint != prepared.request_fingerprint
+            or checked.source_fingerprint != prepared.source.fingerprint):
+        raise AssistantFailure("operation_conflict")
+
+    with transaction(actor, consent=True) as db:
+        db.execute("SELECT set_config('statement_timeout', %s, true)", (str(countdown_timeout_ms) + "ms",))
+        db.execute("SELECT pg_advisory_xact_lock(11706031,1)")
+        op = db.execute("""
+            SELECT o.state,o.message_id,o.consent_epoch,o.lease_until>clock_timestamp() AS leased,a.status AS attempt_status
+            FROM smartcampus_private.assistant_operations o
+            JOIN smartcampus_private.assistant_attempts a ON a.operation_id=o.id
+            WHERE o.owner_key=%s AND o.id=%s AND o.operation_key=%s AND o.thread_id=%s AND o.document_id=%s
+              AND o.request_fingerprint=%s AND o.source_fingerprint=%s AND o.notice_version=%s
+              AND a.provider=%s AND a.model=%s
+            FOR UPDATE OF o
+            """, (actor, operation, key, thread, payload.document_id, fingerprint,
+                    prepared.source.fingerprint, prepared.notice_version, checked.provider, checked.model)).fetchone()
+        saved = _receipt(db, actor, key, fingerprint)
+        if not op or not saved or prepared.consent_epoch is None or op["consent_epoch"] != prepared.consent_epoch:
+            raise AssistantFailure("operation_conflict")
+        proof = {"require_extraction_proof": True} if prepared.require_extraction_proof else {}
+        live = _fresh_source(db, actor, thread, payload.document_id, **proof)
+        if not matches_prepared_source(live, prepared):
+            raise AssistantFailure("text_incomplete")
+        require_pinned_preview_fixture(actor, payload, prepared, live=live)
+        notice = _notice(db, actor, approved_notices)
+        if notice.rollout == "off":
+            raise AssistantFailure("assistant_disabled")
+        if notice.version != prepared.notice_version or notice.recipient_ids != prepared.recipient_ids:
+            raise AssistantFailure("assistant_notice_changed")
+        if prepared.synthetic_approved and not _synthetic_allowed(db, payload.document_id):
+            raise AssistantFailure("assistant_disabled")
+        if not any(r.provider == checked.provider and r.model == checked.model for r in notice.recipients):
+            raise AssistantFailure("assistant_notice_changed")
+        consent = _consent_state(db, actor, notice)
+        if (not consent.accepted or prepared.include_recent_context and not consent.include_recent_context
+                or prepared.include_tasks and not consent.include_tasks
+                or _current_consent_epoch(db, actor, notice.version) != prepared.consent_epoch):
+            raise AssistantFailure("assistant_consent_required")
+        prior = saved["result"]
+        if op["state"] == "succeeded" and op["attempt_status"] == "succeeded":
+            if (not isinstance(prior, dict) or prior.get("assistant") is not True
+                    or prior.get("id") != str(op["message_id"])
+                    or prior.get("model") != checked.model or prior.get("provider") != checked.provider):
+                raise AssistantFailure("operation_conflict")
+            return _load_saved(db, actor, thread, prior["id"])
+        check_production_audience(db, payload, prepared, notice.rollout)
+        check_references(db, actor, thread, live, prepared)
+        if op["state"] != "sending" or op["attempt_status"] != "sending" or not op["leased"]:
+            raise AssistantFailure("operation_conflict")
+
+        lock_production_release(db, prepared)
+        require_pinned_preview_fixture(actor, payload, prepared, live=live)
+        settlement = db.execute("""
+            SELECT smartcampus_private.assistant_settle_external(%s,%s,'succeeded',%s,%s,NULL,%s) AS state
+            """, (operation, checked.provider, checked.input_tokens, checked.output_tokens, latency_ms)).fetchone()
+        if not settlement or settlement["state"] != "succeeded":
+            raise AssistantFailure("operation_conflict")
+
+        metadata = _persist_verified(db, actor=actor, key=key, thread=thread, payload=payload,
+                                     source=live, checked=checked)
+        if db.execute("""
+            UPDATE smartcampus_private.assistant_operations SET state='succeeded',message_id=%s
+            WHERE owner_key=%s AND id=%s AND state='sending' AND lease_until>clock_timestamp()
+            """, (metadata["id"], actor, operation)).rowcount != 1:
+            raise AssistantFailure("operation_conflict")
+        if db.execute("""
+            UPDATE smartcampus_private.workspace_requests SET result=%s::jsonb
+            WHERE owner_key=%s AND operation_id=%s AND fingerprint=%s
+            """, (json.dumps(metadata), actor, key, fingerprint)).rowcount != 1:
+            raise AssistantFailure("operation_conflict")
+        return _load_saved(db, actor, thread, metadata["id"])
+
+
+def claim_prepared(*, actor, key, thread, payload, prepared, approved_notices,
+                   routing_policy_version=1, routing_fallback_permitted=False):
+    """Claim one authorized operation without reserving or initiating network I/O.
+
+    This is deliberately unbound from the API. A subsequent attempt transaction
+    must revalidate all rights and commit its own provider-specific reservation.
+    Caller never gets document text or a credential in a receipt.
+    """
+    if not isinstance(prepared, PreparedRequest) or prepared.consent_epoch is None:
+        raise AssistantFailure("operation_conflict")
+    if (type(routing_policy_version) is not int or routing_policy_version not in (1, 2)
+            or type(routing_fallback_permitted) is not bool
+            or routing_policy_version == 1 and (routing_fallback_permitted or prepared.preview_fixture_guard is not None)
+            or routing_policy_version == 2 and (
+                prepared.production_scope or prepared.synthetic_approved is not True
+                or prepared.source.coverage != "manifest_verified"
+                or prepared.preview_fixture_guard is None and (
+                    prepared.require_extraction_proof is not True or prepared.source.extraction_proof is None
+                )
+            )):
+        raise AssistantFailure("assistant_disabled")
+    fingerprint = _hash(["POST", "/api/v2/threads/" + str(thread) + "/assistant/messages",
+                         payload.model_dump(mode="json")])
+    if prepared.request_fingerprint != fingerprint:
+        raise AssistantFailure("idempotency_conflict")
+    with transaction(actor, consent=True) as db:
+        db.execute("SELECT set_config('statement_timeout','3500ms',true)")
+        db.execute("SELECT pg_advisory_xact_lock(11706031,1)")
+        notice = _notice(db, actor, approved_notices)
+        if notice.rollout == "off" or not notice.recipient_ids:
+            raise AssistantFailure("assistant_disabled")
+        if notice.version != prepared.notice_version or notice.recipient_ids != prepared.recipient_ids:
+            raise AssistantFailure("assistant_notice_changed")
+        consent = _consent_state(db, actor, notice)
+        if (not consent.accepted or prepared.include_recent_context and not consent.include_recent_context
+                or prepared.include_tasks and not consent.include_tasks
+                or _current_consent_epoch(db, actor, notice.version) != prepared.consent_epoch):
+            raise AssistantFailure("assistant_consent_required")
+        proof = {"require_extraction_proof": True} if prepared.require_extraction_proof else {}
+        live = _fresh_source(db, actor, thread, payload.document_id, **proof)
+        if not matches_prepared_source(live, prepared):
+            raise AssistantFailure("text_incomplete")
+        require_pinned_preview_fixture(actor, payload, prepared, live=live)
+        prior = _receipt(db, actor, key, fingerprint)
+        if prior:
+            # Success must be re-read through canonically checked history;
+            # neither a missing nor a failed receipt authorizes a second call.
+            prior_op = db.execute("""
+                SELECT id,state FROM smartcampus_private.assistant_operations
+                WHERE owner_key=%s AND operation_key=%s AND thread_id=%s
+                  AND document_id=%s AND source_fingerprint=%s
+                """, (actor, key, thread, payload.document_id, prepared.source.fingerprint)).fetchone()
+            if not prior_op:
+                raise AssistantFailure("operation_conflict")
+            return prior_op["id"], prior_op["state"], False
+        check_production_audience(db, payload, prepared, notice.rollout)
+        check_references(db, actor, thread, live, prepared)
+        if routing_policy_version == 2:
+            if notice.rollout != "allowlist" or not _synthetic_allowed(db, payload.document_id):
+                raise AssistantFailure("assistant_disabled")
+            versioned = db.execute("""
+                SELECT to_regprocedure('smartcampus_private.assistant_v2_next_attempt(uuid,text,smallint,boolean)')
+                    IS NOT NULL AS available
+                """).fetchone()
+            if not versioned or versioned["available"] is not True:
+                raise AssistantFailure("assistant_disabled")
+        gate = db.execute("SELECT smartcampus_private.assistant_claim_slot() AS outcome").fetchone()
+        if not gate or gate["outcome"] != "ok":
+            error = gate["outcome"] if gate else None
+            if error == "assistant_busy":
+                raise AssistantFailure("assistant_busy", retry_after_seconds=1)
+            raise AssistantFailure(error if error in (
+                "send_pending", "assistant_rate_limit", "assistant_daily_limit",
+            ) else "assistant_unavailable")
+        db.execute("""
+            INSERT INTO smartcampus_private.workspace_requests(owner_key,operation_id,fingerprint,result)
+            VALUES (%s,%s,%s,'{"assistant":true,"pending":true}'::jsonb)
+            """, (actor, key, fingerprint))
+        values = (actor, key, thread, payload.document_id, fingerprint,
+                  prepared.source.fingerprint, prepared.notice_version, prepared.consent_epoch)
+        if routing_policy_version == 2:
+            saved = db.execute("""
+                INSERT INTO smartcampus_private.assistant_operations
+                    (owner_key,operation_key,thread_id,document_id,request_fingerprint,source_fingerprint,
+                     notice_version,consent_epoch,routing_policy_version,routing_fallback_permitted)
+                VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s) RETURNING id
+                """, (*values, routing_policy_version, routing_fallback_permitted)).fetchone()
+        else:
+            # Previous schema and previous server retain their exact insert
+            # shape. The additive column must default to v1.
+            saved = db.execute("""
+                INSERT INTO smartcampus_private.assistant_operations
+                    (owner_key,operation_key,thread_id,document_id,request_fingerprint,source_fingerprint,notice_version,consent_epoch)
+                VALUES (%s,%s,%s,%s,%s,%s,%s,%s) RETURNING id
+                """, values).fetchone()
+        if not saved:
+            raise AssistantFailure("operation_conflict")
+        return saved["id"], "pending", True

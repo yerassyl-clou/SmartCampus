@@ -1,0 +1,6 @@
+# Exact offline/CI verifier dependencies; include in backend runtime only
+# once the production authority is deliberately mounted and proven.
+PyJWT==2.15.1
+cryptography==51.0.1
+cffi==2.1.1
+pycparser==3.12

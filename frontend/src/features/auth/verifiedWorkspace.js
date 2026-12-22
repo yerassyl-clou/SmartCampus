@@ -28,6 +28,9 @@ export function requireWorkspaceUuid(value) {
 const routes = [
   ['/session/consent', ['POST']],
   ['/chat/usage', ['GET']],
+  ['/assistant/status', ['GET']],
+  ['/assistant/consent', ['POST']],
+  ['/threads/' + uuidSegment + '/assistant/messages', ['POST']],
   ['/profile', ['PATCH']],
   ['/account', ['DELETE']],
   ['/admin/metrics', ['GET', 'POST']],
@@ -53,6 +56,9 @@ function requireOwnedPath(method, path) {
     throw new WorkspaceApiError('invalid-input')
   }
   const [pathname] = path.split('?', 1)
+  if (pathname !== path && (pathname.startsWith('/assistant/') || pathname.endsWith('/assistant/messages'))) {
+    throw new WorkspaceApiError('invalid-input')
+  }
   if (!routes.some(([route, methods]) => methods.includes(method) && route.test(pathname))) {
     throw new WorkspaceApiError('invalid-input')
   }
@@ -98,7 +104,8 @@ export async function openWorkspaceSession(config, session, { signal: lifetime, 
     const requestSignal = AbortSignal.any([lifetime, signal, AbortSignal.timeout(longWrite ? 35000 : 15000)].filter(Boolean))
     requestSignal.throwIfAborted()
     requireOwnedPath(method, path)
-    const key = method === 'GET' ? undefined : requireWorkspaceUuid(idempotencyKey)
+    const checkingSend = method === 'GET' && path.startsWith('/threads/') && idempotencyKey !== undefined
+    const key = method !== 'GET' || checkingSend ? requireWorkspaceUuid(idempotencyKey) : undefined
     let response
     try {
       response = await requestWorkspaceApi(apiOrigin, path, {

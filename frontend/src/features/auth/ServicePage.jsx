@@ -2,7 +2,7 @@ import React, { useMemo, useRef, useState } from 'react'
 import { Action, Card } from '../../app/components.jsx'
 import { AdminReport } from '../admin/AdminReport.jsx'
 import * as reporting from '../admin/report.js'
-import { CourseChat, ThreadChat } from '../chat/WorkspaceChat.jsx'
+import { CourseChat } from '../chat/WorkspaceChat.jsx'
 import { createChatClient } from '../chat/chatClient.js'
 import ServiceWorkspace from '../courses/ServiceWorkspace.jsx'
 import Profile from './Profile.jsx'
@@ -57,8 +57,8 @@ export default function ServicePage({ session, authConfig, route, t, locale, sig
   const thread = route.id === 'thread'
   const workspaceRoute = thread ? {id:'course',params:{id:route.params.courseId}} : route
   return <ServiceWorkspace route={workspaceRoute} paneRef={session.paneRef} {...{client,locale}}
-    conversation={thread && <ThreadChat key={route.params.courseId + '/' + route.params.threadId}
-      embedded client={chat} draftRef={session.draftRef} {...{route,locale,t,signOut}}/>} translate={t} inspectDocuments
+    translate={t} inspectDocuments
     documentProps={{accessToken,recheck,consentGranted,noticeVersion}}
-    courseContent={(course, options) => <CourseChat client={chat} courseId={course.id} t={t} {...options}/>}/>
+    courseContent={(course, options) => <CourseChat client={chat} courseId={course.id} locale={locale}
+      draftRef={session.draftRef} requested={thread ? route.params.threadId.toLowerCase() : null} {...options}/>}/>
 }

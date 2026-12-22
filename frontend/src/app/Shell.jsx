@@ -60,7 +60,13 @@ export default function Shell({ pathname, callback }) {
   })
   const [theme,setTheme] = useState(()=>readPreference('sc-v2-theme')==='dark'?'dark':'light')
   const t = translator(locale)
-  const route = matchRoute(pathname)
+  const [path, setPath] = useState(pathname)
+  useEffect(() => {
+    const navigate = () => setPath(location.pathname)
+    window.addEventListener('popstate', navigate)
+    return () => window.removeEventListener('popstate', navigate)
+  }, [])
+  const route = matchRoute(path)
   const main = useRef(null)
 
   useEffect(()=>{

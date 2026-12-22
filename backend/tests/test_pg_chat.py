@@ -95,9 +95,18 @@ def test_chat_roundtrip(monkeypatch, synthetic_chat_cluster):
     assert result["kind"] == "grounded"
     assert post(endpoint, question, key).json()["data"] == result
     assert post(endpoint, {"question": "different"}, key).status_code == 409
+    empty = post(path + "/threads").json()["data"]["id"]
+    listing = client.get(path + "/threads").json()["data"]["items"]
+    latest, unused = sorted(listing, key=lambda row: row["activity_rank"])
+    assert latest["id"] == thread and latest["preview"] == question["question"]
+    assert unused["id"] == empty and unused["preview"] is None
     history = client.get(endpoint).json()["data"]["items"]
     assert [item["role"] for item in history] == ["user", "assistant"]
     assert history[-1] == result
+    check = {"Idempotency-Key": key}
+    assert client.get(endpoint, headers=check).json()["data"]["acknowledged_id"] == result["id"]
+    assert "acknowledged_id" not in client.get(endpoint + "?limit=1", headers=check).json()["data"]
+    assert "acknowledged_id" not in client.get(f"/threads/{empty}/messages", headers=check).json()["data"]
     source = f"/documents/{document}/source?chunk_id="
     full = client.get(source + chunk).json()["data"]
     assert full["quote"] == "Quiz due 2027-01-10. Week 3"
@@ -106,7 +115,7 @@ def test_chat_roundtrip(monkeypatch, synthetic_chat_cluster):
     assert citation["quote"] in full["quote"]
     assert client.get(source + str(uuid4())).status_code == 404
     actor = other
-    for url in (endpoint, source + chunk, path + "/candidates"):
+    for url in (endpoint, source + chunk, path + "/candidates", path + "/threads"):
         assert client.get(url).status_code == 404
     actor = owner
     explicit, vague = client.get(path + "/candidates").json()["data"]["items"]

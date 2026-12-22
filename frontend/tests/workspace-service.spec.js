@@ -4,6 +4,7 @@ import { matchRoute } from '../src/app/v2Routes.js'
 
 const course = '00000000-0000-4000-8000-000000000001'
 const thread = '00000000-0000-4000-8000-000000000002'
+const readyPage = {items:[{id:crypto.randomUUID(),title:'Outline.pdf',version:1,status:'ready'}],next_cursor:null}
 
 test('thread identity and source chunk are preserved', async () => {
   expect(matchRoute('/app/courses/'+course+'/chats/'+thread).params).toEqual({courseId:course,threadId:thread})
@@ -88,7 +89,7 @@ test('course reader keeps the exact verified citation across pane and locale cha
   const answer = page.locator('.sc-chat-transcript p')
   await expect(answer).toContainText('Final assignment [1]')
   await expect(answer.locator('mark')).toHaveCount(0)
-  await page.getByRole('button',{name:'Documents',exact:true}).click()
+  await page.getByRole('button',{name:'Materials',exact:true}).click()
   await expect(page.locator('#work-documents')).toBeVisible()
   const rechecked = page.waitForResponse(r=>new URL(r.url()).pathname.endsWith('/session'))
   await page.evaluate(()=>window.dispatchEvent(new Event('visibilitychange')))
@@ -171,11 +172,11 @@ test('processing survives reload, reads status only, and every cited row opens s
     const documents = page.locator('button[aria-controls="work-documents"]')
     await documents.click()
     await page.locator('header select').selectOption('ru')
-    await expect(page.locator('.sc-document-state')).toHaveText('Распознаём')
+    await expect(page.locator('.sc-document-state')).toHaveText('Обрабатываем документ')
     if (!i) await page.reload()
   }
   ready = true
-  await expect(page.locator('.sc-document-state')).toHaveText('Готово', {timeout:7500})
+  await expect(page.locator('.sc-document-state')).toHaveText('Готов к вопросам', {timeout:7500})
   const request = page.waitForRequest(req=>new URL(req.url()).pathname.endsWith('/source'))
   const sourceAction = page.locator('#documents .sc-work-list li .sc-actions button').first()
   await sourceAction.click()
@@ -389,6 +390,15 @@ for (const width of [375,1440]) {
         const path = new URL(req.url()).pathname
         const reply = (data,status=200)=>route.fulfill({status,json:{request_id:'test',data}})
         const threadsPath = '/api/v2/courses/'+course+'/threads'
+        if (path.endsWith('/documents')) return reply(readyPage)
+        if (path.endsWith('/messages')) {
+          const answer = {id:course,role:'assistant',text:'Received',locale:'en',kind:'insufficient',citations:[]}
+          if (req.method()==='POST') {
+            expect(req.postDataJSON()).toEqual({question:'First question',locale:'en'})
+            return reply(answer)
+          }
+          return reply({items:[answer],next_cursor:null})
+        }
         if (req.method()==='POST') {
           expect(path).toBe(threadsPath)
           expect(req.postDataJSON()).toEqual({})
@@ -408,15 +418,16 @@ for (const width of [375,1440]) {
         return reply({items:path===threadsPath?[...persisted.values()]:[],next_cursor:null})
       })
       await page.goto(coursePath)
-      const newChat = page.getByRole('button',{name:'New chat',exact:true})
-      await newChat.click()
+      await page.getByRole('textbox').fill('First question')
+      expect(attempts).toEqual([])
+      await page.getByRole('button',{name:'Send',exact:true}).click()
       await expect(page.getByText('The chat could not be created.',{exact:true})).toBeVisible()
       expect(new URL(page.url()).pathname).toBe(coursePath)
       expect(attempts).toHaveLength(1)
       expect(persisted.size).toBe(1)
       expect(navigations).toEqual([])
 
-      await newChat.click()
+      await page.getByRole('button',{name:'Retry',exact:true}).click()
       await expect(page).toHaveURL(url=>url.pathname===threadPath)
       await expect(page.getByRole('textbox')).toBeEditable()
       expect(attempts).toEqual([attempts[0],attempts[0]])
@@ -433,6 +444,7 @@ test('exhausted AI allows chat and uncertain sends reuse one intent', async ({pa
     const req = route.request()
     const path = new URL(req.url()).pathname
     const reply = data=>route.fulfill({json:{request_id:'test',data}})
+    if (path.endsWith('/documents')) return reply(readyPage)
     if (path.endsWith('/session')) return reply(acceptedSession)
     if (path.endsWith('/courses/'+course)) return reply({id:course,name:'Literature'})
     if (path.endsWith('/usage')) return reply({daily_limit:10,used:10,server_time:'2026-12-18T04:00:00Z',resets_at:'2026-12-18T19:00:00Z'})
@@ -566,6 +578,7 @@ test('usage has distinct unavailable and near-limit states without blocking the 
   await page.route('**/api/v2/**', route => {
     const path = new URL(route.request().url()).pathname
     const reply = data => route.fulfill({json:{request_id:'test',data}})
+    if (path.endsWith('/documents')) return reply(readyPage)
     if (path.endsWith('/session')) return reply(acceptedSession)
     if (path.endsWith('/courses/'+course)) return reply({id:course,name:'Statistics'})
     if (path.endsWith('/usage')) return available
@@ -599,6 +612,7 @@ test('a delayed answer respects the current reading position and a single submit
     const request = route.request()
     const path = new URL(request.url()).pathname
     const reply = data => route.fulfill({json:{request_id:'test',data}})
+    if (path.endsWith('/documents')) return reply(readyPage)
     if (path.endsWith('/session')) return reply(acceptedSession)
     if (path.endsWith('/courses/'+course)) return reply({id:course,name:'Physics'})
     if (request.method()==='POST') {
@@ -677,3 +691,211 @@ test('editing a deadline confirms a lost completion receipt without reversing it
   await expect(page.getByRole('button',{name:'Retry'})).toHaveCount(0)
   expect(writes).toEqual([{completed:true},{title:'Revised notes',date:task.date}])
 })
+
+for (const fault of ['lost send receipt','failed history read']) {
+  test('first question survives '+fault+' and navigation without a second logical write',async({page})=>{
+    await page.setViewportSize({width:1280,height:820})
+    const path='/app/courses/'+course
+    const posts=[]
+    const turns=[]
+    const threads=[]
+    const answer={id:crypto.randomUUID(),role:'assistant',kind:'insufficient',locale:'en',citations:[],text:'A verified response'}
+    let failed=false
+    let reads=0
+    await page.route('**/api/v2/**',async route=>{
+      const req=route.request()
+      const url=new URL(req.url())
+      const key=req.headers()['idempotency-key']
+      const reply=data=>route.fulfill({json:{request_id:'test',data}})
+      const rows=items=>reply({items,next_cursor:null})
+      if(url.pathname.endsWith('/session'))return reply(acceptedSession)
+      if(url.pathname.endsWith('/'+course))return reply({id:course,name:'Statistics'})
+      if(url.pathname.endsWith('/documents')){
+        if(!url.searchParams.has('cursor'))return reply({items:[],next_cursor:'second'})
+        return rows([...readyPage.items,{id:thread,title:'New lecture.pdf',version:1,status:'processing'}])
+      }
+      if(req.method()==='POST'){
+        posts.push({key,body:req.postDataJSON()})
+        if(url.pathname.endsWith('/threads')){
+          threads.push({id:thread,course_id:course})
+          return reply(threads[0])
+        }
+        expect(url.pathname).toBe('/api/v2/threads/'+thread+'/messages')
+        threads[0].preview=req.postDataJSON().question
+        turns.push({id:crypto.randomUUID(),role:'user',text:req.postDataJSON().question},answer)
+        if(fault==='lost send receipt')return route.abort()
+        return reply(answer)
+      }
+      if(url.pathname.endsWith('/threads'))return rows(threads)
+      if(url.pathname.endsWith('/messages')){
+        reads++
+        if(fault==='failed history read' && !failed){
+          failed=true
+          return route.fulfill({status:503,json:{error:{code:'unavailable'}}})
+        }
+        const acknowledged_id=key && key===posts[1].key ? answer.id : undefined
+        return reply({items:turns,next_cursor:null,acknowledged_id})
+      }
+      if(url.pathname.endsWith('/usage'))return reply({used:turns.length/2,daily_limit:50,server_time:'2026-12-20T04:00:00Z',resets_at:'2026-12-20T19:00:00Z'})
+      return rows([])
+    })
+    await page.goto(path)
+    await expect(page.locator('.sc-availability')).toContainText('New lecture.pdf')
+    await page.getByText('What topics are covered?').click()
+    const field=page.getByRole('textbox')
+    await expect(field).toHaveValue('What topics are covered?')
+    await expect(field).toBeFocused()
+    await field.fill('How   is my grade calculated?')
+    expect(posts).toEqual([])
+    const node=await field.elementHandle()
+    await field.evaluate(el=>{el.form.requestSubmit();el.form.requestSubmit()})
+    await expect(page).toHaveURL(path+'/chats/'+thread)
+    if(fault==='failed history read')await page.getByRole('button',{name:'Retry',exact:true}).click()
+    await expect(page.locator('.sc-chat-transcript')).toContainText(answer.text)
+    await expect(field).toHaveValue('')
+    expect(await node.evaluate(el=>el.isConnected)).toBe(true)
+    expect(reads).toBe(failed?2:1)
+    expect(posts.map(p=>p.body)).toEqual([{},{question:'How   is my grade calculated?',locale:'en'}])
+    expect(new Set(posts.map(p=>p.key)).size).toBe(2)
+    await field.fill('Existing draft')
+    await page.getByRole('button',{name:'New conversation'}).click()
+    await expect(field).toHaveValue('')
+    await field.fill('New draft')
+    await page.goBack()
+    await expect(field).toHaveValue('Existing draft')
+    await page.goForward()
+    await expect(field).toHaveValue('New draft')
+    await page.locator('.sc-history summary').click()
+    await page.getByRole('link',{name:'How is my grade calculated?'}).click()
+    await expect(field).toHaveValue('Existing draft')
+    await page.reload()
+    await expect(page.locator('.sc-chat-transcript')).toContainText(answer.text)
+    await expect(field).toHaveValue('')
+    expect(posts).toHaveLength(2)
+    expect(threads).toHaveLength(1)
+  })
+}
+
+test('latest activity, direct link, upload menu, last deletion and failed status are independent',async({page})=>{
+  const newer=crypto.randomUUID()
+  const threads=[{id:thread,course_id:course,title:'Personal title',activity_rank:2},
+    {id:newer,course_id:course,preview:'Latest topic',activity_rank:1}]
+  let removed=false
+  let fail=true
+  const writes=[]
+  await page.route('**/api/v2/**',route=>{
+    const req=route.request()
+    const path=new URL(req.url()).pathname
+    const reply=data=>route.fulfill({json:{request_id:'test',data}})
+    const rows=items=>reply({items,next_cursor:null})
+    if(path.endsWith('/session'))return reply(acceptedSession)
+    if(path.endsWith('/'+course))return reply({id:course,name:'Physics'})
+    if(req.method()!=='GET')writes.push(req.method())
+    if(req.method()==='DELETE'){removed=true;return reply({status:'deleted'})}
+    if(path.endsWith('/threads'))return rows(threads)
+    if(path.endsWith('/messages'))return rows([{id:crypto.randomUUID(),role:'user',text:path.includes(newer)?'Latest topic':'Original topic'}])
+    if(path.endsWith('/documents')){
+      if(fail)return route.fulfill({status:503,json:{error:{code:'unavailable'}}})
+      return removed?rows([]):reply(readyPage)
+    }
+    return rows([])
+  })
+  await page.goto('/app/courses/'+course)
+  await expect(page).toHaveURL('/app/courses/'+course+'/chats/'+newer)
+  await expect(page.locator('#work-chat [role=alert]')).toBeVisible()
+  await expect(page.getByText('Add your first material')).toHaveCount(0)
+  fail=false
+  await page.locator('#work-chat [role=alert] button').click()
+  await expect(page.locator('.sc-availability')).toContainText('Outline.pdf')
+  await page.goto('/app/courses/'+course+'/chats/'+thread)
+  await expect(page.locator('.sc-chat-transcript')).toContainText('Original topic')
+  await page.locator('.sc-history summary').click()
+  await expect(page.getByRole('link',{name:'Personal title'})).toBeVisible()
+  await page.locator('.sc-history summary').click()
+  const field=page.getByRole('textbox')
+  await field.fill('Keep me')
+  const plus=page.getByRole('button',{name:'Add a file to this course'})
+  await plus.click()
+  await page.keyboard.press('Escape')
+  await expect(plus).toBeFocused()
+  await plus.click()
+  await page.getByRole('button',{name:'Upload material'}).click()
+  await expect(page.getByRole('button',{name:'Choose a file'})).toBeFocused()
+  await page.getByRole('button',{name:'Cancel'}).click()
+  await expect(field).toHaveValue('Keep me')
+  await plus.click()
+  await page.getByRole('button',{name:'Course materials'}).click()
+  await page.getByRole('button',{name:/File actions/}).click()
+  await page.getByRole('button',{name:'Delete document'}).click()
+  await page.locator('dialog button[type=submit]').click()
+  await page.getByRole('button',{name:'Chat',exact:true}).click()
+  await expect(field).toHaveValue('Keep me')
+  await expect(page.getByRole('button',{name:'Send',exact:true})).toBeDisabled()
+  await expect(page.locator('.sc-chat-transcript')).toContainText('Original topic')
+  expect(writes).toEqual(['DELETE'])
+})
+
+for (const fault of ['saved','not saved','ack on wrong page']) {
+  test('first question with malformed successful response · '+fault, async ({page})=>{
+    await page.setViewportSize(fault==='saved'?{width:1440,height:900}:{width:390,height:844})
+    const path='/app/courses/'+course
+    const creates=[],sends=[],reads=[]
+    const answer={id:crypto.randomUUID(),role:'assistant',kind:'insufficient',locale:'en',citations:[],text:'Canonical answer'}
+    const row={id:thread,course_id:course}
+    const question='What is the final deadline?'
+    await page.route('**/api/v2/**',async route=>{
+      const req=route.request()
+      const url=new URL(req.url())
+      const key=req.headers()['idempotency-key']
+      const reply=data=>route.fulfill({json:{request_id:'test',data}})
+      const rows=items=>reply({items,next_cursor:null})
+      if(url.pathname.endsWith('/session'))return reply(acceptedSession)
+      if(url.pathname.endsWith('/'+course))return reply({id:course,name:'Statistics'})
+      if(url.pathname.endsWith('/documents'))return reply(readyPage)
+      if(url.pathname.endsWith('/threads')){
+        if(req.method()==='GET')return rows(creates.length?[row]:[])
+        creates.push(key)
+        return reply(row)
+      }
+      if(url.pathname.endsWith('/messages')){
+        expect(url.pathname).toBe('/api/v2/threads/'+thread+'/messages')
+        if(req.method()==='POST'){
+          sends.push({key,body:req.postDataJSON()})
+          return reply(sends.length===1?{id:answer.id,role:'assistant',text:null}:answer)
+        }
+        reads.push(key)
+        if(sends.length===1 && fault==='not saved')return rows([])
+        if(sends.length===1 && fault==='ack on wrong page'){
+          if(!url.searchParams.has('cursor'))return reply({items:[],next_cursor:'2',acknowledged_id:answer.id})
+          return rows([answer])
+        }
+        return reply({items:[answer],next_cursor:null,acknowledged_id:key===sends[0].key?answer.id:undefined})
+      }
+      return rows([])
+    })
+    await page.goto(path)
+    const field=page.getByRole('textbox')
+    await field.fill(question)
+    await field.evaluate(el=>{el.form.requestSubmit();el.form.requestSubmit()})
+    await expect(page).toHaveURL(path+'/chats/'+thread)
+    await expect.poll(()=>reads.length).toBeGreaterThan(0)
+    if(fault!=='saved'){
+      await expect(field).toHaveValue(question)
+      await expect(field).not.toBeEditable()
+      await page.getByRole('button',{name:'New conversation'}).click()
+      await expect(field).toHaveValue('')
+      await page.goBack()
+      await expect(field).toHaveValue(question)
+      expect(sends).toHaveLength(1)
+      await page.getByRole('button',{name:'Retry',exact:true}).click()
+    }
+    await expect(page.locator('.sc-chat-transcript')).toContainText(answer.text)
+    await expect(field).toHaveValue('')
+    expect(creates).toHaveLength(1)
+    expect(sends).toHaveLength(fault==='saved'?1:2)
+    expect(sends[0].key).toBeTruthy()
+    expect(creates[0]).not.toBe(sends[0].key)
+    for(const send of sends)expect(send).toEqual({key:sends[0].key,body:{question,locale:'en'}})
+    expect(new Set(reads)).toEqual(new Set([sends[0].key]))
+  })
+}

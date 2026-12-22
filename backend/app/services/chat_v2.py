@@ -21,7 +21,7 @@ def answer(question, locale, sources, select: Selector):
             "citations":[match],"locale":locale}
 
 
-def groq_selector(client, report_usage=None, before_send=None):
+def groq_selector(client, report_usage=None, before_send=None, report_limits=None, *, pin_service_tier=False):
     """Use a caller-provided, zero-retry SDK client with admission after prompt validation."""
     import json
     from fastapi import HTTPException
@@ -36,18 +36,25 @@ def groq_selector(client, report_usage=None, before_send=None):
         # additional allowance for chat-template markers and the completion.
         if len((content+instruction).encode())+128>1200:
             return None
-        create = client.with_options(max_retries=0,timeout=8).chat.completions.create
+        endpoint = client.with_options(max_retries=0,timeout=8).chat.completions
+        create = endpoint.with_raw_response.create if report_limits else endpoint.create
         if before_send:
             before_send()
         try:
             result=create(
                 model="openai/gpt-oss-20b",reasoning_effort="low",max_completion_tokens=300,
                 response_format={"type":"json_object"},
+                **({"extra_body": {"service_tier":"on_demand"}} if pin_service_tier else {}),
                 messages=[{"role":"system","content":instruction},{"role":"user","content":content}])
+            if report_limits:
+                report_limits(result.headers)
+                result = result.parse()
             if report_usage:
                 report_usage(getattr(getattr(result, "usage", None), "total_tokens", None))
             selected=json.loads(result.choices[0].message.content)
-        except RateLimitError:
+        except RateLimitError as exc:
+            if report_limits:
+                report_limits(exc.response.headers)
             raise HTTPException(429,"provider_rate_limit") from None
         except APITimeoutError:
             raise HTTPException(503,"provider_timeout") from None
