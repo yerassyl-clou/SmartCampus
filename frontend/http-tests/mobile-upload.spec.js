@@ -289,3 +289,13 @@ for(const differentUser of [false,true]) test('draft resets on '+(differentUser?
   await expect(label(page,'Upload file')).toHaveCount(0)
   expect(f.writes).toEqual([])
 })
+
+test('add a document brings keyboard focus to the visible picker button', async ({page})=>{
+  const f=await openCourse(page,docx)
+  await label(page,'Chat').click()
+  await label(page,'Add a document').click()
+  const choose=label(page,'Choose a file')
+  await expect(choose).toBeVisible()
+  await expect(choose).toBeFocused()
+  expect(f.writes).toEqual([])
+})

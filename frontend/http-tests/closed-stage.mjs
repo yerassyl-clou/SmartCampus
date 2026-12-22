@@ -42,14 +42,15 @@ async function course(page,title) {
   await page.getByRole('dialog').getByRole('textbox').fill(title)
   await controls(page,'Save').click()
   await page.getByRole('link',{name:title,exact:true}).click()
-  await page.locator('input[type=file]').waitFor({state:'attached'})
+  await controls(page,'Documents').waitFor()
   await fits(page)
   return new URL(page.url()).pathname
 }
 async function upload(page, file, syllabus) {
-  if (await controls(page,'Documents').isVisible()) await controls(page,'Documents').click()
-  await page.locator('input[type=file]').setInputFiles(file)
+  await controls(page,'Documents').click()
   await page.getByRole('checkbox',{name:'This is a syllabus'}).setChecked(syllabus)
+  const [chooser] = await Promise.all([page.waitForEvent('filechooser'),controls(page,'Choose a file').click()])
+  await chooser.setFiles(file)
   const reserved=page.waitForResponse(r=>r.url().endsWith('/uploads'),{timeout:8000})
   await controls(page,'Upload file').click()
   const reservation=await reserved

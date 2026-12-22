@@ -81,7 +81,7 @@ export default function ServiceUpload({client,courseId,accessToken,t,perform,pen
     <details><summary>{t('uploadLimits')}</summary><small>{t('uploadPolicy')}</small></details>
     <small className="sc-muted">{t('textOnly')}</small>
     <div className="sc-work-file">
-      <Action form={formId} disabled={pending || !!transfer.current} aria-describedby="document-formats"
+      <Action data-document-picker="" form={formId} disabled={pending || !!transfer.current} aria-describedby="document-formats"
         onClick={choose}>{t('chooseFile')}</Action>
       {file && <span dir="auto">{file.name}</span>}
     </div>
