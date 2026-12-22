@@ -50,6 +50,7 @@ ERRORS = {
     "assistant_provider_minute_limit": 429,
     "assistant_provider_daily_limit": 429,
     "assistant_unavailable": 503,
+    "assistant_invalid_output": 503,
     "assistant_timeout": 504,
 }
 

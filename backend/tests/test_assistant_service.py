@@ -218,7 +218,7 @@ def test_ambiguous_network_terminal_and_no_fallback(lab):
     svc = sut.SynchronousAssistant(NOTICES, factory, hooks_factory=Runtime, enabled=True, send=send)
     with pytest.raises(AssistantFailure) as exc:
         svc.ask(**args)
-    assert exc.value.code == "assistant_unavailable"
+    assert exc.value.code == "assistant_delivery_uncertain"
     assert ("settlement","openrouter","uncertain",False) in events
     assert ("terminal","uncertain") in events and ("hold","cloudflare") not in events
 

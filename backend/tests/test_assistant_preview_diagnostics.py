@@ -284,6 +284,7 @@ def test_schema_details_are_private_and_never_enable_fallback_or_publish(lab, ca
         if not scoped:
             assert logs(caplog) == []
     assert outcomes[0] == outcomes[1]
+    assert outcomes[1][0] == "assistant_invalid_output"
     assert ("settlement", "openrouter", "invalid_output", False) in outcomes[1][1]
     assert ("hold", "cloudflare") not in outcomes[1][1]
     assert ("atomic-publish", "openrouter") not in outcomes[1][1]
@@ -295,9 +296,9 @@ def test_schema_details_are_private_and_never_enable_fallback_or_publish(lab, ca
     assert logs(caplog) == expected
 
 
-def test_v5_prompt_example_matches_the_strict_output_contract():
+def test_v6_prompt_example_matches_the_strict_output_contract():
     exemplar = prompt.SYSTEM.split("Format example (do not copy placeholders):\n", 1)[1].splitlines()[0]
-    assert prompt.SYSTEM_VERSION == "full-syllabus-v5"
+    assert prompt.SYSTEM_VERSION == "full-syllabus-v6"
     assert _decode(exemplar).model_dump() == {
         "status": "grounded", "claims": [{"text": "<source clause>", "quotes": ["<source clause>"]}], "note": "",
     }

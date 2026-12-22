@@ -14,7 +14,8 @@ from ..routes.v2.assistant import AssistantFailure, AssistantMessage
 from ..routes.v2.pg_chat import digest, messages
 from ..services.assistant.context import ContextError, MAX_CHUNKS
 from ..services.assistant.contracts import ProviderResult
-from ..services.assistant.validate import ValidatedAnswer, validate_answer
+from ..services.assistant.diagnostics import diagnostic
+from ..services.assistant.validate import ValidatedAnswer, validate_for_delivery
 
 
 @dataclass(frozen=True)
@@ -38,7 +39,9 @@ def validate_delivery(source: PreparedRequest, payload, result: ProviderResult) 
         or type(result.output_tokens) is not int or not 1 <= result.output_tokens <= 4_000_000
     ):
         raise AssistantFailure("assistant_unavailable")
-    body = validate_answer(result.content, source.source, locale=payload.locale, question=payload.question)
+    body = validate_for_delivery(result.content, source.source, locale=payload.locale, question=payload.question)
+    if body.withheld:
+        diagnostic(result.provider, "validation", body.withheld.value, usage_known=result.usage_known)
     return CheckedDelivery(
         result.provider, result.model, result.input_tokens if result.usage_known else None,
         result.output_tokens if result.usage_known else None, source.source.fingerprint,

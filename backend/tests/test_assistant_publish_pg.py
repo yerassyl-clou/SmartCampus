@@ -85,7 +85,8 @@ def test_exact_offsets_and_scope_metrics_use_existing_receipt(monkeypatch):
     assert not db_calls and not record_calls
 
 
-def test_real_pg_success_atomic_rollback_and_duplicate(monkeypatch, synthetic_chat_cluster):
+@pytest.mark.parametrize("expected_outcome", ["grounded", "partial", "uncertain", "invalid_output"])
+def test_real_pg_success_atomic_rollback_and_duplicate(monkeypatch, synthetic_chat_cluster, expected_outcome):
     """New additive migrations; no HTTP or real student data."""
     import json
     from datetime import timedelta
@@ -95,7 +96,11 @@ def test_real_pg_success_atomic_rollback_and_duplicate(monkeypatch, synthetic_ch
     from backend.app.data.assistant_follow_up_pg import check_references, find_references
     from backend.app.data.assistant_pg import RecipientNotice, _notice, _write_consent, prepare_request
     from backend.app.data.assistant_release_pg import ReleaseSequencePin, lock_production_release
-    from backend.app.data.assistant_runtime_pg import ExternalRuntime
+    from backend.app.data.assistant_runtime_pg import ExternalAttempt, ExternalRuntime
+    from backend.app.services.assistant.contracts import WireRequest
+    from backend.app.services.assistant.service import _replay_checked
+    from backend.app.routes.v2.pg_chat import history as get_page
+    from starlette.requests import Request
     from backend.app.routes.session import verified_claims
     from backend.app.routes.v2.assistant import ConsentWrite
     from backend.app.routes.v2.pg_chat import messages
@@ -216,10 +221,43 @@ def test_real_pg_success_atomic_rollback_and_duplicate(monkeypatch, synthetic_ch
                 SELECT smartcampus_private.assistant_mark_external_dispatch(%s,'openrouter',%s,%s) AS how
                 """, (operation,prepared.notice_version,prepared.source.fingerprint)).fetchone()
             assert expected["how"] == "ok"
-        content = json.dumps({"status":"grounded","claims":[
-            {"text":source_rows[0],"quotes":[source_rows[0]]},
-            {"text":source_rows[1],"quotes":[source_rows[1]]},
-        ],"note":""})
+        def page(ident, cursor=0, request_key=key):
+            request = Request({"type":"http", "headers":[(b"idempotency-key", str(request_key).encode())]})
+            request.state.request_id = "synthetic"
+            return get_page(request, ident, cursor=cursor, limit=1, actor=actor)["data"]
+
+        if expected_outcome in ("uncertain", "invalid_output"):
+            uncertain = expected_outcome == "uncertain"
+            wire = WireRequest("openrouter", MODEL, "https://fixture.invalid", {}, {})
+            attempt = ExternalAttempt(operation, "openrouter", MODEL, wire)
+            runtime.settle_failed(attempt, ProviderResult(
+                "openrouter", MODEL, error_class=expected_outcome, delivery_uncertain=uncertain,
+                usage_known=not uncertain, input_tokens=190, output_tokens=40,
+            ), latency_ms=10)
+            runtime.terminal(expected_outcome)
+            existing = prepare_request(actor=actor, key=key, thread_id=thread, payload=payload,
+                                       approved_notices=model_policy, dispatch_ready=True)
+            assert existing.state == ("uncertain" if uncertain else "failed")
+            retry = ExternalRuntime(actor=actor,key=key,operation=None,thread=thread,
+                                    payload=payload,prepared=None,approved_notices=model_policy)
+            with pytest.raises(AssistantFailure) as closed:
+                _replay_checked(retry, existing)
+            expected = "assistant_delivery_uncertain" if uncertain else "assistant_invalid_output"
+            assert closed.value.code == expected and closed.value.retry_after_seconds is None
+            assert page(thread) == {"items":[], "next_cursor":None}
+            with psycopg.connect(dsn) as db:
+                attempts = db.execute("""SELECT status,input_tokens,output_tokens
+                    FROM smartcampus_private.assistant_attempts WHERE operation_id=%s""", (operation,)).fetchall()
+                assert attempts == ([("uncertain", None, None)] if uncertain else [("invalid", 190, 40)])
+                result = db.execute("""SELECT result FROM smartcampus_private.workspace_requests
+                    WHERE owner_key=%s AND operation_id=%s""", (actor, key)).fetchone()[0]
+                assert result == {"assistant":True, "pending":False, "state":existing.state, "error":expected_outcome}
+            return
+
+        claims = [{"text":row, "quotes":[row]} for row in source_rows]
+        if expected_outcome == "partial":
+            claims.insert(0, {"text":"The midterm weight is 90%.", "quotes":[source_rows[1]]})
+        content = json.dumps({"status":"grounded","claims":claims,"note":""})
         checked = pub.validate_delivery(prepared, payload, ProviderResult(
             "openrouter",MODEL,finish_reason="stop",content=content,input_tokens=190,output_tokens=40,usage_known=True,
         ))
@@ -292,13 +330,22 @@ def test_real_pg_success_atomic_rollback_and_duplicate(monkeypatch, synthetic_ch
         assert first == publish()  # No count delta or duplicate writes.
         assert [c.quote for c in first.citations] == list(source_rows)
         receipt = check_db(done=True)
-        assert receipt == {"id":str(first.id),"assistant":True,"outcome":"grounded","provider":"openrouter","model":MODEL}
+        assert first.outcome == expected_outcome and "90%" not in first.text
+        assert receipt == {"id":str(first.id),"assistant":True,"outcome":expected_outcome,
+                           "provider":"openrouter","model":MODEL}
         with pub.transaction(actor, consent=True) as db:
             history = messages(db, actor, thread, limit=10)["items"]
         assert len(history) == 2 and history[0]["text"] == payload.question
         assert [c["quote"] for c in history[1]["citations"]] == list(source_rows)
         assert history[0] == {"id":history[0]["id"],"role":"user","text":payload.question}
         assert history[1] == first.model_dump(mode="json")
+
+        question_page = page(thread)
+        assert "acknowledged_id" not in question_page and question_page["items"] == history[:1]
+        cursor = int(question_page["next_cursor"])
+        answer_page = page(thread, cursor)
+        assert answer_page == {"items":history[1:], "next_cursor":None, "acknowledged_id":str(first.id)}
+        assert "acknowledged_id" not in page(thread, cursor, uuid4())
 
         follow_up = AssistantQuestion(question="And what about it?", locale="en", document_id=str(doc),
                                       include_recent_context=True)
@@ -331,6 +378,7 @@ def test_real_pg_success_atomic_rollback_and_duplicate(monkeypatch, synthetic_ch
             db.execute("""INSERT INTO smartcampus_private.document_text_manifests(owner_key,document_id,chunk_count,text_sha256)
                 SELECT owner_key,%s,chunk_count,text_sha256 FROM smartcampus_private.document_text_manifests WHERE document_id=%s""",
                 (other_doc,doc))
+        assert "acknowledged_id" not in page(other_thread)
         assert prepare_follow_up(selected_thread=other_thread).follow_up_refs is None
         assert prepare_follow_up(follow_up.model_copy(update={"document_id":other_doc})).follow_up_refs is None
 

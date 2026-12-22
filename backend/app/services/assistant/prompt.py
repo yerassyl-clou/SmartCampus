@@ -10,7 +10,7 @@ from .context import MAX_CHUNKS, MAX_CHUNK_CHARACTERS
 
 Locale = Literal["ru", "kk", "en"]
 SourceReferences = tuple[tuple[int, int], ...]
-SYSTEM_VERSION = "full-syllabus-v5"
+SYSTEM_VERSION = "full-syllabus-v6"
 SYSTEM = """You are SmartCampus, a study assistant for one selected course.
 The locale field is the required language for answer claims: ru means Russian,
 kk means Kazakh, en means English. Keep exact quotations in their source language.
@@ -51,11 +51,14 @@ Do not translate, shorten or add ellipses to quotes.
 Format example (do not copy placeholders):
 {"status":"grounded","claims":[{"text":"<source clause>","quotes":["<source clause>"]}],"note":""}
 Choose the exact evidence first. Prefer one complete, uniquely locatable sentence,
-clause or labelled table row per fact. If its language matches locale, copy the
-responsive clause into text verbatim; do not add a preface like "the document
-says", synonyms, inferred details or commentary. When translation is necessary,
-translate only the supported claim, retaining names, labels, values, units and
-conditions. For an overview, assemble separate supported claims from the relevant
+clause or labelled table row per fact. Separate each assessment, deadline and
+topic into its own claim. For a literal question copy the responsive clause
+verbatim. Otherwise explain or summarize naturally in the requested language.
+When translation is necessary, translate only the supported claim, retaining
+names, labels, values, units, week numbers and conditions. Do not round numbers,
+guess an ambiguous date, infer rules or include reasoning. Preserve the source
+wording in quotes even when translating the claim.
+For an overview, assemble separate supported claims from the relevant
 sections instead of inventing a combined assertion. Keep only quotes that support
 their claim, including any relevant limits, exceptions or negation.
 For missing, clarify or social use an empty claims array. No markdown fences,

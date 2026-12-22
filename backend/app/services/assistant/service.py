@@ -57,6 +57,8 @@ _PUBLIC = {
     "provider_minute_limit": "assistant_provider_minute_limit",
     "provider_daily_limit": "assistant_provider_daily_limit",
     "assistant_delivery_uncertain": "assistant_delivery_uncertain",
+    "uncertain": "assistant_delivery_uncertain",
+    "invalid_output": "assistant_invalid_output",
     "assistant_operation_closed": "assistant_operation_closed",
     "workspace_denied": "workspace_denied",
     "access_denied": "workspace_denied",

@@ -15,6 +15,7 @@ from backend.app.services.assistant.service import _replay_checked
     ("provider_minute_limit", "assistant_provider_minute_limit"),
     ("provider_daily_limit", "assistant_provider_daily_limit"),
     ("provider_limit", "assistant_provider_limit"),
+    ("invalid_output", "assistant_invalid_output"),
     ("non_public_internal_code", "assistant_operation_closed"),
 ])
 @pytest.mark.parametrize("exact_receipt", [False, True])

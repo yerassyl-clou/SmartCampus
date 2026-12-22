@@ -28,17 +28,19 @@ _SKIP = frozenset((
     "skipped_policy", "skipped_limit", "skipped_context_limit", "skipped_minute_limit",
     "skipped_daily_limit", "capacity_unverified", "route_unverified",
 ))
-_REPLAY_LIMIT_CODES = frozenset(("provider_limit", "provider_context_limit",
-                                 "provider_minute_limit", "provider_daily_limit"))
+_REPLAY_RECEIPT_CODES = frozenset((
+    "provider_limit", "provider_context_limit", "provider_minute_limit", "provider_daily_limit",
+    "invalid_output",
+))
 _SETTLED = frozenset(("invalid", "blocked", "rejected", "uncertain"))
 _DEFINITE = frozenset(("rate_limit", "provider_unavailable", "auth", "skipped_billing"))
 _TERMINAL_CODES = frozenset((
     "access_denied", "resource_missing", "source_missing", "text_incomplete",
     "assistant_consent_required", "assistant_notice_changed", "assistant_disabled", "assistant_follow_up_changed",
     "assistant_daily_limit", "assistant_rate_limit", "operation_conflict",
-    "adapter_invalid", "invalid_output", "provider_blocked", "provider_unavailable",
+    "adapter_invalid", "provider_blocked", "provider_unavailable",
     "auth", "rate_limit", "skipped_billing", "deadline", "uncertain",
-)) | _REPLAY_LIMIT_CODES
+)) | _REPLAY_RECEIPT_CODES
 
 
 def _stop(code):
@@ -385,7 +387,7 @@ class ExternalRuntime:
         if existing.state == "uncertain":
             raise RoutingStop("assistant_delivery_uncertain")
         if (existing.state == "cancelled" or existing.state == "failed"
-                and existing.terminal_error not in _REPLAY_LIMIT_CODES and self.operation is None):
+                and existing.terminal_error not in _REPLAY_RECEIPT_CODES and self.operation is None):
             # Legacy/simple readback stays closed. A duplicate claim may
             # instead only know the operation ID and read its exact receipt.
             raise RoutingStop("assistant_operation_closed")
@@ -406,7 +408,7 @@ class ExternalRuntime:
                 receipt = saved["result"] if saved else None
                 if existing.state == "failed":
                     error = op["error_class"]
-                    if (error in _REPLAY_LIMIT_CODES and existing.terminal_error in (None, error)
+                    if (error in _REPLAY_RECEIPT_CODES and existing.terminal_error in (None, error)
                             and isinstance(receipt, dict)
                             and receipt.get("assistant") is True and receipt.get("pending") is False
                             and receipt.get("state") == "failed" and receipt.get("error") == error):
