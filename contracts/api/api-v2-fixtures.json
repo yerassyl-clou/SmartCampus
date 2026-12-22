@@ -59,6 +59,7 @@
           "allowed_mode": "workspace",
           "current_notice_version": "v2.0.0",
           "notice_version": "v2.0.0",
+          "consent_state": "accepted",
           "prefs": {
             "locale": "en",
             "theme": "light"
@@ -86,10 +87,119 @@
           "allowed_mode": "workspace",
           "current_notice_version": "v2.0.0",
           "notice_version": null,
+          "consent_state": "missing",
           "prefs": {
             "locale": "en",
             "theme": "light"
           }
+        },
+        "request_id": "00000000-0000-0000-0000-000000000050"
+      }
+    },
+    {
+      "case_ids": ["T02", "T13"],
+      "scenario": "verified_actor_declined_current_consent",
+      "method": "GET",
+      "path": "/api/v2/session",
+      "role": "student",
+      "headers": {},
+      "request": null,
+      "status": 200,
+      "response_headers": {
+        "Cache-Control": "no-store"
+      },
+      "response": {
+        "data": {
+          "role": "student",
+          "verified": true,
+          "allowed_mode": "workspace",
+          "current_notice_version": "v2.0.0",
+          "notice_version": null,
+          "consent_state": "declined",
+          "prefs": {
+            "locale": "en",
+            "theme": "light"
+          }
+        },
+        "request_id": "00000000-0000-0000-0000-000000000050"
+      }
+    },
+    {
+      "case_ids": ["T02", "T13"],
+      "scenario": "verified_actor_declined_current_consent_after_prior_acceptance",
+      "method": "GET",
+      "path": "/api/v2/session",
+      "role": "student",
+      "headers": {},
+      "request": null,
+      "status": 200,
+      "response_headers": {
+        "Cache-Control": "no-store"
+      },
+      "response": {
+        "data": {
+          "role": "student",
+          "verified": true,
+          "allowed_mode": "workspace",
+          "current_notice_version": "v2.0.0",
+          "notice_version": "v1.9.0",
+          "consent_state": "declined",
+          "prefs": {
+            "locale": "en",
+            "theme": "light"
+          }
+        },
+        "request_id": "00000000-0000-0000-0000-000000000068"
+      }
+    },
+    {
+      "case_ids": ["T02", "T13"],
+      "scenario": "verified_actor_stale_prior_consent",
+      "method": "GET",
+      "path": "/api/v2/session",
+      "role": "student",
+      "headers": {},
+      "request": null,
+      "status": 200,
+      "response_headers": {
+        "Cache-Control": "no-store"
+      },
+      "response": {
+        "data": {
+          "role": "student",
+          "verified": true,
+          "allowed_mode": "workspace",
+          "current_notice_version": "v2.0.0",
+          "notice_version": "v1.9.0",
+          "consent_state": "stale",
+          "prefs": {
+            "locale": "en",
+            "theme": "light"
+          }
+        },
+        "request_id": "00000000-0000-0000-0000-000000000050"
+      }
+    },
+    {
+      "case_ids": ["T02", "T13"],
+      "scenario": "save_current_notice_decline",
+      "method": "POST",
+      "path": "/api/v2/session/consent",
+      "role": "student",
+      "headers": {
+        "Idempotency-Key": "00000000-0000-0000-0000-000000000066"
+      },
+      "request": {
+        "notice_version": "v2.0.0",
+        "accepted": false
+      },
+      "status": 200,
+      "response_headers": {
+        "Cache-Control": "no-store"
+      },
+      "response": {
+        "data": {
+          "accepted": false
         },
         "request_id": "00000000-0000-0000-0000-000000000050"
       }
@@ -658,7 +768,7 @@
               "literal": "Week 8",
               "source": {
                 "document_id": "00000000-0000-0000-0000-000000000003",
-                "chunk_id": "00000000-0000-0000-0000-000000000005",
+                "chunk_id": "00000000-0000-0000-0000-000000000006",
                 "page_or_section": "section 3",
                 "quote": "Discuss Week 8 draft."
               }
@@ -1115,7 +1225,7 @@
     },
     {
       "case_ids": ["T02", "T13"],
-      "scenario": "stale_or_declined_consent_submission",
+      "scenario": "stale_notice_version_submission",
       "method": "POST",
       "path": "/api/v2/session/consent",
       "role": "student",

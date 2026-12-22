@@ -11,7 +11,7 @@ const labels = {
   textOnly:['After processing we keep the extracted text and file details. The original is removed.',
     'После обработки сохраняются текст и сведения о файле. Оригинал удаляется.',
     'Өңдеуден кейін мәтін мен файл туралы мәліметтер сақталады. Түпнұсқа жойылады.'],
-  failed:['Could not read the document. Delete it and upload a readable file.','Не удалось прочитать документ. Удалите его и загрузите читаемый файл.','Құжатты оқу мүмкін болмады. Оны жойып, оқылатын файлды жүктеңіз.'],
+  failed:['Could not read this file reliably. Delete it and upload the original PDF/DOCX or a clearer scan.','Не удалось надёжно распознать файл. Удалите его и загрузите исходный PDF/DOCX или более чёткий скан.','Файлды анық оқу мүмкін болмады. Оны жойып, түпнұсқа PDF/DOCX файлын немесе анығырақ сканды жүктеңіз.'],
   processing:['Recognizing text','Распознаём','Мәтін танылуда'],
   waitProcessing:['Another file is being processed. Retry shortly.','Другой файл ещё обрабатывается. Повторите чуть позже.','Басқа файл әлі өңделуде. Кейінірек қайталаңыз.'],
   uploadPolicy:['Up to 15 uploads per person each day. Everyone shares up to 150 processing attempts, depending on available CPU.','До 15 загрузок на человека в сутки. На всех до 150 обработок в сутки, пока хватает вычислительных ресурсов.','Бір адамға күніне 15 жүктеуге дейін. Есептеу ресурстары жеткілікті болса, барлығына күніне 150 өңдеу әрекетіне дейін.'],
