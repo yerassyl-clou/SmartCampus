@@ -180,3 +180,47 @@ def test_no_invented_ects_total(line):
 def test_explicit_week_topic_line_citation_is_retained():
     a = ask("What is the topic of the third week?", src(("page:2", "Week 3: Topic: Query plans")))
     assert a["text"].startswith("Query plans") and a["citations"][0]["quote"] == "Week 3: Topic: Query plans"
+
+
+@pytest.mark.parametrize("q,locale,expected", [
+    ("How many ECTS credits does this course carry?", "en", "Course credits (ECTS): 6"),
+    ("Бұл пәнде қанша ECTS кредиті бар?", "kk", "Кредит саны (ECTS): 6"),
+])
+def test_exact_hosted_ects_paragraph_grounding(q, locale, expected):
+    line = ("Course: Release QA Synthetic ITPM. ECTS credits: 6. "
+            "The synthetic grading weight for the final exam is 64%.")
+    rows = src(("paragraph:2", line), ("table:1,row:1", "Week | Topic"),
+               ("table:1,row:4", "3 | Stakeholder interviews"))
+    p = plan(q, locale)
+    assert p.fields == ("ects",) and p.locale == locale
+    a = structured_answer(p, rows, {"ready"}, syllabus_ids={"d"})
+    assert a["kind"] == "grounded" and a["text"] == f"{expected} [1]"
+    assert len(a["citations"]) == 1
+    assert a["citations"][0]["quote"] == "ECTS credits: 6"
+    assert a["citations"][0]["page_or_section"] == "paragraph:2"
+
+
+@pytest.mark.parametrize("loc,line", [
+    ("paragraph:2", "Course: Mechanics. Credits: 6. Assessment: 64%."),
+    ("paragraph:2", "Course: Mechanics. ECTS credits: 64%."),
+    ("paragraph:2", "Course: Mechanics. ECTS credits: 6–8."),
+    ("paragraph:2", "Course: Mechanics. ECTS credits: 6 in Fall."),
+    ("paragraph:2", "Course: Mechanics. For example: ECTS credits: 7."),
+    ("paragraph:2", "Course: Mechanics. Transfer credits. ECTS credits: 7."),
+    ("paragraph:2", "Course: Mechanics. Prerequisites: Lab; ECTS credits: 7."),
+    ("paragraph:2", "Prerequisites: Mechanics.\nECTS credits: 7"),
+    ("paragraph:2", "Course: Mechanics. ECTS credits: see 2026 catalogue."),
+    ("paragraph:2", "Course: Mechanics | ECTS credits: 6. The final exam is 64%."),
+    ("paragraph:25", "Course: Mechanics. ECTS credits: 6. The final exam is 64%."),
+    ("table:2,row:1", "Course: Mechanics. ECTS credits: 6. The final exam is 64%."),
+])
+def test_inline_ects_does_not_lift_credits_from_unrelated_context(loc, line):
+    a = ask("How many ECTS credits does this course carry?", src((loc, line)))
+    assert a["kind"] == "insufficient" and not a["citations"]
+
+
+def test_inline_ects_decimal_and_multiple_explicit_values_stay_distinct():
+    a = ask("How many ECTS credits does this course carry?",
+            src(("paragraph:1", "Course: Mechanics; ECTS credits: 4.5. ECTS credits: 5.5.")))
+    assert "Version 1" in a["text"] and "Version 2" in a["text"]
+    assert "(ECTS): 4.5" in a["text"] and "(ECTS): 5.5" in a["text"]

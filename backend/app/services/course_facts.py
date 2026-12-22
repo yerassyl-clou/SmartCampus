@@ -54,10 +54,17 @@ ECTS_METADATA = re.compile(
     r"|кредиттер саны\s*\(ECTS\))\s*[:=|–—-]\s*"
     r"(?P<value>\d{1,2}(?:[.,]\d{1,2})?)"
     r"(?:\s*ECTS(?:\s+credits?)?)?\s*[.]?", re.I)
+# A cover paragraph can contain multiple sentences. Accept an explicit ECTS
+# field on its own within that paragraph, but never fish through arbitrary
+# prose or across a prerequisite, example, table cell, or other field.
+COVER_PREFIX = re.compile(
+    r"[ \t]*(?:(?:course|module)(?: name| title| code)?|title|semester)"
+    r"\s*[:=–—-]\s*[^|:]+", re.I)
+CLAUSE_END = re.compile(r"[.!?](?=[ \t]|$)|;")
 # Only standalone lines in introductory course metadata are eligible, not
 # e.g. a prerequisite's workload, an example or a minimum to graduate.
 META_STOP = re.compile(r"^\s*(?:prerequisites?|corequisites?|course prerequisites?|admission requirements?|"
-                       r"пререквизиты|предварительные требования|graduation requirements?)\s*[:–—-]?\s*$", re.I)
+                       r"пререквизиты|предварительные требования|graduation requirements?)\s*(?:[:–—-].*)?$", re.I)
 
 ORDINALS = (
     ("first", "перв"), ("second", "втор"), ("third", "треть"), ("fourth", "четв[её]рт"),
@@ -148,10 +155,32 @@ def _located_lines(part):
         yield match[0], match.span()
 
 
+def _cover_ects(line, start):
+    offset = 0
+    for sep in [*CLAUSE_END.finditer(line), None]:
+        end = sep.start() if sep else len(line)
+        clause = line[offset:end].strip()
+        hit = ECTS_METADATA.fullmatch(clause)
+        if hit:
+            left = offset + len(line[offset:end]) - len(line[offset:end].lstrip())
+            yield hit["value"], (start + left, start + left + len(clause))
+        elif not COVER_PREFIX.fullmatch(clause):
+            break
+        if sep:
+            offset = sep.end()
+
+
 def credits(blocks, locale, *, ects_only=False):
     """Trust labeled metadata only. Different stated values require disambiguation."""
     found = {}
     metadata = True
+
+    def add(value, unit, part, span):
+        if not ects_only or unit == "ECTS":
+            label = {"ru": "Количество кредитов", "kk": "Кредит саны"}.get(locale, "Course credits")
+            display = f"{label} (ECTS)" if unit == "ECTS" else label
+            found.setdefault((value, unit), Fact(f"{display}: {value}", (part.excerpt(*span),)))
+
     for part in blocks:
         # Bare 'N credits' is a common cover-page convention. Restrict it
         # to the cover/opening paragraphs; don't lift it from later sections.
@@ -167,10 +196,10 @@ def credits(blocks, locale, *, ects_only=False):
             if explicit or (hit and (hit[1] or on_cover)):
                 value = explicit["value"] if explicit else hit[1] or hit[2]
                 unit = "ECTS" if re.search(r"\bECTS\b", line, re.I) else "credits"
-                if ects_only and unit != "ECTS":
-                    continue
-                display = {"ru": "Количество кредитов", "kk": "Кредит саны"}.get(locale, "Course credits") + (" (ECTS)" if unit == "ECTS" else "")
-                found.setdefault((value, unit), Fact(f"{display}: {value}", (part.excerpt(*span),)))
+                add(value, unit, part, span)
+            elif on_cover:
+                for value, clause_span in _cover_ects(line, span[0]):
+                    add(value, "ECTS", part, clause_span)
     return list(found.values())
 
 
