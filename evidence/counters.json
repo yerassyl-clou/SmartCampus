@@ -1,0 +1,213 @@
+{
+  "productiondb": [
+    {
+      "utc": "2026-12-21 18:46:41.705727+00",
+      "db_bytes": 18675379,
+      "storage_objects": 0,
+      "db_connections": 8,
+      "max_connections": "60",
+      "production": true,
+      "public_tables_rls_off": 1,
+      "public_tables": 33,
+      "cron": false,
+      "budget_ms": 82179,
+      "measured_ms": 46978,
+      "uploads_today": 14,
+      "ai_counted_today": 5,
+      "charged_today": 1263,
+      "stale": 0
+    }
+  ],
+  "previewdb": [
+    {
+      "utc": "2026-12-21 18:46:42.553451+00",
+      "db_bytes": 16807603,
+      "storage_objects": 0,
+      "db_connections": 7,
+      "max_connections": "60",
+      "production": false,
+      "public_tables_rls_off": 0,
+      "public_tables": 33,
+      "cron": false,
+      "budget_ms": 34349,
+      "measured_ms": 10624,
+      "uploads_today": 11,
+      "ai_counted_today": 3,
+      "charged_today": 778,
+      "stale": 0
+    }
+  ],
+  "productionmidnight": [
+    {
+      "has_cleanup_guard": false,
+      "has_participants": true,
+      "attempts_today": 0,
+      "counted_today": 0,
+      "time": "2026-12-21 19:00:36.036034+00"
+    }
+  ],
+  "previewmidnight": [
+    {
+      "has_cleanup_guard": false,
+      "has_participants": true,
+      "attempts_today": 0,
+      "counted_today": 0,
+      "time": "2026-12-21 19:00:36.790083+00"
+    }
+  ],
+  "lastproduction": [
+    {
+      "captured_utc": "2026-12-21 19:34:12.695913+00",
+      "migration_rows": 25,
+      "recent": [
+        {
+          "version": "20261221175833",
+          "name": "syllabus_window"
+        },
+        {
+          "version": "20261220160722",
+          "name": "processing_cpu_budget"
+        },
+        {
+          "version": "20261220153450",
+          "name": "personal_uploads"
+        },
+        {
+          "version": "20261220153447",
+          "name": "chat_dispatch"
+        },
+        {
+          "version": "20261220131423",
+          "name": "profile_names"
+        }
+      ],
+      "production": true,
+      "connections": 7,
+      "maximum": "60",
+      "objects": 0,
+      "parts": 0,
+      "stale": 0,
+      "budget_ms": 82179,
+      "measured_ms": 46978,
+      "attempts_today": 0,
+      "ai_today": 0,
+      "guard": false,
+      "cron_found": false,
+      "no_rls": [
+        "consent_policy"
+      ]
+    }
+  ],
+  "lastpreview": [
+    {
+      "captured_utc": "2026-12-21 19:34:13.612526+00",
+      "migration_rows": 24,
+      "recent": [
+        {
+          "version": "20261221174232",
+          "name": "syllabus_window"
+        },
+        {
+          "version": "20261220155944",
+          "name": "processing_cpu_budget"
+        },
+        {
+          "version": "20261220155903",
+          "name": "processing_cpu_budget"
+        },
+        {
+          "version": "20261220152354",
+          "name": "personal_uploads"
+        },
+        {
+          "version": "20261220152344",
+          "name": "chat_dispatch"
+        }
+      ],
+      "production": false,
+      "connections": 7,
+      "maximum": "60",
+      "objects": 0,
+      "parts": 0,
+      "stale": 0,
+      "budget_ms": 44683,
+      "measured_ms": 13648,
+      "attempts_today": 5,
+      "ai_today": 2,
+      "guard": false,
+      "cron_found": false,
+      "no_rls": null
+    }
+  ],
+  "slice": [
+    {
+      "qa": "A",
+      "new": true,
+      "files": 26,
+      "ready": 26,
+      "inbound": 48,
+      "outbound": 48,
+      "syllabi": 10,
+      "dau": false,
+      "mau": true,
+      "used_today": 0
+    },
+    {
+      "qa": "B",
+      "new": true,
+      "files": 15,
+      "ready": 15,
+      "inbound": 3,
+      "outbound": 3,
+      "syllabi": 2,
+      "dau": false,
+      "mau": true,
+      "used_today": 0
+    }
+  ],
+  "qaAfter": [
+    {
+      "qa": "A",
+      "new": true,
+      "files": 31,
+      "ready": 31,
+      "inbound": 61,
+      "outbound": 61,
+      "syllabi": 15,
+      "dau": true,
+      "mau": true,
+      "used_today": 2
+    },
+    {
+      "qa": "B",
+      "new": true,
+      "files": 15,
+      "ready": 15,
+      "inbound": 3,
+      "outbound": 3,
+      "syllabi": 2,
+      "dau": false,
+      "mau": true,
+      "used_today": 0
+    }
+  ],
+  "previewToday": [
+    {
+      "state": "settled",
+      "outcome_code": "groq",
+      "n": 2,
+      "charged": 481
+    }
+  ],
+  "previewCleanup": [
+    {
+      "starts": 5,
+      "measured_ms": 3024,
+      "budget_ms": 10334,
+      "parts": 0,
+      "objects": 0,
+      "stale": 0,
+      "test_courses": 0
+    }
+  ]
+}

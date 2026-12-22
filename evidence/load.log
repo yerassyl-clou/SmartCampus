@@ -1,0 +1,21 @@
+50 simultaneous submissions: {200: 50}, p50 1286.3ms, p95 1578.4ms, max 1614.2ms
+PASS: 6/user, 60/global, independent 4, expiry, replay, 100 owner-scoped citations, zero Groq
+52 students, 4 workers, 208 requests in 3.55s, p50 58.9ms p95 137.3ms
+synthetic=False accounts pages=[0] CSV=0
+synthetic=True accounts pages=[25, 25, 2, 0] CSV=52
+search.log:search {'200 grounded': 2, '429 chat_rate_limit': 48} all_ms p50 p95 max 2083.7 2103.2 2116.1 client_api_cpu_s 0.374 wall_s 2.143
+search.log:429 chat_rate_limit p95_ms 2103.2
+search.log:200 grounded p95_ms 2095.4
+search.log:ledger, messages (0, 4)
+load.log:search {'429 chat_rate_limit': 46, '503 provider_unavailable': 4} all_ms p50 p95 max 1006.9 1028.3 1031.4 client_api_cpu_s 0.315 wall_s 1.04
+load.log:503 provider_unavailable p95_ms 999.9
+load.log:429 chat_rate_limit p95_ms 1028.3
+load.log:ledger, messages (0, 0)
+load.log:docx_bytes 36640
+load.log:upload {'204 ': 50} all_ms p50 p95 max 1673.6 1844.6 1847.0 client_api_cpu_s 0.533 wall_s 1.854
+load.log:204  p95_ms 1844.6
+load.log:finalize {'200 ': 2, '409 processing_in_progress': 48} all_ms p50 p95 max 904.8 966.4 967.8 client_api_cpu_s 0.294 wall_s 0.977
+load.log:200  p95_ms 967.8
+load.log:409 processing_in_progress p95_ms 965.9
+load.log:ready,parts,attempts,budget_ms,measured_ms (2, 48, 2, 2597, 71)
+load.log:retry_once 200  (3, 47, 3, 3857, 78)

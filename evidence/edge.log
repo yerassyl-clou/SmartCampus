@@ -1,0 +1,15 @@
+first focus Skip to content
+initial theme Theme · Light
+after space and reload Тақырып · Күңгірт kk
+theme-kk [ 'kk', 0 ]
+courses before 4 current 10 button enabled? true
+at boundary [
+  'Courses',
+  'Courses',
+  'New course',
+  'New course',
+  'Course name',
+  'Course limit reached (10).'
+]
+course-limit [ 'en', 0 ]
+after reload count 10

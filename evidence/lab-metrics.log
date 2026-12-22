@@ -1,0 +1,50 @@
+consent-ru [ 'ru', 0 ]
+consent-kk [ 'kk', 0 ]
+consent-en [ 'en', 0 ]
+empty-1280-ru [ 'ru', 0 ]
+empty-1280-kk [ 'kk', 0 ]
+empty-1280-en [ 'en', 0 ]
+2026-12-21T23:59:59.922867+05:00 [
+  [ 'total_registered', 2, 'complete' ],
+  [ 'new_registered', 0, 'partial' ],
+  [ 'active_accounts', 2, 'partial' ],
+  [ 'rolling_30_day_mau', 2, 'partial' ],
+  [ 'document_uploaded', 7, 'partial' ],
+  [ 'document_ready', 6, 'partial' ],
+  [ 'syllabus_uploaded', 7, 'partial' ],
+  [ 'user_messages', 19, 'partial' ],
+  [ 'assistant_messages', 19, 'partial' ],
+  [ 'chat_users', 2, 'partial' ],
+  [ 'daily_active_history', null, 'unavailable' ],
+  [ 'syllabus_ready', 6, 'partial' ]
+]
+empty-1280-ru [ 'ru', 0 ]
+empty-1280-kk [ 'kk', 0 ]
+empty-1280-en [ 'en', 0 ]
+2026-12-22T00:00:11.543691+05:00 [
+  [ 'total_registered', 2, 'complete' ],
+  [ 'new_registered', 0, 'partial' ],
+  [ 'active_accounts', 0, 'complete' ],
+  [ 'rolling_30_day_mau', 2, 'partial' ],
+  [ 'document_uploaded', 7, 'partial' ],
+  [ 'document_ready', 6, 'partial' ],
+  [ 'syllabus_uploaded', 7, 'partial' ],
+  [ 'user_messages', 19, 'partial' ],
+  [ 'assistant_messages', 19, 'partial' ],
+  [ 'chat_users', 2, 'partial' ],
+  [ 'daily_active_history', null, 'unavailable' ],
+  [ 'syllabus_ready', 6, 'partial' ]
+]
+table [ 'Student\nQA\n\t2\t9', 'Student\nQA\n\t5\t10' ]
+after-midnight [ 'en', 0 ]
+ru [ 'Активность по аккаунтам' ]
+report-ru [ 'ru', 0 ]
+kk [ 'Аккаунттар бойынша белсенділік' ]
+report-kk [ 'kk', 0 ]
+en [ 'Activity by account' ]
+report-en [ 'en', 0 ]
+CSV rows [
+  [ 'document_uploaded', 'user_messages' ],
+  [ '2', '9' ],
+  [ '5', '10' ]
+] no email/name true

@@ -1,0 +1,33 @@
+Local Chromium 390px. Usage 6 of 6 and 429 chat_limit simulated, local answers from real local API.
+daily-en [ 'en', 0 ]
+[
+  'No messages yet.',
+  '',
+  'AI limit reached. Local answers still work.',
+  '',
+  'Question',
+  'AI requests today: 6/6',
+  'AI limit reached until midnight in Almaty. Local answers still work.'
+]
+daily-ru [ 'ru', 0 ]
+[
+  'Сообщений пока нет.',
+  '',
+  'Достигнут лимит ИИ. Локальные ответы доступны.',
+  '',
+  'Вопрос',
+  'Запросы к ИИ за день: 6/6',
+  'Лимит ИИ исчерпан до 00:00 по Алматы. Локальные ответы доступны.'
+]
+daily-kk [ 'kk', 0 ]
+[
+  'Әзірге хабарлама жоқ.',
+  '',
+  'ЖИ шегіне жеттіңіз. Жергілікті жауаптар қолжетімді.',
+  '',
+  'Сұрақ',
+  'Бүгінгі ЖИ сұраулары: 6/6',
+  'ЖИ шегі Алматы уақытымен 00:00-ге дейін таусылды. Жергілікті жауаптар қолжетімді.'
+]
+Final exam | 64%
+daily-local [ 'en', 0 ]

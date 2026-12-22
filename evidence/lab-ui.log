@@ -1,0 +1,147 @@
+consent-ru [ 'ru', 0 ]
+consent-kk [ 'kk', 0 ]
+consent-en [ 'en', 0 ]
+empty-1440-ru [ 'ru', 0 ]
+empty-1440-kk [ 'kk', 0 ]
+empty-1440-en [ 'en', 0 ]
+A.pdf A.pdf
+Ready
+Source excerpt
+Delete document
+doc-A [ 'en', 0 ]
+Q 1 200 grounded Квизы — 28% [1]
+Итоговый экзамен — 72% [2] [
+  [ 'page:2,row:2', 'Quizzes | 28%' ],
+  [ 'page:2,row:3', 'Final exam | 72%' ]
+]
+opened 1 1 matches true [ 'Page 2 · Row 2' ]
+source-1-1 [ 'en', 0 ]
+opened 1 2 matches true [ 'Page 2 · Row 3' ]
+source-1-2 [ 'en', 0 ]
+Q 2 200 grounded Описание курса — «Students design project schedules and manage risks.» [1] [ [ 'page:1', 'Students design project schedules and manage risks.' ] ]
+opened 2 1 matches true [ 'Page 1' ]
+source-2-1 [ 'en', 0 ]
+Q 3 200 insufficient Не удалось подтвердить описание этого курса. Уточните название или выберите нужный курс. []
+nocite-3 [ 'en', 0 ]
+Q 4 200 insufficient I could not verify that in the course materials. []
+nocite-4 [ 'en', 0 ]
+Q 5 200 grounded The source says: «Prerequisites: Logic (2 ECTS credits).» [ [ 'page:1', 'Prerequisites: Logic (2 ECTS credits).' ] ]
+opened 5 1 matches true [ 'Page 1' ]
+source-5-1 [ 'en', 0 ]
+Q 6 200 grounded The source says: «Orchid fieldwork is due on 2027-02-18.» [ [ 'page:2', 'Orchid fieldwork is due on 2027-02-18.' ] ]
+opened 6 1 matches true [ 'Page 2' ]
+source-6-1 [ 'en', 0 ]
+Q 7 200 insufficient В доступных источниках не удалось найти ответ на остальную часть вопроса. []
+nocite-7 [ 'en', 0 ]
+Q 8 200 insufficient Курс материалдарынан жауапты растау мүмкін болмады. []
+nocite-8 [ 'kk', 0 ]
+E.pdf E.pdf
+Ready
+Source excerpt
+Delete document
+doc-E [ 'en', 0 ]
+Q 13 200 grounded Данные в документах различаются. Уточните, какая версия действует.
+Вариант 1
+Итоговый экзамен — 60% [1]
+Вариант 2
+Итоговый экзамен — 72% [2] [
+  [ 'page:1,row:3', 'Final exam | 60%' ],
+  [ 'page:2,row:3', 'Final exam | 72%' ]
+]
+opened 13 1 matches true [ 'Page 1 · Row 3' ]
+source-13-1 [ 'en', 0 ]
+opened 13 2 matches true [ 'Page 2 · Row 3' ]
+source-13-2 [ 'en', 0 ]
+empty-390-ru [ 'ru', 0 ]
+empty-390-kk [ 'kk', 0 ]
+empty-390-en [ 'en', 0 ]
+B.docx B.docx
+Ready
+Source excerpt
+Delete document
+doc-B [ 'en', 0 ]
+Q 9 200 grounded Описание курса — «Студенты изучают протокол HTTP и создают веб-формы.» [1]
+Итоговый экзамен — 65% [2] [
+  [
+    'paragraph:2',
+    'Студенты изучают протокол HTTP и создают веб-формы.'
+  ],
+  [ 'table:1,row:2', 'Final exam | 65%' ]
+]
+opened 9 1 matches true [ 'Paragraph 2' ]
+source-9-1 [ 'en', 0 ]
+opened 9 2 matches true [ 'Table 1 · Row 2' ]
+source-9-2 [ 'en', 0 ]
+Q 10 200 grounded Квизы — 35% [1]
+Итоговый экзамен — 65% [2] [
+  [ 'table:1,row:1', 'Quizzes | 35%' ],
+  [ 'table:1,row:2', 'Final exam | 65%' ]
+]
+opened 10 1 matches true [ 'Table 1 · Row 1' ]
+source-10-1 [ 'en', 0 ]
+opened 10 2 matches true [ 'Table 1 · Row 2' ]
+source-10-2 [ 'en', 0 ]
+C.pdf C.pdf
+Ready
+Source excerpt
+Delete document
+doc-C [ 'en', 0 ]
+Q 11 200 grounded Final exam — 64% [1] [ [ 'page:1', 'Final exam | 64%' ] ]
+opened 11 1 matches true [ 'Page 1' ]
+source-11-1 [ 'en', 0 ]
+D.pdf D.pdf
+Ready
+Source excerpt
+Delete document
+doc-D [ 'en', 0 ]
+Q 12 200 insufficient В доступных источниках не удалось найти вес экзамена. []
+nocite-12 [ 'en', 0 ]
+Broken.pdf Broken.pdf
+Could not read the document. Delete it and upload a readable file.
+Delete document
+doc-B [ 'en', 0 ]
+failed-ru [ 'ru', 0 ]
+failed-kk [ 'kk', 0 ]
+failed-en [ 'en', 0 ]
+C.pdf C.pdf
+Ready
+Source excerpt
+Delete document
+doc-C [ 'en', 0 ]
+recovery-ok [ 'en', 0 ]
+doc-B [ 'en', 0 ]
+deadlines-en [ 'en', 0 ]
+deadlines-kk [ 'kk', 0 ]
+deadlines-ru [ 'ru', 0 ]
+Q 11 200 grounded Final exam — 64% [1] [ [ 'page:1', 'Final exam | 64%' ] ]
+opened 11 1 matches true [ 'Page 1' ]
+source-11-1 [ 'en', 0 ]
+Q 11 200 grounded Final exam — 64% [1] [ [ 'page:1', 'Final exam | 64%' ] ]
+opened 11 1 matches true [ 'Page 1' ]
+source-11-1 [ 'en', 0 ]
+Q 11 200 grounded Final exam — 64% [1] [ [ 'page:1', 'Final exam | 64%' ] ]
+opened 11 1 matches true [ 'Page 1' ]
+source-11-1 [ 'en', 0 ]
+Q 11 200 grounded Final exam — 64% [1] [ [ 'page:1', 'Final exam | 64%' ] ]
+opened 11 1 matches true [ 'Page 1' ]
+source-11-1 [ 'en', 0 ]
+Q 11 200 grounded Final exam — 64% [1] [ [ 'page:1', 'Final exam | 64%' ] ]
+opened 11 1 matches true [ 'Page 1' ]
+source-11-1 [ 'en', 0 ]
+Q 11 200 grounded Final exam — 64% [1] [ [ 'page:1', 'Final exam | 64%' ] ]
+opened 11 1 matches true [ 'Page 1' ]
+source-11-1 [ 'en', 0 ]
+Q 11 429 chat_rate_limit undefined undefined
+error-11 [ 'en', 0 ]
+deleted course names still visible: 0
+Remaining deadlines 0
+after-delete [ 'en', 0 ]
+Q 14 200 insufficient I could not verify exam weight. []
+nocite-14 [ 'en', 0 ]
+Q 15 200 grounded Итоговый экзамен — 64% [1] [ [ 'page:1', 'Final exam | 64%' ] ]
+opened 15 1 matches true [ 'Page 1' ]
+source-15-1 [ 'en', 0 ]
+Q 16 200 grounded The source says: «Prerequisites: Logic (2 ECTS credits).» [ [ 'page:1', 'Prerequisites: Logic (2 ECTS credits).' ] ]
+opened 16 1 matches true [ 'Page 1' ]
+source-16-1 [ 'en', 0 ]
+denied [ 'en', 0 ]

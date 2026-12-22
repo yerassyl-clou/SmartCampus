@@ -1,0 +1,26 @@
+Clean install passed 22 migrations
+Upgrade passed 22 migrations
+deadline, second chunk in both paths, replay and persisted chat passed
+mobile PDF citation and mutual student isolation passed
+operator ACL, expiry, UI/JSON/CSV, snapshot parity and isolation passed
+HTTP 403 /api/v2/documents/…/source
+consent rollover and independent reacceptance passed
+Restored and verified 50 tables, 0 files, 3 active ready documents. 
+profile, twins, mobile, relogin, immutable snapshot, private CSV and reset passed
+deleted file, logout, revoked session and no external connections passed
+2x rollback/reapply OK, ledger and start_chat retained, disposable empty socket DB
+registered after release, zero activity [('total_registered', 52, 'complete'), ('new_registered', 52, 'partial'), ('active_accounts', 0, 'partial'), ('rolling_30_day_mau', 0, 'partial')]
+pytest.log 293 passed, 12 skipped, 1 warning in 23.25s
+all.log 296 passed, 1 warning, 9 errors in 120.10s (0:02:00)
+rerun.log 303 passed, 1 warning in 43.40s
+frontui.log   15 passed (13.6s)
+ℹ tests 34
+ℹ suites 0
+ℹ pass 34
+ℹ fail 0
+ℹ cancelled 0
+ℹ skipped 0
+ℹ todo 0
+ℹ duration_ms 432.340166
+Combined offline suite, LC_ALL=C, SMARTCAMPUS_CHAT_TEST=1 SMARTCAMPUS_POSTGRES_TEST=1, warning Starlette TestClient deprecation
+305 passed, 1 warning in 97.12s (0:01:37)

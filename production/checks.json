@@ -1,0 +1,407 @@
+{
+  "base": [
+    {
+      "captured_utc": "2026-12-22 06:36:00.120122+00",
+      "migration_rows": 25,
+      "recent": [
+        {
+          "version": "20261221175833",
+          "name": "syllabus_window"
+        },
+        {
+          "version": "20261220160722",
+          "name": "processing_cpu_budget"
+        },
+        {
+          "version": "20261220153450",
+          "name": "personal_uploads"
+        },
+        {
+          "version": "20261220153447",
+          "name": "chat_dispatch"
+        },
+        {
+          "version": "20261220131423",
+          "name": "profile_names"
+        }
+      ],
+      "production": true,
+      "connections": 7,
+      "maximum": "60",
+      "objects": 0,
+      "parts": 0,
+      "stale": 0,
+      "budget_ms": 82179,
+      "measured_ms": 46978,
+      "attempts_today": 0,
+      "ai_today": 0,
+      "guard": false,
+      "cron_found": false,
+      "no_rls": [
+        "consent_policy"
+      ]
+    }
+  ],
+  "pr0": [
+    {
+      "label": "A",
+      "registered": true,
+      "role": "student",
+      "active": true,
+      "is_admin": false,
+      "verified_consent": true,
+      "current_consent": true,
+      "courses": 1,
+      "used": 0
+    },
+    {
+      "label": "B",
+      "registered": true,
+      "role": "student",
+      "active": true,
+      "is_admin": false,
+      "verified_consent": true,
+      "current_consent": true,
+      "courses": 1,
+      "used": 0
+    },
+    {
+      "label": "O",
+      "registered": true,
+      "role": "operator",
+      "active": true,
+      "is_admin": true,
+      "verified_consent": true,
+      "current_consent": true,
+      "courses": 0,
+      "used": 0
+    }
+  ],
+  "prmembers": [
+    {
+      "students": 2,
+      "runs": 1,
+      "approved": 2
+    }
+  ],
+  "records0": [
+    {
+      "active_courses": 1,
+      "audit_courses": 0,
+      "documents": 1,
+      "threads": 1
+    },
+    {
+      "active_courses": 1,
+      "audit_courses": 0,
+      "documents": 2,
+      "threads": 1
+    }
+  ],
+  "prod-before": {
+    "as_of": "2026-12-22T06:37:03.098004+00:00",
+    "observed_from": "2026-12-20T06:08:20.127803+00:00",
+    "effective_from": "2026-12-20T06:08:20.127803+00:00",
+    "coverage_status": "partial",
+    "uploaded_inbound": [
+      [
+        "1",
+        "1"
+      ],
+      [
+        "4",
+        "8"
+      ]
+    ]
+  },
+  "before": [
+    {
+      "qa": "A",
+      "new": false,
+      "files": 4,
+      "ready": 4,
+      "inbound": 8,
+      "outbound": 8,
+      "syllabi": 2,
+      "dau": false,
+      "mau": true,
+      "used_today": 0
+    },
+    {
+      "qa": "B",
+      "new": false,
+      "files": 1,
+      "ready": 1,
+      "inbound": 1,
+      "outbound": 1,
+      "syllabi": 0,
+      "dau": false,
+      "mau": true,
+      "used_today": 0
+    }
+  ],
+  "prod6": [
+    {
+      "qa": "A",
+      "new": false,
+      "files": 5,
+      "ready": 5,
+      "inbound": 14,
+      "outbound": 14,
+      "syllabi": 3,
+      "dau": true,
+      "mau": true,
+      "used_today": 0
+    },
+    {
+      "qa": "B",
+      "new": false,
+      "files": 1,
+      "ready": 1,
+      "inbound": 1,
+      "outbound": 1,
+      "syllabi": 0,
+      "dau": false,
+      "mau": true,
+      "used_today": 0
+    }
+  ],
+  "ledger6": [],
+  "ledger8": [
+    {
+      "state": "settled",
+      "outcome_code": "groq",
+      "n": 2,
+      "charged": 505
+    }
+  ],
+  "prod8": [
+    {
+      "qa": "A",
+      "new": false,
+      "files": 5,
+      "ready": 5,
+      "inbound": 16,
+      "outbound": 16,
+      "syllabi": 3,
+      "dau": true,
+      "mau": true,
+      "used_today": 2
+    },
+    {
+      "qa": "B",
+      "new": false,
+      "files": 1,
+      "ready": 1,
+      "inbound": 1,
+      "outbound": 1,
+      "syllabi": 0,
+      "dau": false,
+      "mau": true,
+      "used_today": 0
+    }
+  ],
+  "scope9": [
+    {
+      "active_courses": 1,
+      "active_docs": 2,
+      "active_threads": 1,
+      "active_deadlines": 1
+    }
+  ],
+  "scope11": [
+    {
+      "active_courses": 1,
+      "active_docs": 1,
+      "active_threads": 1,
+      "active_deadlines": 0
+    }
+  ],
+  "prod11": [
+    {
+      "qa": "A",
+      "new": false,
+      "files": 7,
+      "ready": 7,
+      "inbound": 19,
+      "outbound": 19,
+      "syllabi": 5,
+      "dau": true,
+      "mau": true,
+      "used_today": 2
+    },
+    {
+      "qa": "B",
+      "new": false,
+      "files": 1,
+      "ready": 1,
+      "inbound": 1,
+      "outbound": 1,
+      "syllabi": 0,
+      "dau": false,
+      "mau": true,
+      "used_today": 0
+    }
+  ],
+  "scope12": [
+    {
+      "active_courses": 1,
+      "active_docs": 0,
+      "active_threads": 1,
+      "active_deadlines": 0
+    }
+  ],
+  "prod13": [
+    {
+      "qa": "A",
+      "new": false,
+      "files": 9,
+      "ready": 9,
+      "inbound": 21,
+      "outbound": 21,
+      "syllabi": 7,
+      "dau": true,
+      "mau": true,
+      "used_today": 2
+    },
+    {
+      "qa": "B",
+      "new": false,
+      "files": 1,
+      "ready": 1,
+      "inbound": 1,
+      "outbound": 1,
+      "syllabi": 0,
+      "dau": false,
+      "mau": true,
+      "used_today": 0
+    }
+  ],
+  "prod-after": {
+    "as_of": "2026-12-22T07:03:49.661881+00:00",
+    "observed_from": "2026-12-20T06:08:20.127803+00:00",
+    "effective_from": "2026-12-20T06:08:20.127803+00:00",
+    "coverage_status": "partial",
+    "uploaded_inbound": [
+      [
+        "1",
+        "1"
+      ],
+      [
+        "9",
+        "21"
+      ]
+    ]
+  },
+  "after": [
+    {
+      "qa": "A",
+      "new": false,
+      "files": 9,
+      "ready": 9,
+      "inbound": 21,
+      "outbound": 21,
+      "syllabi": 7,
+      "dau": true,
+      "mau": true,
+      "used_today": 2
+    },
+    {
+      "qa": "B",
+      "new": false,
+      "files": 1,
+      "ready": 1,
+      "inbound": 1,
+      "outbound": 1,
+      "syllabi": 0,
+      "dau": false,
+      "mau": true,
+      "used_today": 0
+    }
+  ],
+  "endDB": [
+    {
+      "captured_utc": "2026-12-22 07:04:12.794124+00",
+      "migration_rows": 25,
+      "recent": [
+        {
+          "version": "20261221175833",
+          "name": "syllabus_window"
+        },
+        {
+          "version": "20261220160722",
+          "name": "processing_cpu_budget"
+        },
+        {
+          "version": "20261220153450",
+          "name": "personal_uploads"
+        },
+        {
+          "version": "20261220153447",
+          "name": "chat_dispatch"
+        },
+        {
+          "version": "20261220131423",
+          "name": "profile_names"
+        }
+      ],
+      "production": true,
+      "connections": 14,
+      "maximum": "60",
+      "objects": 0,
+      "parts": 0,
+      "stale": 0,
+      "budget_ms": 95173,
+      "measured_ms": 51972,
+      "attempts_today": 5,
+      "ai_today": 2,
+      "guard": false,
+      "cron_found": false,
+      "no_rls": [
+        "consent_policy"
+      ]
+    }
+  ],
+  "endLedger": [
+    {
+      "state": "settled",
+      "outcome_code": "groq",
+      "n": 2,
+      "charged": 505
+    }
+  ],
+  "endScope": [
+    {
+      "active_courses": 0,
+      "active_docs": 0,
+      "active_threads": 0,
+      "active_deadlines": 0
+    }
+  ],
+  "endRecords": [
+    {
+      "active_courses": 1,
+      "audit_courses": 0,
+      "documents": 1,
+      "threads": 1
+    },
+    {
+      "active_courses": 1,
+      "audit_courses": 0,
+      "documents": 2,
+      "threads": 1
+    }
+  ],
+  "artifacts": [
+    {
+      "course_rows": 0,
+      "document_rows": 0,
+      "thread_rows": 0,
+      "deadline_rows": 0,
+      "message_rows": 0,
+      "active_messages": 0,
+      "active_chunks": 0,
+      "saved_events": 1
+    }
+  ]
+}

@@ -1,0 +1,12 @@
+observed local data only {'courses': 5, 'documents': 6, 'document_chunks': 18, 'threads': 9, 'messages': 44, 'upload_processing_attempts': 7, 'ai_usage_ledger': 0, 'smartcampus_private.activity_receipts': 76}
+last minute local starts (0,)
+restored snapshot, verified 8 tables and 13 functions and role checks, elapsed s 0.238
+rollback syllabus_window data intact
+rollback processing_cpu data intact
+rollback quotas data intact
+forward chat_dispatch
+forward personal_uploads
+forward processing_cpu_budget
+forward syllabus_window
+data intact True functions and ACL match True
+deltas []
