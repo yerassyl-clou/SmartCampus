@@ -12,7 +12,7 @@ const result={id:message,role:'assistant',text:'The final exam is worth 40%.',lo
   outcome:'grounded',provider:'openrouter',model:'z-ai/glm-5.3:free'}
 const operatingFixture={provider:'openrouter',model:'z-ai/glm-5.3:free',operator:'Approved operator',privacy_summary:'Fixture data policy.'}
 
-async function setup(page,{off=false,legacy=false,accepted=false,stale=false,hiddenSource=false,followUp=true,first=false,gate,malformed=false,technical=false,statusGate}={}) {
+async function setup(page,{off=false,legacy=false,accepted=false,stale=false,hiddenSource=false,followUp=true,first=false,gate,malformed=false,technical=false,statusGate,statusFailsOnRefresh=false}={}) {
   await page.addInitScript(()=>localStorage.setItem('sb-127-auth-token',JSON.stringify({
     access_token:'test-access',refresh_token:'test-refresh',token_type:'bearer',
     expires_at:Math.floor(Date.now()/1000)+3600,user:{id:'fake'},
@@ -31,6 +31,7 @@ async function setup(page,{off=false,legacy=false,accepted=false,stale=false,hid
     if (url.pathname.endsWith('/assistant/status')) {
       calls.reads++
       if (statusGate) await statusGate
+      if (statusFailsOnRefresh && calls.reads>1) return error(503,'assistant_unavailable')
       if (legacy) return error(404,'not_found')
       return reply({available:!off,follow_up_references:!off&&followUp,notice_version:off?null:'assistant-v1',used:off?null:rows.length,
         daily_limit:15,resets_at:'2026-12-23T00:00:00+05:00',server_time:'2026-12-22T19:00:00+05:00',
@@ -122,6 +123,26 @@ test('first course chat waits for mode and requires explicit consent before eith
   await page.getByRole('button',{name:'Use ordinary chat',exact:true}).click()
   await expect(field).toHaveValue('Summarize the syllabus')
   await expect(send).toBeEnabled()
+})
+
+test('status outage after selection never sends a draft through the ordinary route',async({page})=>{
+  await page.clock.install({time:new Date('2026-12-22T18:59:55Z')})
+  const calls=await setup(page,{accepted:true,statusFailsOnRefresh:true})
+  const field=page.getByRole('textbox')
+  const send=page.getByRole('button',{name:'Send',exact:true})
+  await field.fill('Check the draft during a status outage')
+  await expect(send).toBeEnabled()
+  await page.clock.fastForward(8000)
+  await expect(page.getByText('AI mode is temporarily unavailable. Ordinary chat is still available.',{exact:true})).toBeVisible()
+  await expect(send).toBeDisabled()
+  await field.evaluate(el=>el.form.requestSubmit())
+  await expect(field).toHaveValue('Check the draft during a status outage')
+  expect(calls.assistant).toHaveLength(0)
+  expect(calls.legacy).toHaveLength(0)
+  await page.getByRole('button',{name:'Use ordinary chat',exact:true}).click()
+  await send.click()
+  await expect.poll(()=>calls.legacy.length).toBe(1)
+  expect(calls.assistant).toHaveLength(0)
 })
 
 test('explicit consent, specific document, exact request retry and canonical source history',async({page})=>{

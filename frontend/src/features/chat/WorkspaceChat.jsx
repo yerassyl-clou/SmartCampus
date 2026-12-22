@@ -235,7 +235,8 @@ export function CourseChat({client, courseId, requested, t, locale, draftRef, ma
   const [assistantProblem,setAssistantProblem] = useState('')
   // The slot survives URL promotion but changes on a real conversation switch.
   const pending = slot.current?.intent
-  const assistant = useAssistant({client,courseId,conversation:slot.current,readRows,
+  const readyVersion = JSON.stringify(ready.map(row=>[row.id,row.version]).sort())
+  const assistant = useAssistant({client,courseId,conversation:slot.current,readRows,readyVersion,
     pendingSourceId:pending?.fullSyllabus ? pending.input.document_id : undefined,
     pendingOrdinary:pending?.fullSyllabus===false})
 

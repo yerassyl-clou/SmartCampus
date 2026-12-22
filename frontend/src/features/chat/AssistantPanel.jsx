@@ -11,7 +11,7 @@ function localReset(value, locale) {
 }
 
 /** State belongs to this verified client, course and thread; no browser persistence. */
-export function useAssistant({client,courseId,conversation,readRows,pendingSourceId,pendingOrdinary}) {
+export function useAssistant({client,courseId,conversation,readRows,readyVersion,pendingSourceId,pendingOrdinary}) {
   const scope = useMemo(()=>({client,courseId,conversation}),[client,courseId,conversation])
   const [statusView,setStatus] = useState(null)
   const [docView,setDocuments] = useState(null)
@@ -25,11 +25,12 @@ export function useAssistant({client,courseId,conversation,readRows,pendingSourc
   const consentEpoch = useRef(0)
   const status = statusView?.scope===scope ? statusView.data : null
   const checking = statusView?.scope!==scope || statusView.checking
+  const primaryOffered = statusView?.scope===scope && statusView.primaryOffered===true
   const prefs = preference?.scope===scope ? preference : {}
   const {allowRecent=false,includeRecent=false}=prefs
-  const active = prefs.active ?? (pendingSourceId ? true : pendingOrdinary ? false : status?.available===true)
+  const active = prefs.active ?? (pendingSourceId ? true : pendingOrdinary ? false : primaryOffered)
   const resolvingDefault = prefs.active===undefined && !pendingSourceId && !pendingOrdinary && checking && !status
-  const docs = docView?.scope===scope ? docView : {}
+  const docs = docView?.scope===scope && docView.readyVersion===readyVersion ? docView : {}
   const write = writeView?.scope===scope ? writeView : {}
 
   function choose(patch) {
@@ -47,9 +48,11 @@ export function useAssistant({client,courseId,conversation,readRows,pendingSourc
     const controller = new AbortController()
     statusController.current = controller
     client.assistantStatus({signal:controller.signal}).then(data=>{
-      if (!controller.signal.aborted) setStatus({scope,data,checking:false})
+      if (!controller.signal.aborted) setStatus(previous=>({scope,data,checking:false,
+        primaryOffered:data?.available===true || (previous?.scope===scope && previous.primaryOffered===true)}))
     }).catch(()=>{
-      if (!controller.signal.aborted) setStatus({scope,data:null,checking:false})
+      if (!controller.signal.aborted) setStatus(previous=>({scope,data:null,checking:false,
+        primaryOffered:previous?.scope===scope && previous.primaryOffered===true}))
     })
     return ()=>controller.abort()
   },[client,scope,statusCycle])
@@ -76,15 +79,15 @@ export function useAssistant({client,courseId,conversation,readRows,pendingSourc
   useEffect(()=>{
     if (!active || !status?.available) return
     const controller = new AbortController()
-    setDocuments({scope,loading:true})
+    setDocuments({scope,readyVersion,loading:true})
     readRows(options=>client.listAssistantDocuments(courseId,options),assistantDocumentRow,controller.signal)
       .then(items=>{
-        if (!controller.signal.aborted) setDocuments({scope,items:items.filter(row=>row.syllabus)})
+        if (!controller.signal.aborted) setDocuments({scope,readyVersion,items:items.filter(row=>row.syllabus)})
       }).catch(()=>{
-        if (!controller.signal.aborted) setDocuments({scope,error:true})
+        if (!controller.signal.aborted) setDocuments({scope,readyVersion,error:true})
       })
     return ()=>controller.abort()
-  },[client,courseId,scope,active,status?.available,docsCycle,readRows])
+  },[client,courseId,scope,active,status?.available,docsCycle,readRows,readyVersion])
 
   const readySyllabuses = docs.items?.filter(row=>row.status==='ready') ?? []
   const selected = prefs.selected ?? pendingSourceId ?? (readySyllabuses.length===1 ? readySyllabuses[0].id : '')
@@ -137,7 +140,7 @@ export function useAssistant({client,courseId,conversation,readRows,pendingSourc
     status, checking, active, resolvingDefault, choose, docs, selectedDoc, selected, allowRecent, includeRecent,
     recheck, consent, write, consentEpoch,
     clearDocs:()=>{
-      setDocuments({scope,loading:true})
+      setDocuments({scope,readyVersion,loading:true})
       refreshDocs(value=>value+1)
     },
     canSend:active && !checking && !write.pending && !write.revokedRequested && status?.available &&
