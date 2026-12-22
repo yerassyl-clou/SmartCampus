@@ -59,6 +59,8 @@ jobs:
       - run: node --test http-tests/*.test.mjs
       - run: npx playwright test -c playwright.workspace.config.js
       - run: npx playwright test -c http-tests/playwright.documents.config.js
+      - name: Check native file chooser across session revalidation
+        run: npx playwright test -c http-tests/playwright.mobile-upload.config.js --project='Android Chromium (emulated)' --project='Desktop Chromium'
 
   closed-stage:
     name: ${{ github.event_name == 'push' && 'Commit - Synthetic workspace on loopback' || 'Synthetic workspace on loopback' }}
