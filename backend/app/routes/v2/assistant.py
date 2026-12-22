@@ -5,6 +5,7 @@ used by this module. The service owns admission/retention and transaction rules.
 """
 from contextvars import ContextVar
 from datetime import datetime, time, timedelta, timezone
+import os
 import re
 import unicodedata
 from typing import Annotated, Literal, Protocol
@@ -45,6 +46,9 @@ ERRORS = {
     "assistant_rate_limit": 429,
     "assistant_daily_limit": 429,
     "assistant_busy": 429,
+    "assistant_provider_limit": 429,
+    "assistant_provider_minute_limit": 429,
+    "assistant_provider_daily_limit": 429,
     "assistant_unavailable": 503,
     "assistant_timeout": 504,
 }
@@ -150,7 +154,8 @@ class AssistantFailure(Exception):
         self.code = code if code in ERRORS else "assistant_unavailable"
         self.retry_after_seconds = (
             retry_after_seconds if type(retry_after_seconds) is int and 0 < retry_after_seconds <= 86400
-            and self.code in {"assistant_rate_limit", "assistant_daily_limit", "assistant_busy", "assistant_unavailable"}
+            and self.code in {"assistant_rate_limit", "assistant_daily_limit", "assistant_busy",
+                              "assistant_provider_limit", "assistant_unavailable"}
             else None
         )
         super().__init__(self.code)
@@ -190,8 +195,22 @@ def get_assistant_service(request: Request) -> AssistantService:
     # The composition is a trusted in-process server object, never an HTTP,
     # database-supplied class name or environment-only enablement.
     bound = getattr(request.app.state, "bound_syllabus_assistant", None)
+    if os.getenv("VERCEL_ENV") == "production":
+        adapter = getattr(request.app.state, "production_syllabus_runtime", None)
+        if bound is not None or adapter is None:
+            return DisabledAssistant()
+        from ...services.assistant.production_runtime import ProductionRuntimeAdapter
+        if type(adapter) is not ProductionRuntimeAdapter:
+            return DisabledAssistant()
+        # Never assign the result globally or feed it any request headers.
+        return adapter.resolve(os.environ) or DisabledAssistant()
     if bound is None:
         return DisabledAssistant()
+    if (os.getenv("VERCEL_ENV") == "preview" and os.getenv("VERCEL_TARGET_ENV") == "preview"
+            and "SMARTCAMPUS_ASSISTANT_PREVIEW_V2_GATE" in os.environ):
+        from ...services.assistant.preview_binding_v2 import _DiagnosedFixtureAssistant
+        if type(bound) is _DiagnosedFixtureAssistant:
+            return bound
     from ...services.assistant.service import SynchronousAssistant
     if isinstance(bound, SynchronousAssistant):
         return bound

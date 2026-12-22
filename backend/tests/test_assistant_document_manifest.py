@@ -56,7 +56,7 @@ def test_writer_attests_exact_stored_text_only_after_ready(
         SELECT column_name FROM information_schema.columns
         WHERE table_schema='smartcampus_private' AND table_name='document_text_manifests'
         ORDER BY ordinal_position
-    """).fetchall() == [("owner_key",), ("document_id",), ("chunk_count",), ("text_sha256",)]
+    """).fetchall() == [("owner_key",), ("document_id",), ("chunk_count",), ("text_sha256",), ("source_proof",)]
     for role in ("anon", "authenticated", "service_role", "smartcampus_workspace_api"):
         assert db.execute("""
             SELECT has_table_privilege(%s,'smartcampus_private.document_text_manifests','SELECT'),

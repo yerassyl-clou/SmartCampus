@@ -14,6 +14,8 @@ import re
 from typing import Literal
 from uuid import UUID
 
+from .source_proof import VerifiedPdfSource, verify_pdf_source
+
 # Mirrored from the write contract in 003_uploads.sql. Never silently trim.
 ASSEMBLY_VERSION = "stored-excerpt-lf-v1"
 MAX_CHUNKS = 500
@@ -50,6 +52,7 @@ class FullSyllabusContext:
     fingerprint: str = field(repr=False)
     utf8_bytes: int
     coverage: Coverage
+    extraction_proof: VerifiedPdfSource | None = field(default=None, repr=False)
 
 
 def _uuid(value: object) -> UUID:
@@ -95,6 +98,10 @@ def assemble_context(
     source_sha256: str | None = None,
     expected_chunk_count: int | None = None,
     expected_text_sha256: str | None = None,
+    source_format: str | None = None,
+    source_page_count: int | None = None,
+    source_proof: object = None,
+    require_extraction_proof: bool = False,
 ) -> FullSyllabusContext:
     """Return the LF-joined stored excerpts and their exact character ranges.
 
@@ -108,6 +115,8 @@ def assemble_context(
     document = _uuid(document_id)
     source_digest = _checked_digest(source_sha256)
     text_digest = _checked_digest(expected_text_sha256)
+    if type(require_extraction_proof) is not bool:
+        raise ContextError()
     if expected_chunk_count is not None and (
         type(expected_chunk_count) is not int
         or not 1 <= expected_chunk_count <= MAX_CHUNKS
@@ -167,6 +176,14 @@ def assemble_context(
         or text_digest is not None and text_hash.hexdigest() != text_digest
     ):
         raise ContextError()
+    # Optional proof never changes the legacy fingerprint or coverage label.
+    # Strict consumers must re-check this same typed value before sending.
+    proof = None
+    if source_proof is not None and expected_chunk_count is not None and text_digest is not None:
+        proof = verify_pdf_source(source_proof, source_format=source_format, source_sha256=source_digest,
+                                  page_count=source_page_count, locators=tuple(span.locator for span in spans))
+    if require_extraction_proof and proof is None:
+        raise ContextError()
     return FullSyllabusContext(
         document_id=document,
         full_text="\n".join(chunks),
@@ -178,4 +195,5 @@ def assemble_context(
             if expected_chunk_count is not None and text_digest is not None
             else "legacy_contiguous_only"
         ),
+        extraction_proof=proof,
     )

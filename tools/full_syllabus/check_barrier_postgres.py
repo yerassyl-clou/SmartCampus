@@ -5,6 +5,7 @@ R=Path(__file__).resolve().parents[2]
 M=next((R/'database/supabase/migrations').glob('*full_syllabus_assistant.sql'))
 Q=next(M.parent.glob('*assistant_external_quota.sql'))
 BARRIER=next(M.parent.glob('*assistant_dispatch_barrier.sql'))
+REASONS=next(M.parent.glob('*assistant_exact_quota_reasons.sql'))
 B=Path(os.environ['SMARTCAMPUS_LOCAL_POSTGRES_BIN']).resolve(strict=True)
 D=R/'database/supabase'
 checks="""
@@ -55,7 +56,9 @@ for phase in ('fresh','upgrade'):
             run(M.read_text(),M.name)
             run(Q.read_text(),Q.name)
             run(BARRIER.read_text(),BARRIER.name)
+        run(REASONS.read_text(),REASONS.name)
         run(checks,'ACL off/role boundaries')
         run((R/'tools/closed_stage/accounts.sql').read_text(),'synthetic fixture accounts')
         run(Path(__file__).with_name('barrier_fixture.sql').read_text(),'private quota behavior')
+        run(Path(__file__).with_name('quota_reason_fixture.sql').read_text(),'precise quota denials')
         print(phase,'PASS',flush=True)

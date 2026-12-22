@@ -1,15 +1,19 @@
 """Shared bounded one-shot server transport and normalizers. No provider discovery or retries."""
 import asyncio
-from dataclasses import replace
+from collections.abc import Mapping
+from dataclasses import dataclass, replace
 import json
 import math
 import re
 from datetime import datetime, timezone
 from email.utils import parsedate_to_datetime
+from types import MappingProxyType
 from urllib.parse import urlsplit
 import httpx
 
-from ..contracts import AdmissionError, ProviderResult, WireReply, WireRequest, require_policy
+from ..contracts import (
+    AdmissionError, PromptEnvelope, ProviderResult, RoutePolicy, WireReply, WireRequest, require_policy,
+)
 from ..diagnostics import diagnostic
 
 MAX_RESPONSE = 131072
@@ -33,6 +37,75 @@ _PAYLOAD_FIELDS = {
 }
 _FREE_PRICE = {"prompt": 0, "completion": 0, "request": 0, "image": 0}
 
+# Independent, exact compiler pins, not entries in the egress allowlist.
+_STAGED_V2_PINS = MappingProxyType({
+    "zai": ("glm-4.7-flash", "Z.AI", "https://api.z.ai/api/paas/v4/chat/completions"),
+    "axforge": ("qwen3.8-27b", "AxForge", "https://api.axforge.ai/v1/chat/completions"),
+})
+
+
+@dataclass(frozen=True)
+class StagedV2WireRequest(WireRequest):
+    """A validated transport specimen which must never leave this process."""
+
+
+def _is_staged_v2(request):
+    return isinstance(request, StagedV2WireRequest) or (
+        isinstance(request, WireRequest)
+        and type(request.provider) is str
+        and request.provider in _STAGED_V2_PINS
+    )
+
+
+def bind_staged_v2_request(*, provider, model, url, headers, payload, policy, prompt, now=None):
+    """Validate the exact reviewed candidate envelope, not authority to dispatch.
+
+    This only stages the existing adapters for offline review. The current
+    durable mark has no exact-account/window proof bound to the held request;
+    a RoutePolicy and a key alone are not that receipt. Both send entry points
+    reject this type and these provider IDs even if a catalogue adds them.
+    """
+    pin = _STAGED_V2_PINS.get(provider) if type(provider) is str else None
+    if (pin is None or type(policy) is not RoutePolicy or type(prompt) is not PromptEnvelope
+            or type(model) is not str or model != pin[0] or policy.operator != pin[1]):
+        raise AdmissionError("route_unverified")
+    require_policy(policy, prompt, provider=provider, models=(pin[0],), now=now)
+    if type(url) is not str or url != pin[2]:
+        raise AdmissionError("invalid_destination")
+
+    if not isinstance(headers, Mapping):
+        raise AdmissionError("invalid_headers")
+    copied_headers = dict(headers)
+    if any(type(k) is not str or type(v) is not str for k, v in copied_headers.items()):
+        raise AdmissionError("invalid_headers")
+    hdr = {k.lower(): v for k, v in copied_headers.items()}
+    authorization = hdr.get("authorization", "")
+    if (len(hdr) != len(copied_headers)
+            or set(hdr) - {"authorization", "content-type", "accept"}
+            or hdr.get("content-type") != "application/json"
+            or hdr.get("accept", "application/json") != "application/json"
+            or not authorization.startswith("Bearer ") or not authorization[7:]
+            or any(not 33 <= ord(c) <= 126 for c in authorization[7:])):
+        raise AdmissionError("invalid_headers")
+
+    # Lazy imports avoid a cycle; each provider owns its exact wire grammar.
+    if provider == "zai":
+        from .zai import validate_payload
+    else:
+        from .axforge import validate_payload
+    validate_payload(payload, policy, prompt)
+    try:
+        serial = json.dumps(payload, ensure_ascii=False, allow_nan=False)
+        if len(serial.encode("utf-8", "strict")) > 4_194_304:
+            raise AdmissionError("invalid_payload")
+        sealed = json.loads(serial)
+    except (TypeError, ValueError, RecursionError):
+        raise AdmissionError("invalid_payload") from None
+    # The isolated validation is not a future dispatch permit. Any approved
+    # live path must independently check the durable proof against the sealed
+    # request rather than treating this class, flags or headers as authority.
+    return StagedV2WireRequest(provider, model, url, copied_headers, sealed, policy, prompt)
+
 
 def _destination(provider, url):
     if not isinstance(url, str) or len(url) > 512:
@@ -49,6 +122,8 @@ def _destination(provider, url):
 
 
 def _validate_binding(r, now=None):
+    if _is_staged_v2(r):
+        raise AdmissionError("route_unverified")
     require_policy(r.policy, r.prompt, provider=r.provider, models=(r.model,), now=now)
     _destination(r.provider, r.url)
     hdr = {str(k).lower(): v for k, v in r.headers.items()}
@@ -162,6 +237,8 @@ def _is_quota(provider, body):
 
 
 async def _send(r, seconds, transport):
+    if _is_staged_v2(r):
+        return WireReply(error_class="skipped_policy")
     status = None
 
     def observe(reason):
@@ -226,6 +303,8 @@ async def _send(r, seconds, transport):
 
 def send_once(request, *, timeout_seconds, transport=None):
     """Call once from a synchronous worker. No I/O on invalid/expired policy."""
+    if _is_staged_v2(request):
+        return WireReply(error_class="skipped_policy")
     try:
         # Seal the compiler's outgoing shape before the last policy evaluation.
         # The HTTP worker receives its own copy, not the caller's mutable dicts.

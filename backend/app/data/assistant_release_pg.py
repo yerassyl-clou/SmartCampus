@@ -24,15 +24,22 @@ class ReleaseSequencePin:
 
 
 def lock_production_release(db, prepared):
-    """The SQL routine holds the exact active watermarks to transaction end.
-
-    Only called on an already verified actor transaction before deciding
-    whether to mark/settle/publish; never hold it across network I/O.
-    """
+    """Apply the release guard to a prepared dispatch or publication."""
     pin = prepared.release_pin
     if prepared.production_scope is False and pin is None:
         return
-    if prepared.production_scope is not True or type(pin) is not ReleaseSequencePin:
+    if prepared.production_scope is not True:
+        raise AssistantFailure("assistant_disabled")
+    lock_release_pin(db, pin)
+
+
+def lock_release_pin(db, pin):
+    """Lock exact active watermarks in the verified actor's business transaction.
+
+    Test expiry against the DB clock *after* obtaining the locks. Never use
+    this guard across network I/O or for a user's consent withdrawal.
+    """
+    if type(pin) is not ReleaseSequencePin:
         raise AssistantFailure("assistant_disabled")
     row = db.execute("""
         WITH locked AS MATERIALIZED (

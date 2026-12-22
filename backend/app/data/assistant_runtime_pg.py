@@ -12,7 +12,8 @@ from uuid import UUID
 from .assistant_audience_pg import check_production_audience
 from .assistant_follow_up_pg import check_references
 from .assistant_pg import (ExistingOperation, PreparedRequest, _consent_state, _current_consent_epoch,
-                           _hash, _notice, _receipt, _synthetic_allowed, matches_prepared_source)
+                           _hash, _notice, _receipt, _synthetic_allowed, matches_prepared_source,
+                           require_pinned_preview_fixture)
 from .assistant_publish_pg import _fresh_source, _load_saved
 from .assistant_release_pg import lock_production_release
 from .workspace_pg import transaction
@@ -23,7 +24,12 @@ from ..services.assistant.prompt import SYSTEM, source_reference_payload
 from ..services.assistant.providers._http import _validate_binding
 
 _EXTERNAL = frozenset(("openrouter", "cloudflare"))
-_SKIP = frozenset(("skipped_policy", "skipped_limit", "capacity_unverified", "route_unverified"))
+_SKIP = frozenset((
+    "skipped_policy", "skipped_limit", "skipped_context_limit", "skipped_minute_limit",
+    "skipped_daily_limit", "capacity_unverified", "route_unverified",
+))
+_REPLAY_LIMIT_CODES = frozenset(("provider_limit", "provider_context_limit",
+                                 "provider_minute_limit", "provider_daily_limit"))
 _SETTLED = frozenset(("invalid", "blocked", "rejected", "uncertain"))
 _DEFINITE = frozenset(("rate_limit", "provider_unavailable", "auth", "skipped_billing"))
 _TERMINAL_CODES = frozenset((
@@ -32,7 +38,7 @@ _TERMINAL_CODES = frozenset((
     "assistant_daily_limit", "assistant_rate_limit", "operation_conflict",
     "adapter_invalid", "invalid_output", "provider_blocked", "provider_unavailable",
     "auth", "rate_limit", "skipped_billing", "deadline", "uncertain",
-))
+)) | _REPLAY_LIMIT_CODES
 
 
 def _stop(code):
@@ -141,9 +147,11 @@ class ExternalRuntime:
                 _stop("operation_pending")
             if guard["outcome"] == "cooldown":
                 raise RoutingSkip("cooldown")
-        live = _fresh_source(db, self.actor, self.thread, q.document_id)
+        proof = {"require_extraction_proof": True} if p.require_extraction_proof else {}
+        live = _fresh_source(db, self.actor, self.thread, q.document_id, **proof)
         if not matches_prepared_source(live, p):
             _stop("text_incomplete")
+        require_pinned_preview_fixture(self.actor, q, p, live=live)
         check_production_audience(db, q, p, notice.rollout)
         check_references(db, self.actor, self.thread, live, p)
         saved = _receipt(db, self.actor, self.key, p.request_fingerprint)
@@ -214,7 +222,11 @@ class ExternalRuntime:
                 self._check_current(db, provider=request.provider, model=request.model,
                                     operator=request.policy.operator)
                 result = db.execute("""
+                    WITH quota_reasons AS MATERIALIZED (
+                        SELECT set_config('smartcampus.assistant_quota_result_version','2',true) AS version
+                    )
                     SELECT smartcampus_private.assistant_reserve_external(%s,%s,%s,%s,%s,%s,%s) AS outcome
+                    FROM quota_reasons WHERE version='2'
                     """, (self.operation, request.provider, request.model,
                             self.prepared.notice_version, self.prepared.source.fingerprint,
                             request.prompt.input_tokens, request.prompt.max_output_tokens)).fetchone()
@@ -372,26 +384,40 @@ class ExternalRuntime:
             _stop("operation_conflict")
         if existing.state == "uncertain":
             raise RoutingStop("assistant_delivery_uncertain")
-        if existing.state in ("failed", "cancelled"):
+        if (existing.state == "cancelled" or existing.state == "failed"
+                and existing.terminal_error not in _REPLAY_LIMIT_CODES and self.operation is None):
+            # Legacy/simple readback stays closed. A duplicate claim may
+            # instead only know the operation ID and read its exact receipt.
             raise RoutingStop("assistant_operation_closed")
-        if existing.state != "succeeded":
+        if existing.state not in ("failed", "succeeded"):
             _stop("operation_pending")
         try:
             with transaction(self.actor, consent=True) as db:
                 self._configure_timeout(db)
                 op = db.execute("""
-                    SELECT state,message_id,source_fingerprint FROM smartcampus_private.assistant_operations
+                    SELECT state,message_id,source_fingerprint,error_class FROM smartcampus_private.assistant_operations
                     WHERE owner_key=%s AND operation_key=%s AND thread_id=%s AND document_id=%s
                       AND request_fingerprint=%s AND (%s::uuid IS NULL OR id=%s::uuid)
                     """, (self.actor, self.key, self.thread, self.payload.document_id,
                             self._fingerprint, self.operation, self.operation)).fetchone()
-                if (not op or op["state"] != "succeeded" or not op["message_id"]
-                        or existing.message_id is not None and str(existing.message_id) != str(op["message_id"])):
+                if not op or op["state"] != existing.state:
                     _stop("operation_conflict")
                 saved = _receipt(db, self.actor, self.key, self._fingerprint)
-                if (not saved or not isinstance(saved["result"], dict)
-                        or saved["result"].get("assistant") is not True
-                        or saved["result"].get("id") != str(op["message_id"])):
+                receipt = saved["result"] if saved else None
+                if existing.state == "failed":
+                    error = op["error_class"]
+                    if (error in _REPLAY_LIMIT_CODES and existing.terminal_error in (None, error)
+                            and isinstance(receipt, dict)
+                            and receipt.get("assistant") is True and receipt.get("pending") is False
+                            and receipt.get("state") == "failed" and receipt.get("error") == error):
+                        # An exact original denial, not another quota check or
+                        # a suggestion to send again. Never reuse Retry-After.
+                        raise RoutingStop(error)
+                    raise RoutingStop("assistant_operation_closed")
+                if (not op["message_id"]
+                        or existing.message_id is not None and str(existing.message_id) != str(op["message_id"])
+                        or not isinstance(receipt, dict) or receipt.get("assistant") is not True
+                        or receipt.get("id") != str(op["message_id"])):
                     _stop("operation_conflict")
                 live = _fresh_source(db, self.actor, self.thread, self.payload.document_id)
                 if live.fingerprint != op["source_fingerprint"]:

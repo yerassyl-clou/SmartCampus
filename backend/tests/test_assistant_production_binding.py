@@ -157,10 +157,12 @@ def test_rejects_wrong_evidence_even_if_pinned(route, mutate):
     assert not env.protected_reads
 
 
-def test_requires_primary_route_and_canonical_unambiguous_evidence():
+def test_requires_nonempty_canonical_unambiguous_evidence():
     env, approval, bounds, manifest = fixtures()
     for raw in (
-        _encoded({"schema":"ordinary-v1","routes":manifest["routes"][1:]}),
+        _encoded({"schema":"ordinary-v1","routes":[]}),
+        _encoded({"schema":"ordinary-v1","routes":[manifest["routes"][0]]*2}),
+        _encoded({"schema":"ordinary-v1","routes":[{**manifest["routes"][0], "provider":"groq"}]}),
         _encoded({"schema":"ordinary-v1","routes":list(reversed(manifest["routes"]))}),
         json.dumps(manifest, indent=2),
         _encoded(manifest).replace('"schema":"ordinary-v1"', '"schema":"bad","schema":"ordinary-v1"'),
@@ -187,6 +189,36 @@ def _candidates(monkeypatch, env, approval, bounds, proofs, clock):
     user = _encoded({"locale":"en","today_almaty":"2026-12-22","syllabus_text":source.full_text,"question":"Hello"})
     kwargs = dict(actor="fixture", prepared=prepared, system="system", user=user, deadline=float("inf"))
     return service, kwargs
+
+
+@pytest.mark.parametrize("provider,secret_key", [
+    ("cloudflare", "CLOUDFLARE_API_TOKEN"), ("openrouter", "OPENROUTER_API_KEY"),
+])
+def test_single_signed_route_is_only_candidate_and_only_credential(monkeypatch, provider, secret_key):
+    env, approval, bounds, manifest = fixtures()
+    proof = {"schema":"ordinary-v1","routes":[r for r in manifest["routes"] if r["provider"] == provider]}
+    encoded = _encoded(proof)
+    env["SMARTCAMPUS_ASSISTANT_PRODUCTION_ATTESTATION"] = encoded
+    # Removing a route from the original approved bytes is not authorization.
+    assert gate.production_assistant(env, authorization=approval, token_bounds=bounds, release_pin=RELEASE_PIN,
+                                     approval_alive=lambda:True, clock=lambda:NOW) is None
+    approval = replace(approval, attestation_sha256=_digest(encoded))
+    # Include both eligible live policies to prove only the signed subset can
+    # be built. In real use the notice holds only the matching signed recipient.
+    assistant, kwargs = _candidates(monkeypatch, env, approval, bounds, manifest, lambda:NOW)
+    assert tuple(assistant._approved_notices) == (proof["routes"][0]["recipient_id"],)
+    assert env.protected_reads == []
+    wire, = assistant._routes_factory(**kwargs).values()
+    wire = wire.build()
+    assert wire.provider == provider and env.protected_reads == []
+    calls = []
+    def fake_send(request, *, timeout_seconds):
+        calls.append(request.provider)
+        assert timeout_seconds > 0
+        return WireReply(200, {})
+    monkeypatch.setattr(gate,"send_once",fake_send)
+    assert assistant._send(wire,timeout_seconds=1).status_code == 200
+    assert calls == [provider] and env.protected_reads == [secret_key]
 
 
 def test_deferred_header_never_leaves_shared_transport_and_materializes_only_in_sender(monkeypatch):
@@ -309,15 +341,57 @@ def test_revocation_binding_checks_host_each_call_and_never_writes_with_drift(mo
 
 
 def test_mounted_revocation_surface_blocks_acceptance_inference_and_anonymous_calls(monkeypatch):
+    from contextlib import contextmanager
+    from dataclasses import replace
     from fastapi.testclient import TestClient
     from backend.app.auth_v2 import require_actor
     from backend.app.routes.v2.assistant import ALMATY, AssistantStatus, ConsentState
+    from backend.app.services.assistant import release_resolver
+    from backend.app.services.assistant.production_runtime import ProductionRuntimeAdapter
+    from backend.tests.test_assistant_production_runtime import ACTOR, platform_signer
+    from backend.tests.test_assistant_release_capsule import CapsuleTest
 
     env, pin = revocation_fixture()
+    pytest.importorskip("jwt")
+    pytest.importorskip("cryptography.hazmat.primitives.asymmetric.ed25519")
+    authority = CapsuleTest("test_approved_issue_and_longer_purpose_limited_revoke")
+    authority.setUp()
+    authority.target = expected = replace(
+        authority.target, git_sha=pin.deployment_sha, git_branch=pin.branch,
+        backend_hostname=pin.backend_hostname, production_supabase_ref=pin.production_ref,
+        preview_supabase_ref=pin.isolated_preview_ref, metrics_workspace_id=pin.metrics_workspace_id,
+        metrics_release_id=pin.metrics_release_id,
+    )
+    env.update({
+        "VERCEL_TARGET_ENV": "production", "VERCEL_PROJECT_ID": expected.vercel_project_id,
+        "VERCEL_DEPLOYMENT_ID": expected.vercel_deployment_id, "VERCEL_GIT_PROVIDER": "github",
+        "VERCEL_GIT_REPO_ID": expected.git_repo_id, "VERCEL_GIT_REPO_OWNER": "yerassyl-clou",
+        "VERCEL_GIT_REPO_SLUG": "SmartCampus",
+    })
     for k,v in env.items():
         monkeypatch.setenv(k,v)
-    api = run_path(application.__file__,run_name="backend.app.routes.v2.test_application")["api"]
-    api.state.bound_syllabus_assistant = gate.production_revoke_only_assistant(env, authorization=pin)
+    capsule = authority.sign("revoke")
+
+    class ReleaseDatabase:
+        def execute(self, _sql, args=None):
+            row = {"sequence": 7, "disabled": False, "capsule": capsule} if args == (
+                expected.vercel_deployment_id, "revoke",
+            ) else None
+            return SimpleNamespace(fetchone=lambda: row)
+
+    @contextmanager
+    def transaction(actor, *, consent, repeatable):
+        assert actor == ACTOR and not consent and not repeatable
+        yield ReleaseDatabase()
+
+    monkeypatch.setattr(release_resolver, "transaction", transaction)
+    app = run_path(application.__file__,run_name="backend.app.routes.v2.test_application")
+    api = app["api"]
+    keys, mint = platform_signer(expected)
+    platform_token = mint()
+    assert app["install_production_assistant_runtime"](ProductionRuntimeAdapter(
+        expected, keys, authority.pins, {}, lambda: (platform_token,),
+    )) is True
     seen = []
     token = "aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee"
 
@@ -347,7 +421,7 @@ def test_mounted_revocation_surface_blocks_acceptance_inference_and_anonymous_ca
         assert client.post("/assistant/consent",headers={"Idempotency-Key":token},
                            json={"notice_version":"old-ui-version","accepted":False}).status_code == 401
         assert not seen
-        api.dependency_overrides[require_actor] = lambda: "verified-actor"
+        api.dependency_overrides[require_actor] = lambda: ACTOR
         st = client.get("/assistant/status")
         assert st.status_code == 200 and st.json()["data"]["consent"]["has_unrevoked"]
         base = {"headers":{"Idempotency-Key":token}}
@@ -358,7 +432,7 @@ def test_mounted_revocation_surface_blocks_acceptance_inference_and_anonymous_ca
         assert (generate.status_code,generate.json()["error"]["code"]) == (409,"assistant_disabled")
         good = client.post("/assistant/consent",json={"notice_version":"old-ui-version","accepted":False},**base)
         assert good.status_code == 200 and not good.json()["data"]["consent"]["has_unrevoked"]
-    assert seen == [("status","verified-actor"),("revoke","verified-actor",token)]
+    assert seen == [("status",ACTOR),("revoke",ACTOR,token)]
 
 
 def test_allowlist_admits_only_pinned_synthetic_syllabus_and_question(monkeypatch):

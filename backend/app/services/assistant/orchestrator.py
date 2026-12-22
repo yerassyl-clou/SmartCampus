@@ -15,11 +15,13 @@ from .contracts import (
 )
 from .diagnostics import diagnostic
 from .providers._http import send_once
+from .routing_v2 import MAX_V2_DISPATCHES, SyntheticRoutingPlan
 
 
 PROVIDER_ORDER = ("openrouter", "gemini", "cloudflare", "groq")
 REQUEST_SECONDS = 28.0
 FINALIZE_RESERVE_SECONDS = 4.0
+_MIN_V2_ATTEMPT_SECONDS = 5.0
 
 _GLOBAL_STOPS = {
     "access_denied", "auth_required", "consent_required", "consent_revoked",
@@ -31,11 +33,19 @@ _GLOBAL_STOPS = {
 }
 _LOCAL_SKIPS = {
     "skipped_disabled", "skipped_policy", "skipped_limit", "skipped_billing",
+    "skipped_context_limit", "skipped_minute_limit", "skipped_daily_limit",
     "no_key", "cooldown", "rate_limit", "context_too_large",
     "capacity_unverified", "route_unverified", "auth",
     "openrouter_endpoint_not_approved", "openrouter_secret_missing",
     "assistant_gemini_secret_invalid", "cloudflare_secret_invalid",
     "cloudflare_account_unavailable", "cloudflare_key_unavailable",
+}
+_ROUTE_LIMITS = {
+    "skipped_limit": "provider_limit",  # legacy SQL, exact window unknown
+    "rate_limit": "provider_limit",     # definitive, but upstream window unknown
+    "skipped_context_limit": "provider_context_limit",
+    "skipped_minute_limit": "provider_minute_limit",
+    "skipped_daily_limit": "provider_daily_limit",
 }
 _PUBLIC_ERRORS = {
     "rate_limit", "provider_unavailable", "auth", "skipped_billing",
@@ -153,7 +163,7 @@ def _normalize(reply, route, request):
 
 
 def run_assistant(
-    routes: Mapping[str, ProviderRoute],
+    routes: Mapping[str, ProviderRoute] | SyntheticRoutingPlan,
     hooks: RoutingHooks,
     *,
     send: Callable[..., WireReply] = send_once,
@@ -167,11 +177,15 @@ def run_assistant(
     timeout or equivalent in the hooks is still required; Python cannot undo
     a timed out transaction or interrupt a user-provided hook safely.
     """
+    v2 = routes if type(routes) is SyntheticRoutingPlan else None
+    if v2 is not None:
+        routes = v2.routes
     now = monotonic()
     deadline = min(now, started_at) + REQUEST_SECONDS if started_at is not None else now + REQUEST_SECONDS
     dispatch_deadline = deadline - FINALIZE_RESERVE_SECONDS
     attempted: list[str] = []
     skipped: list[tuple[str, str]] = []
+    provider_limited: dict[str, str] = {}
 
     def outcome(code, value=None):
         return RoutingOutcome(code, value, tuple(attempted), tuple(skipped))
@@ -179,6 +193,8 @@ def run_assistant(
     def record_skip(provider, reason):
         hooks.skip(provider, reason)
         skipped.append((provider, reason))
+        if reason in _ROUTE_LIMITS and provider in routes:
+            provider_limited[provider] = _ROUTE_LIMITS[reason]
 
     def settle_result(attempt, result, definite=False):
         if hooks.settle_classified is not None:
@@ -194,8 +210,14 @@ def run_assistant(
 
     try:
         checked_revalidate(None)
-        for provider in PROVIDER_ORDER:
-            if monotonic() >= dispatch_deadline:
+        if v2 is not None and (hooks.mark is None or hooks.settle_classified is None):
+            return outcome("operation_pending")  # No v2 dispatch without both durable phases.
+        for provider in (tuple(routes) if v2 is not None else PROVIDER_ORDER):
+            if v2 is not None and len(attempted) >= (MAX_V2_DISPATCHES if v2.allow_fallback else 1):
+                break
+            if monotonic() >= dispatch_deadline or (
+                v2 is not None and dispatch_deadline - monotonic() < _MIN_V2_ATTEMPT_SECONDS
+            ):
                 return outcome("deadline")
             route = routes.get(provider)
             if route is None:
@@ -234,7 +256,7 @@ def run_assistant(
             if attempt is None:
                 return outcome("operation_pending")
             remaining = dispatch_deadline - monotonic()
-            if remaining <= 0:
+            if remaining <= 0 or v2 is not None and remaining < _MIN_V2_ATTEMPT_SECONDS:
                 hooks.abandon_before_send(attempt)
                 return outcome("deadline")
 
@@ -256,7 +278,7 @@ def run_assistant(
                 except Exception:
                     return outcome("operation_pending")
                 remaining = dispatch_deadline - monotonic()
-                if remaining <= 0:
+                if remaining <= 0 or v2 is not None and remaining < _MIN_V2_ATTEMPT_SECONDS:
                     # A committed marker cannot be rescinded, even if this
                     # process didn't reach the transport after that commit.
                     settle_result(attempt, _unknown(request))
@@ -275,6 +297,9 @@ def run_assistant(
                 reply, result = None, _unknown(request)
             error = result.error_class
             pre_generation = isinstance(reply, WireReply) and _reply_is_pre_generation(reply, result)
+            if v2 is not None and error == "rate_limit" and not isinstance(reply.body, Mapping):
+                # A status-only transport return is not a v2 fallback certificate.
+                pre_generation = False
             valid_success_shape = (error is None and isinstance(reply, WireReply)
                                    and reply.status_code == 200 and result.finish_reason in ("stop", "STOP")
                                    and isinstance(result.content, str) and bool(result.content.strip()))
@@ -296,9 +321,22 @@ def run_assistant(
                 if not pre_generation:
                     return outcome(error if isinstance(error, str) and error in _PUBLIC_ERRORS
                                    else "invalid_output")
+                if error == "rate_limit":
+                    # Only the prior definitive pre-generation branch reaches
+                    # here. Ambiguous/provider-used 429s stay terminal.
+                    provider_limited[provider] = _ROUTE_LIMITS["rate_limit"]
                 if error in ("rate_limit", "provider_unavailable"):
                     retry = result.retry_after_seconds
                     hooks.cooldown(provider, retry if type(retry) is int and retry >= 0 else None)
+                if v2 is not None:
+                    # Only existing reviewed adapters' documented quota
+                    # rejection can authorize v2 fallback after a send. A
+                    # 5xx, auth or generic availability error never forwards
+                    # the source, including if its settlement was definitive.
+                    if error != "rate_limit":
+                        return outcome(error)
+                    if not v2.allow_fallback:
+                        return outcome("provider_limit")
                 continue
 
             if monotonic() >= deadline:
@@ -329,4 +367,12 @@ def run_assistant(
     except Exception:
         return outcome("operation_pending")
 
+    if routes and set(routes) <= provider_limited.keys():
+        reasons = set(provider_limited.values())
+        if len(reasons) == 1:
+            return outcome(reasons.pop())
+        if "provider_context_limit" not in reasons:
+            return outcome("provider_limit")
+        # Mixed sizing and exhaustion do not have a single truthful reset or
+        # shared budget diagnosis. Keep the existing unavailable state.
     return outcome("provider_unavailable")

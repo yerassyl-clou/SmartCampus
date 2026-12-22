@@ -14,6 +14,7 @@ from ...data.activity import record
 from ...data.workspace_pg import mutate, owned_deadline, transaction
 from ...services.chat_v2 import answer, groq_selector, LEAD
 from ...services.deadline_candidates import extract_candidates
+from ...services.ordinary_groq_limits import log_groq_limits
 from ...services.syllabus_answers import plan, state_answer, structured_answer
 
 router = APIRouter()
@@ -279,6 +280,9 @@ def search_slot(db, thread_id, *, local):
 def admit(db, actor, operation, budget):
     from psycopg.errors import RaiseException
 
+    account_tag = os.getenv("SMARTCAMPUS_ORDINARY_GROQ_ACCOUNT_TAG", "")
+    if re.fullmatch(r"[a-z0-9][a-z0-9_-]{7,63}", account_tag):
+        db.execute("SELECT pg_catalog.set_config('smartcampus.groq_account_tag',%s,true)", (account_tag,))
     try:
         reservation = db.execute("SELECT * FROM smartcampus_private.reserve_ai(%s,'registered',%s,%s)",
                                  (operation, actor, budget)).fetchone()
@@ -289,6 +293,8 @@ def admit(db, actor, operation, budget):
     except RaiseException as exc:
         if exc.diag.message_primary in ("ai_quota_reached", "ai_in_flight_limit_reached"):
             raise HTTPException(429, "chat_limit") from None
+        if exc.diag.message_primary == "groq_capacity_unverified":
+            raise HTTPException(503, "provider_unavailable") from None
         raise
 
 
@@ -315,7 +321,12 @@ def select_answer(body, rows, secret, before_send):
 
     with OpenAI(api_key=secret, base_url="https://api.groq.com/openai/v1",
                 max_retries=0, timeout=8) as client:
-        result = extract_answer(body, rows, groq_selector(client, usage, before_send))
+        report_limits = (log_groq_limits if os.getenv("SMARTCAMPUS_GROQ_RATE_LIMIT_OBSERVATIONS") == "1"
+                         else None)
+        pin_tier = re.fullmatch(r"[a-z0-9][a-z0-9_-]{7,63}",
+                                os.getenv("SMARTCAMPUS_ORDINARY_GROQ_ACCOUNT_TAG", "")) is not None
+        result = extract_answer(body, rows, groq_selector(
+            client, usage, before_send, report_limits, pin_service_tier=pin_tier))
     return result, tokens
 
 
@@ -430,7 +441,9 @@ def send(request: Request, ident: UUID, body: Question, key: Key, actor=Depends(
     if dispatched:
         # Re-authorize after network I/O. A deleted source must not reappear.
         with transaction(actor) as db:
-            settle(db, operation, None if error else tokens, "provider_error" if error else "groq")
+            outcome = ("provider_rate_limit" if error and error.detail == "provider_rate_limit"
+                       else "provider_error" if error else "groq")
+            settle(db, operation, None if error else tokens, outcome)
             if not error:
                 try:
                     thread(db, actor, ident)

@@ -11,6 +11,20 @@ from .documents import router as document_router
 from .chat import router as chat_router, demo_router
 from .workspace import router, response, pg_router
 
+def _bind_hosted_preview_assistant(env):
+    if env.get("VERCEL_ENV") != "preview":
+        return None
+    if "SMARTCAMPUS_ASSISTANT_PREVIEW_V2_GATE" in env:
+        from ...services.assistant.preview_binding import preview_revocation_assistant
+        from ...services.assistant.preview_binding_v2 import preview_assistant_v2
+        return preview_assistant_v2(env) or preview_revocation_assistant(env)
+    if (env.get("SMARTCAMPUS_ASSISTANT_PREVIEW_GATE")
+            or env.get("SMARTCAMPUS_ASSISTANT_PREVIEW_REVOKE_GATE")):
+        from ...services.assistant.preview_binding import preview_assistant, preview_revocation_assistant
+        return preview_assistant(env) or preview_revocation_assistant(env)
+    return None
+
+
 service = os.getenv("SMARTCAMPUS_WORKSPACE_SERVICE") == "1"
 api = FastAPI(docs_url=None, redoc_url=None, openapi_url=None)
 api.include_router(demo_router)
@@ -24,13 +38,35 @@ if service:
     api.include_router(pg_router)
     api.include_router(pg_chat_router)
     api.include_router(assistant_router)
-    if os.getenv("VERCEL_ENV") == "preview" and (
-        os.getenv("SMARTCAMPUS_ASSISTANT_PREVIEW_GATE") or os.getenv("SMARTCAMPUS_ASSISTANT_PREVIEW_REVOKE_GATE")
-    ):
-        from ...services.assistant.preview_binding import preview_assistant, preview_revocation_assistant
-        bound = preview_assistant(os.environ) or preview_revocation_assistant(os.environ)
-        if bound is not None:
-            api.state.bound_syllabus_assistant = bound
+    bound = _bind_hosted_preview_assistant(os.environ)
+    if bound is not None:
+        api.state.bound_syllabus_assistant = bound
+
+
+def install_preview_source_proof_runtime(adapter):
+    """Explicit protected fixture upload boot hook; no default caller."""
+    if (not service or getattr(api.state, "preview_source_proof_runtime", None) is not None
+            or getattr(api.state, "production_syllabus_runtime", None) is not None):
+        return False
+    from ...services.assistant.preview_source_proof_runtime import PreviewSourceProofRuntime
+    if type(adapter) is not PreviewSourceProofRuntime or not adapter.host_matches(os.environ):
+        return False
+    api.state.preview_source_proof_runtime = adapter
+    return True
+
+
+def install_production_assistant_runtime(adapter):
+    """Explicit trusted boot hook. There are intentionally no default callers."""
+    if (not service or os.getenv("VERCEL_ENV") != "production"
+            or os.getenv("VERCEL_TARGET_ENV") != "production"
+            or getattr(api.state, "bound_syllabus_assistant", None) is not None
+            or getattr(api.state, "production_syllabus_runtime", None) is not None):
+        return False
+    from ...services.assistant.production_runtime import ProductionRuntimeAdapter
+    if type(adapter) is not ProductionRuntimeAdapter:
+        return False
+    api.state.production_syllabus_runtime = adapter
+    return True
 
 
 def problem(request, status, code):

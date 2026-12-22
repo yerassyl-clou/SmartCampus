@@ -32,10 +32,16 @@ for CI; do not activate a hosted provider based only on mocked results.
    GPT‑OSS 120B. Skip an ineligible route before transfer; don't retry after an
    ambiguous send, moderation refusal or invalid output. Gemini is synthetic-only
    until its data/audience rules are established. No paid models or plan upgrades.
-5. For the two full-document profiles, require independent Preview receipts
-   from a verified OpenRouter free endpoint and a verified long-capacity
-   reserve (Cloudflare if Gemini disallowed). Groq is not a long-document
-   fallback: the existing app ceiling is 1,500 total reserved tokens per send.
+5. Require independent protected Preview receipts for both complete
+   full-document profiles (12K and 23K) from each provider included in the
+   signed production approval. One fully verified provider is sufficient;
+   approve a second only after it independently clears the same gates.
+   If only Cloudflare is approved, do not read OpenRouter credentials, disclose
+   it as a recipient, or fall back to it. If the sole verified provider runs
+   out of capacity, explain that limit without converting it into a personal
+   quota or switching providers; ordinary grounded chat remains available.
+   Groq is not a long-document fallback: its existing app ceiling is 1,500
+   total reserved tokens per send.
 6. Validate auth and exact API origin without exposing secrets. The actual
    application pages and metrics must remain covered with the new route off;
    preserve the previous deployment identifiers for both projects. Before

@@ -7,8 +7,9 @@ from typing import Callable, Mapping
 
 from ...data.assistant_pg import _synthetic_allowed
 from ...data.workspace_pg import transaction
-from .contracts import PromptEnvelope, RoutePolicy, require_policy
+from .contracts import AdmissionError, PromptEnvelope, RoutePolicy, require_policy
 from .orchestrator import ProviderRoute
+from .routing_v2 import SyntheticRouteEvidence, SyntheticRoutingPlan
 from .providers import cloudflare, openrouter
 from .validate import response_schema
 
@@ -35,6 +36,8 @@ class ServerRouteCatalog:
     def __init__(
         self, *, manifest: Mapping[str, VerifiedCapacity], get_secret: Callable[[str], str | None],
         read_policies=None, clock=time, monotone=monotonic, require_fixture=False,
+        synthetic_v2_evidence: Mapping[str, SyntheticRouteEvidence] | None = None,
+        synthetic_v2_allow_fallback=False,
     ):
         # Intentionally nothing in an environment variable can add a model to
         # this set. An empty server manifest yields no provider candidates.
@@ -42,10 +45,13 @@ class ServerRouteCatalog:
         self._get_secret = get_secret
         self._read_policies = read_policies
         self._clock, self._monotone = clock, monotone
-        self._require_fixture = require_fixture is True
+        self._v2 = synthetic_v2_evidence is not None
+        self._evidence = dict(synthetic_v2_evidence or {})
+        self._v2_allow_fallback = synthetic_v2_allow_fallback is True
+        self._require_fixture = self._v2 or require_fixture is True
 
     @staticmethod
-    def _policies(actor, prepared):
+    def _policies(actor, prepared, *, v2=False):
         with transaction(actor, consent=True) as db:
             db.execute("SELECT set_config('statement_timeout','3000ms',true)")
             ready = db.execute("""
@@ -61,6 +67,16 @@ class ServerRouteCatalog:
                 """).fetchone()
             if not ready or ready["ready"] is not True:
                 return []  # An older schema may serve ordinary chat only.
+            if v2:
+                support = db.execute("""
+                    SELECT EXISTS(
+                      SELECT FROM pg_catalog.pg_attribute
+                      WHERE attrelid=to_regclass('smartcampus_private.assistant_operations')
+                        AND attname='routing_policy_version' AND attnum>0 AND NOT attisdropped
+                    ) AS enabled
+                    """).fetchone()
+                if not support or support["enabled"] is not True:
+                    return []
             can_use_fixture = (prepared.synthetic_approved and
                                _synthetic_allowed(db, prepared.source.document_id))
             return db.execute("""
@@ -73,18 +89,30 @@ class ServerRouteCatalog:
                 """, (bool(can_use_fixture),)).fetchall()
 
     def __call__(self, *, actor, prepared, system, user, deadline):
+        def plan(routes=None, *, oversize_only=False):
+            routes = routes or {}
+            return SyntheticRoutingPlan(routes, oversize_only, self._v2_allow_fallback) if self._v2 else routes
+
         if not self._manifest or self._monotone() >= deadline:
-            return {}
+            return plan()
         if self._require_fixture and (getattr(prepared,"synthetic_approved",False) is not True
                 or getattr(getattr(prepared,"source",None),"coverage",None) != "manifest_verified"):
-            return {}
+            return plan()
+        if self._v2 and getattr(prepared, "production_scope", False) is not False:
+            return plan()
         allowed = frozenset(prepared.recipient_ids)
         if not allowed:
-            return {}
+            return plan()
         result = {}
+        authorized_sizing = []
+        seen = set()
         schema = response_schema()
-        policy_rows = (self._read_policies(actor) if self._read_policies is not None
-                       else self._policies(actor, prepared))
+        if self._read_policies is not None:
+            policy_rows = self._read_policies(actor)
+        elif self._v2:
+            policy_rows = self._policies(actor, prepared, v2=True)
+        else:
+            policy_rows = self._policies(actor, prepared)
         for row in policy_rows:
             recipient = row["recipient_id"]
             pinned = self._manifest.get(recipient)
@@ -102,6 +130,16 @@ class ServerRouteCatalog:
             try:
                 expiration = min(int(row["valid_until"].timestamp()), pinned.expires_at)
                 now = self._clock()
+                if self._v2:
+                    evidence = self._evidence.get(recipient)
+                    if (type(evidence) is not SyntheticRouteEvidence or row.get("synthetic_only") is not True
+                            or not evidence.matches(provider=provider, model=model, operator=operator,
+                                                    recipient=recipient, now=now)):
+                        continue
+                    if provider in seen:
+                        return plan()  # Ambiguous definition, before any egress.
+                    seen.add(provider)
+                    expiration = min(expiration, evidence.expires_at)
                 policy = RoutePolicy(
                     provider, model, operator,
                     row["verified_free"], row["privacy_verified"], row["account_verified"],
@@ -114,10 +152,18 @@ class ServerRouteCatalog:
                 size = pinned.token_bound(system, user)
                 prompt = PromptEnvelope(system, user, size, policy.max_output_tokens)
                 require_policy(policy, prompt, provider=provider, models=(model,), now=now)
-            except (ValueError, TypeError, AttributeError, OverflowError, KeyError):
+            except AdmissionError as exc:
+                if self._v2:
+                    authorized_sizing.append(exc.args == ("context_too_large",))
                 continue
+            except (ValueError, TypeError, AttributeError, OverflowError, KeyError):
+                if self._v2:
+                    authorized_sizing.append(False)
+                continue
+            if self._v2:
+                authorized_sizing.append(False)
             if provider in result:
-                return {}  # Ambiguous recipient configuration.
+                return plan()  # Ambiguous recipient configuration.
             if provider == "openrouter":
                 key = self._get_secret("OPENROUTER_API_KEY")
                 if not key:
@@ -139,4 +185,4 @@ class ServerRouteCatalog:
                                 now=now, schema=schema, account_id=account)
                 parser = cloudflare.parse_response
             result[provider] = ProviderRoute(policy, prompt, build, parser)
-        return result
+        return plan(result, oversize_only=bool(authorized_sizing) and all(authorized_sizing))

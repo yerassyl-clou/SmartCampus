@@ -7,7 +7,7 @@ from .assistant_audience_pg import check_production_audience
 from .assistant_follow_up_pg import check_references
 from .assistant_pg import (PreparedRequest, _assemble_locked_source, _consent_state,
                            _current_consent_epoch, _hash, _notice, _receipt, _synthetic_allowed,
-                           matches_prepared_source)
+                           matches_prepared_source, require_pinned_preview_fixture)
 from .assistant_release_pg import lock_production_release
 from .workspace_pg import transaction
 from ..routes.v2.assistant import AssistantFailure, AssistantMessage
@@ -46,9 +46,10 @@ def validate_delivery(source: PreparedRequest, payload, result: ProviderResult) 
     )
 
 
-def _fresh_source(db, actor, thread_id, document_id):
-    row = db.execute("""
-        SELECT d.ingestion_status,d.source_sha256
+def _fresh_source(db, actor, thread_id, document_id, *, require_extraction_proof=False):
+    metadata = ",d.source_format,d.page_count" if require_extraction_proof is True else ""
+    row = db.execute(f"""
+        SELECT d.ingestion_status,d.source_sha256{metadata}
         FROM public.threads t
         JOIN public.courses c ON (c.owner_key,c.id)=(t.owner_key,t.course_id)
         JOIN public.documents d ON (d.owner_key,d.course_id)=(c.owner_key,c.id)
@@ -66,7 +67,9 @@ def _fresh_source(db, actor, thread_id, document_id):
           AND deleted_at IS NULL ORDER BY chunk_index LIMIT %s FOR SHARE
         """, (actor, document_id, MAX_CHUNKS + 1)).fetchall()
     try:
-        return _assemble_locked_source(db, actor, document_id, values, row["source_sha256"])
+        proof = ({"require_extraction_proof": True, "source_format": row["source_format"],
+                  "source_page_count": row["page_count"]} if require_extraction_proof is True else {})
+        return _assemble_locked_source(db, actor, document_id, values, row["source_sha256"], **proof)
     except ContextError as exc:
         raise AssistantFailure(exc.code) from None
 
@@ -156,9 +159,11 @@ def publish_external(*, actor, key, operation, thread, payload, prepared, checke
         saved = _receipt(db, actor, key, fingerprint)
         if not op or not saved or prepared.consent_epoch is None or op["consent_epoch"] != prepared.consent_epoch:
             raise AssistantFailure("operation_conflict")
-        live = _fresh_source(db, actor, thread, payload.document_id)
+        proof = {"require_extraction_proof": True} if prepared.require_extraction_proof else {}
+        live = _fresh_source(db, actor, thread, payload.document_id, **proof)
         if not matches_prepared_source(live, prepared):
             raise AssistantFailure("text_incomplete")
+        require_pinned_preview_fixture(actor, payload, prepared, live=live)
         notice = _notice(db, actor, approved_notices)
         if notice.rollout == "off":
             raise AssistantFailure("assistant_disabled")
@@ -186,6 +191,7 @@ def publish_external(*, actor, key, operation, thread, payload, prepared, checke
             raise AssistantFailure("operation_conflict")
 
         lock_production_release(db, prepared)
+        require_pinned_preview_fixture(actor, payload, prepared, live=live)
         settlement = db.execute("""
             SELECT smartcampus_private.assistant_settle_external(%s,%s,'succeeded',%s,%s,NULL,%s) AS state
             """, (operation, checked.provider, checked.input_tokens, checked.output_tokens, latency_ms)).fetchone()
@@ -207,7 +213,8 @@ def publish_external(*, actor, key, operation, thread, payload, prepared, checke
         return _load_saved(db, actor, thread, metadata["id"])
 
 
-def claim_prepared(*, actor, key, thread, payload, prepared, approved_notices):
+def claim_prepared(*, actor, key, thread, payload, prepared, approved_notices,
+                   routing_policy_version=1, routing_fallback_permitted=False):
     """Claim one authorized operation without reserving or initiating network I/O.
 
     This is deliberately unbound from the API. A subsequent attempt transaction
@@ -216,6 +223,17 @@ def claim_prepared(*, actor, key, thread, payload, prepared, approved_notices):
     """
     if not isinstance(prepared, PreparedRequest) or prepared.consent_epoch is None:
         raise AssistantFailure("operation_conflict")
+    if (type(routing_policy_version) is not int or routing_policy_version not in (1, 2)
+            or type(routing_fallback_permitted) is not bool
+            or routing_policy_version == 1 and (routing_fallback_permitted or prepared.preview_fixture_guard is not None)
+            or routing_policy_version == 2 and (
+                prepared.production_scope or prepared.synthetic_approved is not True
+                or prepared.source.coverage != "manifest_verified"
+                or prepared.preview_fixture_guard is None and (
+                    prepared.require_extraction_proof is not True or prepared.source.extraction_proof is None
+                )
+            )):
+        raise AssistantFailure("assistant_disabled")
     fingerprint = _hash(["POST", "/api/v2/threads/" + str(thread) + "/assistant/messages",
                          payload.model_dump(mode="json")])
     if prepared.request_fingerprint != fingerprint:
@@ -233,9 +251,11 @@ def claim_prepared(*, actor, key, thread, payload, prepared, approved_notices):
                 or prepared.include_tasks and not consent.include_tasks
                 or _current_consent_epoch(db, actor, notice.version) != prepared.consent_epoch):
             raise AssistantFailure("assistant_consent_required")
-        live = _fresh_source(db, actor, thread, payload.document_id)
+        proof = {"require_extraction_proof": True} if prepared.require_extraction_proof else {}
+        live = _fresh_source(db, actor, thread, payload.document_id, **proof)
         if not matches_prepared_source(live, prepared):
             raise AssistantFailure("text_incomplete")
+        require_pinned_preview_fixture(actor, payload, prepared, live=live)
         prior = _receipt(db, actor, key, fingerprint)
         if prior:
             # Success must be re-read through canonically checked history;
@@ -250,6 +270,15 @@ def claim_prepared(*, actor, key, thread, payload, prepared, approved_notices):
             return prior_op["id"], prior_op["state"], False
         check_production_audience(db, payload, prepared, notice.rollout)
         check_references(db, actor, thread, live, prepared)
+        if routing_policy_version == 2:
+            if notice.rollout != "allowlist" or not _synthetic_allowed(db, payload.document_id):
+                raise AssistantFailure("assistant_disabled")
+            versioned = db.execute("""
+                SELECT to_regprocedure('smartcampus_private.assistant_v2_next_attempt(uuid,text,smallint,boolean)')
+                    IS NOT NULL AS available
+                """).fetchone()
+            if not versioned or versioned["available"] is not True:
+                raise AssistantFailure("assistant_disabled")
         gate = db.execute("SELECT smartcampus_private.assistant_claim_slot() AS outcome").fetchone()
         if not gate or gate["outcome"] != "ok":
             error = gate["outcome"] if gate else None
@@ -262,12 +291,23 @@ def claim_prepared(*, actor, key, thread, payload, prepared, approved_notices):
             INSERT INTO smartcampus_private.workspace_requests(owner_key,operation_id,fingerprint,result)
             VALUES (%s,%s,%s,'{"assistant":true,"pending":true}'::jsonb)
             """, (actor, key, fingerprint))
-        saved = db.execute("""
-            INSERT INTO smartcampus_private.assistant_operations
-                (owner_key,operation_key,thread_id,document_id,request_fingerprint,source_fingerprint,notice_version,consent_epoch)
-            VALUES (%s,%s,%s,%s,%s,%s,%s,%s) RETURNING id
-            """, (actor, key, thread, payload.document_id, fingerprint,
-                    prepared.source.fingerprint, prepared.notice_version, prepared.consent_epoch)).fetchone()
+        values = (actor, key, thread, payload.document_id, fingerprint,
+                  prepared.source.fingerprint, prepared.notice_version, prepared.consent_epoch)
+        if routing_policy_version == 2:
+            saved = db.execute("""
+                INSERT INTO smartcampus_private.assistant_operations
+                    (owner_key,operation_key,thread_id,document_id,request_fingerprint,source_fingerprint,
+                     notice_version,consent_epoch,routing_policy_version,routing_fallback_permitted)
+                VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s) RETURNING id
+                """, (*values, routing_policy_version, routing_fallback_permitted)).fetchone()
+        else:
+            # Previous schema and previous server retain their exact insert
+            # shape. The additive column must default to v1.
+            saved = db.execute("""
+                INSERT INTO smartcampus_private.assistant_operations
+                    (owner_key,operation_key,thread_id,document_id,request_fingerprint,source_fingerprint,notice_version,consent_epoch)
+                VALUES (%s,%s,%s,%s,%s,%s,%s,%s) RETURNING id
+                """, values).fetchone()
         if not saved:
             raise AssistantFailure("operation_conflict")
         return saved["id"], "pending", True

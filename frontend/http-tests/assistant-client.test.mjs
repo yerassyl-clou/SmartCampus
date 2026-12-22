@@ -73,6 +73,9 @@ test('ambiguous sends retry the existing intent; terminal errors remain separate
   assert.deepEqual(assistantFailure({status:409,code:'text_incomplete'}),{key:'incomplete',retry:false})
   assert.deepEqual(assistantFailure({status:503,code:'assistant_validation_failed'}),{key:'unverified',retry:false})
   assert.deepEqual(assistantFailure({status:422,code:'context_too_large'}),{key:'oversize',retry:false})
+  assert.deepEqual(assistantFailure({status:429,code:'assistant_provider_limit'}),{key:'globalLimit',retry:false})
+  assert.deepEqual(assistantFailure({status:429,code:'assistant_provider_minute_limit'}),{key:'providerMinuteLimit',retry:false})
+  assert.deepEqual(assistantFailure({status:429,code:'assistant_provider_daily_limit'}),{key:'providerDailyLimit',retry:false})
 })
 
 

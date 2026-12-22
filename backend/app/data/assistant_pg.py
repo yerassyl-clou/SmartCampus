@@ -4,19 +4,24 @@ No adapter, HTTP, ledger claim, or message write is imported or called here.
 The deployed router remains explicitly disabled until a verified service binds
 quota, leases, fresh boundaries, successful receipt, and provider delivery.
 """
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import datetime, time, timedelta, timezone
 from hashlib import sha256
 import json
+from typing import TYPE_CHECKING
 from uuid import UUID
 
 from .assistant_follow_up_pg import FollowUpReferences, find_references
-from .assistant_release_pg import ReleaseSequencePin
+from .assistant_release_pg import ReleaseSequencePin, lock_release_pin
 from .workspace_pg import profile, transaction
 from ..routes.v2.assistant import (
     ALMATY, AssistantFailure, AssistantStatus, ConsentState, Recipient,
 )
 from ..services.assistant.context import ContextError, FullSyllabusContext, MAX_CHUNKS, assemble_context
+
+if TYPE_CHECKING:
+    from ..services.assistant.preview_fixture_v2 import PreviewV2FixtureGuard
+
 
 ORDER = ("openrouter", "gemini", "cloudflare", "groq")
 ACCOUNT_DATA_VERSION = "whole-text-question-v2 optional-canonical-syllabus-line-references"
@@ -54,13 +59,35 @@ class PreparedRequest:
     declared_syllabus: bool = False
     production_scope: bool = False
     release_pin: ReleaseSequencePin | None = field(default=None, repr=False)
+    require_extraction_proof: bool = False
+    preview_fixture_guard: "PreviewV2FixtureGuard | None" = field(default=None, repr=False, compare=False)
+
+
+def require_pinned_preview_fixture(actor, payload, prepared: PreparedRequest, *, live=None):
+    """Revalidate the exact held Preview lane against freshly locked source.
+
+    The pinned plan is a server-constructed capability, never an upload
+    field, fixture bool, customer-supplied digest, or weaker PDF proof.
+    """
+    guard = prepared.preview_fixture_guard
+    if guard is None:
+        return
+    from ..services.assistant.preview_fixture_v2 import PreviewV2FixtureGuard
+
+    candidate = prepared if live is None else replace(prepared, source=live)
+    if (type(guard) is not PreviewV2FixtureGuard or prepared.require_extraction_proof
+            or payload.locale != "en" or not guard.allows_prepared(str(actor), payload, candidate)):
+        raise AssistantFailure("assistant_disabled")
 
 
 def matches_prepared_source(live: FullSyllabusContext, prepared: PreparedRequest) -> bool:
     """Never downgrade the stored proof held when the provider route was authorized."""
     prior = prepared.source
     must_keep_manifest = prepared.synthetic_approved or prior.coverage == "manifest_verified"
-    return (live.fingerprint == prior.fingerprint and live.full_text == prior.full_text
+    keep_proof = (not prepared.require_extraction_proof or (
+        prior.extraction_proof is not None and live.extraction_proof == prior.extraction_proof
+    ))
+    return (keep_proof and live.fingerprint == prior.fingerprint and live.full_text == prior.full_text
             and (not must_keep_manifest or live.coverage == "manifest_verified"))
 
 
@@ -68,6 +95,7 @@ def matches_prepared_source(live: FullSyllabusContext, prepared: PreparedRequest
 class ExistingOperation:
     state: str
     message_id: UUID | None = field(repr=False)
+    terminal_error: str | None = field(default=None, repr=False)
 
 
 def _hash(values):
@@ -195,9 +223,30 @@ def _synthetic_allowed(db, document_id=None):
     return bool(row and row["allowed"] is True)
 
 
-def _assemble_locked_source(db, actor, document_id, records, source_sha256):
-    # Call only while the Ready document is already locked by its scoped
-    # owner/course query. Historical documents never acquire a retroactive proof.
+def _assemble_locked_source(db, actor, document_id, records, source_sha256, *,
+                            require_extraction_proof=False, source_format=None, source_page_count=None):
+    # Call only while the Ready document and active chunk rows are locked by
+    # their scoped owner query. The guarded definer locks the strict proof row
+    # without widening table UPDATE privileges for the request role.
+    if require_extraction_proof is True:
+        support = db.execute("""
+            SELECT coalesce(has_function_privilege(
+                to_regprocedure('smartcampus_private.assistant_lock_document_source_proof(uuid)'), 'EXECUTE'
+            ),false) AS installed
+            """).fetchone()
+        if not support or support["installed"] is not True:
+            raise ContextError()
+        proof = db.execute("""
+            SELECT chunk_count,text_sha256,source_proof
+            FROM smartcampus_private.assistant_lock_document_source_proof(%s)
+            """, (document_id,)).fetchone()
+        if not proof or proof["source_proof"] is None:
+            raise ContextError()
+        return assemble_context(document_id, records, source_sha256=source_sha256,
+                                expected_chunk_count=proof["chunk_count"], expected_text_sha256=proof["text_sha256"],
+                                source_proof=proof["source_proof"], source_format=source_format,
+                                source_page_count=source_page_count, require_extraction_proof=True)
+
     feature = db.execute("""
         SELECT to_regclass('smartcampus_private.document_text_manifests') IS NOT NULL AS installed
         """).fetchone()
@@ -212,13 +261,20 @@ def _assemble_locked_source(db, actor, document_id, records, source_sha256):
     return assemble_context(document_id, records, source_sha256=source_sha256, **values)
 
 
-def _write_consent(db, *, actor, key, payload, approved_notices, dispatch_ready):
+def _write_consent(db, *, actor, key, payload, approved_notices, dispatch_ready,
+                   production_scope=False, release_pin=None):
     incoming = payload.model_dump(mode="json")
     fingerprint = _hash(["POST", "/api/v2/assistant/consent", incoming])
     receipt = _receipt(db, actor, key, fingerprint)
     if not receipt:
         if payload.accepted:
             if not dispatch_ready:
+                raise AssistantFailure("assistant_disabled")
+            if production_scope is True:
+                # Serialize acceptance against `off` and against superseding
+                # either authority. Read the notice only after locking config.
+                lock_release_pin(db, release_pin)
+            elif production_scope is not False or release_pin is not None:
                 raise AssistantFailure("assistant_disabled")
             notice = _notice(db, actor, approved_notices)
             if notice.rollout == "off" or not notice.recipient_ids:
@@ -227,15 +283,22 @@ def _write_consent(db, *, actor, key, payload, approved_notices, dispatch_ready)
                 raise AssistantFailure("assistant_notice_changed")
             if not _primary_consent(db, actor):
                 raise AssistantFailure("consent_required")
-            db.execute("""
+            vote = db.execute("""
                 INSERT INTO smartcampus_private.assistant_consents
                   (owner_key,notice_version,recipients,include_recent_context,include_tasks)
                 VALUES (%s,%s,%s,%s,%s)
                 ON CONFLICT (owner_key,notice_version) DO UPDATE
                 SET recipients=excluded.recipients,include_recent_context=excluded.include_recent_context,
                     include_tasks=excluded.include_tasks,accepted_at=clock_timestamp(),revoked_at=NULL
+                RETURNING clock_timestamp() < to_timestamp(%s::bigint) AS release_fresh
                 """, (actor, notice.version, list(notice.recipient_ids), payload.include_recent_context,
-                        payload.include_tasks))
+                        payload.include_tasks, release_pin.expires_at if production_scope else None))
+            if production_scope:
+                # A consent-row conflict can also have waited. Do not commit a
+                # vote that crossed expiry after the initial authority locks.
+                row = vote.fetchone()
+                if not row or row.get("release_fresh") is not True:
+                    raise AssistantFailure("assistant_disabled")
         else:
             # A stale UI can turn off AI for this actor. Never require the
             # latest notice, rollout, primary consent, or current provider.
@@ -270,18 +333,26 @@ class PostgresAssistant:
         raise AssistantFailure("assistant_disabled")
 
 
-def prepare_request(*, actor, key, thread_id, payload, approved_notices, dispatch_ready=False):
+def prepare_request(*, actor, key, thread_id, payload, approved_notices, dispatch_ready=False,
+                    require_extraction_proof=False, preview_fixture_guard=None):
     """Read a short claim-free snapshot. A future attempt must reauthorize it.
     Existing receipts carry only state and ID; never return stale assistant text.
     """
     if not dispatch_ready:
         raise AssistantFailure("assistant_disabled")
+    if preview_fixture_guard is not None:
+        from ..services.assistant.preview_fixture_v2 import PreviewV2FixtureGuard
+
+        if (type(preview_fixture_guard) is not PreviewV2FixtureGuard or require_extraction_proof
+                or payload.locale != "en" or not preview_fixture_guard.allows_question(str(actor), payload)):
+            raise AssistantFailure("assistant_disabled")
     with transaction(actor, consent=True, repeatable=True) as db:
         notice = _notice(db, actor, approved_notices)
         if notice.rollout == "off" or not notice.recipient_ids:
             raise AssistantFailure("assistant_disabled")
-        row = db.execute("""
-            SELECT d.ingestion_status,d.source_sha256,d.is_syllabus
+        metadata = ",d.source_format,d.page_count" if require_extraction_proof is True else ""
+        row = db.execute(f"""
+            SELECT d.ingestion_status,d.source_sha256,d.is_syllabus{metadata}
             FROM public.threads t
             JOIN public.courses c ON (c.owner_key,c.id)=(t.owner_key,t.course_id)
             JOIN public.documents d ON (d.owner_key,d.course_id)=(c.owner_key,c.id)
@@ -298,13 +369,13 @@ def prepare_request(*, actor, key, thread_id, payload, approved_notices, dispatc
                              payload.model_dump(mode="json")])
         if _receipt(db, actor, key, fingerprint):
             op = db.execute("""
-                SELECT state,message_id FROM smartcampus_private.assistant_operations
+                SELECT state,message_id,error_class FROM smartcampus_private.assistant_operations
                 WHERE owner_key=%s AND operation_key=%s AND thread_id=%s AND document_id=%s
                   AND request_fingerprint=%s
             """, (actor, key, thread_id, payload.document_id, fingerprint)).fetchone()
             if not op:
                 raise AssistantFailure("operation_conflict")
-            return ExistingOperation(op["state"], op["message_id"])
+            return ExistingOperation(op["state"], op["message_id"], op["error_class"] if op["state"] == "failed" else None)
         if row["ingestion_status"] != "ready":
             raise AssistantFailure("text_incomplete" if row["ingestion_status"] == "failed" else "processing")
         records = db.execute("""
@@ -313,7 +384,9 @@ def prepare_request(*, actor, key, thread_id, payload, approved_notices, dispatc
               AND deleted_at IS NULL ORDER BY chunk_index LIMIT %s FOR SHARE
             """, (actor, payload.document_id, MAX_CHUNKS + 1)).fetchall()
         try:
-            source = _assemble_locked_source(db, actor, payload.document_id, records, row["source_sha256"])
+            proof = ({"require_extraction_proof": True, "source_format": row["source_format"],
+                      "source_page_count": row["page_count"]} if require_extraction_proof is True else {})
+            source = _assemble_locked_source(db, actor, payload.document_id, records, row["source_sha256"], **proof)
         except ContextError as exc:
             raise AssistantFailure(exc.code) from None
         epoch = _current_consent_epoch(db, actor, notice.version)
@@ -322,6 +395,10 @@ def prepare_request(*, actor, key, thread_id, payload, approved_notices, dispatc
         synthetic = notice.rollout == "allowlist" and _synthetic_allowed(db, payload.document_id)
         refs = (find_references(db, actor, thread_id, source, notice.version, epoch)
                 if payload.include_recent_context else None)
-        return PreparedRequest(notice.version, notice.recipient_ids, payload.include_recent_context,
-                               consent.include_tasks, fingerprint, source, epoch, synthetic, refs,
-                               notice.rollout, row.get("is_syllabus") is True)
+        prepared = PreparedRequest(notice.version, notice.recipient_ids, payload.include_recent_context,
+                                   consent.include_tasks, fingerprint, source, epoch, synthetic, refs,
+                                   notice.rollout, row.get("is_syllabus") is True,
+                                   require_extraction_proof=require_extraction_proof is True,
+                                   preview_fixture_guard=preview_fixture_guard)
+        require_pinned_preview_fixture(actor, payload, prepared)
+        return prepared

@@ -210,10 +210,15 @@ def _exact_proof(raw, grant, bounds, now):
     if not isinstance(rows, dict) or set(rows) != {"schema", "routes"} or rows["schema"] != "ordinary-v1":
         return None
     entries = rows["routes"]
-    if not isinstance(entries, list) or len(entries) != len(_ORDINARY_PROVIDERS):
+    if not isinstance(entries, list) or not 1 <= len(entries) <= len(_ORDINARY_PROVIDERS):
         return None
+    if any(not isinstance(row, dict) or type(row.get("provider")) is not str for row in entries):
+        return None
+    order = tuple(row["provider"] for row in entries)
+    if order != tuple(provider for provider in _ORDINARY_PROVIDERS if provider in order):
+        return None  # No foreign, duplicate, reordered or inferred recipient.
     routes, provider_rows, account = {}, {}, None
-    for provider, row in zip(_ORDINARY_PROVIDERS, entries):
+    for provider, row in zip(order, entries, strict=True):
         expected_fields = _COMMON_PROOF | ({"account_id"} if provider == "cloudflare" else frozenset())
         if not isinstance(row, dict) or set(row) != expected_fields or row["provider"] != provider:
             return None

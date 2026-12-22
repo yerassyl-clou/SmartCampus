@@ -14,6 +14,7 @@ from fastapi import HTTPException
 
 from ...data.assistant_pg import (
     ExistingOperation, PreparedRequest, RecipientNotice, _status, _write_consent, prepare_request,
+    require_pinned_preview_fixture,
 )
 from ...data.assistant_publish_pg import claim_prepared, publish_external, validate_delivery
 from ...data.assistant_release_pg import ReleaseSequencePin
@@ -27,6 +28,7 @@ from .orchestrator import (
 )
 from .prompt import render, resolve_effective_locale
 from .providers._http import send_once
+from .routing_v2 import V2, SyntheticRoutingPlan
 from .validate import ValidationError
 
 _SUPPORTED = frozenset({"openrouter", "gemini", "cloudflare"})  # no parallel Groq ledger
@@ -50,6 +52,10 @@ _PUBLIC = {
     "consent_required": "consent_required",
     "assistant_rate_limit": "assistant_rate_limit",
     "assistant_daily_limit": "assistant_daily_limit",
+    "provider_limit": "assistant_provider_limit",
+    "provider_context_limit": "context_too_large",
+    "provider_minute_limit": "assistant_provider_minute_limit",
+    "provider_daily_limit": "assistant_provider_daily_limit",
     "assistant_delivery_uncertain": "assistant_delivery_uncertain",
     "assistant_operation_closed": "assistant_operation_closed",
     "workspace_denied": "workspace_denied",
@@ -76,7 +82,7 @@ class ExternalHooks(Protocol):
 
 class RouteFactory(Protocol):
     def __call__(self, *, actor: str, prepared: PreparedRequest, system: str, user: str,
-                 deadline: float) -> Mapping[str, ProviderRoute]: ...
+                 deadline: float) -> Mapping[str, ProviderRoute] | SyntheticRoutingPlan: ...
 
 
 def _utc_now():
@@ -117,7 +123,8 @@ class SynchronousAssistant:
                  *, hooks_factory: Callable[..., ExternalHooks], enabled: bool = False,
                  send: Callable[..., WireReply] = send_once, monotonic: Callable[[], float] = time.monotonic,
                  utc_now: Callable[[], datetime] = _utc_now, production_scope: bool = False,
-                 release_pin: ReleaseSequencePin | None = None):
+                 release_pin: ReleaseSequencePin | None = None, synthetic_routing_v2: bool = False,
+                 preview_fixture_guard=None):
         self._approved_notices = dict(approved_notices)
         self._routes_factory = routes_factory
         self._hooks_factory = hooks_factory
@@ -127,8 +134,15 @@ class SynchronousAssistant:
         self._utc_now = utc_now
         self._production_scope = production_scope is True
         self._release_pin = release_pin if self._production_scope else None
-        if self._production_scope and type(self._release_pin) is not ReleaseSequencePin:
+        self._v2 = synthetic_routing_v2 is True
+        self._fixture_guard = preview_fixture_guard
+        if self._production_scope and (self._v2 or type(self._release_pin) is not ReleaseSequencePin):
             self._enabled = False
+        if self._fixture_guard is not None:
+            from .preview_fixture_v2 import PreviewV2FixtureGuard
+
+            if (type(self._fixture_guard) is not PreviewV2FixtureGuard or not self._v2 or self._production_scope):
+                self._enabled = False  # Never silently fall back to a different lane.
 
     def status(self, *, actor: str):
         with transaction(actor, consent=False) as db:
@@ -137,7 +151,8 @@ class SynchronousAssistant:
     def consent(self, *, actor: str, key, payload):
         with transaction(actor, consent=False) as db:
             return _write_consent(db, actor=actor, key=key, payload=payload,
-                                  approved_notices=self._approved_notices, dispatch_ready=self._enabled)
+                                  approved_notices=self._approved_notices, dispatch_ready=self._enabled,
+                                  production_scope=self._production_scope, release_pin=self._release_pin)
 
     def ask(self, *, actor: str, key, thread_id, payload) -> AssistantMessage:
         if not self._enabled:
@@ -168,8 +183,13 @@ class SynchronousAssistant:
                 prepared=prepared, approved_notices=self._approved_notices, countdown_timeout_ms=remaining_ms,
             )
 
+        proof = {}
+        if self._fixture_guard is not None:
+            proof = {"preview_fixture_guard": self._fixture_guard}
+        elif self._v2:
+            proof = {"require_extraction_proof": True}
         prepared = prepare_request(actor=actor, key=key, thread_id=thread_id, payload=payload,
-                                   approved_notices=self._approved_notices, dispatch_ready=True)
+                                   approved_notices=self._approved_notices, dispatch_ready=True, **proof)
         if isinstance(prepared, ExistingOperation):
             return _replay_checked(get_hooks(), prepared)
         if not isinstance(prepared, PreparedRequest) or prepared.consent_epoch is None:
@@ -184,9 +204,26 @@ class SynchronousAssistant:
             references = prepared.follow_up_refs.lines if prepared.follow_up_refs is not None else ()
             system, user = render(full_text=prepared.source.full_text, question=payload.question,
                                   locale=payload.locale, now=self._utc_now(), source_references=references)
-            routes = _checked_catalog(self._routes_factory(actor=actor, prepared=prepared, system=system,
-                                                           user=user, deadline=deadline),
-                                      system=system, user=user)
+            if self._v2 and (prepared.synthetic_approved is not True
+                             or prepared.source.coverage != "manifest_verified"):
+                raise AssistantFailure("text_incomplete")
+            if self._fixture_guard is not None:
+                if prepared.preview_fixture_guard is not self._fixture_guard:
+                    raise AssistantFailure("assistant_disabled")
+                require_pinned_preview_fixture(actor, payload, prepared)
+            elif self._v2 and (prepared.require_extraction_proof is not True or prepared.source.extraction_proof is None
+                               or prepared.preview_fixture_guard is not None):
+                raise AssistantFailure("text_incomplete")
+            chosen = self._routes_factory(actor=actor, prepared=prepared, system=system,
+                                          user=user, deadline=deadline)
+            if self._v2:
+                if type(chosen) is not SyntheticRoutingPlan:
+                    raise AssistantFailure("assistant_unavailable")
+                routes = _checked_catalog(chosen.routes, system=system, user=user)
+                if chosen.has_oversize_only:
+                    raise AssistantFailure("context_too_large")
+            else:
+                routes = _checked_catalog(chosen, system=system, user=user)
         except ValueError as exc:
             code = exc.args[0] if len(exc.args) == 1 and isinstance(exc.args[0], str) else None
             raise AssistantFailure(code if code in _PREPARE_ERRORS else "assistant_unavailable") from None
@@ -199,8 +236,11 @@ class SynchronousAssistant:
             # ruled out before attempting a hold.
             raise AssistantFailure("assistant_unavailable")
 
+        version = ({"routing_policy_version": V2, "routing_fallback_permitted": chosen.allow_fallback}
+                   if self._v2 else {})
         operation, state, created = claim_prepared(actor=actor, key=key, thread=thread_id, payload=payload,
-                                                   prepared=prepared, approved_notices=self._approved_notices)
+                                                   prepared=prepared, approved_notices=self._approved_notices,
+                                                   **version)
         runtime = get_hooks(operation, prepared)
         if not created:
             return _replay_checked(runtime, ExistingOperation(state, None))
@@ -212,6 +252,13 @@ class SynchronousAssistant:
         known_retry: list[int] = []
 
         def send(request, *, timeout_seconds):
+            if self._fixture_guard is not None:
+                try:
+                    require_pinned_preview_fixture(actor, payload, prepared)
+                except AssistantFailure:
+                    # The marker is already committed. Never send or refund
+                    # against an expired authorization at this boundary.
+                    return WireReply(error_class="uncertain", delivery_uncertain=True)
             begin = self._monotonic()
             sent_at[request.provider] = begin
             response = self._send(request, timeout_seconds=timeout_seconds)
@@ -270,7 +317,8 @@ class SynchronousAssistant:
             skip=lambda _provider, _reason: None, cooldown=cooldown, disable=disable,
             validate_and_commit=publish,
         )
-        outcome = run_assistant(routes, callbacks, send=send, monotonic=self._monotonic, started_at=started)
+        dispatch_plan = (SyntheticRoutingPlan(routes, allow_fallback=chosen.allow_fallback) if self._v2 else routes)
+        outcome = run_assistant(dispatch_plan, callbacks, send=send, monotonic=self._monotonic, started_at=started)
         observed.clear()
         if outcome.code == "completed":
             if isinstance(outcome.value, AssistantMessage):
@@ -288,5 +336,5 @@ class SynchronousAssistant:
             # Reconciliation owns unresolved durable state; do not retry with
             # a new operation key after a terminal-write denial or timeout.
             raise AssistantFailure("send_pending") from None
-        retry = min(known_retry) if known_retry and outcome.code == "provider_unavailable" else None
+        retry = min(known_retry) if known_retry and outcome.code in ("provider_unavailable", "provider_limit") else None
         raise AssistantFailure(_PUBLIC.get(outcome.code, "assistant_unavailable"), retry_after_seconds=retry)

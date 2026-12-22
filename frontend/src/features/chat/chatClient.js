@@ -121,6 +121,7 @@ const assistantErrors = {
   assistant_rate_limit:'quickLimit', assistant_daily_limit:'dailyLimit',
   assistant_busy:'busy', assistant_delivery_uncertain:'uncertain', assistant_operation_closed:'closed',
   assistant_budget_limit:'globalLimit', assistant_provider_limit:'globalLimit',
+  assistant_provider_minute_limit:'providerMinuteLimit', assistant_provider_daily_limit:'providerDailyLimit',
   assistant_validation_failed:'unverified', assistant_invalid_output:'unverified', idempotency_conflict:'changed', operation_conflict:'changed',
   assistant_content_blocked:'blocked', invalid_input:'invalid', 'invalid-input':'invalid',
 }

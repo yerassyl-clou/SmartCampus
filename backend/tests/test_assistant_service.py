@@ -13,7 +13,7 @@ from backend.app.routes.v2.assistant import AssistantFailure, AssistantMessage, 
 from backend.app.services.assistant import service as sut
 from backend.app.services.assistant.context import assemble_context
 from backend.app.services.assistant.contracts import PromptEnvelope, ProviderResult, RoutePolicy, WireReply, WireRequest
-from backend.app.services.assistant.orchestrator import ProviderRoute, RoutingStop
+from backend.app.services.assistant.orchestrator import ProviderRoute, RoutingSkip, RoutingStop
 
 OR = "z-ai/glm-5.3:free"
 CF = "@cf/zai-org/glm-4.7-flash"
@@ -136,6 +136,61 @@ def test_service_mark_then_fallback_then_atomic_success(lab):
         ("settlement","openrouter","rate_limit",True),("cooldown","openrouter",7),
         ("hold","cloudflare"),("mark-committed","cloudflare"),("HTTP","cloudflare"),
         ("atomic-publish","cloudflare")]
+
+
+def test_cloudflare_is_first_send_while_openrouter_is_on_durable_cooldown(lab):
+    events,args,Runtime,factory = lab
+
+    class Backoff(Runtime):
+        def revalidate(self, provider):
+            super().revalidate(provider)
+            if provider == "openrouter":
+                raise RoutingSkip("cooldown")
+
+    def send(request, **kwargs):
+        events.append(("HTTP",request.provider))
+        return WireReply(200, {})
+    answer = sut.SynchronousAssistant(NOTICES, factory, hooks_factory=Backoff, enabled=True, send=send).ask(**args)
+    assert answer.provider == "cloudflare"
+    assert [(kind,p) for kind,p,*_ in (event for event in events if isinstance(event,tuple))
+            if kind in ("hold","HTTP","atomic-publish")] == [
+        ("hold","cloudflare"), ("HTTP","cloudflare"), ("atomic-publish","cloudflare"),
+    ]
+
+
+@pytest.mark.parametrize("preflight_reason,public_code,receipt_code", [
+    (None,"assistant_provider_limit","provider_limit"),
+    ("skipped_limit","assistant_provider_limit","provider_limit"),
+    ("skipped_context_limit","context_too_large","provider_context_limit"),
+    ("skipped_minute_limit","assistant_provider_minute_limit","provider_minute_limit"),
+    ("skipped_daily_limit","assistant_provider_daily_limit","provider_daily_limit"),
+])
+def test_single_provider_limit_has_distinct_frontend_state(lab, preflight_reason, public_code, receipt_code):
+    preflight_cap = preflight_reason is not None
+    events,args,Runtime,factory = lab
+
+    class Caps(Runtime):
+        def begin(self, request):
+            if preflight_cap:
+                raise RoutingSkip(preflight_reason)
+            return super().begin(request)
+
+    def one_route(**kw):
+        return {"cloudflare":factory(**kw)["cloudflare"]}
+
+    def send(request, **kwargs):
+        assert not preflight_cap
+        events.append(("HTTP",request.provider))
+        return WireReply(429,retry_after_seconds=7,error_class="rate_limit")
+
+    service = sut.SynchronousAssistant({"synthetic-cf": NOTICES["synthetic-cf"]}, one_route,
+                                       hooks_factory=Caps, enabled=True, send=send)
+    with pytest.raises(AssistantFailure) as exc:
+        service.ask(**args)
+    assert exc.value.code == public_code
+    assert exc.value.retry_after_seconds == (None if preflight_cap else 7)
+    assert ("terminal",receipt_code) in events and ("hold","openrouter") not in events
+    assert (("HTTP","cloudflare") in events) is not preflight_cap
 
 
 @pytest.mark.parametrize("failure", [RoutingStop("assistant_consent_required"),

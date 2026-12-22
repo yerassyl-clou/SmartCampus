@@ -2,6 +2,7 @@
 from hashlib import sha256
 import json
 import math
+import os
 import time
 from typing import Literal
 from uuid import UUID, uuid4
@@ -12,8 +13,10 @@ from pydantic import Field, StrictBool
 from starlette.concurrency import run_in_threadpool
 from ...data import workspace_pg as pg
 from ...data.activity import record
+from ...data.document_source_proof_pg import complete_ingested_document
 from ...data.repository import RepositoryError
 from ...data.upload_repository import validate_upload_request
+from ...services.assistant.preview_source_proof_runtime import PreviewSourceProofRuntime
 from ...services.document_ingestion import IngestionError, ingest_document
 from .workspace import Key, Payload, require_actor, response
 
@@ -190,14 +193,23 @@ def processing_ms(start, pdf):
     return math.ceil(1000 * (parent + children))
 
 
-def process_upload(actor, ident, upload, lease, filename, mime, data, expected):
+def _proof_allowed(runtime, *, actor, course, digest, mime):
+    return type(runtime) is PreviewSourceProofRuntime and runtime.allows(
+        actor=actor, course=course, original_sha256=digest, mime=mime, env=os.environ,
+    )
+
+
+def process_upload(actor, ident, upload, lease, filename, mime, data, expected, *,
+                   proof_runtime=None, proof_course=None):
     # FastAPI runs this in a worker thread after the response. ContextVars
     # carry the verified actor. No DB connection is held while parsing.
     start = cpu_sample()
+    proof_eligible = _proof_allowed(proof_runtime, actor=actor, course=proof_course, digest=expected, mime=mime)
     try:
         if expected and sha256(data).hexdigest() != expected:
             raise IngestionError("upload_hash_mismatch")
-        result = ingest_document(data, filename, mime)
+        result = (ingest_document(data, filename, mime, include_source_proof=True)
+                  if proof_eligible else ingest_document(data, filename, mime))
     except IngestionError as error:
         code = error.code
         result = None
@@ -216,10 +228,15 @@ def process_upload(actor, ident, upload, lease, filename, mime, data, expected):
                 db.execute("SELECT smartcampus_private.fail_document_upload(%s,%s,%s)",
                            (upload, lease, code))
                 return
-            chunks = [{"locator": loc, "excerpt": text} for loc, text in result.chunks]
-            db.execute("SELECT smartcampus_private.complete_document_upload(%s,%s,%s,%s,%s,%s,%s::jsonb)",
-                       (upload, lease, result.actual_bytes, result.sha256, result.file_format,
-                        result.page_count, json.dumps(chunks)))
+            if proof_eligible and proof_course == current["course_id"] and expected == result.sha256 and _proof_allowed(
+                proof_runtime, actor=actor, course=current["course_id"], digest=result.sha256, mime=mime,
+            ):
+                complete_ingested_document(db, upload=upload, lease=lease, result=result, allow_source_proof=True)
+            else:
+                chunks = [{"locator": loc, "excerpt": text} for loc, text in result.chunks]
+                db.execute("SELECT smartcampus_private.complete_document_upload(%s,%s,%s,%s,%s,%s,%s::jsonb)",
+                           (upload, lease, result.actual_bytes, result.sha256, result.file_format,
+                            result.page_count, json.dumps(chunks)))
             record(db, actor, ident, "document_ready", current["is_syllabus"])
     except HTTPException:
         # A delete, revoked consent, expired session or lost lease must win.
@@ -261,7 +278,14 @@ def finalize(ident: UUID, body: Version, request: Request, key: Key,
         if receipt["status"] == "failed":
             receipt["error_code"] = row["error_code"]
     if work:
-        background.add_task(process_upload, *work)
+        scope = getattr(request, "scope", {})
+        app = scope.get("app") if isinstance(scope, dict) else None
+        runtime = getattr(getattr(app, "state", None), "preview_source_proof_runtime", None)
+        if _proof_allowed(runtime, actor=actor, course=row["course_id"],
+                          digest=row["expected_sha256"], mime=row["media_type"]):
+            background.add_task(process_upload, *work, proof_runtime=runtime, proof_course=row["course_id"])
+        else:
+            background.add_task(process_upload, *work)
     return response(request, receipt)
 
 
