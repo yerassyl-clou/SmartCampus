@@ -84,6 +84,8 @@ def begin(conn,op):
 def race(connect,winner,loser,*,same_operation=False):
     ready=Event()
     release=Event()
+    attempting=Event()
+    pids={}
     first=uuid4()
     second=first if same_operation else uuid4()
 
@@ -91,8 +93,11 @@ def race(connect,winner,loser,*,same_operation=False):
         try:
             with connect("sc_groq_race_"+name) as conn:
                 actor(conn,fixture)
-                if name=="loser" and not ready.wait(5):
-                    raise AssertionError("winner did not acquire the budget")
+                pids[name]=scalar(conn,"SELECT pg_backend_pid()")
+                if name=="loser":
+                    if not ready.wait(5):
+                        raise AssertionError("winner did not acquire the budget")
+                    attempting.set()
                 if not reserve(conn,fixture,op):
                     return "replay"
                 assert begin(conn,op) is True
@@ -112,11 +117,12 @@ def race(connect,winner,loser,*,same_operation=False):
         observed=False
         try:
             with connect("observer",autocommit=True) as c:
+                if not attempting.wait(5):
+                    raise AssertionError("contender did not start an actual reservation")
                 cutoff=time.monotonic()+5
                 while time.monotonic()<cutoff:
-                    if scalar(c,"""SELECT EXISTS(SELECT 1 FROM pg_stat_activity
-                      WHERE application_name='sc_groq_race_loser'
-                        AND wait_event_type='Lock' AND wait_event='advisory')"""):
+                    if scalar(c,"SELECT %s = ANY(pg_blocking_pids(%s))",
+                              (pids["winner"],pids["loser"])):
                         observed=True
                         break
                     if g.done():
