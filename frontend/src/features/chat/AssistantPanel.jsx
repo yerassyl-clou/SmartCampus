@@ -1,6 +1,6 @@
 import React, {useEffect,useMemo,useRef,useState} from 'react'
 import {Action} from '../../app/components.jsx'
-import {assistantDocumentRow} from './chatClient.js'
+import {assistantDocumentRow,assistantStatusRow} from './chatClient.js'
 import {assistantLabel,providerLabel} from './assistantCopy.js'
 
 const docState = status => status==='ready'?'ready':status==='failed'?'incomplete':'processing'
@@ -115,12 +115,13 @@ export function useAssistant({client,courseId,conversation,readRows,readyVersion
       choose({active:false,selected:'',allowRecent:false,includeRecent:false})
     }
     try {
-      await client.assistantConsent(body,{idempotencyKey:operation.key,signal:controller.signal})
+      const reply = await client.assistantConsent(body,{idempotencyKey:operation.key,signal:controller.signal})
+      if (!accepted && assistantStatusRow(reply?.data).consent.hasUnrevoked) throw new Error('Revocation not confirmed')
       if (!controller.signal.aborted) {
         consentIntent.current=null
         choose({includeRecent:false,allowRecent:false})
         recheck()
-        setWrite({scope})
+        setWrite({scope,revoked:!accepted})
       }
     } catch (error) {
       if (!controller.signal.aborted) {
@@ -170,7 +171,16 @@ export function AssistantPanel({value,locale,locked}) {
     <Action disabled={locked} onClick={()=>choose({active:false})}>{a('ordinaryMode')}</Action>
   </section>
   const canManage = !!status?.consent.hasUnrevoked
-  if (!active && !status?.available && !canManage) return null
+  if (!active && !status?.available && !canManage) {
+    if (!status?.noticeVersion || status.used===null) return null
+    return <details className="sc-assistant-panel">
+      <summary>{a('privacyControl')}</summary>
+      <p>{a('privacyControlHelp')}</p>
+      <Action disabled={locked || checking || write.pending || write.revoked===true} onClick={()=>consent(false)}>{a('confirmRevoke')}</Action>
+      {write.error && <p role="alert">{a('consentError')}</p>}
+      {write.revoked && !checking && <p role="status">{a('revokeConfirmed')}</p>}
+    </details>
+  }
 
   const compact = active && status?.available && status.consent.current && selectedDoc?.status==='ready'
   const notice = active && status?.available && <>

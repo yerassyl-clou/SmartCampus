@@ -12,13 +12,21 @@ const result={id:message,role:'assistant',text:'The final exam is worth 40%.',lo
   outcome:'grounded',provider:'openrouter',model:'z-ai/glm-5.3:free'}
 const operatingFixture={provider:'openrouter',model:'z-ai/glm-5.3:free',operator:'Approved operator',privacy_summary:'Fixture data policy.'}
 
-async function setup(page,{off=false,legacy=false,accepted=false,stale=false,hiddenSource=false,followUp=true,first=false,gate,malformed=false,technical=false,statusGate,statusFailsOnRefresh=false}={}) {
+async function setup(page,{off=false,legacy=false,accepted=false,stale=false,hiddenSource=false,followUp=true,first=false,gate,malformed=false,technical=false,statusGate,statusFailsOnRefresh=false,pausedRevocation=false}={}) {
   await page.addInitScript(()=>localStorage.setItem('sb-127-auth-token',JSON.stringify({
     access_token:'test-access',refresh_token:'test-refresh',token_type:'bearer',
     expires_at:Math.floor(Date.now()/1000)+3600,user:{id:'fake'},
   })))
   const calls={assistant:[],legacy:[],consent:[],reads:0,source:0,threads:[],checks:[]}
   let current=accepted, rows=[], recentPermission=false
+  const statusPayload=()=>({available:!off,follow_up_references:!off&&followUp,
+    notice_version:off&&!pausedRevocation?null:'assistant-v1',used:off&&!pausedRevocation?null:rows.length,
+    daily_limit:15,resets_at:'2026-12-23T00:00:00+05:00',server_time:'2026-12-22T19:00:00+05:00',
+    consent:{accepted:current&&!stale,has_unrevoked:current,
+      notice_version:current?(stale?'assistant-old':'assistant-v1'):null,
+      include_recent_context:recentPermission,include_tasks:false},
+    recipients:off?[]:[operatingFixture],
+  })
   await page.route('**/api/v2/**',async route=>{
     const req=route.request()
     const url=new URL(req.url())
@@ -33,19 +41,13 @@ async function setup(page,{off=false,legacy=false,accepted=false,stale=false,hid
       if (statusGate) await statusGate
       if (statusFailsOnRefresh && calls.reads>1) return error(503,'assistant_unavailable')
       if (legacy) return error(404,'not_found')
-      return reply({available:!off,follow_up_references:!off&&followUp,notice_version:off?null:'assistant-v1',used:off?null:rows.length,
-        daily_limit:15,resets_at:'2026-12-23T00:00:00+05:00',server_time:'2026-12-22T19:00:00+05:00',
-        consent:{accepted:current&&!stale,has_unrevoked:current,
-          notice_version:current?(stale?'assistant-old':'assistant-v1'):null,
-          include_recent_context:recentPermission,include_tasks:false},
-        recipients:off?[]:[operatingFixture],
-      })
+      return reply(statusPayload())
     }
     if (url.pathname.endsWith('/assistant/consent')) {
       calls.consent.push([req.postDataJSON(),req.headers()['idempotency-key']])
       current=req.postDataJSON().accepted
       recentPermission=current && req.postDataJSON().include_recent_context === true
-      return reply({contentfree:true})
+      return reply(statusPayload())
     }
     if (url.pathname.endsWith('/assistant/messages')) {
       calls.assistant.push([req.postDataJSON(),req.headers()['idempotency-key']])
@@ -214,6 +216,21 @@ test('old 404 backend remains ordinary, with no assistant writes',async({page})=
   await expect(page.getByText('Ordinary response')).toBeVisible()
   expect(calls.legacy).toEqual([{question:'Use the old chat',locale:'en'}])
   expect(calls.assistant).toHaveLength(0)
+})
+
+test('paused assistant can explicitly confirm sharing is off without asking or consenting',async({page})=>{
+  const calls=await setup(page,{off:true,pausedRevocation:true})
+  const privacy=page.getByText('Syllabus AI privacy',{exact:true})
+  await expect(privacy).toBeVisible()
+  expect(calls.consent).toHaveLength(0)
+  await privacy.click()
+  await page.getByRole('button',{name:'Keep external AI processing off',exact:true}).click()
+  await expect(page.getByText('No permission to share your full syllabus is active.',{exact:true})).toBeVisible()
+  await expect(page.getByRole('button',{name:'Keep external AI processing off',exact:true})).toBeDisabled()
+  expect(calls.consent).toHaveLength(1)
+  expect(calls.consent[0][0]).toEqual({notice_version:'assistant-v1',accepted:false})
+  expect(calls.assistant).toHaveLength(0)
+  expect(calls.legacy).toHaveLength(0)
 })
 
 test('existing consent can be revoked with feature off',async({page})=>{
