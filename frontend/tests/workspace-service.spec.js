@@ -370,6 +370,62 @@ test('wide passage rejects mismatches, retries and restores the transcript and d
   await expect(field).toBeInViewport({ratio:1})
 })
 
+for (const width of [375,1440]) {
+  for (const failure of ['truncated HTTP 201','lost transport']) {
+    test(`new chat recovers after ${failure} without duplication at ${width}px`, async ({page})=>{
+      await page.setViewportSize({width,height:850})
+      const coursePath = '/app/courses/'+course
+      const threadPath = coursePath+'/chats/'+thread
+      const attempts = []
+      const persisted = new Map()
+      const navigations = []
+      page.on('framenavigated', frame=>{
+        if (frame === page.mainFrame() && new URL(frame.url()).pathname.startsWith(coursePath+'/chats/')) {
+          navigations.push(new URL(frame.url()).pathname)
+        }
+      })
+      await page.route('**/api/v2/**', async route=>{
+        const req = route.request()
+        const path = new URL(req.url()).pathname
+        const reply = (data,status=200)=>route.fulfill({status,json:{request_id:'test',data}})
+        const threadsPath = '/api/v2/courses/'+course+'/threads'
+        if (req.method()==='POST') {
+          expect(path).toBe(threadsPath)
+          expect(req.postDataJSON()).toEqual({})
+          const key = req.headers()['idempotency-key']
+          expect(key).toMatch(/^[0-9a-f-]{36}$/i)
+          attempts.push(key)
+          if (!persisted.has(key)) persisted.set(key,{id:persisted.size?crypto.randomUUID():thread,course_id:course})
+          // A server write happened before the first response was interrupted.
+          if (attempts.length===1) {
+            if (failure==='lost transport') return route.abort('failed')
+            return route.fulfill({status:201,contentType:'application/json',body:'{"data":'})
+          }
+          return reply(persisted.get(key),201)
+        }
+        if (path.endsWith('/session')) return reply(acceptedSession)
+        if (path.endsWith('/courses/'+course)) return reply({id:course,name:'Literature'})
+        return reply({items:path===threadsPath?[...persisted.values()]:[],next_cursor:null})
+      })
+      await page.goto(coursePath)
+      const newChat = page.getByRole('button',{name:'New chat',exact:true})
+      await newChat.click()
+      await expect(page.getByText('The chat could not be created.',{exact:true})).toBeVisible()
+      expect(new URL(page.url()).pathname).toBe(coursePath)
+      expect(attempts).toHaveLength(1)
+      expect(persisted.size).toBe(1)
+      expect(navigations).toEqual([])
+
+      await newChat.click()
+      await expect(page).toHaveURL(url=>url.pathname===threadPath)
+      await expect(page.getByRole('textbox')).toBeEditable()
+      expect(attempts).toEqual([attempts[0],attempts[0]])
+      expect([...persisted.values()]).toEqual([{id:thread,course_id:course}])
+      expect(navigations).toEqual([threadPath])
+    })
+  }
+}
+
 test('exhausted AI allows chat and uncertain sends reuse one intent', async ({page})=>{
   const keys = []
   const messages = []
