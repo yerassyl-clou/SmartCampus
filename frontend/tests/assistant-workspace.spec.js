@@ -12,13 +12,13 @@ const result={id:message,role:'assistant',text:'The final exam is worth 40%.',lo
   outcome:'grounded',provider:'openrouter',model:'z-ai/glm-5.3:free'}
 const operatingFixture={provider:'openrouter',model:'z-ai/glm-5.3:free',operator:'Approved operator',privacy_summary:'Fixture data policy.'}
 
-async function setup(page,{off=false,legacy=false,accepted=false,stale=false,hiddenSource=false}={}) {
+async function setup(page,{off=false,legacy=false,accepted=false,stale=false,hiddenSource=false,followUp=true}={}) {
   await page.addInitScript(()=>localStorage.setItem('sb-127-auth-token',JSON.stringify({
     access_token:'test-access',refresh_token:'test-refresh',token_type:'bearer',
     expires_at:Math.floor(Date.now()/1000)+3600,user:{id:'fake'},
   })))
   const calls={assistant:[],legacy:[],consent:[],reads:0,source:0}
-  let current=accepted, rows=[]
+  let current=accepted, rows=[], recentPermission=false
   await page.route('**/api/v2/**',async route=>{
     const req=route.request()
     const url=new URL(req.url())
@@ -31,17 +31,18 @@ async function setup(page,{off=false,legacy=false,accepted=false,stale=false,hid
     if (url.pathname.endsWith('/assistant/status')) {
       calls.reads++
       if (legacy) return error(404,'not_found')
-      return reply({available:!off,notice_version:off?null:'assistant-v1',used:off?null:rows.length,
+      return reply({available:!off,follow_up_references:!off&&followUp,notice_version:off?null:'assistant-v1',used:off?null:rows.length,
         daily_limit:15,resets_at:'2026-12-23T00:00:00+05:00',server_time:'2026-12-22T19:00:00+05:00',
         consent:{accepted:current&&!stale,has_unrevoked:current,
           notice_version:current?(stale?'assistant-old':'assistant-v1'):null,
-          include_recent_context:false,include_tasks:false},
+          include_recent_context:recentPermission,include_tasks:false},
         recipients:off?[]:[operatingFixture],
       })
     }
     if (url.pathname.endsWith('/assistant/consent')) {
       calls.consent.push([req.postDataJSON(),req.headers()['idempotency-key']])
       current=req.postDataJSON().accepted
+      recentPermission=current && req.postDataJSON().include_recent_context === true
       return reply({contentfree:true})
     }
     if (url.pathname.endsWith('/assistant/messages')) {
@@ -93,8 +94,8 @@ test('explicit consent, specific document, exact request retry and canonical sou
   await choice.selectOption(otherDoc)
   await expect(page.getByRole('button',{name:'Agree to external processing'})).toBeDisabled()
   await choice.selectOption(document)
-  await expect(page.getByRole('checkbox',{name:/Allow sending up to two/})).not.toBeChecked()
-  await expect(page.getByRole('checkbox',{name:/Allow sending titles/})).not.toBeChecked()
+  await expect(page.getByRole('checkbox',{name:/Allow numbered references/})).not.toBeChecked()
+  await expect(page.getByRole('checkbox',{name:/Allow sending titles/})).toHaveCount(0)
   expect(calls.assistant).toHaveLength(0)
   await page.getByRole('button',{name:'Agree to external processing'}).click()
   await expect(page.getByRole('button',{name:'Send',exact:true})).toBeEnabled()
@@ -182,4 +183,39 @@ test('long syllabus names and localized assistant fit supported viewport widths'
       expect(await page.evaluate(()=>document.documentElement.scrollWidth)).toBeLessThanOrEqual(width)
     }
   }
+})
+
+
+test('follow-ups add just one opt-in flag and accurately disclose source lines',async({page})=>{
+  const calls=await setup(page)
+  await page.getByRole('checkbox',{name:'AI for syllabus',exact:true}).check()
+  await page.getByRole('combobox',{name:'Syllabus',exact:true}).selectOption(document)
+  await expect(page.getByText(/Previous questions, answers and tasks are never sent/)).toBeVisible()
+  await page.getByRole('checkbox',{name:/Allow numbered references/}).check()
+  await page.getByRole('button',{name:'Agree to external processing'}).click()
+  const thisQuestion=page.getByRole('checkbox',{name:/Use previously cited syllabus lines/})
+  await expect(thisQuestion).not.toBeChecked()
+  await thisQuestion.check()
+  await page.getByRole('textbox').fill('And how long does it last?')
+  await page.getByRole('button',{name:'Send',exact:true}).click()
+  await expect.poll(()=>calls.assistant.length).toBe(1)
+  expect(calls.assistant[0][0]).toEqual({question:'And how long does it last?',locale:'en',
+    document_id:document,include_recent_context:true})
+  expect(calls.consent[0][0]).toEqual({notice_version:'assistant-v1',accepted:true,
+    include_recent_context:true,include_tasks:false})
+  await page.getByRole('button',{name:'Retry',exact:true}).click()
+  await expect.poll(()=>calls.assistant.length).toBe(2)
+  expect(calls.assistant[1]).toEqual(calls.assistant[0])
+  await expect(thisQuestion).not.toBeChecked()
+  await page.getByRole('textbox').fill('What about attendance?')
+  await page.getByRole('button',{name:'Send',exact:true}).click()
+  await expect.poll(()=>calls.assistant.length).toBe(3)
+  expect(calls.assistant[2][0].include_recent_context).toBe(false)
+})
+
+test('mixed-version backend does not promise or offer continuity',async({page})=>{
+  await setup(page,{followUp:false})
+  await page.getByRole('checkbox',{name:'AI for syllabus',exact:true}).check()
+  await expect(page.getByText(/This mode does not send earlier chat messages/)).toBeVisible()
+  await expect(page.getByRole('checkbox',{name:/Allow numbered references/})).toHaveCount(0)
 })

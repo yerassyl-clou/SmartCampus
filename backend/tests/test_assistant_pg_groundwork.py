@@ -93,6 +93,7 @@ def test_pg_groundwork_isolated_and_idempotent(monkeypatch, synthetic_chat_clust
     course, other_course, thread, doc, other_doc = (uuid4() for _ in range(5))
     with psycopg.connect(dsn) as db:
         db.execute("SELECT smartcampus_private.configure_assistant_api_grants()")
+        db.execute("SELECT smartcampus_private.configure_document_text_manifest_grants()")
         for account, sid in session.items():
             db.execute("INSERT INTO auth.sessions VALUES (%s,%s,now()+interval '1 hour')", (sid, account))
             db.execute("""
@@ -168,12 +169,21 @@ def test_pg_groundwork_isolated_and_idempotent(monkeypatch, synthetic_chat_clust
         db.execute("UPDATE public.auth_profiles SET verified_consent=false,consent_version=NULL,consent_accepted_at=NULL WHERE owner_key=%s",
                    (OWNER,))
 
+    from backend.app.services.assistant.production_binding import production_revoke_only_assistant
+    from backend.tests.test_assistant_production_binding import revocation_fixture
+
+    environment, revocation_pin = revocation_fixture()
+    cold = production_revoke_only_assistant(environment, authorization=revocation_pin)
+    assert cold is not None
     with auth(OWNER):
+        stale_status = cold.status(actor=OWNER)
+        assert stale_status.available is False and stale_status.consent.has_unrevoked
+        assert not stale_status.recipients and stale_status.used is None
         revoke = ConsentWrite(accepted=False, notice_version="previous-client-v1")
-        status = service.consent(actor=OWNER, key=revoke_key, payload=revoke)
+        status = cold.consent(actor=OWNER, key=revoke_key, payload=revoke)
         assert status.available is False and not status.consent.accepted and status.used is None
-        assert not service.consent(actor=OWNER, key=revoke_key, payload=revoke).consent.accepted
-        assert_code(lambda: service.consent(actor=OWNER, key=accept_key, payload=revoke), "idempotency_conflict")
+        assert not cold.consent(actor=OWNER, key=revoke_key, payload=revoke).consent.accepted
+        assert_code(lambda: cold.consent(actor=OWNER, key=accept_key, payload=revoke), "idempotency_conflict")
         # The old acceptance key cannot revive the now-invalid, revoked consent.
         with transaction(OWNER, consent=False) as db:
             assert not _write_consent(db, actor=OWNER, key=accept_key, payload=payload,

@@ -25,7 +25,7 @@ export function useAssistant({client,courseId,threadId,readRows,pendingSourceId}
   const status = statusView?.scope===scope ? statusView.data : null
   const checking = statusView?.scope!==scope || statusView.checking
   const prefs = preference?.scope===scope ? preference : {}
-  const {active=false,selected='',allowRecent=false,allowTasks=false,includeRecent=false}=prefs
+  const {active=false,selected='',allowRecent=false,includeRecent=false}=prefs
   const docs = docView?.scope===scope ? docView : {}
   const write = writeView?.scope===scope ? writeView : {}
 
@@ -89,7 +89,7 @@ export function useAssistant({client,courseId,threadId,readRows,pendingSourceId}
         (accepted && (!status.available || !active))) return
     const body = {
       notice_version:status.noticeVersion,accepted,
-      ...(accepted ? {include_recent_context:allowRecent,include_tasks:allowTasks} : {}),
+      ...(accepted ? {include_recent_context:status.followUp && allowRecent,include_tasks:false} : {}),
     }
     const signature = JSON.stringify(body)
     let operation = consentIntent.current
@@ -101,12 +101,12 @@ export function useAssistant({client,courseId,threadId,readRows,pendingSourceId}
     const controller = new AbortController()
     writeController.current = controller
     setWrite({scope,pending:true})
-    if (!accepted) choose({active:false,selected:'',allowRecent:false,allowTasks:false,includeRecent:false})
+    if (!accepted) choose({active:false,selected:'',allowRecent:false,includeRecent:false})
     try {
       await client.assistantConsent(body,{idempotencyKey:operation.key,signal:controller.signal})
       if (!controller.signal.aborted) {
         consentIntent.current=null
-        choose({includeRecent:false,allowRecent:false,allowTasks:false})
+        choose({includeRecent:false,allowRecent:false})
         recheck()
         setWrite({scope})
       }
@@ -114,7 +114,7 @@ export function useAssistant({client,courseId,threadId,readRows,pendingSourceId}
       if (!controller.signal.aborted) {
         if (error?.code==='assistant_notice_changed') {
           consentIntent.current=null
-          choose({includeRecent:false,allowRecent:false,allowTasks:false})
+          choose({includeRecent:false,allowRecent:false})
           recheck()
         }
         setWrite({scope,error:true,revokedRequested:!accepted})
@@ -125,7 +125,7 @@ export function useAssistant({client,courseId,threadId,readRows,pendingSourceId}
   }
 
   return {
-    status, checking, active, choose, docs, selectedDoc, selected, allowRecent, allowTasks, includeRecent,
+    status, checking, active, choose, docs, selectedDoc, selected, allowRecent, includeRecent,
     recheck, consent, write,
     clearDocs:()=>{
       setDocuments({scope,loading:true})
@@ -152,7 +152,7 @@ function ReceiverList({recipients,a}) {
 export function AssistantPanel({value,locale,locked}) {
   const a = key=>assistantLabel(locale,key)
   const {status,checking,active,choose,docs,selectedDoc,selected,clearDocs,
-    allowRecent,allowTasks,includeRecent,consent,write}=value
+    allowRecent,includeRecent,consent,write}=value
   const canManage = !!status?.consent.hasUnrevoked
   if (!active && !status?.available && !canManage) return null
 
@@ -190,22 +190,20 @@ export function AssistantPanel({value,locale,locked}) {
       <ReceiverList recipients={status.recipients} a={a}/>
       <p>{a('privacy')}</p>
       <p>{a('noFact')}</p>
+      <p>{a(status.followUp ? 'consentRecent' : 'noMemory')}</p>
       {!status.consent.current && <>
         <p role="status">{a('needConsent')}</p>
-        <label><input type="checkbox" checked={allowRecent} disabled={write.pending || locked}
-          onChange={event=>choose({allowRecent:event.target.checked})}/> {a('recent')}</label>
-        <label><input type="checkbox" checked={allowTasks} disabled={write.pending || locked}
-          onChange={event=>choose({allowTasks:event.target.checked})}/> {a('tasks')}</label>
+        {status.followUp && <label><input type="checkbox" checked={allowRecent} disabled={write.pending || locked}
+          onChange={event=>choose({allowRecent:event.target.checked})}/> {a('recent')}</label>}
         <div className="sc-actions">
           <Action disabled={write.pending || locked || checking || selectedDoc?.status!=='ready'} onClick={()=>consent(true)}>{a('accept')}</Action>
-          <Action disabled={write.pending || locked} onClick={()=>choose({active:false,selected:'',allowRecent:false,allowTasks:false})}>{a('decline')}</Action>
+          <Action disabled={write.pending || locked} onClick={()=>choose({active:false,selected:'',allowRecent:false})}>{a('decline')}</Action>
         </div>
       </>}
-      {status.consent.current && status.consent.recent && <label title={a('consentRecent')}>
+      {status.followUp && status.consent.current && status.consent.recent && <label title={a('consentRecent')}>
         <input type="checkbox" checked={includeRecent} disabled={locked}
           onChange={event=>choose({includeRecent:event.target.checked})}/> {a('recentThis')}
       </label>}
-      {status.consent.current && status.consent.tasks && <p>{a('consentTasks')}</p>}
     </>}
   </section>
 }

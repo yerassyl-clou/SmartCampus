@@ -88,12 +88,18 @@ def test_exact_offsets_and_scope_metrics_use_existing_receipt(monkeypatch):
 def test_real_pg_success_atomic_rollback_and_duplicate(monkeypatch, synthetic_chat_cluster):
     """New additive migrations; no HTTP or real student data."""
     import json
+    from datetime import timedelta
+    from hashlib import sha256
     from time import time
     import psycopg
+    from backend.app.data.assistant_follow_up_pg import check_references, find_references
     from backend.app.data.assistant_pg import RecipientNotice, _notice, _write_consent, prepare_request
+    from backend.app.data.assistant_release_pg import ReleaseSequencePin, lock_production_release
+    from backend.app.data.assistant_runtime_pg import ExternalRuntime
     from backend.app.routes.session import verified_claims
     from backend.app.routes.v2.assistant import ConsentWrite
     from backend.app.routes.v2.pg_chat import messages
+    from backend.app.services.assistant.orchestrator import RoutingStop
 
     dsn = synthetic_chat_cluster
     actor = "22222222-2222-4222-8222-222222222222"
@@ -108,6 +114,9 @@ def test_real_pg_success_atomic_rollback_and_duplicate(monkeypatch, synthetic_ch
         db.execute("SELECT smartcampus_private.configure_assistant_api_grants()")
         db.execute("SELECT smartcampus_private.configure_assistant_quota_grants()")
         db.execute("SELECT smartcampus_private.configure_assistant_history_grants()")
+        db.execute("SELECT smartcampus_private.configure_document_text_manifest_grants()")
+        db.execute("SELECT smartcampus_private.configure_assistant_production_audience_grants()")
+        db.execute("SELECT smartcampus_private.configure_assistant_release_lock_grants()")
         for role in ('anon','authenticated','service_role'):
             assert not db.execute("""SELECT has_table_privilege(%s,
                     'smartcampus_private.assistant_message_metadata','SELECT')""", (role,)).fetchone()[0]
@@ -130,6 +139,9 @@ def test_real_pg_success_atomic_rollback_and_duplicate(monkeypatch, synthetic_ch
                 INSERT INTO public.document_chunks(id,owner_key,document_id,chunk_index,locator,excerpt)
                 VALUES (%s,%s,%s,%s,%s,%s)
                 """, (uuid4(),actor,doc,index,f"p{index+1}",excerpt))
+        db.execute("""INSERT INTO smartcampus_private.document_text_manifests
+             (owner_key,document_id,chunk_count,text_sha256) VALUES (%s,%s,%s,%s)""",
+            (actor,doc,len(source_rows),sha256("\n".join(source_rows).encode()).hexdigest()))
         db.execute("""
             INSERT INTO smartcampus_private.assistant_provider_policy
             (provider,model,operator,recipient_id,approved,synthetic_only,verified_free,privacy_verified,
@@ -151,17 +163,51 @@ def test_real_pg_success_atomic_rollback_and_duplicate(monkeypatch, synthetic_ch
         with pub.transaction(actor, consent=False) as db:
             notice = _notice(db, actor, model_policy)
             result = _write_consent(db, actor=actor, key=uuid4(),
-                                    payload=ConsentWrite(accepted=True, notice_version=notice.version),
+                                    payload=ConsentWrite(accepted=True, notice_version=notice.version, include_recent_context=True),
                                     approved_notices=model_policy, dispatch_ready=True)
-            assert result.consent.accepted
+            assert result.consent.accepted and result.follow_up_references
         prepared = prepare_request(actor=actor, key=key, thread_id=thread, payload=payload,
                                    approved_notices=model_policy, dispatch_ready=True)
         assert prepared.source.full_text == "\n".join(source_rows)
+        assert prepared.source.coverage == "manifest_verified" and prepared.follow_up_refs is None
+        assert not prepared.synthetic_approved
+
+        def remove_manifest():
+            with psycopg.connect(dsn) as db:
+                db.execute("DELETE FROM smartcampus_private.document_text_manifests WHERE document_id=%s", (doc,))
+
+        def restore_manifest():
+            with psycopg.connect(dsn) as db:
+                db.execute("""INSERT INTO smartcampus_private.document_text_manifests
+                    (owner_key,document_id,chunk_count,text_sha256) VALUES (%s,%s,%s,%s)""",
+                    (actor,doc,len(source_rows),sha256("\n".join(source_rows).encode()).hexdigest()))
+
+        remove_manifest()
+        try:
+            with pub.transaction(actor, consent=True) as db:
+                without_proof = pub._fresh_source(db, actor, thread, doc)
+            assert without_proof.fingerprint == prepared.source.fingerprint
+            assert without_proof.coverage == "legacy_contiguous_only"
+            with pytest.raises(AssistantFailure) as denied:
+                pub.claim_prepared(actor=actor,key=key,thread=thread,
+                    payload=payload,prepared=prepared,approved_notices=model_policy)
+            assert denied.value.code == "text_incomplete"
+        finally:
+            restore_manifest()
         operation, state, first = pub.claim_prepared(actor=actor,key=key,thread=thread,
             payload=payload,prepared=prepared,approved_notices=model_policy)
         assert (state, first) == ("pending", True)
         assert pub.claim_prepared(actor=actor,key=key,thread=thread,payload=payload,
             prepared=prepared,approved_notices=model_policy) == (operation,"pending",False)
+        runtime = ExternalRuntime(actor=actor,key=key,operation=operation,thread=thread,
+            payload=payload,prepared=prepared,approved_notices=model_policy)
+        remove_manifest()
+        try:
+            with pub.transaction(actor, consent=True) as db, pytest.raises(RoutingStop) as denied:
+                runtime._check_current(db)
+            assert str(denied.value) == "source_changed"
+        finally:
+            restore_manifest()
         with pub.transaction(actor, consent=True) as db:
             assert db.execute("""
                 SELECT smartcampus_private.assistant_reserve_external(%s,'openrouter',%s,%s,%s,200,50) AS how
@@ -178,9 +224,10 @@ def test_real_pg_success_atomic_rollback_and_duplicate(monkeypatch, synthetic_ch
             "openrouter",MODEL,finish_reason="stop",content=content,input_tokens=190,output_tokens=40,usage_known=True,
         ))
 
-        def publish():
+        def publish(snapshot=None):
             return pub.publish_external(actor=actor,key=key,operation=operation,thread=thread,payload=payload,
-                prepared=prepared,checked=checked,approved_notices=model_policy,latency_ms=12,countdown_timeout_ms=3000)
+                prepared=prepared if snapshot is None else snapshot,checked=checked,approved_notices=model_policy,
+                latency_ms=12,countdown_timeout_ms=3000)
 
         def check_db(*, done):
             with psycopg.connect(dsn) as db:
@@ -198,6 +245,41 @@ def test_real_pg_success_atomic_rollback_and_duplicate(monkeypatch, synthetic_ch
                 return db.execute("""
                     SELECT result FROM smartcampus_private.workspace_requests WHERE owner_key=%s AND operation_id=%s
                     """, (actor,key)).fetchone()[0]
+
+        remove_manifest()
+        try:
+            with pytest.raises(AssistantFailure) as denied:
+                publish()
+            assert denied.value.code == "text_incomplete"
+            assert check_db(done=False) == {"pending":True,"assistant":True}
+        finally:
+            restore_manifest()
+
+        # Real SQL + application composition in the disposable fixture. The
+        # rows model already-verified synthetic grants, not provider traffic.
+        deployment = "dpl_" + "D"*24
+        with psycopg.connect(dsn) as db:
+            db.execute("UPDATE public.documents SET is_syllabus=true WHERE id=%s", (doc,))
+            for purpose in ("issue","revoke"):
+                db.execute("""INSERT INTO smartcampus_private.assistant_release_approvals
+                    (deployment_id,purpose,sequence,capsule) VALUES (%s,%s,1,'test.local.fixture')""",
+                    (deployment,purpose))
+        staged = replace(prepared, production_scope=True, declared_syllabus=True,
+                         rollout="all", release_pin=ReleaseSequencePin(deployment,1,1,int(time())+300))
+        with pub.transaction(actor, consent=True) as db:
+            lock_production_release(db, staged)
+        expired = replace(staged, release_pin=replace(staged.release_pin, expires_at=int(time())-1))
+        with pytest.raises(AssistantFailure) as denied_expired:
+            publish(expired)
+        assert denied_expired.value.code == "assistant_disabled"
+        assert check_db(done=False) == {"pending":True,"assistant":True}
+        with psycopg.connect(dsn) as db:
+            db.execute("""INSERT INTO smartcampus_private.assistant_release_approvals
+                (deployment_id,purpose,sequence,disabled) VALUES (%s,'issue',2,true)""", (deployment,))
+        with pytest.raises(AssistantFailure) as denied:
+            publish(staged)
+        assert denied.value.code == "assistant_disabled"
+        assert check_db(done=False) == {"pending":True,"assistant":True}
 
         with monkeypatch.context() as m:
             def interrupt(*args):
@@ -217,6 +299,40 @@ def test_real_pg_success_atomic_rollback_and_duplicate(monkeypatch, synthetic_ch
         assert [c["quote"] for c in history[1]["citations"]] == list(source_rows)
         assert history[0] == {"id":history[0]["id"],"role":"user","text":payload.question}
         assert history[1] == first.model_dump(mode="json")
+
+        follow_up = AssistantQuestion(question="And what about it?", locale="en", document_id=str(doc),
+                                      include_recent_context=True)
+        def prepare_follow_up(query=follow_up, selected_thread=thread):
+            return prepare_request(actor=actor, key=uuid4(), thread_id=selected_thread, payload=query,
+                                   approved_notices=model_policy, dispatch_ready=True)
+        with_context = prepare_follow_up()
+        assert with_context.follow_up_refs.message_id == first.id
+        assert with_context.follow_up_refs.lines == ((1, 1), (2, 2))
+        assert prepare_follow_up(follow_up.model_copy(update={"include_recent_context":False})).follow_up_refs is None
+        with pub.transaction(actor, consent=True) as db:
+            check_references(db, actor, thread, with_context.source, with_context)
+            assert find_references(db, actor, thread, with_context.source, "older-notice", with_context.consent_epoch) is None
+            assert find_references(db, actor, thread, with_context.source, with_context.notice_version,
+                                   with_context.consent_epoch + timedelta(microseconds=1)) is None
+            assert find_references(db, actor, thread, replace(with_context.source, fingerprint="0" * 64),
+                                   with_context.notice_version, with_context.consent_epoch) is None
+
+        # The same document's previous citations do not cross thread boundaries.
+        # Even byte-identical content in a sibling syllabus is a different source.
+        other_thread, other_doc = uuid4(), uuid4()
+        with psycopg.connect(dsn) as db:
+            db.execute("INSERT INTO public.threads(id,owner_key,course_id,title) VALUES (%s,%s,%s,'Other thread')",
+                       (other_thread,actor,course))
+            db.execute("""INSERT INTO public.documents(id,owner_key,course_id,title,ingestion_status)
+                VALUES (%s,%s,%s,'Other syllabus','ready')""",(other_doc,actor,course))
+            db.execute("""INSERT INTO public.document_chunks(owner_key,document_id,chunk_index,locator,excerpt)
+                SELECT owner_key,%s,chunk_index,locator,excerpt FROM public.document_chunks WHERE document_id=%s""",
+                (other_doc,doc))
+            db.execute("""INSERT INTO smartcampus_private.document_text_manifests(owner_key,document_id,chunk_count,text_sha256)
+                SELECT owner_key,%s,chunk_count,text_sha256 FROM smartcampus_private.document_text_manifests WHERE document_id=%s""",
+                (other_doc,doc))
+        assert prepare_follow_up(selected_thread=other_thread).follow_up_refs is None
+        assert prepare_follow_up(follow_up.model_copy(update={"document_id":other_doc})).follow_up_refs is None
 
         with psycopg.connect(dsn) as db:
             other = db.execute("SELECT id FROM auth.users WHERE email='operator@example.test'").fetchone()[0]
@@ -243,6 +359,11 @@ def test_real_pg_success_atomic_rollback_and_duplicate(monkeypatch, synthetic_ch
             mixed = messages(db, actor, thread, limit=10)["items"]
         assert mixed[1] == first.model_dump(mode="json")
         assert set(mixed[2]) == {"id","role","text","locale","kind","citations"}
+        with pub.transaction(actor, consent=True) as db:
+            with pytest.raises(AssistantFailure) as exc:
+                check_references(db, actor, thread, with_context.source, with_context)
+            assert exc.value.code == "assistant_follow_up_changed"
+        assert prepare_follow_up().follow_up_refs is None
 
         with psycopg.connect(dsn) as db:
             db.execute("UPDATE public.documents SET deleted_at=now() WHERE id=%s",(doc,))
@@ -250,6 +371,35 @@ def test_real_pg_success_atomic_rollback_and_duplicate(monkeypatch, synthetic_ch
             hidden = messages(db, actor, thread, limit=10)["items"][1]
         assert hidden == {"id":str(first.id),"role":"assistant","text":"[Source removed]",
                           "locale":"en","kind":"insufficient","citations":[]}
+
+        # Scope is checked within the same database transaction as the
+        # operation checkpoint, not inferred from a client-selected document.
+        def can_enter(document_id, mode):
+            with pub.transaction(actor, consent=True) as db:
+                return db.execute("""SELECT smartcampus_private.assistant_production_audience(%s,%s) AS ok""",
+                                  (document_id, mode)).fetchone()["ok"]
+
+        assert not can_enter(other_doc, "all")  # Uploaded but not a declared syllabus.
+        fixture_hash = "a" * 64
+        with psycopg.connect(dsn) as db:
+            db.execute("UPDATE public.documents SET is_syllabus=true,source_sha256=%s WHERE id=%s",
+                       (fixture_hash, other_doc))
+        assert can_enter(other_doc, "all")
+        assert not can_enter(doc, "all")  # Removed, with an old manifest.
+        assert not can_enter(other_doc, "allowlist")  # An all request never becomes a canary silently.
+        with psycopg.connect(dsn) as db:
+            db.execute("UPDATE smartcampus_private.assistant_config SET rollout='allowlist'")
+            db.execute("INSERT INTO smartcampus_private.assistant_allowlist VALUES (%s, now()+interval '1 hour',true)", (actor,))
+        assert not can_enter(other_doc, "allowlist")  # Eligible account alone isn't enough.
+        with psycopg.connect(dsn) as db:
+            db.execute("""INSERT INTO smartcampus_private.assistant_synthetic_documents
+                (owner_key,document_id,expires_at,source_sha256) VALUES (%s,%s,now()+interval '1 hour',%s)""",
+                (actor,other_doc,fixture_hash))
+        assert can_enter(other_doc, "allowlist")
+        with psycopg.connect(dsn) as db:
+            db.execute("UPDATE smartcampus_private.assistant_synthetic_documents SET source_sha256=%s WHERE document_id=%s",
+                       ("b" * 64, other_doc))
+        assert not can_enter(other_doc, "allowlist")
 
         # Application-first rollout and reverse rollback both retain legacy
         # chat when the grants are not installed or when the table is absent.

@@ -40,41 +40,27 @@ def test_effective_locale_uses_clear_syntax_or_keeps_ui_for_mixed_and_names(ques
     assert prompt.resolve_effective_locale(question, ui) == expected
 
 
-def test_only_effective_locale_and_explicit_bounded_history_serialize():
+def test_only_source_line_numbers_can_supplement_the_unchanged_full_syllabus():
     now = datetime(2026, 12, 22, tzinfo=timezone.utc)
     original = "  Финал | 40%\nҚорытынды\r\n  "
     system, payload = prompt.render(full_text=original, question="  Как оценивается финал?  ",
-                                    locale="ru", now=now,
-                                    recent_context=(("О каком экзамене?", "Об итоговом."),))
-    assert "locale field is the required language" in system
+                                    locale="ru", now=now, source_references=((1, 1), (2, 3)))
+    assert "ask for clarification" in system
     assert json.loads(payload) == {
         "locale": "ru", "today_almaty": "2026-12-22", "syllabus_text": original,
-        "question": "Как оценивается финал?",
-        "recent_context": [{"question": "О каком экзамене?", "answer": "Об итоговом."}],
+        "question": "Как оценивается финал?", "syllabus_reference_lines": [[1, 1], [2, 3]],
     }
-    # Rendering is not a second language detector: the service passes its one decision.
-    _, selected_locale = prompt.render(full_text=original, question="Сколько баллов?",
-                                       locale="en", now=now)
-    assert json.loads(selected_locale)["locale"] == "en"
+    _, default = prompt.render(full_text=original, question="Сколько баллов?", locale="en", now=now)
+    assert json.loads(default)["locale"] == "en" and "syllabus_reference_lines" not in default
 
 
-@pytest.mark.parametrize("bad_history", [
-    None, [], [["one", "two"]], (("one",),), (("one", "two"),) * 3,
-    (("one", " "),), (("one", "\ud800"),), (("one", "\u202e"),),
-    (("ө" * 1000, "a"),), ((1, "one"),),
-])
-def test_only_two_strict_pairs_with_a_cumulative_utf8_cap(bad_history):
-    with pytest.raises(ValueError, match="^recent_context_unavailable$"):
-        prompt.render(full_text="Final exam | 40%", question="What is assessed?", locale="en",
-                      now=datetime(2026, 12, 22, tzinfo=timezone.utc), recent_context=bad_history)
-
-
-def test_history_cap_is_inclusive_and_counts_utf8_bytes():
-    now = datetime(2026, 12, 22, tzinfo=timezone.utc)
-    question, answer = "ө" * 500, "я" * 500
-    _, payload = prompt.render(full_text="Final exam | 40%", question="What is assessed?", locale="en",
-                               now=now, recent_context=((question, answer),))
-    assert json.loads(payload)["recent_context"] == [{"question": question, "answer": answer}]
+@pytest.mark.parametrize("invalid", [None, [], ((1, 1),)*3, ((1,),), ((1, True),),
+    ((1, 1.0),), (("private text", "private text"),), ((2, 1),), ((0, 1),), ((1, 3),),
+    ((1, 1), (1, 1)), ((2, 2), (1, 1)), (("some id", 1),), ([1, 1],)])
+def test_only_two_strict_ordered_numeric_ranges_within_complete_text(invalid):
+    with pytest.raises(ValueError, match="^invalid_source_reference$"):
+        prompt.render(full_text="Final exam | 40%\nLab due Friday", question="What is assessed?", locale="en",
+                      now=datetime(2026, 12, 22, tzinfo=timezone.utc), source_references=invalid)
 
 
 @pytest.mark.parametrize("question", [" ", "a" * 601, "q\x00", "q\r", "q\u2068", "q\ud800"])

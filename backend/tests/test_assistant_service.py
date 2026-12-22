@@ -7,6 +7,7 @@ from uuid import uuid4
 
 import pytest
 
+from backend.app.data.assistant_follow_up_pg import FollowUpReferences
 from backend.app.data.assistant_pg import ExistingOperation, PreparedRequest, RecipientNotice
 from backend.app.routes.v2.assistant import AssistantFailure, AssistantMessage, AssistantQuestion
 from backend.app.services.assistant import service as sut
@@ -137,7 +138,8 @@ def test_service_mark_then_fallback_then_atomic_success(lab):
         ("atomic-publish","cloudflare")]
 
 
-@pytest.mark.parametrize("failure", [RoutingStop("assistant_consent_required"), RuntimeError("ambiguous marker")])
+@pytest.mark.parametrize("failure", [RoutingStop("assistant_consent_required"),
+    RoutingStop("assistant_follow_up_changed"), RuntimeError("ambiguous marker")])
 def test_marker_denial_or_unknown_commit_never_sends(lab, failure):
     events,args,Runtime,factory = lab
     class Blocked(Runtime):
@@ -148,7 +150,7 @@ def test_marker_denial_or_unknown_commit_never_sends(lab, failure):
                                    send=lambda *_args,**_kw: pytest.fail("HTTP"))
     with pytest.raises(AssistantFailure) as exc:
         svc.ask(**args)
-    assert exc.value.code == ("assistant_consent_required" if isinstance(failure, RoutingStop) else "send_pending")
+    assert exc.value.code == (str(failure) if isinstance(failure, RoutingStop) else "send_pending")
     assert ("hold","openrouter") in events and ("hold","cloudflare") not in events
     assert ("abandon","openrouter") in events if isinstance(failure,RoutingStop) else ("replay","pending") in events
 
@@ -188,3 +190,98 @@ def test_catalog_cannot_shorten_syllabus(lab):
     with pytest.raises(AssistantFailure) as exc:
         svc.ask(**args)
     assert exc.value.code == "assistant_unavailable" and "claim" not in events
+
+
+def test_follow_up_adds_only_verified_numeric_hints_to_provider_wire(lab, monkeypatch):
+    events,args,Runtime,factory = lab
+    prior = uuid4()
+    original_prepare = sut.prepare_request
+    def prepare(**kwargs):
+        prepared = original_prepare(**kwargs)
+        return replace(prepared, include_recent_context=True,
+                       follow_up_refs=FollowUpReferences(prior, ((1, 2),)))
+    monkeypatch.setattr(sut,"prepare_request",prepare)
+    def send(request, **_kwargs):
+        data = json.loads(request.prompt.user)
+        assert data["syllabus_reference_lines"] == [[1, 2]]
+        assert set(data) == {"locale","today_almaty","question","syllabus_text","syllabus_reference_lines"}
+        for ident in (args["actor"],args["key"],args["thread_id"],args["payload"].document_id,prior):
+            assert str(ident) not in request.prompt.user
+        return WireReply(200,{})
+    args["payload"] = args["payload"].model_copy(update={"include_recent_context":True})
+    svc = sut.SynchronousAssistant(NOTICES,factory,hooks_factory=Runtime,enabled=True,send=send)
+    assert svc.ask(**args).provider == "openrouter"
+
+
+def test_runtime_admits_only_the_exact_source_ranges():
+    from backend.app.data.assistant_pg import _hash
+    from backend.app.data.assistant_runtime_pg import ExternalRuntime
+    from backend.app.services.assistant.prompt import render
+    from backend.app.services.assistant.providers.openrouter import build_request
+
+    actor, key, thread, doc, chunk, prior, operation = [uuid4() for _ in range(7)]
+    at = datetime.now(timezone.utc)
+    raw = "Course overview\nFinal exam 40%\nLast syllabus line"
+    snapshot = assemble_context(doc, [{"id":chunk,"chunk_index":0,"locator":"p1","excerpt":raw}])
+    question = AssistantQuestion(question="What about it?",locale="en",document_id=str(doc),include_recent_context=True)
+    fingerprint = _hash(["POST",f"/api/v2/threads/{thread}/assistant/messages",question.model_dump(mode="json")])
+    prepared = PreparedRequest("v1",tuple(NOTICES),True,False,fingerprint,snapshot,at,
+                               follow_up_refs=FollowUpReferences(prior,((2,2),)))
+    runtime = ExternalRuntime(actor=actor,key=key,operation=operation,thread=thread,payload=question,
+                              prepared=prepared,approved_notices=NOTICES)
+    system, user = render(full_text=raw,question=question.question,locale="en",now=at,
+                          source_references=((2,2),))
+    policy = RoutePolicy("openrouter",OR,"decart/fp4",True,True,True,1024,2048,100,int(at.timestamp())+60)
+    def request(text):
+        return build_request(PromptEnvelope(system,text,100,50),policy,secret="fixture",
+                             now=int(at.timestamp()),schema={"type":"object"})
+    assert runtime._check_wire(request(user)) == json.loads(user)["today_almaty"]
+    for refs in ([[1,2]], [[2.0,2]], [[2,True]], [[2,"text"]]):
+        wrong = {**json.loads(user),"syllabus_reference_lines":refs}
+        with pytest.raises(RoutingStop, match="^assistant_follow_up_changed$"):
+            runtime._check_wire(request(json.dumps(wrong)))
+    with pytest.raises(RoutingStop):
+        runtime._check_wire(request(json.dumps({**json.loads(user),"recent_context":["not allowed"]})))
+    without_refs = replace(prepared, follow_up_refs=None)
+    ordinary_ai = ExternalRuntime(actor=actor,key=key,operation=operation,thread=thread,payload=question,
+                                  prepared=without_refs,approved_notices=NOTICES)
+    with pytest.raises(RoutingStop):
+        ordinary_ai._check_wire(request(user))
+
+
+def test_production_service_holds_same_pin_through_prepare_runtime_and_publish(lab,monkeypatch):
+    from backend.app.data.assistant_release_pg import ReleaseSequencePin
+
+    events,args,Runtime,factory = lab
+    pin = ReleaseSequencePin("dpl_" + "D"*24, 31, 12, 4_100_000_000)
+    observed = []
+    claim, publish = sut.claim_prepared, sut.publish_external
+
+    def verify(stage, prepared):
+        assert prepared.production_scope is True and prepared.release_pin is pin
+        observed.append(stage)
+
+    def check_claim(**kw):
+        verify("claim",kw["prepared"])
+        return claim(**kw)
+
+    class CheckedRuntime(Runtime):
+        def __init__(self, **kw):
+            verify("runtime",kw["prepared"])
+            super().__init__(**kw)
+
+    def check_publish(**kw):
+        verify("publication",kw["prepared"])
+        return publish(**kw)
+
+    monkeypatch.setattr(sut,"claim_prepared",check_claim)
+    monkeypatch.setattr(sut,"publish_external",check_publish)
+    off = sut.SynchronousAssistant(NOTICES,factory,hooks_factory=CheckedRuntime,enabled=True,
+                                   production_scope=True,send=lambda **_opts:pytest.fail("missing pin"))
+    with pytest.raises(AssistantFailure) as err:
+        off.ask(**args)
+    assert err.value.code == "assistant_disabled" and not events
+    svc = sut.SynchronousAssistant(NOTICES,factory,hooks_factory=CheckedRuntime,enabled=True,
+        production_scope=True,release_pin=pin,send=lambda *_a,**_kw:WireReply(200,{}))
+    assert svc.ask(**args).provider == "openrouter"
+    assert observed == ["claim","runtime","publication"]

@@ -33,6 +33,7 @@ ERRORS = {
     "assistant_disabled": 409,
     "assistant_consent_required": 409,  # independent external AI agreement
     "assistant_notice_changed": 409,
+    "assistant_follow_up_changed": 409,
     "processing": 409,
     "text_incomplete": 409,
     "idempotency_conflict": 409,
@@ -105,6 +106,7 @@ class Recipient(Payload):
 
 class AssistantStatus(Payload):
     available: StrictBool = False
+    follow_up_references: StrictBool = False
     notice_version: Notice | None = None
     consent: ConsentState = Field(default_factory=ConsentState)
     recipients: Annotated[list[Recipient], Field(max_length=4)] = Field(default_factory=list)
@@ -191,7 +193,11 @@ def get_assistant_service(request: Request) -> AssistantService:
     if bound is None:
         return DisabledAssistant()
     from ...services.assistant.service import SynchronousAssistant
-    return bound if isinstance(bound, SynchronousAssistant) else DisabledAssistant()
+    if isinstance(bound, SynchronousAssistant):
+        return bound
+    from ...services.assistant.preview_binding import PreviewRevocationAssistant
+    from ...services.assistant.production_binding import ProductionRevocationAssistant
+    return bound if type(bound) in (PreviewRevocationAssistant, ProductionRevocationAssistant) else DisabledAssistant()
 
 
 def assistant_problem(request: Request, failure: AssistantFailure):

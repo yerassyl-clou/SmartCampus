@@ -67,6 +67,7 @@ export function assistantStatusRow(data) {
   const resetIn = Date.parse(data?.resets_at) - Date.parse(data?.server_time)
   if (typeof data?.available !== 'boolean' || (data.notice_version !== null && !notice(data.notice_version)) ||
       (data.available && !notice(data.notice_version)) ||
+      (data.follow_up_references !== undefined && typeof data.follow_up_references !== 'boolean') ||
       (data.used !== null && (!Number.isSafeInteger(data.used) || data.used < 0)) ||
       (data.available && data.used === null) || data.daily_limit !== 15 ||
       !Number.isFinite(resetIn) || resetIn <= 0 || resetIn > 86400000 ||
@@ -96,6 +97,7 @@ export function assistantStatusRow(data) {
   })
   return {
     available: data.available && recipients.length > 0,
+    followUp: data.follow_up_references === true,
     noticeVersion: data.notice_version ?? inConsent.notice_version ?? null,
     consent, recipients, used:data.used, limit:data.daily_limit,
     resetsAt:data.resets_at,
@@ -114,6 +116,7 @@ const assistantErrors = {
   assistant_text_incomplete:'incomplete', processing:'processing', assistant_processing:'processing',
   assistant_low_quality:'incomplete', document_changed:'changed', assistant_document_changed:'changed',
   consent_version_changed:'needConsent', assistant_notice_changed:'needConsent',
+  assistant_follow_up_changed:'followUpChanged',
   context_too_large:'oversize', assistant_context_too_large:'oversize',
   assistant_rate_limit:'quickLimit', assistant_daily_limit:'dailyLimit',
   assistant_busy:'busy', assistant_delivery_uncertain:'uncertain', assistant_operation_closed:'closed',

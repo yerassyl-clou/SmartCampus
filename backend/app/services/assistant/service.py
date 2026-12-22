@@ -4,6 +4,7 @@ Application default remains DisabledAssistant. There is no default route
 catalog, secret lookup, or environment-only enablement in this module.
 """
 from collections.abc import Callable, Mapping
+from dataclasses import replace
 from datetime import datetime, timezone
 import math
 import time
@@ -15,6 +16,7 @@ from ...data.assistant_pg import (
     ExistingOperation, PreparedRequest, RecipientNotice, _status, _write_consent, prepare_request,
 )
 from ...data.assistant_publish_pg import claim_prepared, publish_external, validate_delivery
+from ...data.assistant_release_pg import ReleaseSequencePin
 from ...data.workspace_pg import transaction
 from ...routes.v2.assistant import AssistantFailure, AssistantMessage, request_start_monotonic
 from .contracts import PromptEnvelope, ProviderResult, RoutePolicy, WireReply, WireRequest
@@ -41,6 +43,7 @@ _PUBLIC = {
     "assistant_disabled": "assistant_disabled",
     "rollout_off": "assistant_disabled",
     "assistant_notice_changed": "assistant_notice_changed",
+    "assistant_follow_up_changed": "assistant_follow_up_changed",
     "assistant_consent_required": "assistant_consent_required",
     "assistant_consent_revoked": "assistant_consent_required",
     "consent_required": "consent_required",
@@ -112,7 +115,8 @@ class SynchronousAssistant:
     def __init__(self, approved_notices: Mapping[str, RecipientNotice], routes_factory: RouteFactory,
                  *, hooks_factory: Callable[..., ExternalHooks], enabled: bool = False,
                  send: Callable[..., WireReply] = send_once, monotonic: Callable[[], float] = time.monotonic,
-                 utc_now: Callable[[], datetime] = _utc_now):
+                 utc_now: Callable[[], datetime] = _utc_now, production_scope: bool = False,
+                 release_pin: ReleaseSequencePin | None = None):
         self._approved_notices = dict(approved_notices)
         self._routes_factory = routes_factory
         self._hooks_factory = hooks_factory
@@ -120,6 +124,10 @@ class SynchronousAssistant:
         self._send = send
         self._monotonic = monotonic
         self._utc_now = utc_now
+        self._production_scope = production_scope is True
+        self._release_pin = release_pin if self._production_scope else None
+        if self._production_scope and type(self._release_pin) is not ReleaseSequencePin:
+            self._enabled = False
 
     def status(self, *, actor: str):
         with transaction(actor, consent=False) as db:
@@ -165,13 +173,16 @@ class SynchronousAssistant:
             return _replay_checked(get_hooks(), prepared)
         if not isinstance(prepared, PreparedRequest) or prepared.consent_epoch is None:
             raise AssistantFailure("assistant_unavailable")
+        if self._production_scope:
+            prepared = replace(prepared, production_scope=True, release_pin=self._release_pin)
         if self._monotonic() >= deadline:
             raise AssistantFailure("assistant_timeout")
         try:
-            # Do not guess history/task bindings. This implemented mode sends
-            # no past turns or personal metadata, including with extra scope.
+            # Outside the current question and full syllabus the only optional
+            # continuity data is a bounded list of verified source line numbers.
+            references = prepared.follow_up_refs.lines if prepared.follow_up_refs is not None else ()
             system, user = render(full_text=prepared.source.full_text, question=payload.question,
-                                  locale=payload.locale, now=self._utc_now())
+                                  locale=payload.locale, now=self._utc_now(), source_references=references)
             routes = _checked_catalog(self._routes_factory(actor=actor, prepared=prepared, system=system,
                                                            user=user, deadline=deadline),
                                       system=system, user=user)

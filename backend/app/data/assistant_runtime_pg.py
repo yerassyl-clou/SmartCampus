@@ -9,14 +9,17 @@ from datetime import date
 import json
 from uuid import UUID
 
+from .assistant_audience_pg import check_production_audience
+from .assistant_follow_up_pg import check_references
 from .assistant_pg import (ExistingOperation, PreparedRequest, _consent_state, _current_consent_epoch,
-                           _hash, _notice, _receipt, _synthetic_allowed)
+                           _hash, _notice, _receipt, _synthetic_allowed, matches_prepared_source)
 from .assistant_publish_pg import _fresh_source, _load_saved
+from .assistant_release_pg import lock_production_release
 from .workspace_pg import transaction
 from ..routes.v2.assistant import AssistantFailure, AssistantQuestion
 from ..services.assistant.contracts import ProviderResult, WireRequest, require_policy
 from ..services.assistant.orchestrator import RoutingSkip, RoutingStop
-from ..services.assistant.prompt import SYSTEM
+from ..services.assistant.prompt import SYSTEM, source_reference_payload
 from ..services.assistant.providers._http import _validate_binding
 
 _EXTERNAL = frozenset(("openrouter", "cloudflare"))
@@ -25,7 +28,7 @@ _SETTLED = frozenset(("invalid", "blocked", "rejected", "uncertain"))
 _DEFINITE = frozenset(("rate_limit", "provider_unavailable", "auth", "skipped_billing"))
 _TERMINAL_CODES = frozenset((
     "access_denied", "resource_missing", "source_missing", "text_incomplete",
-    "assistant_consent_required", "assistant_notice_changed", "assistant_disabled",
+    "assistant_consent_required", "assistant_notice_changed", "assistant_disabled", "assistant_follow_up_changed",
     "assistant_daily_limit", "assistant_rate_limit", "operation_conflict",
     "adapter_invalid", "invalid_output", "provider_blocked", "provider_unavailable",
     "auth", "rate_limit", "skipped_billing", "deadline", "uncertain",
@@ -36,7 +39,7 @@ def _stop(code):
     if code in {"resource_missing", "text_incomplete"}:
         raise RoutingStop("source_missing" if code == "resource_missing" else "source_changed")
     if code in {"assistant_consent_required", "assistant_disabled", "assistant_daily_limit",
-                "assistant_rate_limit", "operation_conflict", "assistant_notice_changed"}:
+                "assistant_rate_limit", "operation_conflict", "assistant_notice_changed", "assistant_follow_up_changed"}:
         if code == "assistant_notice_changed":
             raise RoutingStop("assistant_consent_required")
         raise RoutingStop(code)
@@ -139,10 +142,10 @@ class ExternalRuntime:
             if guard["outcome"] == "cooldown":
                 raise RoutingSkip("cooldown")
         live = _fresh_source(db, self.actor, self.thread, q.document_id)
-        if live.fingerprint != p.source.fingerprint or live.full_text != p.source.full_text:
+        if not matches_prepared_source(live, p):
             _stop("text_incomplete")
-        if p.synthetic_approved and live.coverage != "manifest_verified":
-            _stop("text_incomplete")
+        check_production_audience(db, q, p, notice.rollout)
+        check_references(db, self.actor, self.thread, live, p)
         saved = _receipt(db, self.actor, self.key, p.request_fingerprint)
         if (not saved or not isinstance(saved["result"], dict)
                 or saved["result"].get("assistant") is not True):
@@ -163,8 +166,19 @@ class ExternalRuntime:
             require_policy(request.policy, request.prompt, provider=request.provider, models=(request.model,))
             _validate_binding(request)
             obj = json.loads(request.prompt.user, object_pairs_hook=_explicit_pairs)
+            refs = self.prepared.follow_up_refs
+            keys = {"locale", "today_almaty", "syllabus_text", "question"}
+            if refs is not None:
+                if not self.payload.include_recent_context or not self.prepared.include_recent_context:
+                    _stop("assistant_follow_up_changed")
+                expected = source_reference_payload(refs.lines, self.prepared.source.full_text)
+                keys.add("syllabus_reference_lines")
+                got = obj.get("syllabus_reference_lines") if isinstance(obj, dict) else None
+                if not expected or not isinstance(got, list) or any(not isinstance(pair, list)
+                        or any(type(n) is not int for n in pair) for pair in got) or got != expected:
+                    _stop("assistant_follow_up_changed")
             if (request.prompt.system != SYSTEM or not isinstance(obj, dict)
-                    or set(obj) != {"locale", "today_almaty", "syllabus_text", "question"}
+                    or set(obj) != keys
                     or obj["locale"] != self.payload.locale
                     or obj["syllabus_text"] != self.prepared.source.full_text
                     or obj["question"] != self.payload.question
@@ -231,6 +245,7 @@ class ExternalRuntime:
                 self._wire_day(db, prompt_day)
                 self._check_current(db, provider=request.provider, model=request.model,
                                     operator=request.policy.operator)
+                lock_production_release(db, self.prepared)
                 result = db.execute("""
                     SELECT smartcampus_private.assistant_mark_external_dispatch(%s,%s,%s,%s) AS outcome
                     """, (self.operation, request.provider, self.prepared.notice_version,

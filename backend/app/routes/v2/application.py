@@ -24,9 +24,11 @@ if service:
     api.include_router(pg_router)
     api.include_router(pg_chat_router)
     api.include_router(assistant_router)
-    if os.getenv("VERCEL_ENV") == "preview" and os.getenv("SMARTCAMPUS_ASSISTANT_PREVIEW_GATE"):
-        from ...services.assistant.preview_binding import preview_assistant
-        bound = preview_assistant(os.environ)
+    if os.getenv("VERCEL_ENV") == "preview" and (
+        os.getenv("SMARTCAMPUS_ASSISTANT_PREVIEW_GATE") or os.getenv("SMARTCAMPUS_ASSISTANT_PREVIEW_REVOKE_GATE")
+    ):
+        from ...services.assistant.preview_binding import preview_assistant, preview_revocation_assistant
+        bound = preview_assistant(os.environ) or preview_revocation_assistant(os.environ)
         if bound is not None:
             api.state.bound_syllabus_assistant = bound
 

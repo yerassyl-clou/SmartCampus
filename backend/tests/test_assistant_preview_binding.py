@@ -4,6 +4,8 @@ from runpy import run_path
 import pytest
 
 from backend.app.routes.v2 import application
+from backend.app.routes.v2.assistant import AssistantFailure
+from backend.app.services.assistant import preview_binding as binding
 from backend.app.services.assistant.preview_binding import preview_assistant
 from backend.app.services.assistant.service import SynchronousAssistant
 
@@ -46,6 +48,16 @@ def test_existing_default_never_decrypts_or_reads_secrets():
     assert preview_assistant(NoSecrets(fixture()),clock=lambda:21_000) is None
 
 
+@pytest.mark.parametrize("account", [None, "b" * 31, "A" * 32, "a" * 32])
+def test_cloudflare_preview_proof_requires_exact_account_identifier(account):
+    env = fixture()
+    manifest = json.loads(env["SMARTCAMPUS_ASSISTANT_PREVIEW_VERIFIED_ROUTES"])
+    manifest[0].update(provider="cloudflare", model="@cf/zai-org/glm-4.7-flash", operator="cloudflare",
+                       expected_account_id=account)
+    env["SMARTCAMPUS_ASSISTANT_PREVIEW_VERIFIED_ROUTES"] = json.dumps(manifest)
+    assert (preview_assistant(env, clock=lambda:100) is not None) is (account == "a" * 32)
+
+
 def test_composition_is_bound_to_mounted_v2_app(monkeypatch):
     env = fixture()
     doc = json.loads(env["SMARTCAMPUS_ASSISTANT_PREVIEW_VERIFIED_ROUTES"])
@@ -59,3 +71,38 @@ def test_composition_is_bound_to_mounted_v2_app(monkeypatch):
     monkeypatch.setenv("VERCEL_ENV","production")
     api = run_path(application.__file__,run_name="backend.app.routes.v2.test_application")["api"]
     assert getattr(api.state,"bound_syllabus_assistant",None) is None
+
+
+def test_expired_preview_can_only_revoke_through_an_explicit_tenant_pin(monkeypatch):
+    from types import SimpleNamespace
+    env = {**fixture(), "SMARTCAMPUS_WORKSPACE_AUTH": "1",
+           "SMARTCAMPUS_ASSISTANT_PREVIEW_REVOKE_GATE": "protected-synthetic-revocation-v1"}
+    events = []
+    class Store:
+        def status(self, **values):
+            events.append(("status", values["actor"]))
+            return "status"
+        def consent(self, **values):
+            assert values["payload"].accepted is False
+            events.append(("revoke", values["actor"]))
+            return "revoked"
+    monkeypatch.setattr(binding, "PostgresAssistant", Store)
+    clock = [100]
+    warm = preview_assistant(env, clock=lambda:clock[0])
+    clock[0] = 21_000
+    assert preview_assistant(env, clock=lambda:clock[0]) is None
+    env.pop("SMARTCAMPUS_ASSISTANT_PREVIEW_GATE")
+    cold = binding.preview_revocation_assistant(env)
+    for service in (warm,cold):
+        assert service.status(actor="fixture") == "status"
+        assert service.consent(actor="fixture", key="stable", payload=SimpleNamespace(accepted=False)) == "revoked"
+        with pytest.raises(AssistantFailure, match="assistant_disabled"):
+            service.consent(actor="fixture", key="new", payload=SimpleNamespace(accepted=True))
+        with pytest.raises(AssistantFailure, match="assistant_disabled"):
+            service.ask(actor="fixture", key="new", thread_id="no", payload=None)
+    assert events == [("status","fixture"),("revoke","fixture")]*2
+    env["SMARTCAMPUS_SUPABASE_URL"] = 'https://wrong.supabase.co'
+    assert binding.preview_revocation_assistant(env) is None
+    with pytest.raises(AssistantFailure, match="assistant_unavailable"):
+        cold.consent(actor="fixture", key="stable", payload=SimpleNamespace(accepted=False))
+    assert len(events) == 4

@@ -1,6 +1,7 @@
 """Assemble only pre-authorized provider candidates. Does not dispatch or enable AI."""
 from dataclasses import dataclass, field
 from functools import partial
+import re
 from time import monotonic, time
 from typing import Callable, Mapping
 
@@ -10,6 +11,9 @@ from .contracts import PromptEnvelope, RoutePolicy, require_policy
 from .orchestrator import ProviderRoute
 from .providers import cloudflare, openrouter
 from .validate import response_schema
+
+
+_CLOUDFLARE_ACCOUNT_ID = re.compile(r"[0-9a-f]{32}\Z", re.ASCII)
 
 
 @dataclass(frozen=True)
@@ -24,6 +28,7 @@ class VerifiedCapacity:
     expires_at: int
     token_bound: Callable[[str, str], int] = field(repr=False)
     allow_ordinary: bool = False
+    expected_account_id: str | None = field(default=None, repr=False)
 
 
 class ServerRouteCatalog:
@@ -121,9 +126,14 @@ class ServerRouteCatalog:
                                 now=now, schema=schema)
                 parser = openrouter.parse_response
             else:
-                key = self._get_secret("CLOUDFLARE_API_TOKEN")
+                expected = pinned.expected_account_id
+                if not isinstance(expected, str) or not _CLOUDFLARE_ACCOUNT_ID.fullmatch(expected):
+                    continue
                 account = self._get_secret("CLOUDFLARE_ACCOUNT_ID")
-                if not key or not account:
+                if account != expected:
+                    continue
+                key = self._get_secret("CLOUDFLARE_API_TOKEN")
+                if not key:
                     continue
                 build = partial(cloudflare.build_request, prompt, policy, secret=key,
                                 now=now, schema=schema, account_id=account)

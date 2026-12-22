@@ -26,7 +26,7 @@ _GLOBAL_STOPS = {
     "operation_conflict", "operation_pending", "assistant_daily_limit",
     "assistant_rate_limit", "assistant_quota", "rollout_off", "source_missing",
     "source_changed", "document_missing", "document_not_ready", "context_missing",
-    "resource_missing", "assistant_notice_changed", "text_incomplete", "send_pending", "deadline", "provider_cooldown_unavailable",
+    "resource_missing", "assistant_notice_changed", "assistant_follow_up_changed", "text_incomplete", "send_pending", "deadline", "provider_cooldown_unavailable",
 }
 _LOCAL_SKIPS = {
     "skipped_disabled", "skipped_policy", "skipped_limit", "skipped_billing",

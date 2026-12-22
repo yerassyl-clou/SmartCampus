@@ -3,8 +3,12 @@ from dataclasses import dataclass, field
 import json
 
 from .activity import record
+from .assistant_audience_pg import check_production_audience
+from .assistant_follow_up_pg import check_references
 from .assistant_pg import (PreparedRequest, _assemble_locked_source, _consent_state,
-                           _current_consent_epoch, _hash, _notice, _receipt, _synthetic_allowed)
+                           _current_consent_epoch, _hash, _notice, _receipt, _synthetic_allowed,
+                           matches_prepared_source)
+from .assistant_release_pg import lock_production_release
 from .workspace_pg import transaction
 from ..routes.v2.assistant import AssistantFailure, AssistantMessage
 from ..routes.v2.pg_chat import digest, messages
@@ -153,8 +157,7 @@ def publish_external(*, actor, key, operation, thread, payload, prepared, checke
         if not op or not saved or prepared.consent_epoch is None or op["consent_epoch"] != prepared.consent_epoch:
             raise AssistantFailure("operation_conflict")
         live = _fresh_source(db, actor, thread, payload.document_id)
-        if (live.fingerprint != prepared.source.fingerprint
-                or prepared.synthetic_approved and live.coverage != "manifest_verified"):
+        if not matches_prepared_source(live, prepared):
             raise AssistantFailure("text_incomplete")
         notice = _notice(db, actor, approved_notices)
         if notice.rollout == "off":
@@ -177,9 +180,12 @@ def publish_external(*, actor, key, operation, thread, payload, prepared, checke
                     or prior.get("model") != checked.model or prior.get("provider") != checked.provider):
                 raise AssistantFailure("operation_conflict")
             return _load_saved(db, actor, thread, prior["id"])
+        check_production_audience(db, payload, prepared, notice.rollout)
+        check_references(db, actor, thread, live, prepared)
         if op["state"] != "sending" or op["attempt_status"] != "sending" or not op["leased"]:
             raise AssistantFailure("operation_conflict")
 
+        lock_production_release(db, prepared)
         settlement = db.execute("""
             SELECT smartcampus_private.assistant_settle_external(%s,%s,'succeeded',%s,%s,NULL,%s) AS state
             """, (operation, checked.provider, checked.input_tokens, checked.output_tokens, latency_ms)).fetchone()
@@ -227,7 +233,8 @@ def claim_prepared(*, actor, key, thread, payload, prepared, approved_notices):
                 or prepared.include_tasks and not consent.include_tasks
                 or _current_consent_epoch(db, actor, notice.version) != prepared.consent_epoch):
             raise AssistantFailure("assistant_consent_required")
-        if _fresh_source(db, actor, thread, payload.document_id).fingerprint != prepared.source.fingerprint:
+        live = _fresh_source(db, actor, thread, payload.document_id)
+        if not matches_prepared_source(live, prepared):
             raise AssistantFailure("text_incomplete")
         prior = _receipt(db, actor, key, fingerprint)
         if prior:
@@ -241,6 +248,8 @@ def claim_prepared(*, actor, key, thread, payload, prepared, approved_notices):
             if not prior_op:
                 raise AssistantFailure("operation_conflict")
             return prior_op["id"], prior_op["state"], False
+        check_production_audience(db, payload, prepared, notice.rollout)
+        check_references(db, actor, thread, live, prepared)
         gate = db.execute("SELECT smartcampus_private.assistant_claim_slot() AS outcome").fetchone()
         if not gate or gate["outcome"] != "ok":
             error = gate["outcome"] if gate else None

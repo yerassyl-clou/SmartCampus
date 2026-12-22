@@ -394,11 +394,13 @@ export function ThreadChat({ embedded, client, route, locale, t, signOut, draftR
     const operation = prior ?? {
       key: crypto.randomUUID(), fullSyllabus, input: fullSyllabus ? {
         question:question.trim(),locale,document_id:assistant.selectedDoc.id,
-        include_recent_context:assistant.status.consent.recent && assistant.includeRecent,
+        include_recent_context:assistant.status.followUp && assistant.status.consent.recent && assistant.includeRecent,
       } : { question: question.trim(), locale },
     }
     intent.current = operation
     operation.running = true
+    // The opt-in is per question. A retry still uses its already-captured payload.
+    if (!prior && fullSyllabus && assistant.includeRecent) assistant.choose({includeRecent:false})
     // A same-session verifier remount may recover the exact AI operation from
     // memory, not a fresh key or a different course's context.
     if (draftRef) draftRef.current = operation.fullSyllabus ? {

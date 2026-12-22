@@ -12,6 +12,9 @@ import httpx
 from ..contracts import AdmissionError, ProviderResult, WireReply, WireRequest, require_policy
 
 MAX_RESPONSE = 131072
+# An inert plan marker, never a provider credential. Materialize only after
+# the production DB dispatch barrier; this transport always refuses it.
+WITHHELD_CREDENTIAL = "__smartcampus_withheld_bearer_v1__"
 _PATHS = {
     "openrouter": ("openrouter.ai", "/api/v1/chat/completions"),
     "gemini": ("generativelanguage.googleapis.com", "/v1beta/models/gemini-3.1-flash-lite:generateContent"),
@@ -205,6 +208,9 @@ def send_once(request, *, timeout_seconds, transport=None):
             raise AdmissionError("invalid_payload")
         request = replace(request, headers=dict(request.headers), payload=json.loads(serial))
         _validate_binding(request)
+        if any(name.lower() == "authorization" and value == f"Bearer {WITHHELD_CREDENTIAL}"
+               for name, value in request.headers.items()):
+            raise AdmissionError("unmaterialized_credential")
     except (ValueError, TypeError, AttributeError):
         return WireReply(error_class="skipped_policy")
     if (isinstance(timeout_seconds, bool) or not isinstance(timeout_seconds, (int, float))

@@ -10,6 +10,8 @@ from hashlib import sha256
 import json
 from uuid import UUID
 
+from .assistant_follow_up_pg import FollowUpReferences, find_references
+from .assistant_release_pg import ReleaseSequencePin
 from .workspace_pg import profile, transaction
 from ..routes.v2.assistant import (
     ALMATY, AssistantFailure, AssistantStatus, ConsentState, Recipient,
@@ -17,7 +19,7 @@ from ..routes.v2.assistant import (
 from ..services.assistant.context import ContextError, FullSyllabusContext, MAX_CHUNKS, assemble_context
 
 ORDER = ("openrouter", "gemini", "cloudflare", "groq")
-ACCOUNT_DATA_VERSION = "whole-text-question-v1 optional-recent-context optional-tasks"
+ACCOUNT_DATA_VERSION = "whole-text-question-v2 optional-canonical-syllabus-line-references"
 
 
 @dataclass(frozen=True)
@@ -47,6 +49,19 @@ class PreparedRequest:
     source: FullSyllabusContext = field(repr=False)
     consent_epoch: datetime | None = field(default=None, repr=False)
     synthetic_approved: bool = False
+    follow_up_refs: FollowUpReferences | None = field(default=None, repr=False)
+    rollout: str | None = None
+    declared_syllabus: bool = False
+    production_scope: bool = False
+    release_pin: ReleaseSequencePin | None = field(default=None, repr=False)
+
+
+def matches_prepared_source(live: FullSyllabusContext, prepared: PreparedRequest) -> bool:
+    """Never downgrade the stored proof held when the provider route was authorized."""
+    prior = prepared.source
+    must_keep_manifest = prepared.synthetic_approved or prior.coverage == "manifest_verified"
+    return (live.fingerprint == prior.fingerprint and live.full_text == prior.full_text
+            and (not must_keep_manifest or live.coverage == "manifest_verified"))
 
 
 @dataclass(frozen=True)
@@ -131,8 +146,9 @@ def _status(db, actor, approved_notices, *, dispatch_ready):
             WHERE owner_key=%s AND day_almaty=(%s::timestamptz AT TIME ZONE 'Asia/Almaty')::date
               AND first_sent_at IS NOT NULL
             """, (actor, now)).fetchone()["n"]
+    available = dispatch_ready and primary_ok and notice.rollout != "off" and bool(notice.recipients)
     return AssistantStatus(
-        available=dispatch_ready and primary_ok and notice.rollout != "off" and bool(notice.recipients),
+        available=available, follow_up_references=available,
         notice_version=notice.version,
         recipients=list(notice.recipients),
         consent=_consent_state(db, actor, notice),
@@ -265,7 +281,7 @@ def prepare_request(*, actor, key, thread_id, payload, approved_notices, dispatc
         if notice.rollout == "off" or not notice.recipient_ids:
             raise AssistantFailure("assistant_disabled")
         row = db.execute("""
-            SELECT d.ingestion_status,d.source_sha256
+            SELECT d.ingestion_status,d.source_sha256,d.is_syllabus
             FROM public.threads t
             JOIN public.courses c ON (c.owner_key,c.id)=(t.owner_key,t.course_id)
             JOIN public.documents d ON (d.owner_key,d.course_id)=(c.owner_key,c.id)
@@ -304,5 +320,8 @@ def prepare_request(*, actor, key, thread_id, payload, approved_notices, dispatc
         if epoch is None:
             raise AssistantFailure("assistant_consent_required")
         synthetic = notice.rollout == "allowlist" and _synthetic_allowed(db, payload.document_id)
+        refs = (find_references(db, actor, thread_id, source, notice.version, epoch)
+                if payload.include_recent_context else None)
         return PreparedRequest(notice.version, notice.recipient_ids, payload.include_recent_context,
-                               consent.include_tasks, fingerprint, source, epoch, synthetic)
+                               consent.include_tasks, fingerprint, source, epoch, synthetic, refs,
+                               notice.rollout, row.get("is_syllabus") is True)
