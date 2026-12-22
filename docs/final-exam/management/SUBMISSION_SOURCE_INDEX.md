@@ -44,3 +44,11 @@ Use the [device checklist](../submission/DEFENSE_COMPUTER_CHECKLIST.md), [techni
 ## Public archive and private delivery boundary
 
 This branch preserves already-public PDF copies 01, 02 (historical), 03, 04 (historical), 06, 07, 08 and 09 (historical), and selected editable sources under `docs/final-exam/`. Files 05 and 10 are represented by their manifest and handoff; the offline bundle and editable slide deck are not distributed in this public repository. Approved portraits, private board captures, QA screenshots, test account data and individual submission receipts stay in authorized team storage. The private bundle is not evidence of instructor access, teammate acknowledgments, LMS turn-in, hosted qualification or recruitment.
+
+### Rebuilding historical sources
+
+The archival generators are retained for attribution, not as a standalone build. Use the original source checkout for the [File 05 handoff](https://github.com/yerassyl-clou/SmartCampus/blob/af4e3010da8d15a4db96e8083d51cb4abc154049/docs/final-exam/handoffs/FINAL-17.md) and [packager](https://github.com/yerassyl-clou/SmartCampus/blob/af4e3010da8d15a4db96e8083d51cb4abc154049/infra/release/build_trial_zip.py), the [File 08 build and verification inputs](https://github.com/yerassyl-clou/SmartCampus/blob/4985e086e7ae343b376afdacc835a0c688b06fc2/docs/final-exam/submission/sources/build_08.py), and the [presentation rehearsal handoff](https://github.com/yerassyl-clou/SmartCampus/blob/825b18c96cdd7645cba590a11bb07b983e5f695a/docs/final-exam/submission/DEFENSE_SCRIPT_AND_REHEARSAL.md). Previously published PDF bytes are unchanged.
+
+### Dated production evidence
+
+On 20 December 2026 SmartCampus went live at [smartcampus.live](https://smartcampus.live/) with the Google-authenticated workspace: [production deployment](https://vercel.com/yerassyl-clous-projects/smartcampus-frontend/41frQuLxcoAkwPpBzGiEYaD9ERkx), release commit [063c9e3](https://github.com/yerassyl-clou/SmartCampus/commit/063c9e3e7a935d47036abd576dea0f59317a3d53). The go-live date does not establish later QA acceptance, actual student reach or capacity for fifty simultaneous users. Report those separately from dated evidence.
