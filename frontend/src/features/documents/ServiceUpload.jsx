@@ -1,7 +1,7 @@
-import React, { useRef, useState } from 'react'
+import React from 'react'
 import { Action } from '../../app/components.jsx'
 import { createTransfer } from './serviceTransfer.js'
-import { maxFileBytes } from './tusUpload.js'
+import { useUploadDraft } from './UploadDraft.jsx'
 import './serviceDocuments.css'
 
 const labels = {
@@ -32,46 +32,32 @@ export function documentTranslator(locale,t) {
 }
 
 export default function ServiceUpload({client,courseId,accessToken,t,perform,pending,refresh}) {
-  const input = useRef(null)
-  const transfer = useRef(null)
-  const [file,setFile] = useState(null)
-  const [syllabus,setSyllabus] = useState(false)
-  const [progress,setProgress] = useState(null)
-  const [status,setStatus] = useState('')
-  const [problem,setProblem] = useState('')
-
-  function select(next) {
-    transfer.current = null
-    setProgress(null)
-    setStatus('')
-    const error = !next ? '' : !/\.(pdf|docx)$/i.test(next.name) ? 'invalidType'
-      : !next.size || next.size > maxFileBytes ? 'invalidSize' : ''
-    setProblem(error)
-    setFile(error ? null : next)
-    if (!next || error) input.current.value = ''
-  }
+  const {formId,accessSignal,verified,choose,clear,transfer,file,syllabus,setSyllabus,
+    progress,setProgress,status,setStatus,problem,setProblem} = useUploadDraft()
 
   function cancel() {
-    if (!transfer.current) return select(null)
+    if (!verified() || pending) return
+    if (!transfer.current) return clear()
     perform(async signal => {
-      await transfer.current.cancel(signal)
-      signal.throwIfAborted()
-      select(null)
+      const lease = AbortSignal.any([signal,accessSignal])
+      await transfer.current.cancel(lease,accessToken)
+      lease.throwIfAborted()
+      clear()
       refresh()
     }, () => setProblem('uploadError'))
   }
 
   function upload() {
-    if (!file || pending) return
-    transfer.current ??= createTransfer({client,file,courseId,syllabus,accessToken})
+    if (!verified() || !file || pending) return
+    transfer.current ??= createTransfer({file,courseId,syllabus})
     setProblem('')
     setStatus('')
     setProgress(0)
     perform(async signal => {
-      const receipt = await transfer.current(AbortSignal.any([signal, AbortSignal.timeout(120000)]), setProgress)
-      signal.throwIfAborted()
-      select(null)
-      setSyllabus(false)
+      const lease = AbortSignal.any([signal,accessSignal,AbortSignal.timeout(120000)])
+      const receipt = await transfer.current(lease,setProgress,{client,accessToken})
+      lease.throwIfAborted()
+      clear()
       if (receipt.status === 'ready') setStatus('uploaded')
       refresh()
     }, error => {
@@ -95,17 +81,15 @@ export default function ServiceUpload({client,courseId,accessToken,t,perform,pen
     <details><summary>{t('uploadLimits')}</summary><small>{t('uploadPolicy')}</small></details>
     <small className="sc-muted">{t('textOnly')}</small>
     <div className="sc-work-file">
-      <label className="sc-action">{t('chooseFile')}
-        <input ref={input} type="file" accept=".pdf,.docx" disabled={pending || !!transfer.current}
-          aria-describedby="document-formats" onChange={event=>select(event.target.files[0])}/>
-      </label>
+      <Action data-document-picker="" form={formId} disabled={pending || !!transfer.current} aria-describedby="document-formats"
+        onClick={choose}>{t('chooseFile')}</Action>
       {file && <span dir="auto">{file.name}</span>}
     </div>
     {problem && <div role="alert" className="sc-error">
       {problem === 'reloadNotice' ? <a href={location.pathname}>{t(problem)}</a> : t(problem)}
     </div>}
     <label>
-      <input type="checkbox" checked={syllabus} disabled={pending || !!transfer.current}
+      <input type="checkbox" form={formId} checked={syllabus} disabled={pending || !!transfer.current}
         onChange={event=>setSyllabus(event.target.checked)}/>
       {t('isSyllabus')}
     </label>

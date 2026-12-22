@@ -302,7 +302,7 @@ function ServiceWorkspaceView({ client, route, paneRef, locale, translate, inspe
   const course = courseId && snapshot?.courses?.[0]
   function addMaterials() {
     setPane('documents')
-    requestAnimationFrame(()=>document.querySelector('#documents input[type=file]')?.focus())
+    requestAnimationFrame(()=>document.querySelector('#documents [data-document-picker]:not(:disabled)')?.focus())
   }
   useEffect(()=>{
     if (!notice) return
