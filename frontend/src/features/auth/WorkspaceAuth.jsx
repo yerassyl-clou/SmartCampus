@@ -5,6 +5,7 @@ import { Action, Card } from '../../app/components.jsx'
 import { authState, readAuthConfig } from './config.js'
 import { callbackError, callbackPath, clearPendingSignIn, rememberSignIn } from './oauth.js'
 
+import { CourseUploadDraft } from '../documents/UploadDraft.jsx'
 import { openWorkspaceSession } from './verifiedWorkspace.js'
 const ServicePage = React.lazy(() => import('./ServicePage.jsx'))
 
@@ -112,8 +113,26 @@ const headings = {
   profile:'profile', settings:'settings', admin:'admin', missing:'routeMissing',
 }
 
+// A continuity hint for temporary UI state only. Authentication always comes
+// from the server. A new bearer alone does not prove the same login session.
+function sessionScope(session) {
+  if (!session?.user?.id || !session.access_token) return null
+  const token = session.access_token
+  let id
+  try {
+    const parts = token.split('.')
+    if (parts.length === 3) {
+      const claims = JSON.parse(atob(parts[1].replace(/-/g,'+').replace(/_/g,'/')))
+      if (claims.sub === session.user.id && typeof claims.session_id === 'string' && claims.session_id)
+        id = claims.session_id
+    }
+  } catch { /* Opaque tokens can match only the exact previously verified bearer. */ }
+  return { user:session.user.id, token, id }
+}
+
 function useEligibility(attempt) {
   const [result,setResult] = useState({state:authConfig ? authState.loading : authState.held})
+  const sequence = useRef(0)
   useEffect(() => {
     if (!authConfig) return
     let current
@@ -122,10 +141,13 @@ function useEligibility(attempt) {
     let active = true
     const verify = async (session,verifySession) => {
       current?.abort()
-      if (verified?.accessToken !== session?.access_token) verified = undefined
+      const identity = sessionScope(session)
+      const old = verified?.identity
+      if (!identity || !old || identity.user !== old.user ||
+        (identity.token !== old.token && (!identity.id || identity.id !== old.id))) verified = undefined
       const controller = new AbortController()
       current = controller
-      if (active) setResult({state:authState.loading})
+      if (active) setResult({state:authState.loading, uploadScope:verified?.uploadScope})
       const next = useService
         ? await openWorkspaceSession(authConfig, session, {
           signal: controller.signal,
@@ -142,10 +164,13 @@ function useEligibility(attempt) {
         })).catch(() => ({state:authState.unavailable,hasSession:!!session}))
         : await verifySession(authConfig,session,controller.signal)
       if (!active || controller.signal.aborted) return
-      // A tab returning to the foreground unmounts the private UI while access
-      // is checked. Only the same verified session may recover unsent text.
+      // Private UI is removed while checking. Only a matching verified scope
+      // may recover unsent drafts; stale checks cannot restore a previous user.
       if (next.state === authState.verified && next.accessToken && next.consentGranted) {
         const sameScope = verified?.role === next.role && verified.noticeVersion === next.noticeVersion
+        next.identity = identity
+        next.uploadScope = sameScope ? verified.uploadScope : ++sequence.current
+        next.accessSignal = controller.signal
         next.draftRef = sameScope ? verified.draftRef : React.createRef()
         next.paneRef = sameScope ? verified.paneRef : React.createRef()
         verified = next
@@ -223,7 +248,11 @@ export function ProtectedPage({ route, t, locale }) {
     {logout==='logoutError' && <Action onClick={signOut}>{t('retry')}</Action>}
   </Card>
 
-  if (access===authState.loading) return <p className="sc-pending" role="status">{t(access)}</p>
+  const course = route.id === 'course' ? route.params.id : route.id === 'thread' ? route.params.courseId : null
+  const withDraft = content => course && session.uploadScope && useService
+    ? <CourseUploadDraft key={session.uploadScope + ':' + course} accessSignal={session.accessSignal}>{content}</CourseUploadDraft>
+    : content
+  if (access===authState.loading) return withDraft(<p className="sc-pending" role="status">{t(access)}</p>)
   if (access !== authState.verified) return <Card narrow>
     <h1>{t('personal')}</h1>
     <p role="status" className="sc-warm">{t(access)}</p>
@@ -240,7 +269,7 @@ export function ProtectedPage({ route, t, locale }) {
   const compact = {admin:'reportLink', settings:'preferencesLink'}
   const active = ['course','thread'].includes(route.id) ? 'courses' : route.id
   const workspace = session.call && session.consentGranted
-  return <div ref={privateContent} className="sc-rail">
+  return withDraft(<div ref={privateContent} className="sc-rail">
     <aside>
       <nav aria-label={t('workspace')}>
         {['courses','deadlines',...(role==='admin'?['admin']:[]),'settings'].map(id=>
@@ -274,5 +303,5 @@ export function ProtectedPage({ route, t, locale }) {
       <Action onClick={signOut}>{t('logout')}</Action>
     </Card>}
     </div>
-  </div>
+  </div>)
 }
