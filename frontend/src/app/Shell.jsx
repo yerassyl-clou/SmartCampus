@@ -3,6 +3,8 @@ import { locales, readPreference, translator, writePreference } from '../i18n/lo
 import { Glyph } from './Glyph.jsx'
 import { Action, Card, ExampleAnswer, SourceDialog } from './components.jsx'
 import { matchRoute } from './v2Routes.js'
+import { Analytics } from '@vercel/analytics/react'
+import { beforePublicPageview, mayMeasurePage } from './publicAnalytics.js'
 import { AuthCallback, ProtectedPage, SignIn, authConfig } from '../features/auth/WorkspaceAuth.jsx'
 import { DemoCourse, DemoHome } from '../features/demo/Demo.jsx'
 import { readSyntheticCourse, sampleCourseSlug, replaySyntheticAnswer, researchBriefPrompt } from '../features/demo/syntheticReplay.js'
@@ -39,6 +41,7 @@ function Page({ route, locale, t, callback }) {
     case 'demoCourse': return <DemoCourse slug={route.params.slug} locale={locale} t={t} />
     case 'privacy': return <Card narrow className="sc-privacy">
       <h1>{t('privacy')}</h1><p>{t('privacyText')}</p>
+      <p>{t('publicTraffic')}</p>
       <h2>{t('documents')}</h2><p>{t('consentInfo')}</p>
       <h2>{t('accountData')}</h2><p>{t('dataControls')}</p>
       <h2>{t('demo')}</h2><p>{t('guestReadOnly')}</p>
@@ -90,6 +93,8 @@ export default function Shell({ pathname, callback }) {
     }
   },[])
   return <div className="sc-shell" data-route={route.id} data-private={privateRoute}>
+    {import.meta.env.PROD && import.meta.env.VITE_RELEASE_MODE === 'workspace' && mayMeasurePage() &&
+      <Analytics mode="production" beforeSend={beforePublicPageview} />}
     <a href="#sc-main" className="sc-skip" onClick={event=>{
       event.preventDefault()
       main.current.focus()
