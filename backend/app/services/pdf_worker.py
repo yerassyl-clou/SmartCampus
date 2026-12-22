@@ -118,7 +118,34 @@ def low_resolution_scan(page, image_type):
     return False
 
 
-def decode(data):
+def _proves_native_text(source, page, native, parts, text_type):
+    """Narrowly attest simple native pages, never visual/OCR completeness.
+
+    Both readers agree on every non-whitespace codepoint in order. Treat
+    any non-text visual object, annotation, blank or extraction anomaly as
+    opaque. This check must never prevent normal legacy ingestion.
+    """
+    try:
+        if source.get("/Annots") or "\x00" in native or "\ufffd" in native:
+            return False
+        compact = "".join(native.split())
+        if not compact or compact != "".join("".join(text.split()) for _, text in parts):
+            return False
+        seen_object = False
+        for obj in page.get_objects():
+            seen_object = True
+            if obj.type != text_type:
+                return False
+        if not seen_object:
+            return False
+        with closing(page.get_textpage()) as layer:
+            other = layer.get_text_bounded()
+        return compact == "".join(other.split())
+    except Exception:
+        return False
+
+
+def decode(data, *, source_proof=False):
     from pypdf import PdfReader
     import pypdfium2 as pdfium
 
@@ -130,8 +157,9 @@ def decode(data):
     if count > MAX_PAGES:
         raise Rejected("document_too_complex")
     if not count:
-        return 0, []
+        return (0, [], None) if source_proof else (0, [])
     units = []
+    native_proof = source_proof is True
     scans = characters = 0
     recognizer = None
     with ExitStack() as stack:
@@ -146,7 +174,13 @@ def decode(data):
             with closing(pdf[n - 1]) as page:
                 if not needs_ocr(page, native, pdfium.raw.FPDF_PAGEOBJ_IMAGE):
                     parts = native_units(page, native, locator)
+                    if native_proof:
+                        parts = list(parts)
+                        native_proof = _proves_native_text(source, page, native, parts, pdfium.raw.FPDF_PAGEOBJ_TEXT)
                 else:
+                    # Current OCR confidence is not complete-source evidence.
+                    # Even a correct number or a nonempty page is insufficient.
+                    native_proof = False
                     scans += 1
                     if scans > MAX_SCANS:
                         raise Rejected("document_too_complex")
@@ -166,6 +200,8 @@ def decode(data):
                     if characters > MAX_CHARACTERS:
                         raise Rejected("document_too_complex")
                     units.append((address, value.replace("\0", "")))
+    if source_proof:
+        return count, units, ["native_text"] * count if native_proof else None
     return count, units
 
 
@@ -188,7 +224,8 @@ if __name__ == "__main__":
     limit_process()
     sys.addaudithook(offline)
     try:
-        result = decode(sys.stdin.buffer.read(10_000_001))
+        result = decode(sys.stdin.buffer.read(10_000_001),
+                        source_proof=sys.argv[1:] == ["--source-proof-v1"])
     except Rejected as exc:
         result = str(exc)
     except (MemoryError, OverflowError, RecursionError):

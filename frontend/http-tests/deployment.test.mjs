@@ -99,3 +99,22 @@ test('Preview refuses production and missing tenant pins before building', () =>
     { ...production, VERCEL_ENV: 'preview' },
   ]) assert.throws(() => config(override), /Invalid Preview tenant/)
 })
+
+test('assistant Preview requires an immutable API pin without changing existing Preview branches', () => {
+  const candidate = {
+    VERCEL: '1', VERCEL_GIT_COMMIT_REF: 'feature/full-syllabus-assistant',
+    VITE_SUPABASE_PUBLISHABLE_KEY: 'sb_publishable_fixture',
+    WORKSPACE_API_ORIGIN: api.replace('example', 'abc123456'),
+  }
+  const verified = config(candidate)
+  assert.equal(verified.git.deploymentEnabled[candidate.VERCEL_GIT_COMMIT_REF], false)
+  assert.equal(verified.rewrites[0].destination, candidate.WORKSPACE_API_ORIGIN + '/api/v2/:path*')
+  for (const override of [
+    { WORKSPACE_API_ORIGIN: api.replace('example', 'git-main') },
+    { VERCEL: undefined }, { VITE_RELEASE_MODE: 'synthetic' },
+    { VITE_SMARTCAMPUS_WORKSPACE_SERVICE: undefined },
+    { VITE_API_BASE_URL: '' }, { VITE_SUPABASE_PUBLISHABLE_KEY: 'service-role-fixture' },
+  ]) assert.throws(() => config({...candidate, ...override}), /Invalid assistant Preview/)
+  assert.equal(config({ VERCEL_GIT_COMMIT_REF: 'integration/smartcampus-release-candidate' })
+    .rewrites[0].destination, api + '/api/v2/:path*')
+})

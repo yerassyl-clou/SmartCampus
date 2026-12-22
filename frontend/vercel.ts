@@ -12,6 +12,17 @@ const live = 'https://smartcampus.live'
 const ref = env.SMARTCAMPUS_PRODUCTION_REF || ''
 const project = env.SMARTCAMPUS_PRODUCTION_SUPABASE_REF || ''
 const previewProject = env.SMARTCAMPUS_PREVIEW_SUPABASE_REF || ''
+const assistantPreviewBranch = 'feature/full-syllabus-assistant'
+const assistantPreview = env.VERCEL_ENV === 'preview' && env.VERCEL_GIT_COMMIT_REF === assistantPreviewBranch
+const immutableBackend = /^https:\/\/smartcampus-backend-[a-z0-9]{9}-yerassyl-clous-projects\.vercel\.app$/
+if (assistantPreview && (
+  env.VERCEL !== '1' || !workspace || env.VITE_SMARTCAMPUS_WORKSPACE_SERVICE !== '1' ||
+  env.VITE_API_BASE_URL !== undefined ||
+  !/^sb_publishable_[A-Za-z0-9_-]+$/.test(env.VITE_SUPABASE_PUBLISHABLE_KEY || '') ||
+  !immutableBackend.test(api)
+)) {
+  throw new Error('Invalid assistant Preview workspace configuration')
+}
 if (workspace && !production && (
   !/^[a-z0-9]{20}$/.test(previewProject) || project || env.SMARTCAMPUS_PRODUCTION_WORKSPACE ||
   auth !== 'https://' + previewProject + '.supabase.co'
@@ -28,7 +39,7 @@ if (production && (
   env.VITE_API_BASE_URL !== undefined ||
   (env.VITE_WORKSPACE_ORIGIN !== undefined && env.VITE_WORKSPACE_ORIGIN !== live) ||
   // Pin the immutable backend deployment, never a moving git branch alias.
-  !/^https:\/\/smartcampus-backend-[a-z0-9]{9}-yerassyl-clous-projects\.vercel\.app$/.test(api)
+  !immutableBackend.test(api)
 )) {
   throw new Error('Invalid production workspace configuration')
 }
@@ -40,7 +51,7 @@ const connect = workspace ? "connect-src 'self' " + auth : "connect-src 'self'"
 
 const host = production ? {has: [{type: 'host', value: 'smartcampus.live'}]} : {}
 const deploymentConfig = {
-  git: {deploymentEnabled: {main: false}},
+  git: {deploymentEnabled: {main: false, [assistantPreviewBranch]: false}},
   buildCommand: production
     ? [
         'test "$VERCEL_ENV" = production',

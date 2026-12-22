@@ -31,9 +31,18 @@ def test_pooler_ca_is_bundled_and_valid():
     ]:
         model = services / "tessdata" / f"{language}.traineddata"
         assert model in files and hashlib.sha256(model.read_bytes()).hexdigest() == sha
-    ca = ssl.create_default_context(cafile=str(pg.POOLER_CA)).get_ca_certs(binary_form=True)
-    assert len(ca) == 1
-    assert hashlib.sha256(ca[0]).hexdigest() == "807025ad50d4ed219d2c9c7d299c004f824eb00cf7f65afef607d07b72e6cafa"
+    pinned = "807025ad50d4ed219d2c9c7d299c004f824eb00cf7f65afef607d07b72e6cafa"
+    pem = pg.POOLER_CA.read_text(encoding="ascii").strip()
+    assert pem.count("-----BEGIN CERTIFICATE-----") == pem.count("-----END CERTIFICATE-----") == 1
+    assert hashlib.sha256(ssl.PEM_cert_to_DER_cert(pem)).hexdigest() == pinned
+    # Some runners preload their own roots even in a fresh SSLContext. The
+    # checked-in bundle must add no trust anchor other than the pinned CA.
+    context = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
+    before = set(context.get_ca_certs(binary_form=True))
+    context.load_verify_locations(cafile=str(pg.POOLER_CA))
+    after = set(context.get_ca_certs(binary_form=True))
+    assert pinned in {hashlib.sha256(cert).hexdigest() for cert in after}
+    assert {hashlib.sha256(cert).hexdigest() for cert in after - before} <= {pinned}
 
 
 def test_preview_uses_verified_pooler_and_sanitizes_failures(monkeypatch, caplog):

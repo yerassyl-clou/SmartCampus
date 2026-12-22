@@ -4,7 +4,7 @@ on:
   # PR jobs validate GitHub's proposed merge. Repeat the same gates on
   # the actual commit used by Preview and, after approval, production.
   push:
-    branches: [main, 'integration/smartcampus-release-candidate']
+    branches: [main, 'integration/smartcampus-release-candidate', 'feature/full-syllabus-assistant']
   pull_request:
     branches: [main, 'codex/final-*', 'integration/**', 'rc/**']
 
@@ -86,6 +86,13 @@ jobs:
           .venv/bin/python tools/closed_stage/compatibility.py
           SMARTCAMPUS_CHAT_TEST=1 SMARTCAMPUS_POSTGRES_TEST=1 .venv/bin/python -m pytest -q \
             backend/tests/test_pg_chat.py backend/tests/test_groq_chat.py backend/tests/test_text_uploads.py backend/tests/test_account_control.py
+      - name: Verify Assistant release budgets in disposable PostgreSQL
+        if: github.ref == 'refs/heads/feature/full-syllabus-assistant'
+        run: |
+          export SMARTCAMPUS_LOCAL_POSTGRES_BIN="$(pg_config --bindir)"
+          .venv/bin/python -B tools/full_syllabus/check_ordinary_groq_postgres.py
+          .venv/bin/python -B tools/full_syllabus/check_ordinary_groq_postgres_race.py --repo "$PWD" --bin "$SMARTCAMPUS_LOCAL_POSTGRES_BIN"
+          .venv/bin/python -B tools/full_syllabus/check_routing_v2_postgres.py
       - working-directory: frontend
         run: |
           npm ci
