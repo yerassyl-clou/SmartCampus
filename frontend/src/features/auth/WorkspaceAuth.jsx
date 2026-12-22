@@ -171,7 +171,8 @@ function useEligibility(attempt) {
         next.identity = identity
         next.uploadScope = sameScope ? verified.uploadScope : ++sequence.current
         next.accessSignal = controller.signal
-        next.draftRef = sameScope ? verified.draftRef : React.createRef()
+        next.draftRef = sameScope ? verified.draftRef : { current: new Map() }
+        next.handoff = sameScope ? verified.handoff : React.createRef()
         next.paneRef = sameScope ? verified.paneRef : React.createRef()
         verified = next
       } else {
@@ -249,8 +250,9 @@ export function ProtectedPage({ route, t, locale }) {
   </Card>
 
   const course = route.id === 'course' ? route.params.id : route.id === 'thread' ? route.params.courseId : null
-  const withDraft = content => course && session.uploadScope && useService
-    ? <CourseUploadDraft key={session.uploadScope + ':' + course} accessSignal={session.accessSignal}>{content}</CourseUploadDraft>
+  const withDraft = content => (course || route.id === 'courses') && session.uploadScope && useService
+    ? <CourseUploadDraft key={session.uploadScope + ':' + course} accessSignal={session.accessSignal}
+        handoff={session.handoff} courseId={course}>{content}</CourseUploadDraft>
     : content
   if (access===authState.loading) return withDraft(<p className="sc-pending" role="status">{t(access)}</p>)
   if (access !== authState.verified) return <Card narrow>

@@ -64,9 +64,24 @@ def threads(request: Request, ident: UUID, cursor: UUID | None = None,
     with transaction(actor, consent=True) as db:
         course(db, actor, ident)
         rows = db.execute("""
-            SELECT t.id::text, t.course_id::text FROM threads t
-            WHERE owner_key=%s AND course_id=%s AND deleted_at IS NULL AND t.id>%s
-            ORDER BY t.id LIMIT %s""", (actor, ident, cursor or UUID(int=0), limit+1))
+            WITH owned AS (
+                SELECT t.id, t.course_id, nullif(t.title, 'Chat') AS title,
+                       (SELECT left(m.content, 100) FROM messages m
+                        WHERE m.owner_key=t.owner_key AND m.thread_id=t.id
+                          AND m.deleted_at IS NULL AND m.role='user'
+                        ORDER BY m.chat_seq LIMIT 1) AS preview,
+                       (SELECT max(m.chat_seq) FROM messages m
+                        WHERE m.owner_key=t.owner_key AND m.thread_id=t.id
+                          AND m.deleted_at IS NULL) AS last_turn
+                FROM threads t
+                WHERE t.owner_key=%s AND t.course_id=%s AND t.deleted_at IS NULL
+            ), ranked AS (
+                SELECT id, course_id, title, preview,
+                       dense_rank() OVER (ORDER BY last_turn DESC NULLS LAST) AS activity_rank
+                FROM owned
+            )
+            SELECT r.id::text, r.course_id::text, title, preview, activity_rank FROM ranked r
+            WHERE r.id>%s ORDER BY r.id LIMIT %s""", (actor, ident, cursor or UUID(int=0), limit+1))
         return response(request, page(rows.fetchall(), limit))
 
 
@@ -217,7 +232,18 @@ def history(request: Request, ident: UUID, cursor: int = Query(0, ge=0),
             limit: int = Query(20, ge=1, le=50), actor=Depends(require_actor)):
     with transaction(actor, consent=True) as db:
         thread(db, actor, ident)
-        return response(request, messages(db, actor, ident, cursor, limit))
+        data = messages(db, actor, ident, cursor, limit)
+        # A lost POST can be reconciled without replaying it. Only acknowledge
+        # an assistant row already visible on this owner's current page.
+        key = request.headers.get("Idempotency-Key")
+        if key:
+            receipt = db.execute("""
+                SELECT result->>'id' AS id FROM smartcampus_private.workspace_requests
+                WHERE owner_key=%s AND operation_id::text=%s
+            """, (actor, key)).fetchone()
+            if receipt and any(m["role"] == "assistant" and m["id"] == receipt["id"] for m in data["items"]):
+                data["acknowledged_id"] = receipt["id"]
+        return response(request, data)
 
 
 STOP = set("the is are do does did a an on for to of my in and what when where how who which "

@@ -24,11 +24,11 @@ function fixtureSession(serial, sub=ids.user, session_id='00000000-0000-4000-800
   return {access_token:[enc({typ:'JWT',alg:'HS256'}),enc({sub,session_id,exp:now+3600,iat:now,serial}),'test'].join('.'),
     refresh_token:'local-fixture-'+serial,token_type:'bearer',expires_in:3600,expires_at:now+3600,user:{id:sub}}
 }
-async function openCourse(page, file=pdf) {
+async function openCourse(page, file=pdf, start='materials') {
   const engine=test.info().project.use
   const webkit=(engine.browserName??engine.defaultBrowserType)==='webkit'
   const initial=fixtureSession(1)
-  const fixture = { nextLogin:null,active:initial.access_token,credentials:[],row:null, checks:0, gate:null, verify:accepted, writes:[], unexpected:[], offset:0 }
+  const fixture = { courses:new Map(), courseKeys:[], reserveKeys:[], chats:[], nextLogin:null,active:initial.access_token,credentials:[],row:null, checks:0, gate:null, verify:accepted, writes:[], unexpected:[], offset:0 }
   const payloads=[]
   fixture.payloads=payloads
   await page.exposeFunction('qaObserveUpload', (size,digest)=>payloads.push([size,digest]))
@@ -67,12 +67,25 @@ async function openCourse(page, file=pdf) {
     }
     if (fixture.gate) fixture.unexpected.push(method+' '+path)
     if (path.includes('/uploads') || path.endsWith('/finalize')) fixture.credentials.push(req.headers().authorization==='Bearer '+fixture.active)
+    if (path.endsWith('/courses') && method==='POST') {
+      const key=req.headers()['idempotency-key']
+      fixture.courseKeys.push(key)
+      fixture.courses.set(key,{id:ids.course,name:req.postDataJSON().name})
+      if(fixture.loseCourse && fixture.courseKeys.length===1) return route.abort()
+      return reply(fixture.courses.get(key))
+    }
+    if (path.endsWith('/courses') && start==='new') return rows([...fixture.courses.values()])
+    if (path.endsWith('/threads') && method==='POST') fixture.chats.push(req.postDataJSON())
     if (path.endsWith('/courses')) return rows([{id:ids.course,name:'QA picker course'},{id:ids.intent,name:'QA second course'}])
     if (path.endsWith('/courses/'+ids.intent)) return reply({id:ids.intent,name:'QA second course'})
     if (path.endsWith('/courses/'+ids.course)) return reply({id:ids.course,name:'QA picker course'})
     if (path.endsWith('/documents') && method==='GET') return rows(fixture.row?[fixture.row]:[])
     if (path.endsWith('/uploads') && method==='POST') {
+      expect(path).toBe('/api/v2/courses/'+ids.course+'/uploads')
+      fixture.reserveKeys.push(req.headers()['idempotency-key'])
       fixture.writes.push(['reserve',req.postDataJSON()])
+      if(fixture.loseUpload && fixture.reserveKeys.length===1) return route.abort()
+      if(fixture.refusal) return route.fulfill({status:409,json:{error:{code:fixture.refusal}}})
       return reply({document_id:ids.doc,intent_id:ids.intent,version:1,status:'reserved'})
     }
     if (path.endsWith('/uploads/'+ids.intent) && ['HEAD','PATCH'].includes(method)) {
@@ -87,13 +100,18 @@ async function openCourse(page, file=pdf) {
     }
     if (path.endsWith('/'+ids.doc+'/finalize') && method==='POST') {
       fixture.writes.push(['finalize'])
-      fixture.row={id:ids.doc,title:file.name,version:1,status:'ready'}
+      fixture.row={id:ids.doc,title:file.name,version:1,status:fixture.nextStatus ?? 'ready'}
       return reply(fixture.row)
     }
     return rows([])
   })
+  if(start==='new'){
+    await page.goto('/app/courses')
+    await label(page,'New course').click()
+    return fixture
+  }
   await page.goto('/app/courses/'+ids.course)
-  await label(page,'Documents').click()
+  await label(page,'Materials').click()
   await expect(page.locator('.sc-upload')).toBeVisible()
   return fixture
 }
@@ -120,7 +138,7 @@ async function backgroundCheck(page, fixture, event='foreground') {
   })
   await expect.poll(()=>fixture.checks).toBeGreaterThan(old)
   await expect(page.getByRole('heading',{name:'QA picker course'})).not.toBeVisible()
-  await expect(label(page,'Documents')).not.toBeVisible()
+  await expect(label(page,'Materials')).not.toBeVisible()
   await expect(label(page,'Upload file')).not.toBeVisible()
 }
 function finishCheck(fixture) {
@@ -159,14 +177,14 @@ for (const [order,file,syllabus,event] of [
   }
   expect(f.writes).toEqual([])
   await label(page,'Upload file').click()
-  await expect(page.getByRole('button',{name:'Delete document'})).toBeVisible()
+  await expect(page.getByRole('button',{name:/File actions/})).toBeVisible()
   expect(f.writes.map(([event])=>event)).toEqual(['reserve','HEAD','PATCH','finalize'])
   expect(f.credentials).toEqual([true,true,true,true])
   expect(f.payloads).toEqual([[file.buffer.length,createHash('sha256').update(file.buffer).digest('hex')]])
   expect(f.writes[0][1]).toEqual({name:file.name,bytes:file.buffer.length,mime:file.mimeType,syllabus,
     sha256:createHash('sha256').update(file.buffer).digest('hex')})
   await page.reload()
-  await label(page,'Documents').click()
+  await label(page,'Materials').click()
   await expect(page.locator('#work-documents')).toContainText(file.name)
   expect(f.writes).toHaveLength(4)
 })
@@ -241,7 +259,7 @@ test('navigating to another own course does not carry the file or checkbox',asyn
   await (await openChooser(page)).setFiles(docx)
   await page.getByRole('link',{name:'Courses',exact:true}).click()
   await page.getByRole('link',{name:'QA second course',exact:true}).click()
-  await label(page,'Documents').click()
+  await label(page,'Materials').click()
   await expect(page.locator('.sc-upload')).not.toContainText(docx.name)
   await expect(page.getByRole('checkbox',{name:'This is a syllabus'})).not.toBeChecked()
   await expect(label(page,'Upload file')).toHaveCount(0)
@@ -260,7 +278,7 @@ test('failed verification drops the draft; retry starts a clean verified form',a
   expect(await chooser.element().evaluate(el=>el.isConnected)).toBe(false)
   f.verify=accepted
   await label(page,'Retry').click()
-  await label(page,'Documents').click()
+  await label(page,'Materials').click()
   await expect(label(page,'Upload file')).toHaveCount(0)
   await expect(page.getByRole('checkbox',{name:'This is a syllabus'})).not.toBeChecked()
   expect(f.writes).toEqual([])
@@ -282,7 +300,7 @@ for(const differentUser of [false,true]) test('draft resets on '+(differentUser?
     if(error)throw Error('local fixture login failed')
   })
   await checked
-  await label(page,'Documents').click()
+  await label(page,'Materials').click()
   expect(await original.element().evaluate(el=>el.isConnected)).toBe(false)
   await expect(page.locator('.sc-upload')).not.toContainText(docx.name)
   await expect(page.getByRole('checkbox',{name:'This is a syllabus'})).not.toBeChecked()
@@ -290,12 +308,151 @@ for(const differentUser of [false,true]) test('draft resets on '+(differentUser?
   expect(f.writes).toEqual([])
 })
 
-test('add a document brings keyboard focus to the visible picker button', async ({page})=>{
+test('empty chat gives keyboard access to the visible picker button', async ({page})=>{
   const f=await openCourse(page,docx)
   await label(page,'Chat').click()
-  await label(page,'Add a document').click()
+  await expect(page.getByText('Add your first material')).toBeVisible()
   const choose=label(page,'Choose a file')
   await expect(choose).toBeVisible()
   await expect(choose).toBeFocused()
   expect(f.writes).toEqual([])
+})
+
+for(const [order,file] of [['before',docx],['during',pdf],['after',docx]]) {
+  test('new course keeps the native input '+order+' revalidation and transfers one file',async({page})=>{
+    const f=await openCourse(page,file,'new')
+    const chooser=await openChooser(page)
+    if(order==='before') await chooser.setFiles(file)
+    await backgroundCheck(page,f)
+    try {
+      expect(await chooser.element().evaluate(el=>el.isConnected)).toBe(true)
+      if(order==='during') await chooser.setFiles(file)
+      expect(f.writes).toEqual([])
+      expect(f.courseKeys).toEqual([])
+    } finally {finishCheck(f)}
+    await expect(page.getByRole('dialog')).toBeVisible()
+    if(order==='after') await chooser.setFiles(file)
+    await expect(page.getByRole('textbox')).toHaveValue('QA-picker')
+    await page.getByRole('checkbox').check()
+    await label(page,'Create course and upload file').click()
+    await expect(page).toHaveURL('/app/courses/'+ids.course)
+    await expect(page.locator('.sc-prompts')).toBeVisible()
+    expect(f.courses.size).toBe(1)
+    expect(f.courseKeys).toHaveLength(1)
+    expect(f.writes.map(w=>w[0])).toEqual(['reserve','HEAD','PATCH','finalize'])
+    expect(f.writes[0][1]).toMatchObject({name:file.name,syllabus:true})
+    expect(f.payloads).toEqual([[file.buffer.length,createHash('sha256').update(file.buffer).digest('hex')]])
+    await page.reload()
+    await expect(page.locator('.sc-prompts')).toBeVisible()
+    expect(f.writes).toHaveLength(4)
+    expect(f.chats).toEqual([])
+  })
+}
+
+test('new course validates before creation, keeps edits and separates uncertain retries', async({page})=>{
+  const file={...pdf,name:'04-Statistics.PDF'}
+  const f=await openCourse(page,file,'new')
+  const submit=label(page,'Create course and upload file')
+  const input=page.locator('input[type=file]')
+  const name=page.getByRole('textbox')
+  for(const invalid of [{...pdf,buffer:Buffer.alloc(0)},{...pdf,name:'bad.exe'},{...pdf,buffer:Buffer.alloc(10_000_001)}]){
+    await input.setInputFiles(invalid)
+    await expect(submit).toBeDisabled()
+    await expect(page.getByRole('alert')).toBeVisible()
+  }
+  await page.locator('.sc-drop').evaluate(node=>{
+    const dataTransfer=new DataTransfer()
+    for (const name of ['one.pdf','two.pdf']) dataTransfer.items.add(new File(['x'],name))
+    node.dispatchEvent(new DragEvent('drop',{dataTransfer,bubbles:true,cancelable:true}))
+  })
+  await expect(page.getByRole('alert')).toContainText('one file')
+  await expect(submit).toBeDisabled()
+  for(const title of ['3D Design','2026 History','Қазақ әдебиеті']){
+    await input.setInputFiles({...pdf,name:title+'.pdf'})
+    await expect(name).toHaveValue(title)
+  }
+  await input.setInputFiles(file)
+  await expect(name).toHaveValue('Statistics')
+  await name.fill('Applied statistics')
+  await input.setInputFiles(docx)
+  await expect(name).toHaveValue('Applied statistics')
+  await label(page,'Remove').click()
+  await input.setInputFiles(file)
+  expect(f.writes).toEqual([])
+  expect(f.courseKeys).toEqual([])
+  f.loseCourse=true
+  f.loseUpload=true
+  await submit.click()
+  await expect(page.getByRole('alert')).toBeVisible()
+  await submit.click()
+  await expect(page.locator('.sc-upload [role=alert]')).toContainText('Course created')
+  await page.locator('.sc-file-form button.sc-primary').click()
+  await expect(page.locator('.sc-prompts')).toBeVisible()
+  expect(f.courses.size).toBe(1)
+  expect(f.courseKeys).toEqual([f.courseKeys[0],f.courseKeys[0]])
+  expect(f.reserveKeys).toEqual([f.reserveKeys[0],f.reserveKeys[0]])
+  expect(f.courseKeys[0]).not.toBe(f.reserveKeys[0])
+  expect(f.payloads).toHaveLength(1)
+  expect(f.chats).toEqual([])
+})
+
+test('empty course, rejected uploads and processing preserve a draft without starting a chat', async({page})=>{
+  const f=await openCourse(page,pdf,'new')
+  await page.getByRole('textbox').fill('Algebra')
+  await label(page,'Create without a file').click()
+  await expect(page.getByText('Add your first material')).toBeVisible()
+  expect(f.writes).toEqual([])
+  for(const code of ['duplicate_document','upload_daily_limit','processing_daily_limit']){
+    f.refusal=code
+    await (await openChooser(page)).setFiles(pdf)
+    await label(page,'Upload file').click()
+    await expect(page.locator('.sc-upload [role=alert]')).toBeVisible()
+    await expect(page.locator('.sc-file-form button.sc-primary')).toHaveCount(0)
+    await label(page,'Cancel').click()
+  }
+  f.refusal=null
+  f.nextStatus='processing'
+  await (await openChooser(page)).setFiles(pdf)
+  await label(page,'Upload file').click()
+  await expect(page.locator('.sc-availability')).toContainText('Processing document')
+  const field=page.getByRole('textbox')
+  await field.fill('Keep this draft')
+  await expect(label(page,'Send')).toBeDisabled()
+  f.row.status='ready'
+  await expect(label(page,'Send')).toBeEnabled({timeout:8000})
+  await expect(field).toHaveValue('Keep this draft')
+  expect(f.chats).toEqual([])
+  expect(f.courseKeys).toHaveLength(1)
+})
+
+test('dropping one file into the new course does not transmit it after consent changes',async({page})=>{
+  const f=await openCourse(page,pdf,'new')
+  await page.locator('.sc-drop').evaluate(node=>{
+    const dataTransfer=new DataTransfer()
+    dataTransfer.items.add(new File(['synthetic'],'04-Statistics.pdf',{type:'application/pdf'}))
+    node.dispatchEvent(new DragEvent('drop',{dataTransfer,bubbles:true,cancelable:true}))
+  })
+  await expect(page.getByRole('textbox')).toHaveValue('Statistics')
+  await backgroundCheck(page,f)
+  f.verify={...accepted,current_notice_version:'v2',consent_state:'stale'}
+  finishCheck(f)
+  await expect(label(page,'Accept and continue')).toBeVisible()
+  await expect(page.locator('input[type=file]')).toHaveCount(0)
+  expect(f.courseKeys).toEqual([])
+  expect(f.writes).toEqual([])
+})
+
+test('unreadable scan stays blocked across reload without another upload',async({page})=>{
+  const f=await openCourse(page,pdf,'new')
+  f.nextStatus='failed'
+  await (await openChooser(page)).setFiles(pdf)
+  await label(page,'Create course and upload file').click()
+  for(let i=0;i<2;i++){
+    if(i)await page.reload()
+    await expect(page.locator('.sc-availability')).toContainText('Could not read this file')
+    await expect(label(page,'Send')).toBeDisabled()
+    await expect(label(page,'Choose a file')).toBeVisible()
+  }
+  expect(f.writes.map(w=>w[0])).toEqual(['reserve','HEAD','PATCH','finalize'])
+  expect(f.chats).toEqual([])
 })

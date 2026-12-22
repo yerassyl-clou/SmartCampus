@@ -34,10 +34,16 @@ def test_history_and_retry(workspace):
     result=c.post(path,json=body,headers=h).json()["data"]
     assert result["citations"][0]["quote"]=="Submit November 30."
     assert c.post(path,json=body,headers=h).json()["data"]==result and len(calls)==1
+    index = f"courses/{course}/threads"
+    assert c.get(index).json()["data"]["items"][0]["preview"] == "When?"
+    assert c.get(path, headers=h).json()["data"]["acknowledged_id"] == result["id"]
+    assert "acknowledged_id" not in c.get(path, headers=key()).json()["data"]
     restored=c.get(path).json()["data"]["items"]
     assert [m["role"] for m in restored]==["user","assistant"]
     actor[0]=str(uuid4());consent(c)
     assert c.get(path).status_code==404
+    assert c.get(index).status_code == 404
+    assert c.get(path, headers=h).status_code == 404
 
 
 def test_unmatched_source_yields_localized_fallback():

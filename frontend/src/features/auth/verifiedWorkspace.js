@@ -104,7 +104,8 @@ export async function openWorkspaceSession(config, session, { signal: lifetime, 
     const requestSignal = AbortSignal.any([lifetime, signal, AbortSignal.timeout(longWrite ? 35000 : 15000)].filter(Boolean))
     requestSignal.throwIfAborted()
     requireOwnedPath(method, path)
-    const key = method === 'GET' ? undefined : requireWorkspaceUuid(idempotencyKey)
+    const checkingSend = method === 'GET' && path.startsWith('/threads/') && idempotencyKey !== undefined
+    const key = method !== 'GET' || checkingSend ? requireWorkspaceUuid(idempotencyKey) : undefined
     let response
     try {
       response = await requestWorkspaceApi(apiOrigin, path, {
