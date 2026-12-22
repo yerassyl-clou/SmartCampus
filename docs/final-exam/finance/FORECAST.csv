@@ -1,0 +1,18 @@
+scenario,period,department_months,revenue_usd,fixed_cost_usd,variable_cost_usd,startup_cost_usd,net_usd,cumulative_net_usd,classification,source_or_limit
+Historical baseline,M0 (pre-M1),0,0,0,0,800,-800,-800,historical_projection,SRC-03 B17: one-time pre-M1 startup
+Historical baseline,M1,0,0,160,0,0,-160,-960,historical_projection,SRC-03 12-Month Forecast column C; cumulative checked against C18
+Historical baseline,M2,0,0,160,0,0,-160,-1120,historical_projection,SRC-03 12-Month Forecast column D; cumulative checked against D18
+Historical baseline,M3,0,0,160,0,0,-160,-1280,historical_projection,SRC-03 12-Month Forecast column E; cumulative checked against E18
+Historical baseline,M4,1,200,160,30,0,10,-1270,historical_projection,SRC-03 12-Month Forecast column F; cumulative checked against F18
+Historical baseline,M5,1,200,160,30,0,10,-1260,historical_projection,SRC-03 12-Month Forecast column G; cumulative checked against G18
+Historical baseline,M6,2,400,160,60,0,180,-1080,historical_projection,SRC-03 12-Month Forecast column H; cumulative checked against H18
+Historical baseline,M7,2,400,160,60,0,180,-900,historical_projection,SRC-03 12-Month Forecast column I; cumulative checked against I18
+Historical baseline,M8,3,600,160,90,0,350,-550,historical_projection,SRC-03 12-Month Forecast column J; cumulative checked against J18
+Historical baseline,M9,4,800,160,120,0,520,-30,historical_projection,SRC-03 12-Month Forecast column K; cumulative checked against K18
+Historical baseline,M10,4,800,160,120,0,520,490,historical_projection,SRC-03 12-Month Forecast column L; cumulative checked against L18
+Historical baseline,M11,5,1000,160,150,0,690,1180,historical_projection,SRC-03 12-Month Forecast column M; cumulative checked against M18
+Historical baseline,M12,6,1200,160,180,0,860,2040,historical_projection,SRC-03 12-Month Forecast column N; cumulative checked against N18
+Historical baseline,ANNUAL TOTAL,28,5600,1920,840,800,2040,2040,historical_projection,"SRC-03 O7/O14/O16/O17/O18; rollup of M0-M12, not an additional cash flow"
+Downside half-demand,ANNUAL TOTAL,12,2400,1920,360,800,-680,,historical_projection,Modeled as floor(monthly base units / 2) before aggregation using SRC-03 C3:N3; distinct from exactly 14 annual units
+Downside exactly 14,ANNUAL TOTAL,14,2800,1920,420,800,-340,,historical_projection,Annual sensitivity at exactly 14 units; no monthly timing assumed
+Current exam operations,EXAM WINDOW,,,,,,,,budget_cap_0_actual_spend_unknown,"$0 billed-operations budget; no verified receipt or usage ledger, so actual spend is unknown"
