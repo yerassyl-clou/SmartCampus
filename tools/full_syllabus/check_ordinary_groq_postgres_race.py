@@ -64,8 +64,8 @@ def actor(conn,fixture,*,tag=TAG):
             "iss":ISSUER,"is_anonymous":False,"exp":now+600,"iat":now,
             "amr":[{"method":"oauth","timestamp":now}]}
     conn.execute("SET LOCAL ROLE smartcampus_workspace_api")
-    conn.execute("SET LOCAL lock_timeout='8 seconds'")
-    conn.execute("SET LOCAL statement_timeout='10 seconds'")
+    conn.execute("SET LOCAL lock_timeout='8s'")
+    conn.execute("SET LOCAL statement_timeout='10s'")
     conn.execute("""SELECT set_config('request.jwt.claim.sub',%s,true),
              set_config('request.jwt.claims',%s,true),set_config('smartcampus.groq_account_tag',%s,true)""",
              (str(owner),json.dumps(claims),tag))
