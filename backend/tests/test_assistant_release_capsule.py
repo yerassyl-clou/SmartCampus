@@ -135,3 +135,19 @@ class CapsuleTest(TestCase):
         self.assert_invalid("arbitrary.invalid.jwt")
         self.assert_invalid("a"*32769)
         self.assert_invalid(self.sign("issue"),keys={})
+
+
+def test_authority_pins_deny_same_public_key_across_groq_and_release_purposes(tmp_path):
+    import json
+    import pytest
+    from backend.app.services.assistant.production_bootstrap import _PINS,_public_keys
+
+    pins = json.loads(_PINS.read_text())
+    release = pins["release"][0]
+    assert release["purpose"] == "issue"
+    duplicate = {**release,"purpose":"groq-ordinary","kid":"sc-groq-ordinary-test"}
+    pins["release"].append(duplicate)
+    location = tmp_path / "test-authority-pins.json"
+    location.write_text(json.dumps(pins))
+    with pytest.raises(ValueError,match="reused across purposes"):
+        _public_keys(location)

@@ -1,4 +1,6 @@
 import { authState, safeOrigin } from './config.js'
+import { phase2AxForgePreview, phase2GroqPreview } from '../../app/v2Routes.js'
+import { publicAxForgeEnabled } from '../../app/v2Routes.js'
 import { requestWorkspaceApi, verifySession } from './workspaceApi.js'
 
 const uuidSegment = '[0-9a-fA-F]{8}-(?:[0-9a-fA-F]{4}-){3}[0-9a-fA-F]{12}'
@@ -26,8 +28,15 @@ export function requireWorkspaceUuid(value) {
 // Each feature constructs its path from these resources. IDs and pagination
 // are validated by feature callers, and the transport owns the API prefix.
 const routes = [
+  ...(phase2GroqPreview ? [['/_ops/phase2/groq-canary',['GET','POST','DELETE']]] : []),
+  ...(phase2AxForgePreview ? [['/_ops/phase2/axforge-canary',['GET','POST']]] : []),
   ['/session/consent', ['POST']],
   ['/chat/usage', ['GET']],
+  ['/chat/privacy/groq', ['GET', 'POST']],
+  ...(publicAxForgeEnabled ? [
+    ['/threads/' + uuidSegment + '/assistant/public-material', ['GET','POST']],
+    ['/threads/' + uuidSegment + '/assistant/public-material/consent', ['POST']],
+  ] : []),
   ['/assistant/status', ['GET']],
   ['/assistant/consent', ['POST']],
   ['/threads/' + uuidSegment + '/assistant/messages', ['POST']],
@@ -42,6 +51,7 @@ const routes = [
   ['/courses/' + uuidSegment + '/(documents|candidates)', ['GET']],
   ['/courses/' + uuidSegment + '/(deadlines|uploads)', ['POST']],
   ['/courses/' + uuidSegment + '/threads', ['GET', 'POST']],
+  ['/courses/' + uuidSegment + '/chat/groq-questions', ['GET']],
   ['/deadlines', ['GET']],
   ['/deadlines/' + uuidSegment, ['PATCH', 'DELETE']],
   ['/documents/' + uuidSegment, ['DELETE']],
@@ -56,7 +66,9 @@ function requireOwnedPath(method, path) {
     throw new WorkspaceApiError('invalid-input')
   }
   const [pathname] = path.split('?', 1)
-  if (pathname !== path && (pathname.startsWith('/assistant/') || pathname.endsWith('/assistant/messages'))) {
+  if (pathname !== path && (pathname.startsWith('/assistant/') || pathname.endsWith('/assistant/messages') ||
+      pathname.includes('/assistant/public-material') || pathname==='/chat/privacy/groq' || pathname.startsWith('/_ops/phase2/') ||
+      pathname.endsWith('/chat/groq-questions'))) {
     throw new WorkspaceApiError('invalid-input')
   }
   if (!routes.some(([route, methods]) => methods.includes(method) && route.test(pathname))) {
@@ -100,8 +112,11 @@ export async function openWorkspaceSession(config, session, { signal: lifetime, 
   async function call(method, path, { body, idempotencyKey, signal, raw } = {}) {
     // Keep the original browser budget for idempotent writes. Document
     // recognition is asynchronous and polled via read-only requests.
-    const longWrite = method === 'POST' && /\/(?:messages|finalize|retry)$/.test(path)
-    const requestSignal = AbortSignal.any([lifetime, signal, AbortSignal.timeout(longWrite ? 35000 : 15000)].filter(Boolean))
+    const longWrite = method === 'POST' && (/\/(?:messages|finalize|retry)$/.test(path) ||
+      (phase2GroqPreview && path==='/_ops/phase2/groq-canary') ||
+      (phase2AxForgePreview && path==='/_ops/phase2/axforge-canary'))
+    const publicWrite = publicAxForgeEnabled && method === 'POST' && path.endsWith('/assistant/public-material')
+    const requestSignal = AbortSignal.any([lifetime, signal, AbortSignal.timeout(publicWrite ? 67000 : longWrite ? 35000 : 15000)].filter(Boolean))
     requestSignal.throwIfAborted()
     requireOwnedPath(method, path)
     const checkingSend = method === 'GET' && path.startsWith('/threads/') && idempotencyKey !== undefined

@@ -4,7 +4,7 @@ on:
   # PR jobs validate GitHub's proposed merge. Repeat the same gates on
   # the actual commit used by Preview and, after approval, production.
   push:
-    branches: [main, 'integration/smartcampus-release-candidate', 'feature/full-syllabus-assistant', 'integration/smartcampus-course-ai-v2', 'integration/smartcampus-assistant-multi-v1']
+    branches: [main, 'integration/smartcampus-release-candidate', 'feature/full-syllabus-assistant', 'integration/smartcampus-course-ai-v2', 'integration/smartcampus-assistant-multi-v1', 'integration/smartcampus-assistant-phase2']
   pull_request:
     branches: [main, 'codex/final-*', 'integration/**', 'rc/**']
 
@@ -58,6 +58,14 @@ jobs:
       - run: npm test
       - run: node --test http-tests/*.test.mjs
       - run: npx playwright test -c playwright.workspace.config.js
+      - name: Verify protected Groq and AxForge canary browser flows
+        if: github.ref == 'refs/heads/integration/smartcampus-assistant-phase2' || github.head_ref == 'integration/smartcampus-assistant-phase2'
+        run: |
+          npx playwright test -c playwright.protected-groq.config.js
+          npx playwright test -c playwright.protected-axforge.config.js
+      - name: Verify dormant public AxForge panel (local fixtures only)
+        if: github.ref == 'refs/heads/main' || github.ref == 'refs/heads/integration/smartcampus-assistant-phase2' || github.head_ref == 'integration/smartcampus-assistant-phase2'
+        run: node http-tests/axforge-public-panel.browser.mjs
       - run: npx playwright test -c http-tests/playwright.documents.config.js
       - name: Check native file chooser across session revalidation
         run: npx playwright test -c http-tests/playwright.mobile-upload.config.js --project='Android Chromium (emulated)' --project='Desktop Chromium'
@@ -65,7 +73,7 @@ jobs:
   closed-stage:
     name: ${{ github.event_name == 'push' && 'Commit - Synthetic workspace on loopback' || 'Synthetic workspace on loopback' }}
     runs-on: ubuntu-24.04
-    timeout-minutes: 12
+    timeout-minutes: 20
     steps:
       - uses: actions/checkout@v4
       - name: Verify checked-out revision
@@ -87,12 +95,30 @@ jobs:
           SMARTCAMPUS_CHAT_TEST=1 SMARTCAMPUS_POSTGRES_TEST=1 .venv/bin/python -m pytest -q \
             backend/tests/test_pg_chat.py backend/tests/test_groq_chat.py backend/tests/test_text_uploads.py backend/tests/test_account_control.py
       - name: Verify Assistant release budgets in disposable PostgreSQL
-        if: github.ref == 'refs/heads/feature/full-syllabus-assistant' || github.ref == 'refs/heads/integration/smartcampus-course-ai-v2' || github.ref == 'refs/heads/main' || github.head_ref == 'integration/smartcampus-course-ai-v2' || github.ref == 'refs/heads/integration/smartcampus-assistant-multi-v1' || github.head_ref == 'integration/smartcampus-assistant-multi-v1'
+        if: github.ref == 'refs/heads/feature/full-syllabus-assistant' || github.ref == 'refs/heads/integration/smartcampus-course-ai-v2' || github.ref == 'refs/heads/main' || github.head_ref == 'integration/smartcampus-course-ai-v2' || github.ref == 'refs/heads/integration/smartcampus-assistant-multi-v1' || github.head_ref == 'integration/smartcampus-assistant-multi-v1' || github.ref == 'refs/heads/integration/smartcampus-assistant-phase2' || github.head_ref == 'integration/smartcampus-assistant-phase2'
         run: |
           export SMARTCAMPUS_LOCAL_POSTGRES_BIN="$(pg_config --bindir)"
           .venv/bin/python -B tools/full_syllabus/check_ordinary_groq_postgres.py
           .venv/bin/python -B tools/full_syllabus/check_ordinary_groq_postgres_race.py --repo "$PWD" --bin "$SMARTCAMPUS_LOCAL_POSTGRES_BIN"
           .venv/bin/python -B tools/full_syllabus/check_routing_v2_postgres.py
+      - name: Verify Phase 2 native Groq and AxForge gates without provider traffic
+        if: github.ref == 'refs/heads/integration/smartcampus-assistant-phase2' || github.head_ref == 'integration/smartcampus-assistant-phase2'
+        run: |
+          export PATH="$(pg_config --bindir):$PATH"
+          SMARTCAMPUS_CHAT_TEST=1 .venv/bin/python -m pytest -q backend/tests/test_groq_phase2_signed_native.py
+          bash tools/full_syllabus/ci_phase2_preview.sh
+      - name: Verify public AxForge native controls and cited history without provider traffic
+        if: github.ref == 'refs/heads/main' || github.ref == 'refs/heads/integration/smartcampus-assistant-phase2' || github.head_ref == 'integration/smartcampus-assistant-phase2'
+        run: |
+          PG_BIN="$(pg_config --bindir)"
+          AX_CI_DIR="$(mktemp -d /tmp/sc-ax-ci.XXXXXX)"
+          trap 'rm -rf "$AX_CI_DIR"' EXIT
+          for suite in native publication housekeeping_r5 singleuse_r5; do
+            mkdir "$AX_CI_DIR/$suite"
+            "$PG_BIN/initdb" -D "$AX_CI_DIR/$suite/data" -U postgres --locale=C --encoding=UTF8 --auth-local=trust --auth-host=reject --no-sync
+            .venv/bin/python -B "tools/full_syllabus/check_axforge_public_${suite}_single.py" "$PG_BIN/postgres" "$AX_CI_DIR/$suite/data"
+          done
+          .venv/bin/python -B tools/full_syllabus/check_axforge_public_joint_single.py "$PG_BIN"
       - working-directory: frontend
         run: |
           npm ci

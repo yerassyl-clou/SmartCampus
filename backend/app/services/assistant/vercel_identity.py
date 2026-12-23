@@ -7,8 +7,9 @@ those continue to come from the independently reviewed deployment record.
 """
 from collections.abc import Mapping
 import re
+from dataclasses import dataclass
 
-from .release_capsule import DeploymentIdentity, _expected_identity, _json_segment
+from .release_capsule import DeploymentIdentity, _DEPLOYMENT, _PROJECT as _PROJECT_ID, _TEAM as _TEAM_ID, _expected_identity, _json_segment
 
 _TEAM = "yerassyl-clous-projects"
 _PROJECT = "smartcampus-backend"
@@ -21,12 +22,38 @@ _REQUIRED = frozenset(("iss", "aud", "sub", "iat", "nbf", "exp", "owner", "owner
                        "project", "project_id", "deployment_id", "environment"))
 
 
+@dataclass(frozen=True,slots=True)
+class VerifiedPreviewIdentity:
+    team_id: str
+    project_id: str
+    deployment_id: str
+
+
 def verify_vercel_identity(token: str, *, expected: DeploymentIdentity,
                            public_keys: Mapping[str, object]) -> DeploymentIdentity | None:
-    if (not _expected_identity(expected) or type(token) is not str
-            or not 0 < len(token) <= _MAX_TOKEN or not token.isascii()
-            or not isinstance(public_keys, Mapping)):
+    if not _expected_identity(expected):
         return None
+    return expected if _verify(token,team=expected.vercel_team_id,project=expected.vercel_project_id,
+                              deployment=expected.vercel_deployment_id,environment="production",
+                              public_keys=public_keys) else None
+
+
+def verify_vercel_preview_identity(token: str, *, expected: VerifiedPreviewIdentity,
+                                   public_keys: Mapping[str, object]) -> VerifiedPreviewIdentity | None:
+    if (type(expected) is not VerifiedPreviewIdentity or
+            any(type(value) is not str or not rule.fullmatch(value) for value,rule in (
+                (expected.team_id,_TEAM_ID),(expected.project_id,_PROJECT_ID),(expected.deployment_id,_DEPLOYMENT)))):
+        return None
+    return expected if _verify(token,team=expected.team_id,project=expected.project_id,
+                              deployment=expected.deployment_id,environment="preview",
+                              public_keys=public_keys) else None
+
+
+def _verify(token, *, team,project,deployment,environment,public_keys):
+    if (type(token) is not str or not 0 < len(token) <= _MAX_TOKEN or not token.isascii()
+            or not isinstance(public_keys, Mapping)):
+        return False
+    subject=_SUBJECT if environment=="production" else f"owner:{_TEAM}:project:{_PROJECT}:environment:preview"
     try:
         from cryptography.hazmat.primitives.asymmetric.rsa import RSAPublicKey
         from jwt import PyJWTError, decode
@@ -51,14 +78,13 @@ def verify_vercel_identity(token: str, *, expected: DeploymentIdentity,
         if not 0 < parsed["iat"] <= parsed["nbf"] < parsed["exp"] <= parsed["iat"] + 7200:
             return None
         claims = decode(token, key, algorithms=["RS256"], issuer=_ISSUER, audience=_AUDIENCE,
-                        subject=_SUBJECT, leeway=0, options={"require": sorted(_REQUIRED), "strict_aud": True})
+                        subject=subject, leeway=0, options={"require": sorted(_REQUIRED), "strict_aud": True})
         expected_platform = {
-            "owner": _TEAM, "owner_id": expected.vercel_team_id, "project": _PROJECT,
-            "project_id": expected.vercel_project_id, "deployment_id": expected.vercel_deployment_id,
-            "environment": "production",
+            "owner": _TEAM, "owner_id": team, "project": _PROJECT,
+            "project_id": project, "deployment_id": deployment, "environment": environment,
         }
         if claims != parsed or any(claims.get(k) != v for k, v in expected_platform.items()):
             return None
-        return expected
+        return True
     except (PyJWTError, ValueError, TypeError, AttributeError, KeyError, OverflowError, RecursionError):
         return None

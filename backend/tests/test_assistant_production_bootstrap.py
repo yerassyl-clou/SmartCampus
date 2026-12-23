@@ -25,7 +25,7 @@ from backend.tests.test_assistant_release_resolver import lab
 def test_bundled_pins_are_public_and_purpose_separated():
     platform, release = boot._public_keys(boot._PINS)
     assert platform and all(2048 <= key.key_size <= 4096 for key in platform.values())
-    assert {pin.purpose for pin in release.values()} == {"issue", "revoke"}
+    assert {pin.purpose for pin in release.values()} == {"issue", "revoke", "groq-ordinary"}
     assert len({pin.public_key.public_bytes_raw() for pin in release.values()}) == len(release)
 
 

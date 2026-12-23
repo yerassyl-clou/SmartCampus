@@ -122,6 +122,33 @@ class ProductionApprovalResolver:
             self._env, authorization=ProductionRevocationAuthorization(**fields),
         )
 
+    def ordinary_recipient_pin(self, actor, writer_account, writer_key):
+        if not _actor_only(actor) or self._verified_host() is None:
+            return None
+        from ..ordinary_groq_authority import verify_recipient_row
+        try:
+            with transaction(actor,consent=True,repeatable=False) as db:
+                row=db.execute("""SELECT * FROM smartcampus_private.ordinary_groq_read_authorization(%s)""",
+                               (self._expected.vercel_deployment_id,)).fetchone()
+            return verify_recipient_row(row,expected=self._expected,public_keys=self._keyring,
+                                        writer_account=writer_account,writer_key=writer_key)
+        except (AssistantFailure,HTTPException,DatabaseError,CapsuleNotVerified,TypeError,ValueError,KeyError):
+            return None
+
+    def personal_marker_pin(self, actor):
+        """Issue exactly the shared-meter host seal, not provider permission."""
+        issue = self._current(actor, "issue")
+        revoke = self._current(actor, "revoke")
+        if (self._verified_host() is None or issue is None or revoke is None
+                or issue.capsule.purpose != "issue" or revoke.capsule.purpose != "revoke"
+                or issue.capsule.attestation_sha256 is None or revoke.capsule.attestation_sha256 is not None):
+            return None
+        deadline = min(issue.capsule.expires_at, revoke.capsule.expires_at)
+        if time.time() >= deadline:
+            return None
+        return ReleaseSequencePin(self._expected.vercel_deployment_id, issue.capsule.sequence,
+                                  revoke.capsule.sequence, deadline)
+
     def _issue(self, actor):
         issue = self._current(actor, "issue")
         if issue is None or issue.capsule.purpose != "issue" or issue.capsule.attestation_sha256 is None:

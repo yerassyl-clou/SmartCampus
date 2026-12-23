@@ -410,3 +410,119 @@ test('a new verified account and logout cannot recover the previous AI draft',as
   expect(calls.assistant).toHaveLength(1)
   expect(calls.legacy).toHaveLength(0)
 })
+
+
+test('ordinary Groq requires its own disclosed opt-in and allows a separate withdrawal',async({page})=>{
+  const calls=await setup(page,{accepted:true})
+  let accepted=false
+  const writes=[]
+  const notice='ordinary-groq-nonpersonal-v1'
+  const digest='d'.repeat(64)
+  await page.route('**/api/v2/chat/privacy/groq',async route=>{
+    const request=route.request()
+    if (request.method()==='POST') {
+      const body=request.postDataJSON()
+      writes.push({body,key:request.headers()['idempotency-key']})
+      accepted=body.accepted
+    }
+    return route.fulfill({json:{request_id:'private-fixture',data:{configured:true,accepted,available:true,withdrawable:accepted,
+      notice_version:notice,notice_sha256:digest,recipient:'groq-personal-inference-short-v1',
+      disclosure:{en:'Only pre-reviewed nonpersonal input. Prefix cache expires after inactivity.',
+        ru:'Только проверенные неперсональные данные.',kk:'Тек тексерілген дербес емес деректер.'}}}})
+  })
+  await page.getByRole('button',{name:'Use ordinary chat',exact:true}).click()
+  await page.getByText('Groq privacy',{exact:true}).click()
+  await expect(page.getByText('Only pre-reviewed nonpersonal input. Prefix cache expires after inactivity.')).toBeVisible()
+  expect(writes).toHaveLength(0)
+  await page.getByRole('button',{name:'Allow optional Groq chat',exact:true}).click()
+  await expect(page.getByText('Groq consent is active.',{exact:true})).toBeVisible()
+  await page.getByRole('button',{name:'Withdraw Groq consent',exact:true}).click()
+  await expect(page.getByRole('button',{name:'Allow optional Groq chat',exact:true})).toBeVisible()
+  expect(writes.map(w=>w.body)).toEqual([{accepted:true,notice_version:notice,notice_sha256:digest},{accepted:false}])
+  expect(writes[0].key).not.toBe(writes[1].key)
+  expect(calls.consent).toHaveLength(0)   // no edits to the separate Assistant notice
+  expect(calls.legacy).toHaveLength(0)
+  expect(calls.assistant).toHaveLength(0)
+})
+
+
+test('paused Groq cannot advertise or accept while earlier consent stays revocable',async({page})=>{
+  await setup(page,{accepted:true})
+  const writes=[]
+  let withdrawable=true
+  await page.route('**/api/v2/chat/privacy/groq',async route=>{
+    const request=route.request()
+    if (request.method()==='POST') {
+      writes.push(request.postDataJSON())
+      withdrawable=false
+    }
+    return route.fulfill({json:{request_id:'paused-fixture',data:{configured:withdrawable,
+      available:false,accepted:false,withdrawable,notice_version:'ordinary-groq-nonpersonal-v1',
+      notice_sha256:'d'.repeat(64),recipient:'groq-personal-inference-short-v1',
+      disclosure:{en:'Do not offer while paused.',ru:'Не предлагать.',kk:'Ұсынбау.'}}}})
+  })
+  await page.getByRole('button',{name:'Use ordinary chat',exact:true}).click()
+  await page.getByText('Groq privacy',{exact:true}).click()
+  await expect(page.getByRole('button',{name:'Withdraw Groq consent',exact:true})).toBeVisible()
+  await expect(page.getByRole('button',{name:'Allow optional Groq chat',exact:true})).toHaveCount(0)
+  await expect(page.getByText('Do not offer while paused.',{exact:true})).toHaveCount(0)
+  await page.getByRole('button',{name:'Withdraw Groq consent',exact:true}).click()
+  await expect(page.getByText('Groq privacy',{exact:true})).toHaveCount(0)
+  expect(writes).toEqual([{accepted:false}])
+})
+
+test('late Groq withdrawal keeps the workspace and draft, with no automatic retry or history',async({page})=>{
+  await setup(page,{accepted:true})
+  let sends=0
+  await page.route('**/api/v2/threads/'+thread+'/messages',async route=>{
+    if (route.request().method()!=='POST') return route.fallback()
+    sends++
+    return route.fulfill({status:409,json:{request_id:'private-fixture',
+      error:{code:'provider_privacy_revoked'}}})
+  })
+  await page.getByRole('button',{name:'Use ordinary chat',exact:true}).click()
+  const field=page.getByRole('textbox')
+  await field.fill('What was covered?')
+  await page.getByRole('button',{name:'Send',exact:true}).click()
+  await expect(page.getByRole('alert')).toHaveText('Groq permission changed. This answer was not saved. Local chat is still available.')
+  await expect(page.getByRole('heading',{name:'Fixture Classroom'})).toBeVisible()
+  await expect(field).toHaveValue('What was covered?')
+  expect(sends).toBe(1)
+  await expect(page.getByText('Ordinary response')).toHaveCount(0)
+})
+
+test('approved public Groq questions are course scoped and only fill an empty ordinary draft',async({page})=>{
+  const calls=await setup(page,{accepted:true})
+  const requests=[]
+  const question='Where can I change language?'
+  await page.route('**/api/v2/chat/privacy/groq',async route=>{
+    expect(route.request().method()).toBe('GET')
+    return route.fulfill({json:{request_id:'public-hint-fixture',data:{configured:true,
+      accepted:true,available:true,withdrawable:true,notice_version:'ordinary-groq-nonpersonal-v1',
+      notice_sha256:'d'.repeat(64),recipient:'groq-personal-inference-short-v1',
+      disclosure:{en:'Only approved public questions.',ru:'Только публичные вопросы.',kk:'Тек жария сұрақтар.'}}}})
+  })
+  await page.route('**/api/v2/courses/*/chat/groq-questions',async route=>{
+    const {pathname,search}=new URL(route.request().url())
+    expect(pathname).toBe('/api/v2/courses/'+course+'/chat/groq-questions')
+    expect(search).toBe('')
+    expect(route.request().method()).toBe('GET')
+    requests.push(1)
+    return route.fulfill({json:{request_id:'public-hint-fixture',data:{
+      locale:'en',questions:[{id:'change-language',question}]}}})
+  })
+  await page.getByRole('button',{name:'Use ordinary chat',exact:true}).click()
+  await page.getByText('Groq privacy',{exact:true}).click()
+  const chip=page.getByRole('button',{name:question,exact:true})
+  const box=page.getByRole('textbox')
+  await expect(chip).toBeVisible()
+  await box.fill('Keep my own unsent draft')
+  await expect(chip).toBeDisabled()
+  await expect(box).toHaveValue('Keep my own unsent draft')
+  await box.fill('')
+  await chip.click()
+  await expect(box).toHaveValue(question)
+  expect(requests).toHaveLength(1)
+  expect(calls.legacy).toHaveLength(0)
+  expect(calls.assistant).toHaveLength(0)
+})

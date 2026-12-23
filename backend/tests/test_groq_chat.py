@@ -33,6 +33,7 @@ def _mock_http_client(monkeypatch, transport):
     def create(**options):
         # Inject only an offline transport. The production builder still
         # supplies every redirect/trust/timeout policy option.
+        options.pop("transport").close()
         client = httpx.Client(transport=httpx.MockTransport(transport), **options)
         clients.append(client)
         return client
@@ -138,12 +139,16 @@ PREVIEW = "fictionalprevrefabcd"
 TAG = "fixture_account"
 
 
+def _fictional_pin():
+    return pg_chat.ReleaseSequencePin(DEPL,11,12,int(time.time())+300)
+
+
 def _production_config(monkeypatch, dsn=None):
     from backend.app.data import workspace_pg
     for name, value in dict(VERCEL="1", VERCEL_ENV="production", VERCEL_TARGET_ENV="production",
                             VERCEL_DEPLOYMENT_ID=DEPL, VERCEL_GIT_COMMIT_SHA=GIT,
                             SMARTCAMPUS_RELEASE_MODE="workspace", SMARTCAMPUS_WORKSPACE_SERVICE="1",
-                            SMARTCAMPUS_WORKSPACE_AUTH="1", SMARTCAMPUS_AI_MODE="groq", GROQ_API_KEY=KEY,
+                            SMARTCAMPUS_WORKSPACE_AUTH="1", SMARTCAMPUS_AI_MODE="groq", SMARTCAMPUS_GROQ_PRODUCTION_KEY=KEY,
                             SMARTCAMPUS_ORDINARY_GROQ_FREE_GATE="prod-shared-personal-v1",
                             SMARTCAMPUS_ORDINARY_GROQ_ACCOUNT_TAG=TAG,
                             SMARTCAMPUS_PRODUCTION_SUPABASE_REF=PROD,
@@ -165,6 +170,25 @@ def _production_config(monkeypatch, dsn=None):
             assert candidate == dsn
             return {}
         monkeypatch.setattr(workspace_pg, "hosted_tls", local_only)
+        # The exact signed resolver is independently audited with existing
+        # fixtures; this isolated cluster has no signed deployed capsules.
+        monkeypatch.setattr(pg_chat,"_ordinary_release_pin",lambda actor,writer:_fictional_pin())
+        monkeypatch.setattr(pg_chat,"_ordinary_release_still_live",lambda actor,operation,writer,pin,approved:True)
+        monkeypatch.setattr(pg_chat,"_ordinary_payload_is_eligible",lambda db,writer,pin,approved:True)
+        from backend.app.services.ordinary_groq_authority import OrdinaryGroqGrant
+        monkeypatch.setattr(pg_chat,"_ordinary_recipient_grant",lambda actor,writer:OrdinaryGroqGrant(
+            writer.deployment_id,18,int(time.time())+300,pg_chat.GROQ_NOTICE,pg_chat.GROQ_NOTICE_SHA256,
+            "synthetic_nonpersonal","1"*64,"2"*64,"a"*64,writer.tag,writer.key_digest))
+        monkeypatch.setattr(pg_chat,"_find_recipient_epoch",lambda *args:uuid4())
+        monkeypatch.setattr(pg_chat,"_bind_recipient_receipt",lambda *args:None)
+        monkeypatch.setattr(pg_chat,"_recipient_live",lambda *args:True)
+        monkeypatch.setattr(pg_chat,"lock_release_pin",lambda *args:None)
+
+        def previous_settle(db,op,tokens,outcome):
+            if db.execute("SELECT public.current_user_has_active_consent() AS ok").fetchone()["ok"] is not True:
+                raise HTTPException(403,"consent_required")
+            return pg_chat.settle(db,op,tokens,outcome)
+        monkeypatch.setattr(pg_chat,"_settle_recipient_only",previous_settle)
 
 
 def _install_canonical_contract_double(db):
@@ -188,6 +212,11 @@ def _install_canonical_contract_double(db):
             RETURN QUERY SELECT 'operation_conflict'::text,NULL::timestamptz;
             RETURN;
           END IF;
+          IF current_setting('smartcampus.personal_issue_seq',true) IS DISTINCT FROM '11'
+            OR current_setting('smartcampus.personal_revoke_seq',true) IS DISTINCT FROM '12'
+            OR coalesce(current_setting('smartcampus.personal_expires_epoch',true),'') !~ '^[0-9]{10}$'
+            OR to_timestamp(current_setting('smartcampus.personal_expires_epoch',true)::bigint)<=clock_timestamp()
+          THEN RETURN QUERY SELECT 'provider_unavailable'::text,NULL::timestamptz; RETURN; END IF;
           SELECT * INTO s FROM smartcampus_private.test_groq_personal_settings;
           IF s.deny IS NOT NULL THEN
             RETURN QUERY SELECT s.deny,NULL::timestamptz;
@@ -208,10 +237,17 @@ def _install_canonical_contract_double(db):
           WHERE op=p_operation AND actor=auth.uid() AND state='marked';
           RETURN CASE WHEN FOUND THEN 'settled' ELSE 'operation_conflict' END;
         END $fn$;
+        CREATE OR REPLACE FUNCTION smartcampus_private.ordinary_check_personal_launch(p_operation uuid)
+        RETURNS boolean LANGUAGE sql SECURITY DEFINER SET search_path='' AS $fn$
+          select exists(select from smartcampus_private.test_groq_personal_mark m
+              where m.op=p_operation and m.actor=auth.uid() and m.state='marked')
+        $fn$;
         REVOKE ALL ON FUNCTION smartcampus_private.ordinary_begin_with_personal(uuid),
-            smartcampus_private.ordinary_settle_with_personal(uuid,text) FROM PUBLIC;
+            smartcampus_private.ordinary_settle_with_personal(uuid,text),
+            smartcampus_private.ordinary_check_personal_launch(uuid) FROM PUBLIC;
         GRANT EXECUTE ON FUNCTION smartcampus_private.ordinary_begin_with_personal(uuid),
-            smartcampus_private.ordinary_settle_with_personal(uuid,text) TO smartcampus_workspace_api;
+            smartcampus_private.ordinary_settle_with_personal(uuid,text),
+            smartcampus_private.ordinary_check_personal_launch(uuid) TO smartcampus_workspace_api;
         """,prepare=False)
 
 
@@ -271,10 +307,20 @@ def test_nonproduction_or_unpinned_config_never_reads_key(monkeypatch, change):
         monkeypatch.setenv(name,value)
     read = pg_chat.os.getenv
     def no_key(name, *args):
-        assert name != "GROQ_API_KEY"
+        assert name not in ("GROQ_API_KEY","SMARTCAMPUS_GROQ_PRODUCTION_KEY")
         return read(name,*args)
     monkeypatch.setattr(pg_chat.os,"getenv",no_key)
     assert pg_chat._ordinary_groq_writer() is None
+
+
+def test_production_writer_never_falls_back_to_legacy_key(monkeypatch):
+    _production_config(monkeypatch)
+    monkeypatch.delenv("SMARTCAMPUS_GROQ_PRODUCTION_KEY")
+    monkeypatch.setenv("GROQ_API_KEY",KEY)
+    assert pg_chat._ordinary_groq_writer() is None
+    monkeypatch.setenv("SMARTCAMPUS_GROQ_PRODUCTION_KEY",KEY)
+    monkeypatch.setenv("GROQ_API_KEY","gsk_WRONG_LEGACY_IGNORED")
+    assert pg_chat._ordinary_groq_writer().secret==KEY
 
 
 def test_native_dormant_single_writer_and_15th_16th(monkeypatch, synthetic_chat_cluster):
@@ -310,7 +356,7 @@ def test_native_dormant_single_writer_and_15th_16th(monkeypatch, synthetic_chat_
                 ("VERCEL_DEPLOYMENT_ID","dpl_wrongSYNTHETIC"),
                 ("VERCEL_GIT_COMMIT_SHA","e"*40),
                 ("SMARTCAMPUS_ORDINARY_GROQ_ACCOUNT_TAG","wrong_fixture_account"),
-                ("GROQ_API_KEY","gsk_DIFFERENT_FAKE_NOT_A_REAL_KEY"),
+                ("SMARTCAMPUS_GROQ_PRODUCTION_KEY","gsk_DIFFERENT_FAKE_NOT_A_REAL_KEY"),
                 ("VERCEL_ENV","preview"),
             ):
                 with monkeypatch.context() as changed:
@@ -477,7 +523,7 @@ def test_native_distinct_actors_race_then_429_and_window_end(monkeypatch, synthe
             with transaction(second_actor) as db:
                 if notify:
                     ready.put(db.execute("SELECT pg_backend_pid() AS pid").fetchone()["pid"])
-                pg_chat.admit(db,second_actor,op,1500,writer)
+                pg_chat.admit(db,second_actor,op,1500,writer,_fictional_pin())
         except HTTPException as exc:
             return exc.detail
         finally:
@@ -498,7 +544,7 @@ def test_native_distinct_actors_race_then_429_and_window_end(monkeypatch, synthe
                 consent_version=(SELECT current_version FROM public.consent_policy) WHERE owner_key=%s""",(second_actor,))
             second_claims=dict(verified_claims.get(),sub=second_actor,session_id=str(second_session))
             with transaction(actor) as one:
-                pg_chat.admit(one,actor,first_id,1500,writer)
+                pg_chat.admit(one,actor,first_id,1500,writer,_fictional_pin())
                 future=pool.submit(second,second_actor,second_claims,blocked_id,True)
                 pid=ready.get(timeout=2)
                 start=time.monotonic()
@@ -539,6 +585,7 @@ def test_body_fence_rechecks_after_connect_and_withholds_prompt(monkeypatch):
                 events.append("body_yielded")
             pytest.fail("expired body could be sent")
     def client(**options):
+        options.pop("transport").close()
         return httpx.Client(transport=DelayedNativeShape(),**options)
     monkeypatch.setattr(pg_chat,"HttpClient",client)
     with pytest.raises(HTTPException,match="provider_dispatch_expired"):
@@ -577,12 +624,12 @@ def test_native_rolling_lag_retains_earlier_marker(monkeypatch,synthetic_chat_cl
                 """,(seed,uuid4(),earlier))
             with pytest.raises(HTTPException,match="chat_limit"):
                 with transaction(actor) as db:
-                    pg_chat.admit(db,actor,uuid4(),1500,writer)
+                    pg_chat.admit(db,actor,uuid4(),1500,writer,_fictional_pin())
             assert control.execute("SELECT count(*) FROM ai_usage_ledger").fetchone()==(1,)
             control.execute("UPDATE ai_usage_ledger SET send_started_at=now()-%s::interval WHERE operation_id=%s",
                             (later,seed))
             with transaction(actor) as db:
-                pg_chat.admit(db,actor,uuid4(),1500,writer)
+                pg_chat.admit(db,actor,uuid4(),1500,writer,_fictional_pin())
             assert control.execute("SELECT count(*) FROM ai_usage_ledger").fetchone()==(2,)
     finally:
         verified_claims.reset(token)
@@ -600,7 +647,7 @@ def test_debug_logging_blocks_before_key_client_mark_or_wire(monkeypatch,caplog,
         caplog.set_level(logging.DEBUG,logger="openai")
     read=pg_chat.os.getenv
     def no_key(name,*args):
-        assert name!="GROQ_API_KEY","must not load credential when logs are unsafe"
+        assert name not in ("GROQ_API_KEY","SMARTCAMPUS_GROQ_PRODUCTION_KEY"),"must not load credential when logs are unsafe"
         return read(name,*args)
     monkeypatch.setattr(pg_chat.os,"getenv",no_key)
     def no_sdk(*args,**kwargs):
@@ -793,3 +840,147 @@ def test_native_ambiguous_commit_preserves_pending_without_reuse_or_wire(monkeyp
             assert "synthetic private commit ACK failure" not in caplog.text
     finally:
         verified_claims.reset(token)
+
+def test_groq_requests_verified_base_production_resolver_and_matches_its_pin(monkeypatch):
+    from backend.app.services.assistant import production_bootstrap
+    _production_config(monkeypatch)
+    writer=pg_chat._ordinary_groq_writer()
+    actor=str(uuid4())
+    calls=[]
+    class Resolver:
+        def personal_marker_pin(self,verified_actor):
+            assert verified_actor==actor
+            return answer[0]
+    def load(env,verified_actor,*,ordinary_only):
+        assert verified_actor==actor and ordinary_only is True
+        assert env["VERCEL_DEPLOYMENT_ID"]==DEPL
+        calls.append(1)
+        return Resolver()
+    monkeypatch.setattr(production_bootstrap,"resolve_production",load)
+    answer=[_fictional_pin()]
+    assert pg_chat._ordinary_release_pin(actor,writer)==answer[0]
+    answer[0]=pg_chat.ReleaseSequencePin("dpl_different1234",11,12,int(time.time())+300)
+    assert pg_chat._ordinary_release_pin(actor,writer) is None
+    answer[0]=pg_chat.ReleaseSequencePin(DEPL,11,12,int(time.time())-1)
+    assert pg_chat._ordinary_release_pin(actor,writer) is None
+    assert len(calls)==3
+
+
+def test_signed_recheck_after_connect_withholds_body(monkeypatch):
+    events=[]
+    allowed=[True]
+    def live():
+        events.append("proof_check")
+        return allowed[0]
+    class ConnectThenRevoked(httpx.BaseTransport):
+        def handle_request(self,req):
+            allowed[0]=False
+            for _ in req.stream:
+                pytest.fail("revoked capsule yielded any request body")
+            pytest.fail("expected a recheck after simulated TLS connect")
+    def client(**kw):
+        kw.pop("transport").close()
+        return httpx.Client(transport=ConnectThenRevoked(),**kw)
+    monkeypatch.setattr(pg_chat,"HttpClient",client)
+    with pytest.raises(HTTPException,match="provider_unavailable"):
+        pg_chat.select_answer(pg_chat.Question(question="When is the quiz?"),
+                              [{"chunk_id":"fixture","quote":"Quiz due Monday."}],KEY,
+                              lambda:events.append("marked"),release_live=live)
+    assert events==["marked","proof_check","proof_check"]
+
+
+def test_native_unsigned_or_revoked_release_cannot_dispatch(monkeypatch,synthetic_chat_cluster):
+    import psycopg
+    dsn=synthetic_chat_cluster
+    request,question,actor,thread,_,_,_,token=_seed_chat(monkeypatch,dsn)
+    _production_config(monkeypatch,dsn)
+    def unexpected(*args,**kw):
+        pytest.fail("a missing/revoked signed proof must not reach Groq")
+    _mock_http_client(monkeypatch,unexpected)
+    try:
+        with psycopg.connect(dsn,autocommit=True) as db:
+            _arm(db)
+            with monkeypatch.context() as before:
+                before.setattr(pg_chat,"_ordinary_release_pin",lambda actor,writer:None)
+                grounded=pg_chat.send(request,thread,question,uuid4(),actor)["data"]
+                assert grounded["citations"][0]["quote"]=="Quiz due Monday."
+                assert db.execute("SELECT count(*) FROM ai_usage_ledger").fetchone()==(0,)
+            with monkeypatch.context() as late:
+                late.setattr(pg_chat,"_ordinary_release_still_live",lambda actor,operation,writer,pin,approved:False)
+                key=uuid4()
+                for _ in range(2):
+                    with pytest.raises(HTTPException,match="provider_unavailable"):
+                        pg_chat.send(request,thread,question,key,actor)
+                assert db.execute("SELECT state,charged_tokens FROM ai_usage_ledger").fetchone()==("uncertain",1500)
+                assert db.execute("SELECT state FROM smartcampus_private.test_groq_personal_mark").fetchone()==("uncertain",)
+                assert db.execute("SELECT count(*) FROM messages").fetchone()==(2,)
+    finally:
+        verified_claims.reset(token)
+
+def test_private_transport_drops_echoed_header_and_reason_logs_but_restores_other_work(monkeypatch,caplog):
+    caplog.set_level(logging.DEBUG,logger="httpx")
+    caplog.set_level(logging.DEBUG,logger="httpcore.http11")
+    bait=("SECRET_SYNTHETIC_VALUE","PRIVATE_QUESTION_SENTINEL","PRIVATE_EXCERPT_SENTINEL")
+    raw_logger=logging.getLogger("httpcore.http11")
+    def fake_vendor(request):
+        raw_logger.debug("provider response headers simulated: %r",bait)
+        return httpx.Response(503,extensions={"reason_phrase":" ".join(bait).encode()})
+    _mock_http_client(monkeypatch,fake_vendor)
+    with pytest.raises(HTTPException,match="provider_unavailable"):
+        pg_chat.select_answer(pg_chat.Question(question="When is the quiz?"),
+                                 [{"chunk_id":"test","quote":"Quiz due Monday."}],KEY,lambda:None)
+    raw_logger.debug("unrelated diagnostics still available")
+    assert all(x not in caplog.text for x in bait)
+    assert "unrelated diagnostics still available" in caplog.text
+
+@pytest.mark.parametrize("mode",["expired_tls","revoked_tls","allowed"])
+def test_real_httpcore_groq_first_physical_write_is_fenced(monkeypatch,mode,caplog):
+    import httpcore
+    import ssl
+    fake_time=[200.0]
+    monkeypatch.setattr(pg_chat,"monotonic",lambda:fake_time[0])
+    live=[True]
+    events=[]
+    wire=[]
+    content=json.dumps({"model":"openai/gpt-oss-20b","usage":{"prompt_tokens":80,"completion_tokens":11,"total_tokens":91},
+       "choices":[{"finish_reason":"stop","message":{"role":"assistant","content":json.dumps({"chunk_id":"source_1"})}}]}).encode()
+    incoming=b"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: "+str(len(content)).encode()+b"\r\n\r\n"+content
+    class PrivateNativeStream(httpcore.NetworkStream):
+        def start_tls(self,ssl_context,server_hostname=None,timeout=None):
+            assert server_hostname=="api.groq.com" and ssl_context.check_hostname and ssl_context.verify_mode==ssl.CERT_REQUIRED
+            assert 0 < timeout <= 5
+            events.append("tls")
+            if mode=="expired_tls": fake_time[0]+=6
+            if mode=="revoked_tls": live[0]=False
+            return self
+        def write(self,buffer,timeout=None):
+            assert mode=="allowed","no physical header or body write when proof expires or is revoked in TLS"
+            assert 0 < timeout <= 5
+            wire.append(buffer)
+        def read(self,max_bytes,timeout=None):
+            assert mode=="allowed"
+            return incoming
+        def close(self):
+            events.append("closed")
+    class PrivateNativeBackend(httpcore.NetworkBackend):
+        def connect_tcp(self,host,port,timeout=None,local_address=None,socket_options=None):
+            assert (host,port)==("api.groq.com",443) and 0 < timeout <= 5 and local_address is None
+            events.append("tcp")
+            return PrivateNativeStream()
+    monkeypatch.setattr(httpcore,"SyncBackend",PrivateNativeBackend)
+    invoke=lambda:pg_chat.select_answer(pg_chat.Question(question="When is the quiz?"),
+        [{"chunk_id":"fixture","quote":"Quiz due Monday."}],KEY,lambda:events.append("committed"),
+        release_live=lambda:live[0])
+    if mode=="allowed":
+        answer,tokens=invoke()
+        assert (answer["citations"][0]["quote"],tokens)==("Quiz due Monday.",91)
+        joined=b"".join(wire)
+        assert b"authorization: bearer " in joined.lower()
+        assert b"Quiz due Monday." in joined
+    else:
+        expected="provider_dispatch_expired" if mode=="expired_tls" else "provider_unavailable"
+        with pytest.raises(HTTPException,match=expected):
+            invoke()
+        assert wire==[]
+    assert events[:3]==["committed","tcp","tls"] and events[-1]=="closed"
+    assert KEY not in caplog.text and "Quiz due Monday." not in caplog.text

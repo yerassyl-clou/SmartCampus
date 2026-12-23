@@ -5,19 +5,28 @@ from itertools import groupby
 import json
 import os
 import re
-from time import monotonic
+from time import monotonic, time
 from uuid import UUID, NAMESPACE_URL, uuid5
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request
-from httpx import Client as HttpClient, Limits, SyncByteStream
+from httpx import Client as HttpClient, SyncByteStream
+from pydantic import Field, StrictBool
+from psycopg import Error as DatabaseError
 
 from .chat import Question
-from .workspace import Key, page, require_actor, response
+from .workspace import Key, Payload, page, require_actor, response
 from ...data.activity import record
+from ...data.assistant_release_pg import ReleaseSequencePin, lock_release_pin
 from ...data.workspace_pg import mutate, owned_deadline, transaction
 from ...services.chat_v2 import answer, groq_request_logging_safe, groq_selector, GROQ_CHAT_URL, LEAD
 from ...services.deadline_candidates import extract_candidates
+from ...services.ordinary_groq_authority import (
+    DISCLOSURE as GROQ_DISCLOSURE, NOTICE as GROQ_NOTICE, NOTICE_SHA256 as GROQ_NOTICE_SHA256,
+    OrdinaryGroqGrant, RECIPIENT as GROQ_RECIPIENT,
+)
+from ...services.ordinary_groq_public_help import PUBLIC_HELP
 from ...services.ordinary_groq_limits import log_groq_limits
+from ...services.ordinary_groq_transport import GroqWireRejected, OrdinaryGroqTLSTransport
 from ...services.syllabus_answers import plan, state_answer, structured_answer
 
 router = APIRouter()
@@ -289,6 +298,12 @@ def extract_answer(body, rows, selector=None):
                   selector or (lambda q, locale, sources: sources[0]["chunk_id"]))
 
 
+def _ordinary_context(db, course_id, question):
+    return db.execute("""
+        SELECT chunk_id::text, document_id::text, locator AS page_or_section, excerpt AS quote
+        FROM public.read_context(%s,%s,4)""", (course_id,search_query(question))).fetchall()
+
+
 def search_slot(db, thread_id, *, local):
     if not local:
         return db.execute("""SELECT pg_try_advisory_xact_lock(73119,1)
@@ -340,16 +355,173 @@ def _ordinary_groq_writer():
             or os.getenv("SMARTCAMPUS_SUPABASE_URL") != f"https://{project}.supabase.co"
             or not re.fullmatch(r"[a-z0-9][a-z0-9_-]{7,63}", tag)):
         return None
-    secret = os.getenv("GROQ_API_KEY", "")
+    # The legacy key is intentionally never read or used by this pinned writer.
+    secret = os.getenv("SMARTCAMPUS_GROQ_PRODUCTION_KEY", "")
     if not re.fullmatch(r"gsk_[!-~]{16,252}", secret, re.ASCII):
         return None
     return _GroqWriter(tag, deployment, git_sha, project, sha256(secret.encode("ascii")).hexdigest(), secret)
 
 
-def admit(db, actor, operation, budget, writer):
+@dataclass(frozen=True, slots=True)
+class _GroqPayloadPin:
+    document_id: UUID
+    chunk_id: UUID
+    locale: str
+    question_sha256: str = field(repr=False)
+    quote_sha256: str = field(repr=False)
+
+
+def _ordinary_payload_pin(question, locale, sources):
+    # Match the exact bytes fed to the short selector. No byte rewriting,
+    # heuristic redaction or apparent lack of PII qualifies an input.
+    if (type(question) is not str or locale not in ("en","ru","kk")
+            or type(sources) is not list or len(sources) != 1):
+        return None
+    try:
+        s = sources[0]
+        q = question.encode("utf-8")
+        excerpt = s["quote"].encode("utf-8")
+        document, chunk = UUID(s["document_id"]), UUID(s["chunk_id"])
+        if not (0 < len(q) <= 600 and 0 < len(excerpt) <= 600):
+            return None
+    except (AttributeError, KeyError, TypeError, ValueError, UnicodeError):
+        return None
+    return _GroqPayloadPin(document, chunk, locale,
+                           sha256(q).hexdigest(), sha256(excerpt).hexdigest())
+
+
+def _ordinary_payload_is_eligible(db, writer, pin, approved):
+    if type(approved) is not _GroqPayloadPin:
+        return False
+    try:
+        if not db.execute("""SELECT to_regprocedure(
+            'smartcampus_private.ordinary_groq_payload_eligible(uuid,uuid,text,text,text)') IS NOT NULL AS ok
+            """).fetchone()["ok"]:
+            return False
+        _bind_ordinary_marker_context(db, writer, pin)
+        row = db.execute("""SELECT smartcampus_private.ordinary_groq_payload_eligible(
+            %s,%s,%s,%s,%s) AS allowed""",
+            (approved.document_id,approved.chunk_id,approved.locale,
+             approved.question_sha256,approved.quote_sha256)).fetchone()
+        return bool(row and row["allowed"] is True)
+    except (KeyError, TypeError, ValueError):
+        return False
+
+
+def _ordinary_release_pin(actor, writer):
+    # Must run outside the writer transaction: the verifier reads through
+    # its own scoped connection and the workspace profile lock is exclusive.
+    if writer is None:
+        return None
+    try:
+        from ...services.assistant.production_bootstrap import resolve_production
+        resolver = resolve_production(os.environ, actor, ordinary_only=True)
+        pin = resolver.personal_marker_pin(actor) if resolver is not None else None
+    except Exception:
+        return None  # No raw signing, DB or platform diagnostics in ordinary chat.
+    return pin if _ordinary_release_pin_matches(writer, pin) else None
+
+
+def _ordinary_recipient_grant(actor,writer):
+    if writer is None:
+        return None
+    try:
+        from ...services.assistant.production_bootstrap import resolve_production
+        resolver=resolve_production(os.environ,actor,ordinary_only=True)
+        grant=resolver.ordinary_recipient_pin(actor,writer.tag,writer.key_digest) if resolver is not None else None
+    except Exception:
+        return None
+    return grant if _ordinary_recipient_matches(writer,grant) else None
+
+
+def _ordinary_recipient_matches(writer,grant):
+    return (writer is not None and type(grant) is OrdinaryGroqGrant
+            and grant.deployment_id==writer.deployment_id and grant.account_tag==writer.tag
+            and grant.key_sha256==writer.key_digest and time()<grant.expires_at)
+
+
+def _bind_recipient_credentials(db,grant):
+    db.execute("""SELECT set_config('smartcampus.groq_recipient_seq',%s,true),
+       set_config('smartcampus.groq_capsule_sha256',%s,true),set_config('smartcampus.groq_manifest_sha256',%s,true),
+       set_config('smartcampus.groq_recipient_expires',%s,true),set_config('smartcampus.groq_notice_version',%s,true),
+       set_config('smartcampus.groq_notice_sha256',%s,true),set_config('smartcampus.groq_proof_class',%s,true),
+       set_config('smartcampus.groq_evidence_sha256',%s,true)""",
+       (str(grant.sequence),grant.capsule_sha256,grant.manifest_sha256,str(grant.expires_at),
+        grant.notice,grant.notice_sha256,grant.proof_class,grant.evidence_sha256))
+
+
+def _find_recipient_epoch(db,writer,pin,grant,payload):
+    if type(payload) is not _GroqPayloadPin or not _ordinary_recipient_matches(writer,grant):
+        return None
+    if not db.execute("""SELECT to_regprocedure(
+      'smartcampus_private.ordinary_groq_find_consent(uuid,uuid,text,text,text)') IS NOT NULL AS ok""").fetchone()["ok"]:
+        return None
+    _bind_ordinary_marker_context(db,writer,pin)
+    _bind_recipient_credentials(db,grant)
+    row=db.execute("""SELECT smartcampus_private.ordinary_groq_find_consent(%s,%s,%s,%s,%s) AS epoch""",
+       (payload.document_id,payload.chunk_id,payload.locale,payload.question_sha256,payload.quote_sha256)).fetchone()
+    return row["epoch"] if row and type(row["epoch"]) is UUID else None
+
+
+def _bind_recipient_receipt(db,operation,grant,epoch,payload):
+    _bind_recipient_credentials(db,grant)
+    row=db.execute("""SELECT smartcampus_private.ordinary_groq_bind_recipient(%s,%s,%s,%s,%s,%s,%s) AS ok""",
+       (operation,epoch,payload.document_id,payload.chunk_id,payload.locale,
+        payload.question_sha256,payload.quote_sha256)).fetchone()
+    if not row or row["ok"] is not True:
+        raise HTTPException(503,"provider_unavailable")
+
+
+def _recipient_live(db,operation,writer,pin,grant):
+    if not _ordinary_recipient_matches(writer,grant):
+        return False
+    _bind_ordinary_marker_context(db,writer,pin)
+    _bind_recipient_credentials(db,grant)
+    row=db.execute("""SELECT smartcampus_private.ordinary_groq_recipient_live(%s) AS ok""",(operation,)).fetchone()
+    return bool(row and row["ok"] is True)
+
+
+def _ordinary_release_pin_matches(writer, pin):
+    return (writer is not None and type(pin) is ReleaseSequencePin
+            and pin.deployment_id == writer.deployment_id and time() < pin.expires_at)
+
+
+def _ordinary_release_still_live(actor, operation, writer, pin, grant):
+    if not _ordinary_release_pin_matches(writer, pin) or writer != _ordinary_groq_writer():
+        return False
+    try:
+        # The exact pair was cryptographically verified once before the mark.
+        # The protected rows are append-only. Revalidate current watermarks,
+        # account/consent and expiry in a fresh transaction after commit.
+        with transaction(actor) as db:
+            _bind_ordinary_marker_context(db, writer, pin)
+            lock_release_pin(db, pin)
+            row = db.execute("""SELECT smartcampus_private.ordinary_check_personal_launch(%s)
+                               AS allowed""", (operation,)).fetchone()
+            if not row or row["allowed"] is not True or not _recipient_live(db,operation,writer,pin,grant):
+                return False
+    except Exception:
+        return False
+    return _ordinary_release_pin_matches(writer, pin)
+
+
+def _bind_ordinary_marker_context(db, writer, pin):
+    db.execute("""SELECT pg_catalog.set_config('smartcampus.groq_account_tag',%s,true),
+        pg_catalog.set_config('smartcampus.groq_deployment_id',%s,true),
+        pg_catalog.set_config('smartcampus.groq_git_sha',%s,true),
+        pg_catalog.set_config('smartcampus.groq_production_ref',%s,true),
+        pg_catalog.set_config('smartcampus.groq_key_sha256',%s,true),
+        pg_catalog.set_config('smartcampus.personal_issue_seq',%s,true),
+        pg_catalog.set_config('smartcampus.personal_revoke_seq',%s,true),
+        pg_catalog.set_config('smartcampus.personal_expires_epoch',%s,true)""",
+        (writer.tag, writer.deployment_id, writer.git_sha, writer.production_ref, writer.key_digest,
+         str(pin.issue_sequence), str(pin.revoke_sequence), str(pin.expires_at)))
+
+
+def admit(db, actor, operation, budget, writer, pin):
     from psycopg.errors import RaiseException
 
-    if writer is None or writer != _ordinary_groq_writer():
+    if not _ordinary_release_pin_matches(writer, pin) or writer != _ordinary_groq_writer():
         raise HTTPException(503, "provider_unavailable")
     # An older deployment/schema or the local disposable trial is not a
     # canonical meter. Both native wrappers must be present before reserving.
@@ -357,14 +529,10 @@ def admit(db, actor, operation, budget, writer):
             'smartcampus_private.ordinary_groq_writer_ready(smartcampus_private.ordinary_groq_policy)') IS NOT NULL
         AND to_regprocedure('smartcampus_private.ordinary_begin_with_personal(uuid)') IS NOT NULL
         AND to_regprocedure('smartcampus_private.ordinary_settle_with_personal(uuid,text)') IS NOT NULL
+        AND to_regprocedure('smartcampus_private.ordinary_check_personal_launch(uuid)') IS NOT NULL
         AS ok""").fetchone()["ok"]:
         raise HTTPException(503, "provider_unavailable")
-    db.execute("""SELECT pg_catalog.set_config('smartcampus.groq_account_tag',%s,true),
-        pg_catalog.set_config('smartcampus.groq_deployment_id',%s,true),
-        pg_catalog.set_config('smartcampus.groq_git_sha',%s,true),
-        pg_catalog.set_config('smartcampus.groq_production_ref',%s,true),
-        pg_catalog.set_config('smartcampus.groq_key_sha256',%s,true)""",
-        (writer.tag, writer.deployment_id, writer.git_sha, writer.production_ref, writer.key_digest))
+    _bind_ordinary_marker_context(db, writer, pin)
     try:
         reservation = db.execute("SELECT * FROM smartcampus_private.reserve_ai(%s,'registered',%s,%s)",
                                  (operation, actor, budget)).fetchone()
@@ -374,10 +542,11 @@ def admit(db, actor, operation, budget, writer):
         # actor/operation canonical mark in this one savepoint. Convert the
         # database lease without depending on clocks agreeing between hosts.
         started = monotonic()
-        mark = db.execute("""SELECT m.result, floor(extract(epoch FROM
-            (m.launch_not_after - clock_timestamp())) * 1000)::integer AS remaining_ms
+        mark = db.execute("""SELECT m.result, CASE WHEN m.launch_not_after IS NOT NULL THEN
+            floor(extract(epoch FROM (least(m.launch_not_after,to_timestamp(%s)) -
+                clock_timestamp())) * 1000)::integer END AS remaining_ms
             FROM smartcampus_private.ordinary_begin_with_personal(%s) m""",
-            (operation,)).fetchone()
+            (pin.expires_at,operation)).fetchone()
         result = mark["result"] if mark else None
         if result in ("assistant_daily_limit", "assistant_rate_limit", "personal_window_refresh"):
             raise HTTPException(429, "chat_limit")
@@ -407,6 +576,145 @@ def settle(db, operation, tokens, outcome):
         raise HTTPException(503, "provider_unavailable")
 
 
+def _settle_recipient_only(db,operation,tokens,outcome):
+    row=db.execute("""SELECT smartcampus_private.ordinary_groq_settle_owned(%s,%s,%s) AS state""",
+                   (operation,tokens,outcome)).fetchone()
+    if not row or row["state"] not in ("settled","already_settled"):
+        raise HTTPException(503,"provider_unavailable")
+
+
+class OrdinaryGroqConsent(Payload):
+    accepted: StrictBool
+    notice_version: str | None = Field(default=None,min_length=1,max_length=64)
+    notice_sha256: str | None = Field(default=None,pattern=r"^[a-f0-9]{64}$")
+
+
+def _groq_consent_authority(actor):
+    writer = _ordinary_groq_writer()
+    pin = _ordinary_release_pin(actor, writer)
+    grant = _ordinary_recipient_grant(actor, writer) if pin is not None else None
+    return writer, pin, grant
+
+
+def _groq_consent_available(db, authority):
+    writer,pin,grant = authority
+    if (not _ordinary_release_pin_matches(writer,pin) or not _ordinary_recipient_matches(writer,grant)
+            or writer != _ordinary_groq_writer()):
+        return False
+    try:
+        with db.transaction():
+            marker=db.execute("""SELECT to_regprocedure(
+                'smartcampus_private.ordinary_groq_consent_available()') IS NOT NULL AS ok""").fetchone()
+            if not marker or marker["ok"] is not True:
+                return False
+            _bind_ordinary_marker_context(db,writer,pin)
+            _bind_recipient_credentials(db,grant)
+            row=db.execute("""SELECT smartcampus_private.ordinary_groq_consent_available() AS ok""").fetchone()
+            return bool(row and row["ok"] is True)
+    except Exception:
+        return False
+
+
+def _ordinary_groq_privacy(db,authority):
+    closed={"configured":False,"available":False,"accepted":False,"withdrawable":False}
+    marker=db.execute("""SELECT to_regprocedure('smartcampus_private.ordinary_groq_notice_status()')
+                      IS NOT NULL AS ok""").fetchone()
+    if not marker or marker["ok"] is not True:
+        return closed
+    row=db.execute("SELECT * FROM smartcampus_private.ordinary_groq_notice_status()").fetchone()
+    if not row:
+        return closed
+    # Mixed schema may still express an existing opt-in under R5. It can
+    # withdraw that record but must not advertise availability before SQL R6.
+    withdrawable=row.get("withdrawable",row["accepted"]) is True
+    exact=(row["version"],row["notice_sha256"])==(GROQ_NOTICE,GROQ_NOTICE_SHA256)
+    available=exact and _groq_consent_available(db,authority)
+    if not available and not withdrawable:
+        return closed
+    return {"configured":True,"available":available,"accepted":available and row["accepted"] is True,
+            "withdrawable":withdrawable,"recipient":GROQ_RECIPIENT,"notice_version":GROQ_NOTICE,
+            "notice_sha256":GROQ_NOTICE_SHA256,"disclosure":GROQ_DISCLOSURE}
+
+
+@router.get("/courses/{ident}/chat/groq-questions")
+def ordinary_groq_public_questions(request:Request,ident:UUID,actor=Depends(require_actor)):
+    """Public draft hints only, never an admission or an external request."""
+    if request.url.query:
+        raise HTTPException(422,"invalid_request")
+    authority = _groq_consent_authority(actor)
+    writer,pin,grant = authority
+    questions = []
+    with transaction(actor) as db:
+        course(db,actor,ident)
+        if grant is None or grant.proof_class!="approved_public_nonpersonal":
+            return response(request,{"locale":"en","questions":questions})
+        try:
+            with db.transaction():
+                db.execute("SELECT set_config('statement_timeout','1500ms',true)")
+                # The first check includes the active combined Groq lane;
+                # each candidate separately requires current recipient consent
+                # and the native exact actor/source/question permit.
+                if not _groq_consent_available(db,authority):
+                    return response(request,{"locale":"en","questions":questions})
+                for key,question,quote in PUBLIC_HELP:
+                    if plan(question,"en").fields:
+                        continue
+                    rows = _ordinary_context(db,ident,question)
+                    chosen = extract_answer(Question(question=question,locale="en"),rows)
+                    citations = chosen["citations"]
+                    if chosen["kind"]!="grounded" or len(citations)!=1 or citations[0]["quote"]!=quote:
+                        continue
+                    approved = _ordinary_payload_pin(question,"en",citations)
+                    if approved is None:
+                        continue
+                    # A sub-quote within a private upload is never a hint.
+                    # Only its exact full public help paragraph in this
+                    # course, as selected by the normal route, is eligible.
+                    source = db.execute(SOURCES + """
+                       AND d.course_id=%s AND d.id=%s AND x.id=%s
+                       AND NOT d.is_syllabus AND x.excerpt=%s
+                       FOR SHARE OF c,d,x""",
+                       (actor,ident,approved.document_id,approved.chunk_id,quote)).fetchone()
+                    if source is not None and _find_recipient_epoch(db,writer,pin,grant,approved) is not None:
+                        questions.append({"id":key,"question":question})
+        except DatabaseError:
+            questions = []  # Mixed schema/timeout: leave the local composer usable.
+    return response(request,{"locale":"en","questions":questions})
+
+
+@router.get("/chat/privacy/groq")
+def ordinary_groq_privacy(request:Request,actor=Depends(require_actor)):
+    authority=_groq_consent_authority(actor)
+    with transaction(actor,consent=False) as db:
+        return response(request,_ordinary_groq_privacy(db,authority))
+
+
+@router.post("/chat/privacy/groq")
+def write_ordinary_groq_privacy(request:Request,body:OrdinaryGroqConsent,key:Key,actor=Depends(require_actor)):
+    authority=_groq_consent_authority(actor)
+    with transaction(actor,consent=False) as db:
+        def write():
+            marker=db.execute("""SELECT to_regprocedure(
+                'smartcampus_private.ordinary_groq_write_consent(boolean,text,text)') IS NOT NULL AS ok""").fetchone()
+            if not marker or marker["ok"] is not True:
+                # An older/dormant schema already has no Groq consent to withdraw.
+                if not body.accepted:
+                    return {"updated":True}
+                raise HTTPException(503,"provider_unavailable")
+            if body.accepted and not _groq_consent_available(db,authority):
+                raise HTTPException(503,"provider_unavailable")
+            row=db.execute("""SELECT smartcampus_private.ordinary_groq_write_consent(%s,%s,%s) AS result""",
+                           (body.accepted,body.notice_version,body.notice_sha256)).fetchone()
+            if row and row["result"]=="unavailable":
+                raise HTTPException(503,"provider_unavailable")
+            if row is None or row["result"] not in ("accepted","revoked"):
+                raise HTTPException(409,"notice_changed")
+            return {"updated":True}
+        mutate(db,request,actor,key,body.model_dump(),write)
+        # Replay an old acceptance receipt without reinstating old consent.
+        return response(request,_ordinary_groq_privacy(db,authority))
+
+
 # Cap fresh commit-to-egress age from before the SQL mark. The provider
 # ledger reserves a wider 20s dispatch lag horizon independently.
 _GROQ_MARK_LEASE_SECONDS = 5
@@ -429,8 +737,9 @@ class _GroqBodyFence(SyncByteStream):
 
 
 class _GroqWireFence:
-    def __init__(self, commit_mark):
+    def __init__(self, commit_mark, release_live=None):
         self._commit_mark = commit_mark
+        self._release_live = release_live
         self._deadline = None
         self._committed = False
         self._used = False
@@ -447,13 +756,22 @@ class _GroqWireFence:
         if canonical_deadline is not None:
             self._deadline = min(self._deadline, canonical_deadline)
 
-    def _remaining(self):
+    def _time_remaining(self):
         if not self._committed or not groq_request_logging_safe():
             raise HTTPException(503, "provider_unavailable")
         remaining = self._deadline - monotonic()
         if not 0 < remaining <= _GROQ_MARK_LEASE_SECONDS:
             self.expired = True
             raise HTTPException(503, "provider_dispatch_expired")
+        return remaining
+
+    def _remaining(self):
+        remaining = self._time_remaining()
+        if self._release_live is not None:
+            if not self._release_live():
+                raise HTTPException(503, "provider_unavailable")
+            # Approval/consent DB waits are never outside the launch window.
+            remaining = self._time_remaining()
         return remaining
 
     def request(self, request):
@@ -469,11 +787,11 @@ class _GroqWireFence:
         request.stream = _GroqBodyFence(request.stream, self._remaining)
 
 
-def select_answer(body, rows, secret, before_send, observe_usage=None):
+def select_answer(body, rows, secret, before_send, observe_usage=None, *, release_live=None, eligible=None):
     if not secret or before_send is None or not groq_request_logging_safe():
         raise HTTPException(503, "provider_unavailable")
     tokens = 0  # Zero if no eligible excerpt or the prompt is too large.
-    fence = _GroqWireFence(before_send)
+    fence = _GroqWireFence(before_send, release_live)
 
     def usage(count):
         nonlocal tokens
@@ -481,15 +799,25 @@ def select_answer(body, rows, secret, before_send, observe_usage=None):
         if observe_usage is not None:
             observe_usage(tokens)
 
-    # Pinned HTTPS, cert verification, no proxy/redirect/retry or SDK logs.
+    # Pinned HTTPS, cert verification and guarded physical writes, with
+    # no HTTP headers or payload after an expired/unproven TLS handshake.
+    try:
+        transport = OrdinaryGroqTLSTransport(GROQ_CHAT_URL,fence._remaining,fence._time_remaining)
+    except GroqWireRejected:
+        raise HTTPException(503,"provider_unavailable") from None
     with HttpClient(follow_redirects=False, trust_env=False, timeout=8, http2=False,
-                    verify=True, limits=Limits(max_connections=1,max_keepalive_connections=0),
-                    event_hooks={"request": [fence.request]}) as http_client:
+                    transport=transport,event_hooks={"request":[fence.request]}) as http_client:
         report_limits = (log_groq_limits if os.getenv("SMARTCAMPUS_GROQ_RATE_LIMIT_OBSERVATIONS") == "1"
                          else None)
         try:
-            result = extract_answer(body, rows, groq_selector(
-                http_client, usage, fence.mark, report_limits, secret=secret))
+            choose = groq_selector(http_client, usage, fence.mark, report_limits, secret=secret)
+
+            def approved_selector(question, locale, sources):
+                if eligible is not None and not eligible(question,locale,sources):
+                    raise HTTPException(503,"provider_unavailable")
+                return choose(question,locale,sources)
+
+            result = extract_answer(body, rows, approved_selector)
         except HTTPException:
             # Normalize any transport-local request/body expiration.
             if fence.expired:
@@ -501,6 +829,15 @@ def select_answer(body, rows, secret, before_send, observe_usage=None):
 @router.get("/chat/usage")
 def chat_usage(request: Request, actor=Depends(require_actor)):
     with transaction(actor) as db:
+        # Keep the same public envelope. When the signed combined meter is
+        # active report the person's actual shared total, not vendor usage.
+        installed = db.execute("""SELECT to_regprocedure('smartcampus_private.personal_usage()')
+                              IS NOT NULL AS ok""").fetchone()
+        if installed and installed["ok"] is True:
+            common = db.execute("""SELECT daily_used AS used,daily_limit,resets_at,
+                 statement_timestamp() AS server_time FROM smartcampus_private.personal_usage()""").fetchone()
+            if common is not None:
+                return response(request, common)
         return response(request, required(db.execute(
             "SELECT * FROM smartcampus_private.chat_usage()").fetchone()))
 
@@ -551,6 +888,15 @@ def send(request: Request, ident: UUID, body: Question, key: Key, actor=Depends(
             items = messages(db, actor, ident, message_id=receipt["id"])["items"]
             return response(request, required(items)[0])
 
+    # Resolve only the exact production identity/capsules; Preview never
+    # loads a key or asks the production resolver. Do not nest approval
+    # reads inside the exclusively locked source/business transaction.
+    writer = _ordinary_groq_writer() if not request_plan.fields else None
+    pin = _ordinary_release_pin(actor, writer) if writer is not None else None
+    grant = _ordinary_recipient_grant(actor,writer) if pin is not None else None
+    if pin is None or grant is None:
+        writer = None
+
     commit_attempted = False
     dispatched = False
     error = None
@@ -580,17 +926,14 @@ def send(request: Request, ident: UUID, body: Question, key: Key, actor=Depends(
             # Do not misinterpret supplemental worksheets as course metadata.
             syllabus_ids = {r["document_id"] for r in rows if r.pop("is_syllabus")}
         elif not result:
-            rows = db.execute("""
-                SELECT chunk_id::text, document_id::text, locator AS page_or_section, excerpt AS quote
-                FROM public.read_context(%s,%s,4)""", (course_id, search_query(body.question))).fetchall()
-
-        writer = _ordinary_groq_writer() if not result and not request_plan.fields else None
+            rows = _ordinary_context(db,course_id,body.question)
 
         def before_send():
             nonlocal commit_attempted, dispatched
             # Roll back a denied reservation without losing the request receipt.
             with db.transaction():
-                canonical_deadline = admit(db, actor, operation, 1500, writer)
+                canonical_deadline = admit(db, actor, operation, 1500, writer, pin)
+                _bind_recipient_receipt(db,operation,grant,epoch,approved)
                 if monotonic() >= canonical_deadline:
                     raise HTTPException(503, "provider_unavailable")
             # No I/O until both marks are durable and both leases still hold.
@@ -600,6 +943,15 @@ def send(request: Request, ident: UUID, body: Question, key: Key, actor=Depends(
             db.commit()
             dispatched = True
             return canonical_deadline
+
+        approved = None
+        epoch = None
+
+        def qualify(question, locale, sources):
+            nonlocal approved,epoch
+            approved = _ordinary_payload_pin(question,locale,sources)
+            epoch = _find_recipient_epoch(db,writer,pin,grant,approved)
+            return epoch is not None
 
         def remember_usage(known):
             # Independently metered even when the selection protocol rejects
@@ -616,7 +968,10 @@ def send(request: Request, ident: UUID, body: Question, key: Key, actor=Depends(
                     result = extract_answer(body, rows)
                 else:
                     try:
-                        result, tokens = select_answer(body, rows, writer.secret, before_send, remember_usage)
+                        result, tokens = select_answer(
+                            body, rows, writer.secret, before_send, remember_usage,
+                            release_live=lambda:_ordinary_release_still_live(actor,operation,writer,pin,grant),
+                            eligible=qualify)
                     except HTTPException as denied:
                         # Local fallback only follows a definite pre-commit
                         # denial. An unresolved commit is not a local turn.
@@ -639,30 +994,46 @@ def send(request: Request, ident: UUID, body: Question, key: Key, actor=Depends(
             reply = finish(db, request, actor, ident, key, body, result, rows, error)
 
     if dispatched:
-        # Re-authorize after network I/O. A deleted source must not reappear.
-        with transaction(actor) as db:
-            outcome = {"provider_rate_limit": "provider_rate_limit",
-                       "provider_invalid_response": "provider_protocol_rejected",
-                       "provider_dispatch_expired": "provider_dispatch_expired"}.get(
-                           error.detail, "provider_error") if error else "groq"
-            # Only structurally trusted usage from the pinned model can
-            # settle a protocol rejection exactly; unknown keeps gross.
-            charged = (tokens or None) if not error or outcome == "provider_protocol_rejected" else None
-            settle(db, operation, charged, outcome)
+        outcome = {"provider_rate_limit":"provider_rate_limit",
+                   "provider_invalid_response":"provider_protocol_rejected",
+                   "provider_dispatch_expired":"provider_dispatch_expired"}.get(
+                       error.detail,"provider_error") if error else "groq"
+        charged = (tokens or None) if not error or outcome=="provider_protocol_rejected" else None
+
+        # Billing uses an owned receipt, not publishing authorization. A
+        # separate idempotent writer transaction survives any publication
+        # failure or user's consent withdrawal during the upstream request.
+        with transaction(actor,consent=False) as accounting:
+            _settle_recipient_only(accounting,operation,charged,outcome)
+
+        with transaction(actor,consent=False) as db:
             if not error:
                 try:
-                    thread(db, actor, ident)
-                    for citation in result["citations"]:
-                        live = required(db.execute(SOURCES + """
-                            AND d.course_id=%s AND x.id=%s FOR SHARE OF c,d,x""",
-                            (actor, course_id, citation["chunk_id"])).fetchone())
-                        if (citation["quote"] not in live["quote"] or
-                                citation["page_or_section"] != live["page_or_section"]):
-                            raise HTTPException(404, "resource_missing")
-                        rows = [live]
+                    with db.transaction():
+                        # The exact signed provider row, current epoch, permit
+                        # evidence and full live chunk hash remain locked until
+                        # the complete user/assistant turn is published.
+                        if (not _ordinary_release_pin_matches(writer,pin) or writer!=_ordinary_groq_writer()
+                                or not _recipient_live(db,operation,writer,pin,grant)):
+                            raise HTTPException(409,"provider_privacy_revoked")
+                        lock_release_pin(db,pin)
+                        # Thread/document may have disappeared independently.
+                        thread(db,actor,ident)
+                        for citation in result["citations"]:
+                            live = required(db.execute(SOURCES + """
+                                AND d.course_id=%s AND x.id=%s FOR SHARE OF c,d,x""",
+                                (actor,course_id,citation["chunk_id"])).fetchone())
+                            if (citation["quote"] not in live["quote"] or
+                                    citation["page_or_section"]!=live["page_or_section"]):
+                                raise HTTPException(404,"resource_missing")
+                            rows = [live]
+                        reply=finish(db,request,actor,ident,key,body,result,rows)
                 except HTTPException as exc:
-                    error = exc
-            reply = finish(db, request, actor, ident, key, body, result, rows, error)
+                    error=exc
+                except Exception:
+                    error=HTTPException(409,"provider_privacy_revoked")
+            if error:
+                reply=finish(db,request,actor,ident,key,body,None,[],error)
     if error:
         raise error
     return reply

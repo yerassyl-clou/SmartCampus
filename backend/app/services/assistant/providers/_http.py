@@ -10,6 +10,9 @@ from email.utils import parsedate_to_datetime
 from types import MappingProxyType
 from urllib.parse import urlsplit
 import httpx
+import httpcore
+
+from ._canonical_tls import CanonicalCloudflareTransport, NoCanonicalWire
 
 from ..contracts import (
     AdmissionError, AxForgeProductionSyntheticPolicy, PromptEnvelope, ProviderResult, RoutePolicy, WireReply, WireRequest, require_policy,
@@ -236,7 +239,11 @@ def _is_quota(provider, body):
     return False
 
 
-async def _send(r, seconds, transport):
+class _DispatchLeaseExpired(Exception):
+    pass
+
+
+async def _send(r, seconds, transport, body_admission=None, deadline_alive=None):
     if _is_staged_v2(r):
         return WireReply(error_class="skipped_policy")
     status = None
@@ -246,9 +253,35 @@ async def _send(r, seconds, transport):
 
     async def go():
         nonlocal status
-        async with httpx.AsyncClient(transport=transport, timeout=seconds, follow_redirects=False,
+        active_transport = transport
+        if body_admission is not None and transport is None:
+            if r.provider != "cloudflare" or not callable(deadline_alive):
+                raise NoCanonicalWire()
+            active_transport = CanonicalCloudflareTransport(r.url, body_admission, deadline_alive)
+        async with httpx.AsyncClient(transport=active_transport, timeout=seconds, follow_redirects=False,
                                      trust_env=False) as client:
-            async with client.stream("POST", r.url, headers={**r.headers, "Accept-Encoding": "identity"}, json=r.payload) as res:
+            headers = {**r.headers, "Accept-Encoding": "identity"}
+            body_args = {"json": r.payload}
+            if body_admission is not None:
+                # The real transport repeats the live check on header and
+                # body TLS writes; injected offline transports still fence
+                # the body. Check a cheap absolute deadline before connect.
+                body_gate = deadline_alive if transport is None else body_admission
+                if not body_gate():
+                    raise _DispatchLeaseExpired()
+                serialized = httpx.Request("POST", r.url, json=r.payload).content
+                consumed = False
+
+                async def guarded_body():
+                    nonlocal consumed
+                    if consumed or not body_gate():
+                        raise _DispatchLeaseExpired()
+                    consumed = True
+                    yield serialized
+
+                headers["Content-Length"] = str(len(serialized))
+                body_args = {"content": guarded_body()}
+            async with client.stream("POST", r.url, headers=headers, **body_args) as res:
                 status = res.status_code
                 retry = _retry_after(res.headers.get("retry-after"))
                 if 300 <= status < 400:
@@ -287,11 +320,15 @@ async def _send(r, seconds, transport):
                 return WireReply(status, body)
     try:
         return await asyncio.wait_for(go(), timeout=seconds)
+    except (_DispatchLeaseExpired, NoCanonicalWire):
+        observe("dispatch_lease_expired")
+        return WireReply(error_class="uncertain", delivery_uncertain=True)
     except (httpx.ConnectTimeout, httpx.ConnectError, httpx.PoolTimeout) as exc:
         observe("connect_timeout" if isinstance(exc, httpx.ConnectTimeout) else
                 "connect_error" if isinstance(exc, httpx.ConnectError) else "pool_timeout")
         return WireReply(error_class="provider_unavailable")  # before a request body was delivered
-    except (TimeoutError, httpx.HTTPError) as exc:
+    except (TimeoutError, httpx.HTTPError, httpcore.NetworkError, httpcore.TimeoutException,
+            httpcore.ProtocolError) as exc:
         observe("request_timeout" if isinstance(exc, TimeoutError) else
                 "read_timeout" if isinstance(exc, httpx.ReadTimeout) else
                 "write_timeout" if isinstance(exc, httpx.WriteTimeout) else
@@ -301,7 +338,7 @@ async def _send(r, seconds, transport):
         return WireReply(error_class="uncertain", delivery_uncertain=True)
 
 
-def send_once(request, *, timeout_seconds, transport=None):
+def send_once(request, *, timeout_seconds, transport=None, body_admission=None, deadline_alive=None):
     """Call once from a synchronous worker. No I/O on invalid/expired policy."""
     if _is_staged_v2(request):
         return WireReply(error_class="skipped_policy")
@@ -327,7 +364,8 @@ def send_once(request, *, timeout_seconds, transport=None):
     try:
         asyncio.get_running_loop()
     except RuntimeError:
-        return asyncio.run(_send(request, timeout_seconds, transport))
+        return asyncio.run(_send(request, timeout_seconds, transport) if body_admission is None
+                           else _send(request, timeout_seconds, transport, body_admission, deadline_alive))
     diagnostic(request.provider, "transport", "sync_worker_required")
     return WireReply(error_class="sync_worker_required")
 

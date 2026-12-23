@@ -280,6 +280,12 @@ def run_assistant(
             if route is None:
                 record_skip(provider, "skipped_disabled")
                 continue
+            if production and provider=="axforge" and attempted:
+                # The separately disclosed public-edition recipient may be
+                # selected only as the first physical dispatch. A recognized
+                # post-wire primary reject is not AxForge consent/authority.
+                record_skip(provider,"skipped_policy")
+                continue
             try:
                 checked_revalidate(provider)
                 require_policy(route.policy, route.prompt, provider=provider, models=(route.policy.model,))
@@ -355,7 +361,8 @@ def run_assistant(
             error = result.error_class
             pre_generation = isinstance(reply, WireReply) and _reply_is_pre_generation(reply, result)
             if production:
-                pre_generation = isinstance(reply, WireReply) and _production_quota_rejection(reply, result)
+                pre_generation = (provider!="axforge" and isinstance(reply, WireReply)
+                                  and _production_quota_rejection(reply, result))
             if v2 is not None and error == "rate_limit" and not isinstance(reply.body, Mapping):
                 # A status-only transport return is not a v2 fallback certificate.
                 pre_generation = False

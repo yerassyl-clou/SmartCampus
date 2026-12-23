@@ -1,0 +1,255 @@
+from contextlib import contextmanager
+from dataclasses import replace
+from datetime import datetime,timedelta,timezone
+from types import SimpleNamespace
+from uuid import UUID
+import asyncio
+
+from fastapi import FastAPI
+from fastapi.testclient import TestClient
+import pytest
+
+from backend.app.auth_v2 import require_actor
+from backend.app.routes.v2.assistant import AssistantMessage
+from backend.app.services.assistant import axforge_public_bootstrap as b
+from backend.app.services.assistant import axforge_public_delivery as d
+from backend.app.services.assistant.axforge_public_notice import DIGEST
+from backend.tests.test_axforge_public_delivery import case,resp
+
+
+def run(value):
+    return asyncio.run(value)
+
+
+def make_bound(source,grant,env):
+    guard=dict(dpl=grant.deployment,sha=grant.build_sha,ref=grant.tenant,base_issue=1,base_revoke=2,
+               base_expires=grant.expires_at,ax_issue=1,ax_revoke=2,ax_expires=grant.expires_at,
+               approval_sha=grant.approval_sha,notice_sha=DIGEST)
+    revoke={k:guard[k] for k in ("dpl","sha","ref","base_revoke")}
+    row={k:getattr(source,k) for k in ("source_fingerprint","canonical_sections")}
+    row.update(document_id=source.document,edition_id=source.edition,consent_epoch=source.accept_epoch,withdrawable=True)
+    return b.Bound(revoke,guard,row,grant,object())
+
+
+def test_shipped_production_mount_default_off_and_empty_keyring_revocation_isolated():
+    assert b.public_pins()=={}
+    env,source,grant=case()
+    env.pop(d.GATE)
+    app=FastAPI()
+    assert b.bind_public_axforge(app,env) is False
+    assert all("public-material" not in route.path for route in app.routes)
+    env[d.GATE]=d.MODE
+    assert b.bind_public_axforge(app,env) is True
+    app.dependency_overrides[require_actor]=lambda:str(source.actor)
+    c=TestClient(app)
+    assert c.get(f"/threads/{source.thread}/assistant/public-material").status_code==404
+    assert b.bind_public_axforge(app,env) is False
+    assert c.get(f"/threads/{source.thread}/assistant/public-material?url=bad").status_code==422
+
+
+def test_native_write_uses_exact_accept_and_revocation_guard_and_literals(monkeypatch):
+    env,source,grant=case()
+    assembled=make_bound(source,grant,env)
+    svc=b.ProductionPublicService(env,{},platform=lambda _:True)
+    seen=[]
+    def query(actor,sql,params,*,consent):
+        assert actor==str(source.actor)
+        if "axforge_public_admission_available" in sql:
+            assert consent is True and params[0]==source.thread and params[1].obj==assembled.guard
+            return {"available":True}
+        assert "write_axforge_public_consent" in sql
+        thread,_,accepted,seal=params
+        assert thread==source.thread and seal.obj==(assembled.guard if accepted else assembled.revoke_guard)
+        assert consent is accepted
+        seen.append((accepted,consent))
+        return {"result":"accepted" if accepted else "revoked"}
+    monkeypatch.setattr(svc,"current",lambda *_:assembled)
+    monkeypatch.setattr(svc,"one",query)
+    key=UUID(int=55)
+    assert run(svc.save_consent(str(source.actor),source.thread,key,True))
+    disabled=replace(assembled,guard=None,grant=None)
+    monkeypatch.setattr(svc,"current",lambda *_:disabled)
+    assert not run(svc.save_consent(str(source.actor),source.thread,key,True))
+    assert run(svc.scope_status(str(source.actor),source.thread))==(False,False,True)
+    assert run(svc.save_consent(str(source.actor),source.thread,key,False))
+    assert seen==[(True,True),(False,False)]
+
+
+def test_saved_native_operation_replay_and_prior_other_physical_mark_do_not_launch(monkeypatch):
+    env,source,grant=case()
+    sealed=make_bound(source,grant,env)
+    svc=b.ProductionPublicService(env,{},platform=lambda _:True)
+    seen=[]
+    def query(actor,sql,params,**kw):
+        seen.append(sql)
+        if "claim_axforge_public_operation" in sql:
+            return sealed.row|{"result":"newly_claimed","operation_id":source.operation}
+        if "prior_axforge_public_admission" in sql:
+            return {"state":"already_or_unknown_mark"}
+        if "cancel_axforge_public_unmarked" in sql:
+            return {"state":"send_pending"}
+        raise AssertionError("No SQL mark or wire should occur")
+    monkeypatch.setattr(svc,"one",query)
+    monkeypatch.setattr(svc,"current",lambda *_:sealed)
+    out=run(svc.public_message(str(source.actor),source.thread,UUID(int=7),"summary","en"))
+    assert out.result=="send_pending" and len(seen)==3
+    monkeypatch.setattr(svc,"one",lambda *_:{"result":"saved","operation_id":source.operation})
+    monkeypatch.setattr(svc,"replay",lambda a,t,k,operation,g:d.PublicOutcome("partial") if operation==source.operation else None)
+    assert run(svc.public_message(str(source.actor),source.thread,UUID(int=7),"summary","en")).result=="partial"
+
+
+@pytest.mark.parametrize(("ack","expected"),[("grounded","committed"),("conflict","rolled_back")])
+def test_native_publication_transaction_contains_all_history_and_settlement_or_rolls_back(monkeypatch,ack,expected):
+    from backend.app.services.assistant.context import FullSyllabusContext,SourceSpan
+    from backend.tests.test_axforge_public_delivery import QUOTE
+    env,source,grant=case()
+    x=make_bound(source,grant,env)
+    wire=d.compile_public_wire(grant,source,intent="assessment",language="en")
+    result=d.certify_response(resp(),wire)
+    span=SourceSpan(UUID(int=44),0,"page:2",QUOTE,0,len(QUOTE))
+    live=FullSyllabusContext(source.document,QUOTE,(span,),source.source_fingerprint,len(QUOTE),"manifest_verified")
+    seen=[]
+    msg=AssistantMessage(id=UUID(int=45),role="assistant",text=QUOTE,locale="en",kind="grounded",citations=[
+        dict(document_id=source.document,chunk_id=span.chunk_id,page_or_section="page:2",quote=QUOTE)
+    ],outcome="grounded",provider="axforge",model=d.MODEL)
+
+    class DB:
+        def execute(self,sql,args=()):
+            if "set_config" in sql:
+                return self
+            if "public_axforge_publication_scope" in sql:
+                assert args[0]==source.operation and args[2].obj==x.guard and args[3]==wire.digest
+                seen.append("native-witness")
+                self.result={"ok":True}
+            elif "complete_axforge_public" in sql:
+                assert args[0]==source.operation and args[2]==msg.id and args[-3:]==(170,32,20)
+                seen.append("native-complete")
+                self.result={"result":ack}
+            else:
+                raise AssertionError("no raw publication metadata")
+            return self
+        def fetchone(self):
+            return self.result
+    db=DB()
+    @contextmanager
+    def tx(actor,consent=True):
+        assert actor==str(source.actor)
+        try:
+            yield db
+        except Exception:
+            seen.append("rolled_back")
+            raise
+        else:
+            seen.append("committed")
+    def persist(dbase,**kw):
+        assert dbase is db and kw["witnessed_metadata"] is True
+        assert kw["source"] is live and kw["checked"].body.citations[0].locator=="page:2"
+        seen.append("verified-message-and-citations")
+        return {"id":str(msg.id)}
+    def readback(dbase,*args):
+        assert dbase is db
+        seen.append("canonical-readback")
+        return msg
+    monkeypatch.setattr(b,"_persist_verified",persist)
+    monkeypatch.setattr(b,"_fresh_source",lambda *_:live)
+    monkeypatch.setattr(b,"_load_saved",readback)
+    svc=b.ProductionPublicService(env,{},tx=tx)
+    writer=b.PGPublicWriter(svc,str(source.actor),UUID(int=7),source,x,wire,"assessment","en",svc.mono()+24)
+    mark=d.Marked(source.operation,UUID(int=78),source.source_fingerprint,source.accept_epoch,wire.digest,
+                  grant.approval_sha,datetime.now(timezone.utc)+timedelta(seconds=4))
+    if ack=="grounded":
+        assert writer._publish(source,mark,result,20).message is msg
+        assert seen==["native-witness","verified-message-and-citations","native-complete","canonical-readback",expected]
+    else:
+        with pytest.raises(b._ProvenPublicationRollback):
+            writer._publish(source,mark,result,20)
+        assert seen==["native-witness","verified-message-and-citations","native-complete",expected]
+
+
+def test_definite_publish_rollback_accounts_once_but_uncertain_commit_never_writes_again(monkeypatch):
+    env,source,grant=case()
+    x=make_bound(source,grant,env)
+    wire=d.compile_public_wire(grant,source,intent="assessment",language="en")
+    result=d.certify_response(resp(),wire)
+    svc=b.ProductionPublicService(env,{})
+    writer=b.PGPublicWriter(svc,str(source.actor),UUID(int=7),source,x,wire,"assessment","en",svc.mono()+24)
+    mark=d.Marked(source.operation,UUID(int=17),source.source_fingerprint,source.accept_epoch,wire.digest,
+                  grant.approval_sha,datetime.now(timezone.utc)+timedelta(seconds=4))
+    accounted=[]
+    def known(*_):
+        raise b._ProvenPublicationRollback()
+    def ack_lost(*_):
+        raise OSError("DB commit acknowledgement lost")
+    def charge(src, native, outcome, i, o, ms):
+        accounted.append((outcome,i,o))
+        return d.PublicOutcome(outcome)
+    monkeypatch.setattr(writer,"_publish",known)
+    monkeypatch.setattr(writer,"_account",charge)
+    assert run(writer.finish_public(source,grant,mark,result,200)).result=="discarded"
+    assert accounted==[("discarded",170,32)]
+    monkeypatch.setattr(writer,"_publish",ack_lost)
+    with pytest.raises(OSError):
+        run(writer.finish_public(source,grant,mark,result,200))
+    assert len(accounted)==1
+
+
+def test_preflight_source_budget_failure_never_claims_shared_slot(monkeypatch):
+    env,source,grant=case()
+    too_small=replace(grant,max_input=30)
+    assembled=make_bound(source,too_small,env)
+    service=b.ProductionPublicService(env,{},platform=lambda _:True)
+    monkeypatch.setattr(service,"current",lambda *_:assembled)
+    def no_query(*_a,**_kw):
+        pytest.fail("Oversize material must never reach shared claim")
+    monkeypatch.setattr(service,"one",no_query)
+    assert run(service.public_message(str(source.actor),source.thread,UUID(int=7),"summary","en")).result=="unavailable_before_mark"
+
+
+def test_revalidated_claim_difference_only_closes_exact_owned_true_claim(monkeypatch):
+    env,source,grant=case()
+    assembled=make_bound(source,grant,env)
+    service=b.ProductionPublicService(env,{},platform=lambda _:True)
+    monkeypatch.setattr(service,"current",lambda *_:assembled)
+    calls=[]
+    def query(a,sql,params,**kw):
+        calls.append(sql)
+        if "claim_axforge_public_operation" in sql:
+            return assembled.row|{"result":"newly_claimed","operation_id":source.operation,"source_fingerprint":"a"*64}
+        assert ("cancel_axforge_public_unmarked" in sql and params[0]==source.operation
+                and params[1].obj==assembled.guard and kw=={"consent":False})
+        return {"state":"cancelled"}
+    monkeypatch.setattr(service,"one",query)
+    assert run(service.public_message(str(source.actor),source.thread,UUID(int=7),"assessment","en")).result=="unavailable_before_mark"
+    assert len(calls)==2
+    calls.clear()
+    def commit_lost(*a,**kw):
+        calls.append(a[1])
+        raise OSError("claim commit lost")
+    monkeypatch.setattr(service,"one",commit_lost)
+    with pytest.raises(OSError):
+        run(service.public_message(str(source.actor),source.thread,UUID(int=7),"assessment","en"))
+    assert len(calls)==1 and "claim" in calls[0]
+
+
+def test_consumed_account_hides_new_offer_without_revoke_or_same_key_replay_loss(monkeypatch):
+    env,source,grant=case()
+    signed=make_bound(source,grant,env)
+    service=b.ProductionPublicService(env,{},platform=lambda _:True)
+    monkeypatch.setattr(service,"current",lambda *_:signed)
+    sql_calls=[]
+    def query(_actor,sql,p,**opts):
+        sql_calls.append(sql)
+        if "admission_available" in sql:
+            return {"available":False}
+        if "claim_axforge_public_operation" in sql:
+            return {"result":"saved","operation_id":source.operation}
+        if "write_axforge_public_consent" in sql:
+            assert p[2] is False and p[3].obj==signed.revoke_guard
+            return {"result":"revoked"}
+        pytest.fail(sql)
+    monkeypatch.setattr(service,"one",query)
+    monkeypatch.setattr(service,"replay",lambda *_:d.PublicOutcome("grounded"))
+    assert run(service.scope_status(str(source.actor),source.thread))==(False,True,True)
+    assert not run(service.save_consent(str(source.actor),source.thread,UUID(int=23),True))
+    assert run(service.public_message(str(source.actor),source.thread,UUID(int=25),"assessment","en")).result=="grounded"
+    assert run(service.save_consent(str(source.actor),source.thread,UUID(int=26),False))

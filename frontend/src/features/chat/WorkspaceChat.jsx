@@ -1,9 +1,11 @@
 import React, { useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { Glyph } from '../../app/Glyph.jsx'
 import { Action, Card, Loading, Reader } from '../../app/components.jsx'
-import { v2Routes } from '../../app/v2Routes.js'
+import { publicAxForgeEnabled, v2Routes } from '../../app/v2Routes.js'
 import { assistantFailure, messageRow, sourceRow, threadRow } from './chatClient.js'
 import {AssistantPanel, useAssistant} from './AssistantPanel.jsx'
+import {GroqPrivacy} from './GroqPrivacy.jsx'
+import {AxForgePublicPanel} from './AxForgePublicPanel.jsx'
 import {assistantLabel,providerLabel} from './assistantCopy.js'
 import {useUploadDraft} from '../documents/UploadDraft.jsx'
 import './workspace-chat.css'
@@ -37,6 +39,7 @@ function readThreads(client, courseId, signal) {
 }
 
 function accessProblem(error) {
+  if (error.code === 'provider_privacy_revoked') return ''
   if (error.status === 401 || error.status === 403) return 'denied'
   if (error.status === 404) return 'chatMissing'
   return ''
@@ -168,7 +171,7 @@ function Usage({ client, t, sending }) {
   </div>
 }
 
-const providerErrors = new Set(['provider_unavailable', 'provider_timeout', 'provider_rate_limit', 'provider_invalid_response'])
+const providerErrors = new Set(['provider_unavailable', 'provider_timeout', 'provider_rate_limit', 'provider_invalid_response', 'provider_privacy_revoked'])
 
 function AddMaterial({t, upload, close, trigger}) {
   const dialog = useRef(null)
@@ -513,7 +516,8 @@ export function CourseChat({client, courseId, requested, t, locale, draftRef, ma
         if (outcome.key==='changed') assistant.clearDocs()
         return
       }
-      setProblem(error.code==='chat_rate_limit'?'chatSlow':error.code==='chat_limit'?'chatAiLimit':
+      setProblem(error.code==='provider_privacy_revoked'?'groqPrivacyRevoked':
+        error.code==='chat_rate_limit'?'chatSlow':error.code==='chat_limit'?'chatAiLimit':
         error.status===429?'chatLimit':!id?'chatCreateFailed':provider?'chatProviderUnavailable':
           uncertain?'chatRetryPending':'chatSendFailed')
     } finally {
@@ -630,6 +634,21 @@ export function CourseChat({client, courseId, requested, t, locale, draftRef, ma
         </div>}
         <div className="sc-dock" data-sending={sending}>
         <AssistantPanel value={assistant} locale={locale} locked={composerLocked || retrying}/>
+        {publicAxForgeEnabled && active && <AxForgePublicPanel key={active} client={client} thread={active}
+          locale={locale} locked={composerLocked || retrying}
+          onReceipt={async (operation, receipt, signal)=>{
+            const verified = await loadMessages(active, signal, {key:operation,receipt})
+            signal.throwIfAborted()
+            if (!verified.confirmed) throw new Error('Missing public assistant history receipt')
+            remember(verified.rows,active)
+          }}
+          onCheck={async (operation,signal)=>{
+            const verified=await loadMessages(active,signal,{key:operation})
+            signal.throwIfAborted()
+            if (!verified.confirmed) return false
+            remember(verified.rows,active)
+            return true
+          }} />}
         {assistant.active && assistant.selectedDoc?.status==='ready' && assistant.status?.recipients.length>0 &&
           <p className="sc-assistant-dispatch" dir="auto">
             {a('dispatch')}{' '}
@@ -679,7 +698,17 @@ export function CourseChat({client, courseId, requested, t, locale, draftRef, ma
           </Action>
         </form>
         {assistant.active ? sending && <span role="status">{t('chatSending')}</span>
-          : upload && <Usage client={client} t={t} sending={sending}/>}
+          : <>
+            {upload && <Usage client={client} t={t} sending={sending}/>}
+            <GroqPrivacy client={client} locale={locale} courseId={courseId} readyVersion={readyVersion}
+              draftLocked={submitBlocked || retrying || !!pending || !!question.trim()}
+              onChooseQuestion={value => {
+                if (!slot.current || slot.current.intent || slot.current.text?.trim() ||
+                    assistant.active || submitBlocked || retrying) return
+                editQuestion(value)
+                questionField.current?.focus()
+              }}/>
+          </>}
         </div>
       </>}
     </Card>

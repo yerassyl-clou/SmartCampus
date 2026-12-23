@@ -13,6 +13,13 @@
       "public_key": "Dv1y9KTkrWRfH10sUL_ykh-iv5b_EgueizGG8Zpb7k0",
       "valid_from": 1797966700,
       "valid_until": 1829502760
+    },
+    {
+      "kid": "sc-groq-ordinary-36c905790b46",
+      "purpose": "groq-ordinary",
+      "public_key": "GbB9kEjZYs8yO3N05h65KEgOXjO3xRj0GiF6SXiXuyg",
+      "valid_from": 1798013128,
+      "valid_until": 1805789188
     }
   ],
   "platform": {

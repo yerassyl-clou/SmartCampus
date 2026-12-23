@@ -1,5 +1,6 @@
 """A grounded overview must not silently drop independently requested fields."""
 import json
+from hashlib import sha256
 from uuid import UUID
 
 import pytest
@@ -150,3 +151,87 @@ def test_unsafe_intervening_text_does_not_discard_original_safe_citations():
     assert [(c.chunk_id,c.quote_start,c.quote_end) for c in answer.citations]==[
         (UUID(int=10),0,len(SOURCE[0])), (UUID(int=11),0,len(SOURCE[5])),
     ]
+
+
+def proof_pdf(*, manifest_only=False, inactive_gap=False):
+    # Synthetic scanned PDF layout with evidence at opening, middle and close.
+    filler = [f"Synthetic coastal observation group {group}: " + ("monitor station; " * 51)
+              for group in range(38)]
+    intro, grading, tail = SOURCE[:1], SOURCE[1:5], SOURCE[5:]
+    if inactive_gap:
+        intro += ("See https://example.edu/internal before quoting this section.",)
+    groups = ["\n".join((*intro, *grading, "Total | 100%")), *filler, *tail]
+    rows = [{"chunk_index": i, "chunk_id": UUID(int=i+10), "locator": f"page:{i+1}", "excerpt": group}
+            for i, group in enumerate(groups)]
+    raw = "\n".join(groups)
+    assert len(raw) > 23_000  # fixture's characters, not claimed measured model tokens
+    kwargs = {"source_sha256": "e"*64, "expected_chunk_count": len(rows),
+              "expected_text_sha256": sha256(raw.encode()).hexdigest()}
+    if not manifest_only:
+        kwargs.update(source_format="pdf", source_page_count=len(rows), require_extraction_proof=True,
+                      source_proof={"version": 1, "format": "pdf", "source_sha256": "e"*64,
+                                    "pages": ["ocr_verified"]*len(rows)})
+    return assemble_context(UUID(int=1), rows, **kwargs)
+
+
+def mixed_claims(bad_item=None, **updates):
+    data = json.loads(payload((0,5)))
+    data["claims"].insert(1, {"text": "", "quotes": []} if bad_item is None else bad_item)
+    return json.dumps(data | updates)
+
+
+def test_recoverable_empty_claim_can_add_only_separately_proven_exact_pdf_excerpts():
+    doc = proof_pdf()
+    raw = mixed_claims()
+    with pytest.raises(ValidationError) as err:
+        validate_answer(raw,doc,locale="en",question=QUESTION)
+    assert err.value.reason is AnswerRejection.SCHEMA
+    answer = validate_for_delivery(raw,doc,locale="en",question=QUESTION)
+    assert answer.status=="partial" and answer.withheld is AnswerRejection.SCHEMA
+    assert "Additional exact excerpts" in answer.text and all(SOURCE[i] in answer.text for i in ALL)
+    by_id = {span.chunk_id: span for span in doc.spans}
+    for cite in answer.citations:
+        span = by_id[cite.chunk_id]
+        excerpt = span.excerpt[cite.quote_start:cite.quote_end]
+        assert sha256((span.locator+"\0"+excerpt).encode()).hexdigest() == cite.digest
+
+
+@pytest.mark.parametrize("doc_factory", [lambda:proof_pdf(manifest_only=True), lambda:proof_pdf(inactive_gap=True)])
+def test_recovered_reply_declines_additional_excerpt_without_complete_safe_pdf_evidence(doc_factory):
+    answer = validate_for_delivery(mixed_claims(),doc_factory(),locale="en",question=QUESTION)
+    assert answer.status=="partial" and answer.withheld is AnswerRejection.SCHEMA
+    assert "Additional exact excerpts" not in answer.text
+    assert len(answer.citations)==2
+
+
+@pytest.mark.parametrize("bad_item", [
+    {"text": "", "quotes": [SOURCE[0], SOURCE[2], SOURCE[3], SOURCE[4]]},
+    {"text": "", "quotes": ["An invented project deadline.", ""]},
+    {"text": "claim", "quotes": SOURCE[0]},
+    {"text": "claim", "quotes": [SOURCE[0]], "hidden": "never published"},
+    {"text": "x"*651, "quotes": []},
+])
+def test_hard_schema_and_location_failures_still_block_pdf_supplements(bad_item):
+    with pytest.raises(ValidationError):
+        validate_for_delivery(mixed_claims(bad_item),proof_pdf(),locale="en",question=QUESTION)
+
+
+def test_without_a_valid_provider_claim_pdf_supplement_is_no_replacement_answer():
+    data = {"status":"partial","note":"","claims":[
+        {"text":"","quotes":[]}, {"text":"The final exam has a 99% weight.", "quotes":[SOURCE[4]]},
+    ]}
+    with pytest.raises(ValidationError):
+        validate_for_delivery(json.dumps(data),proof_pdf(),locale="en",question=QUESTION)
+
+
+def test_unsupported_overview_replaced_by_a_quote_does_not_qualify_as_proven_provider_assertion():
+    raw = json.dumps({"status":"grounded","note":"","claims":[
+        {"text":"","quotes":[]},
+        {"text":"Students learn medieval tapestry restoration.","quotes":[SOURCE[0]]},
+    ]})
+    answer = validate_for_delivery(raw,proof_pdf(),locale="en",question=QUESTION)
+    assert answer.status == "partial" and answer.withheld is AnswerRejection.SCHEMA
+    assert "medieval tapestry" not in answer.text
+    assert SOURCE[0] in answer.text   # keep the existing explicitly labelled original, not the claim
+    assert "Additional exact excerpts" not in answer.text
+    assert len(answer.citations) == 1

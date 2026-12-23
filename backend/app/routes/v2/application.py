@@ -41,6 +41,25 @@ if service:
     if os.getenv("VERCEL_ENV") == "production" and os.getenv("VERCEL_TARGET_ENV") == "production":
         from ...services.assistant.production_bootstrap import FunctionIdentityBoundary
         api.add_middleware(FunctionIdentityBoundary)
+        if os.getenv("SMARTCAMPUS_ASSISTANT_AXFORGE_PUBLIC_GATE") == "signed-public-edition-v1":
+            from ...services.assistant.axforge_public_bootstrap import bind_public_axforge
+            bind_public_axforge(api,os.environ)
+    elif os.getenv("VERCEL_ENV") == "preview" and os.getenv("VERCEL_TARGET_ENV") == "preview":
+        # All dedicated canary routers must share this single trusted request
+        # identity boundary. No inference adapter is added to ordinary chat.
+        preview_needs_platform_identity = False
+        if os.getenv("SMARTCAMPUS_GROQ_PREVIEW_GATE") == "protected-one-shot-v1":
+            from .groq_preview_canary import mountable, router as groq_preview_router
+            if mountable(os.environ):
+                preview_needs_platform_identity = True
+                api.include_router(groq_preview_router)
+        if os.getenv("SMARTCAMPUS_PHASE2_PREVIEW_AXFORGE_GATE") == "phase2-preview-axforge-canary-v1":
+            from .phase2_axforge import bind_phase2_axforge
+            if bind_phase2_axforge(api, os.environ):
+                preview_needs_platform_identity = True
+        if preview_needs_platform_identity:
+            from ...services.assistant.production_bootstrap import FunctionIdentityBoundary
+            api.add_middleware(FunctionIdentityBoundary)
     bound = _bind_hosted_preview_assistant(os.environ)
     if bound is not None:
         api.state.bound_syllabus_assistant = bound

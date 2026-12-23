@@ -61,13 +61,17 @@ def _public_keys(path):
     if (set(pins) != {"release", "platform"} or set(pins["platform"]) != {"keys"}
             or not isinstance(pins["release"], list) or not isinstance(pins["platform"]["keys"], list)):
         raise ValueError("invalid authority pins")
-    release, platform = {}, {}
+    release, platform, raw_release_purposes = {}, {}, {}
     for row in pins["release"]:
         if set(row) != {"kid", "public_key", "purpose", "valid_from", "valid_until"} or row["kid"] in release:
             raise ValueError("invalid release pins")
         raw = base64url_decode(row["public_key"].encode("ascii"))
         if base64url_encode(raw).decode("ascii") != row["public_key"]:
             raise ValueError("invalid public key encoding")
+        prior = raw_release_purposes.setdefault(raw, row["purpose"])
+        if prior != row["purpose"]:
+            # Alias kids cannot silently collapse issue/revoke and provider consent.
+            raise ValueError("release signing key reused across purposes")
         release[row["kid"]] = PinnedPublicKey(
             row["purpose"], Ed25519PublicKey.from_public_bytes(raw), row["valid_from"], row["valid_until"],
         )
@@ -106,7 +110,7 @@ def _attestation(*, actor, deployment_id):
     return read_attestation(actor=actor, deployment_id=deployment_id)
 
 
-def resolve_production(env, actor):
+def resolve_production(env, actor, *, ordinary_only=False):
     """Boot after authentication. No global service, cached grant or Preview fallback."""
     if (not _actor_only(actor) or not _TOKENS.get() or env.get("VERCEL") != "1"
             or env.get("VERCEL_ENV") != "production" or env.get("VERCEL_TARGET_ENV") != "production"
@@ -133,7 +137,7 @@ def resolve_production(env, actor):
         # tenant and metrics pins. Both approvals are read again for issuance.
         if not resolver or not resolver._verified_host():
             return None
-        if env.get("SMARTCAMPUS_ASSISTANT_PRODUCTION_AXFORGE_GATE") == "signed-synthetic-v1":
+        if not ordinary_only and env.get("SMARTCAMPUS_ASSISTANT_PRODUCTION_AXFORGE_GATE") == "signed-synthetic-v1":
             from .production_axforge_lane import select_production_axforge
             return select_production_axforge(env,actor,resolver)
         return resolver
