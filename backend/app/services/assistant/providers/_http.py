@@ -7,6 +7,7 @@ import math
 import re
 from datetime import datetime, timezone
 from email.utils import parsedate_to_datetime
+from time import monotonic
 from types import MappingProxyType
 from urllib.parse import urlsplit
 import httpx
@@ -18,6 +19,7 @@ from ..contracts import (
     AdmissionError, AxForgeProductionSyntheticPolicy, PromptEnvelope, ProviderResult, RoutePolicy, WireReply, WireRequest, require_policy,
 )
 from ..diagnostics import diagnostic
+from ..timing import CANONICAL_CF_READ_SECONDS, REQUEST_SECONDS
 
 MAX_RESPONSE = 131072
 # An inert plan marker, never a provider credential. Materialize only after
@@ -243,7 +245,7 @@ class _DispatchLeaseExpired(Exception):
     pass
 
 
-async def _send(r, seconds, transport, body_admission=None, deadline_alive=None):
+async def _send(r, seconds, transport, body_admission=None, deadline_alive=None, *, canonical_cf_long_read=False):
     if _is_staged_v2(r):
         return WireReply(error_class="skipped_policy")
     status = None
@@ -258,7 +260,12 @@ async def _send(r, seconds, transport, body_admission=None, deadline_alive=None)
             if r.provider != "cloudflare" or not callable(deadline_alive):
                 raise NoCanonicalWire()
             active_transport = CanonicalCloudflareTransport(r.url, body_admission, deadline_alive)
-        async with httpx.AsyncClient(transport=active_transport, timeout=seconds, follow_redirects=False,
+        timeout = seconds
+        if canonical_cf_long_read:
+            # Allow time for an already-sent response, not for connecting or writing.
+            phase = min(seconds, 5.0)
+            timeout = httpx.Timeout(seconds, connect=phase, write=phase, pool=phase)
+        async with httpx.AsyncClient(transport=active_transport, timeout=timeout, follow_redirects=False,
                                      trust_env=False) as client:
             headers = {**r.headers, "Accept-Encoding": "identity"}
             body_args = {"json": r.payload}
@@ -338,8 +345,10 @@ async def _send(r, seconds, transport, body_admission=None, deadline_alive=None)
         return WireReply(error_class="uncertain", delivery_uncertain=True)
 
 
-def send_once(request, *, timeout_seconds, transport=None, body_admission=None, deadline_alive=None):
+def send_once(request, *, timeout_seconds, transport=None, body_admission=None, deadline_alive=None,
+              canonical_cf_long_read=False):
     """Call once from a synchronous worker. No I/O on invalid/expired policy."""
+    started = monotonic() if canonical_cf_long_read is True else None
     if _is_staged_v2(request):
         return WireReply(error_class="skipped_policy")
     try:
@@ -357,15 +366,32 @@ def send_once(request, *, timeout_seconds, transport=None, body_admission=None, 
         if type(request) is WireRequest:
             diagnostic(request.provider, "transport", "request_rejected")
         return WireReply(error_class="skipped_policy")
+    if type(canonical_cf_long_read) is not bool or canonical_cf_long_read and (
+            request.provider != "cloudflare" or request.policy.operator != "cloudflare"
+            or not callable(body_admission) or not callable(deadline_alive)):
+        return WireReply(error_class="skipped_policy")
+    max_wait = CANONICAL_CF_READ_SECONDS if canonical_cf_long_read else REQUEST_SECONDS
     if (isinstance(timeout_seconds, bool) or not isinstance(timeout_seconds, (int, float))
-            or not math.isfinite(timeout_seconds) or not 0 < timeout_seconds <= 28):
+            or not math.isfinite(timeout_seconds) or not 0 < timeout_seconds <= max_wait):
         diagnostic(request.provider, "transport", "invalid_timeout")
         return WireReply(error_class="deadline")
+    async def send_budgeted():
+        # Charge request serialization, revalidation and event-loop setup
+        # against this already admissible send's original deadline.
+        remaining = timeout_seconds - (monotonic() - started)
+        if not 0 < remaining <= timeout_seconds or not deadline_alive():
+            return WireReply(error_class="uncertain", delivery_uncertain=True)
+        return await _send(request, remaining, transport, body_admission, deadline_alive,
+                           canonical_cf_long_read=True)
+
     try:
         asyncio.get_running_loop()
     except RuntimeError:
-        return asyncio.run(_send(request, timeout_seconds, transport) if body_admission is None
-                           else _send(request, timeout_seconds, transport, body_admission, deadline_alive))
+        if canonical_cf_long_read:
+            return asyncio.run(send_budgeted())
+        if body_admission is None:
+            return asyncio.run(_send(request, timeout_seconds, transport))
+        return asyncio.run(_send(request, timeout_seconds, transport, body_admission, deadline_alive))
     diagnostic(request.provider, "transport", "sync_worker_required")
     return WireReply(error_class="sync_worker_required")
 

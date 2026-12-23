@@ -16,6 +16,10 @@ from .contracts import (
 from .diagnostics import diagnostic
 from .providers._http import send_once
 from .routing_v2 import MAX_V2_DISPATCHES, SyntheticRoutingPlan
+from .timing import (
+    REQUEST_SECONDS, FINALIZE_RESERVE_SECONDS, CANONICAL_CF_REQUEST_SECONDS,
+    CANONICAL_CF_FINALIZE_RESERVE_SECONDS, CANONICAL_CF_READ_SECONDS,
+)
 
 
 PROVIDER_ORDER = ("openrouter", "gemini", "cloudflare", "groq")
@@ -24,8 +28,6 @@ PROVIDER_ORDER = ("openrouter", "gemini", "cloudflare", "groq")
 # routing is separate and cannot receive a full syllabus from this loop.
 PRODUCTION_PROVIDER_ORDER = ("gemini", "cloudflare", "axforge", "openrouter")
 MAX_PRODUCTION_DISPATCHES = 2
-REQUEST_SECONDS = 28.0
-FINALIZE_RESERVE_SECONDS = 4.0
 _MIN_V2_ATTEMPT_SECONDS = 5.0
 
 _GLOBAL_STOPS = {
@@ -218,23 +220,28 @@ def run_assistant(
     monotonic: Callable[[], float] = time.monotonic,
     started_at: float | None = None,
     production: bool = False,
+    canonical_cf_long_read: bool = False,
 ) -> RoutingOutcome:
     """Run strictly ordered, nonparallel attempts for one durable operation.
 
-    The budget covers the complete call from entry. External sends end by 24s,
-    leaving a four-second reserve for the final checked write. A statement
-    timeout or equivalent in the hooks is still required; Python cannot undo
-    a timed out transaction or interrupt a user-provided hook safely.
+    Budget starts at HTTP entry. Normal sends end by 24s; the sole canonical
+    production Cloudflare path can wait longer without extending launch authority.
+    DB statements remain separately bounded.
     """
     v2 = routes if type(routes) is SyntheticRoutingPlan else None
     if type(production) is not bool or production and (v2 is not None or not isinstance(routes, Mapping)
             or set(routes) - set(PRODUCTION_PROVIDER_ORDER)):
         return RoutingOutcome("adapter_invalid")
+    if (type(canonical_cf_long_read) is not bool or canonical_cf_long_read and (
+            not production or set(routes) != {"cloudflare"})):
+        return RoutingOutcome("adapter_invalid")
     if v2 is not None:
         routes = v2.routes
     now = monotonic()
-    deadline = min(now, started_at) + REQUEST_SECONDS if started_at is not None else now + REQUEST_SECONDS
-    dispatch_deadline = deadline - FINALIZE_RESERVE_SECONDS
+    total = CANONICAL_CF_REQUEST_SECONDS if canonical_cf_long_read else REQUEST_SECONDS
+    reserve = CANONICAL_CF_FINALIZE_RESERVE_SECONDS if canonical_cf_long_read else FINALIZE_RESERVE_SECONDS
+    deadline = (min(now, started_at) if started_at is not None else now) + total
+    dispatch_deadline = deadline - reserve
     attempted: list[str] = []
     skipped: list[tuple[str, str]] = []
     provider_limited: dict[str, str] = {}
@@ -350,6 +357,8 @@ def run_assistant(
             attempted.append(provider)
             reply = None
             try:
+                if canonical_cf_long_read:
+                    remaining = min(remaining, CANONICAL_CF_READ_SECONDS)
                 reply = send(request, timeout_seconds=remaining)
                 result = _normalize(reply, route, request)
             except Exception:

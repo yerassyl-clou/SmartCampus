@@ -23,6 +23,7 @@ from .service import SynchronousAssistant
 _BRANCH = "feature/full-syllabus-assistant"
 _INTEGRATION_BRANCH = "integration/smartcampus-course-ai-v2"
 _COMBINED_BRANCH = "integration/smartcampus-assistant-multi-v1"
+_RELIABILITY_BRANCH = "integration/smartcampus-assistant-reliability"
 _SUPPORTED = frozenset(("openrouter", "cloudflare"))
 _FIELDS = frozenset((
     "recipient_id", "provider", "model", "operator", "privacy_summary",
@@ -47,7 +48,8 @@ def _json_pairs(items):
 def _protected_preview(env, *, combined_revocation=False):
     branch = env.get("VERCEL_GIT_COMMIT_REF")
     branch_allowed = branch in (_BRANCH, _INTEGRATION_BRANCH) or (
-        combined_revocation and branch == _COMBINED_BRANCH and env.get("VERCEL_TARGET_ENV") == "preview"
+        combined_revocation and branch in (_COMBINED_BRANCH, _RELIABILITY_BRANCH)
+        and env.get("VERCEL_TARGET_ENV") == "preview"
     )
     if (env.get("VERCEL") != "1" or env.get("VERCEL_ENV") != "preview"
             or not branch_allowed

@@ -27,6 +27,7 @@ from .providers import openrouter, cloudflare
 from .providers._http import WITHHELD_CREDENTIAL, _validate_binding, send_once
 from .orchestrator import RoutingStop
 from .service import SynchronousAssistant
+from .timing import CANONICAL_CF_READ_SECONDS, REQUEST_SECONDS
 
 _CANONICAL_SITE = "https://smartcampus.live"
 _ALLOWED_BRANCHES = frozenset(("main", "chore/cloud-deployment"))
@@ -410,6 +411,8 @@ def production_assistant(env: Mapping[str, str], *,
         return catalog(**request)
 
     shared_meter = env.get("SMARTCAMPUS_ASSISTANT_PERSONAL_METER_GATE") == "personal-canonical-v1"
+    # This cannot extend a mixed route, legacy no-meter route, or revoked seal.
+    long_read = shared_meter and approval_alive is not None and set(providers) == {"cloudflare"}
     canonical_handoff = ContextVar("smartcampus_canonical_handoff", default=None)
     binding = (release_pin.deployment_id, authorization.deployment_sha, authorization.production_ref,
                release_pin.issue_sequence, release_pin.revoke_sequence, release_pin.expires_at)
@@ -434,8 +437,10 @@ def production_assistant(env: Mapping[str, str], *,
         # SynchronousAssistant invokes this only after the DB marks and
         # commits this exact candidate's dispatch. No alternate call target.
         started = monotone()
+        extended = long_read and isinstance(request, WireRequest) and request.provider == "cloudflare"
+        max_wait = CANONICAL_CF_READ_SECONDS if extended else REQUEST_SECONDS
         if (not isinstance(request, WireRequest) or type(timeout_seconds) not in (float, int)
-                or not math.isfinite(timeout_seconds) or not 0 < timeout_seconds <= 28 or not checked_host()):
+                or not math.isfinite(timeout_seconds) or not 0 < timeout_seconds <= max_wait or not checked_host()):
             return WireReply(error_class="uncertain", delivery_uncertain=True)
         body_admission = None
         if shared_meter:
@@ -472,9 +477,16 @@ def production_assistant(env: Mapping[str, str], *,
             if body_admission is not None:
                 if not body_admission():
                     return WireReply(error_class="uncertain", delivery_uncertain=True)
+                if extended:
+                    # The synchronous live DB preflight consumes the same
+                    # monotonic budget. Never restart the read clock after it.
+                    remaining = timeout_seconds - (monotone() - started)
+                    if not 0 < remaining <= timeout_seconds:
+                        return WireReply(error_class="uncertain", delivery_uncertain=True)
+                extra = {"canonical_cf_long_read": True} if extended else {}
                 return send_once(replace(request, headers=headers), timeout_seconds=remaining,
                                  body_admission=body_admission,
-                                 deadline_alive=lambda: monotone() < receipt[1])
+                                 deadline_alive=lambda: monotone() < receipt[1], **extra)
             return send_once(replace(request, headers=headers), timeout_seconds=remaining)
         except (ValueError, TypeError, AttributeError):
             return WireReply(error_class="uncertain", delivery_uncertain=True)
@@ -505,4 +517,4 @@ def production_assistant(env: Mapping[str, str], *,
                               hooks_factory=hooks, enabled=True, send=authorized_send, monotonic=monotone,
                               live_host=verified_host, live_proofs=checked_host, shared_meter=shared_meter, shared_offer=shared_offer, shared_offer_in_tx=shared_offer_in_tx,
                               production_scope=True,
-                              release_pin=release_pin)
+                              release_pin=release_pin, canonical_cf_long_read=long_read)
