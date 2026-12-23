@@ -186,3 +186,73 @@ runners check housekeeping (including ordinary CF and unmarked vs
 uncertain Ax) and independent account single-use after known publication.
 The joint signed-fixture run also explicitly checks deterministic release
 before the first mock call and unknown post-send expiry.
+
+## R6 bounded recurring option (new signed mode, not automatic promotion)
+
+The existing `single_use_no_rollover` proof and its consumed status never
+authorize recurrence. A separately reviewed exact production permit may
+name `funding_mode=bounded_nonrenewing`, `recurring_authorized=true`, and
+the nonzero `aggregate_policy_sha` pinned to the independently verified
+same-account capacity anchor. The positively verified runtime also requires
+`SMARTCAMPUS_ASSISTANT_AXFORGE_PUBLIC_BOUNDED_GATE=owner-reviewed-bounded-v1`.
+No installation or default build populates the anchor, permission or secrets.
+
+Use an independently checked conservative cutoff before the earliest
+plausible account refill (no exact UTC reset is fabricated from the
+displayed refill date), short fixed-intent transport, and 15-minute
+current signed evidence. The native account ledger owns reservations,
+2.7M gross cap of the 3M Free grant, outside charges/holds and unknowns.
+It must count historical gross across approvals, Vercel deployments and
+key rotation, keep one outstanding exact marker, and fail closed on a
+pending/unknown outcome or a cutoff. Nothing renews at local midnight, a
+new key/deployment, or a date-only vendor display. Existing independent
+public PDF/source/rights and exact named consent remain required; no
+private source opt-in path or automatic fallback is enabled.
+
+The authenticated scope response exposes the mode and availability, not
+account evidence, credential hints, remaining tokens or date estimates.
+For bounded recurring mode the user can deliberately choose a second fixed
+intent only after a prior known result and a fresh positive authenticated
+availability read. A lost ACK makes no second send; the UI can read saved
+history using the same request key, and consent remains revocable when
+availability closes. Both R5 and R6 browser fixtures are available via
+`node http-tests/axforge-public-panel.browser.mjs` with optional
+`--bounded` and `CHROMIUM_EXECUTABLE`. This documentation is not a
+real production entitlement or an approved substitution for existing QA.
+
+### R6 native overlay and evidence order
+
+After exact R5 native/witness/housekeeping, independently reviewed owner-only
+`axforge_public_bounded_nonrenewing_candidate.sql` installs an **empty**
+anchoring table. It does not authorize repeat dispatch for any account. Real
+adoption must pause and drain the original account/credential, use fresh
+independent wallet/sole-writer proof, and carry exact gross history plus
+explicit outside usage/holds floors. Signed external bounds must agree with
+the persistent monotone bounds, not outrank them or disappear when a manifest
+is withdrawn. If the historical synthetic Ax writer exists, the bounded
+route requires its exact enabled new-write veto; a quiet read alone is not
+exclusive-writer proof. Already-existing accounting may settle, but no
+fresh historical hold may start after adoption. Recheck the veto at mark,
+launch and publication. Separate Preview/manual writer exclusivity is still
+a reviewed operational prerequisite, not something one tenant's trigger can
+enforce. Keep the real account at zero paid/bonus balances, forbid
+paid continuation and automatic top-up, and conservatively stop at the
+verified earlier cutoff. The same preserved charge data is used for all
+approvals. Do not rotate or replace the key to obtain a new cap.
+
+Local numeric ledger and backwards-compatibility tests are
+`check_axforge_public_bounded_r6_single.py` and
+`check_axforge_public_r5_under_r6_single.py` (each on a separately initialized
+disposable PG16 data directory, taking PostgreSQL executable + data path).
+For repeat-user app and real PostgreSQL integration with synthetic scope:
+`python -I -B tools/full_syllabus/check_axforge_public_joint_single.py <PG16 bindir> --bounded`.
+Use `--one-shot-under-overlay` to verify both unchanged R5 app outcomes
+with the new schema present but no recurring anchor seeded.
+A separate two-backend native test uses
+`check_axforge_public_bounded_race_setup_single.py` and
+`check_axforge_public_bounded_race_loopback.py`: seed a fresh private local
+PG16 directory, start it password-protected on 127.0.0.1 with no Unix
+sockets and the explicit test fixture GUC, then pass its port and ephemeral
+test password via `AX_R6_TEST_PORT` and `AX_R6_TEST_PASSWORD`. It exercises
+two actual backend PIDs, not a sequential script labeled concurrent.
+None of these fixtures uses a real provider, fresh student data, or hosted DB.

@@ -21,7 +21,7 @@ from ...routes.v2.assistant import AssistantFailure, AssistantQuestion, Assistan
 from .axforge_public_delivery import (GATE, MODE, MODEL, Marked, PriorAdmission, PublicOutcome, ReviewedSource,
     compile_public_wire, deliver_public, prepare_public_history)
 from .axforge_public_notice import DIGEST, VERSION
-from .axforge_public_policy import DIRECT, RECIPIENT, _digest, verify_public_policy
+from .axforge_public_policy import BOUNDED, ONE_SHOT, DIRECT, RECIPIENT, _digest, verify_public_policy
 from .phase2_axforge_authority import load_public_review_pins as load_preview_pins
 from .production_bootstrap import _PINS, _TOKENS, _public_keys, resolve_production
 from .vercel_identity import verify_vercel_identity
@@ -135,7 +135,8 @@ class ProductionPublicService:
             grant=verify_public_policy(self.env,expected=expected,public_policy_keys=self.pins,
                 manifest=_value(row,"manifest"),capsule=_value(row,"issue_capsule"),sequence=_value(row,"ax_issue"),
                 revoke_capsule=_value(row,"revoke_capsule"),revoke_sequence=_value(row,"ax_revoke"),now=self.now)
-            if (grant is None or grant.delivery_mode!=DIRECT or grant.notice_sha!=DIGEST or grant.wire_model!="qwen3.8-27b"
+            if (grant is None or grant.funding_mode not in (ONE_SHOT,BOUNDED) or grant.delivery_mode!=DIRECT
+                or grant.notice_sha!=DIGEST or grant.wire_model!="qwen3.8-27b"
                 or _value(row,"edition_id")!=grant.edition or not _digest(_value(row,"source_fingerprint"))):
                 return Bound(rev,None,row,None,expected)
             guard=dict(rev,base_issue=base.issue_sequence,base_expires=base.expires_at,ax_issue=grant.authority_sequence,
@@ -153,7 +154,8 @@ class ProductionPublicService:
         safe_scope=x.grant is not None
         available=await self.positive_available(actor,thread,x.guard) if safe_scope else False
         accepted=safe_scope and type(_value(x.row,"consent_epoch")) is int
-        return available,accepted,_value(x.row,"withdrawable") is True
+        mode=x.grant.funding_mode if safe_scope and x.grant.funding_mode in (ONE_SHOT,BOUNDED) else "closed"
+        return available,accepted,_value(x.row,"withdrawable") is True,mode
 
     async def positive_available(self,actor,thread,guard):
         try:

@@ -18,7 +18,7 @@ import math
 import re
 import time
 
-from .axforge_public_policy import (DIRECT, GATE, MODE, MODEL, MAX_ACCOUNT, NOTICE, RECIPIENT, PublicPolicy, _INTENTS,
+from .axforge_public_policy import (DIRECT, GATE, MODE, MODEL, MAX_ACCOUNT, NOTICE, RECIPIENT, ONE_SHOT, BOUNDED, BOUNDED_GATE, BOUNDED_GATE_VALUE, PublicPolicy, _INTENTS,
     _LANGUAGE, _SLOTS, _canonical, _digest, _pairs, encode_curated_edition)
 from .contracts import WireReply
 from .phase2_axforge_preview import WIRE_ALIAS
@@ -286,13 +286,15 @@ async def deliver_public(env,source,grant,*,intent,language,native,platform_curr
     The native writer owns the account hold, 15/day and final publication.
     """
     def active():
-        return (isinstance(env,Mapping) and type(grant) is PublicPolicy and
+        return (isinstance(env,Mapping) and type(grant) is PublicPolicy and grant.funding_mode in (ONE_SHOT,BOUNDED) and
                 env.get(GATE)==MODE and env.get("VERCEL")=="1" and
                 env.get("VERCEL_ENV")==env.get("VERCEL_TARGET_ENV")=="production"
                 and env.get("VERCEL_GIT_COMMIT_SHA")==grant.build_sha
                 and env.get("VERCEL_DEPLOYMENT_ID")==grant.deployment
                 and env.get("SMARTCAMPUS_PRODUCTION_SUPABASE_REF")==grant.tenant
                 and env.get("SMARTCAMPUS_ASSISTANT_PERSONAL_METER_GATE")=="personal-canonical-v1"
+                and (grant.funding_mode!=BOUNDED or env.get(BOUNDED_GATE)==BOUNDED_GATE_VALUE
+                     and _digest(grant.aggregate_policy_sha))
                 and grant.reviewed_at<=clock()<grant.expires_at and platform_current(source,grant) is True)
     async def freshly_current():
         return active() and (refresh_authority is None or await refresh_authority() is True) and active()

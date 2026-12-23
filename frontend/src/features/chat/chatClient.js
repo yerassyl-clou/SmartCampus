@@ -241,6 +241,8 @@ export function createChatClient(call) {
       const {data} = await call('GET',publicPath(thread),{signal})
       const n = data?.notice
       if (typeof data?.available!=='boolean' || typeof data?.accepted!=='boolean' || typeof data?.withdrawable!=='boolean' ||
+          !['single_use_no_rollover','bounded_nonrenewing','closed'].includes(data?.capacity_mode) ||
+          (data.available && data.capacity_mode==='closed') ||
           n?.version!==publicAxNotice || n?.provider!=='axforge' || n?.model!==publicAxModel ||
           n?.operator!=='AxForge' || !sha(n.sha256) ||
           [...locales].some(lang=>!textValue(n.disclosure?.[lang],1400))) throw new ChatApiError()

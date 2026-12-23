@@ -11,7 +11,7 @@ const path='/threads/'+thread+'/assistant/public-material'
 const digest='465d22c360fe0c85e4d99d5684c28a53cbe5a431f927ba1d48fca0f868e21b1e'
 const verified={verified:true,allowed_mode:'workspace',role:'student',consent_state:'accepted',
   current_notice_version:'test',notice_version:'test'}
-const scope={available:true,accepted:false,withdrawable:false,notice:{provider:'axforge',operator:'AxForge',
+const scope={available:true,accepted:false,withdrawable:false,capacity_mode:'single_use_no_rollover',notice:{provider:'axforge',operator:'AxForge',
   model:'qwen3.8-27b-nvfp4',version:'axforge-public-eea-overnight-ram-v1',sha256:digest,
   disclosure:{en:'Exact terms',ru:'Точные условия',kk:'Нақты шарттар'}}}
 const saved={role:'assistant',id:key,provider:'axforge',model:'qwen3.8-27b-nvfp4',locale:'ru',kind:'grounded',outcome:'partial',
@@ -63,5 +63,14 @@ test('default transport closed and no reply with substitute model can enter cano
   for (const patch of [{model:'qwen3.8-27b'},{provider:'cloudflare'},{outcome:'conflict'}]) {
     const client=createChatClient(async()=>({data:{...saved,...patch}}))
     await assert.rejects(client.publicAxSend(thread,{intent:'summary',language:'en'},{idempotencyKey:key}))
+  }
+})
+
+
+test('public capacity status admits exact recurring mode but no guessed aliases or closed-positive result',async()=>{
+  const client=mode=>createChatClient(async()=>({data:{...scope,capacity_mode:mode}}))
+  assert.equal((await client('bounded_nonrenewing').publicAxStatus(thread)).capacity_mode,'bounded_nonrenewing')
+  for (const mode of [undefined,true,'bounded_nonrenewing_v1','closed','monthly','single_use_no_rollover ']) {
+    await assert.rejects(client(mode).publicAxStatus(thread))
   }
 })

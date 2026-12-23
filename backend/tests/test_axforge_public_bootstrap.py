@@ -70,7 +70,7 @@ def test_native_write_uses_exact_accept_and_revocation_guard_and_literals(monkey
     disabled=replace(assembled,guard=None,grant=None)
     monkeypatch.setattr(svc,"current",lambda *_:disabled)
     assert not run(svc.save_consent(str(source.actor),source.thread,key,True))
-    assert run(svc.scope_status(str(source.actor),source.thread))==(False,False,True)
+    assert run(svc.scope_status(str(source.actor),source.thread))==(False,False,True,"closed")
     assert run(svc.save_consent(str(source.actor),source.thread,key,False))
     assert seen==[(True,True),(False,False)]
 
@@ -249,7 +249,30 @@ def test_consumed_account_hides_new_offer_without_revoke_or_same_key_replay_loss
         pytest.fail(sql)
     monkeypatch.setattr(service,"one",query)
     monkeypatch.setattr(service,"replay",lambda *_:d.PublicOutcome("grounded"))
-    assert run(service.scope_status(str(source.actor),source.thread))==(False,True,True)
+    assert run(service.scope_status(str(source.actor),source.thread))==(False,True,True,"single_use_no_rollover")
     assert not run(service.save_consent(str(source.actor),source.thread,UUID(int=23),True))
     assert run(service.public_message(str(source.actor),source.thread,UUID(int=25),"assessment","en")).result=="grounded"
     assert run(service.save_consent(str(source.actor),source.thread,UUID(int=26),False))
+
+
+def test_bounded_read_only_ui_projection_exposes_mode_not_account_or_budget(monkeypatch):
+    env,source,grant=case()
+    recurring=replace(grant,funding_mode=b.BOUNDED,aggregate_policy_sha="9"*64)
+    bound=make_bound(source,recurring,env)
+    svc=b.ProductionPublicService(env,{},platform=lambda _:True)
+    monkeypatch.setattr(svc,"current",lambda *_:bound)
+    called=[]
+    def query(a,sql,params,**_):
+        called.append(sql)
+        assert params[0]==source.thread
+        return {"available":True}
+    monkeypatch.setattr(svc,"one",query)
+    api=FastAPI()
+    api.dependency_overrides[require_actor]=lambda:str(source.actor)
+    from backend.app.routes.v2.assistant_public_axforge import install_public_axforge_router
+    assert install_public_axforge_router(api,env,svc)
+    data=TestClient(api).get(f"/threads/{source.thread}/assistant/public-material").json()["data"]
+    assert data["available"] and data["accepted"] and data["withdrawable"]
+    assert data["capacity_mode"]=="bounded_nonrenewing"
+    assert set(data)=={"available","accepted","withdrawable","capacity_mode","notice"}
+    assert "admission_available" in called[0] and len(called)==1

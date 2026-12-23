@@ -6,16 +6,22 @@ const copy = {
     closed:'AxForge is not available for this material.',send:'Find excerpts',intent:'Syllabus topic',
     pending:'Availability or delivery could not be confirmed. No request will be resent automatically.',
     check:'Check saved answer',saved:'Answer verified in course chat history.',limited:'The shared limit was reached.',
+    one:'One approved request for this public pilot.',repeated:'A new request is available only after the previous request is accounted for.',
+    invalid:'No verified answer was saved. A completed request may still count toward your limit.',
     summary:'Overview',objective:'Objectives',assessment:'Grading',submission:'Deadlines',deliverable:'Final deliverable'},
   ru: {title:'Выдержки из открытого силлабуса',consent:'Разрешить AxForge для этого открытого силлабуса',
     revoke:'Отозвать согласие на AxForge',closed:'AxForge недоступен для этого материала.',send:'Найти выдержки',
     intent:'Раздел силлабуса',pending:'Не удалось подтвердить ответ. Запрос не будет отправлен повторно автоматически.',
     check:'Проверить сохранённый ответ',saved:'Ответ подтверждён в истории чата курса.',limited:'Общий лимит исчерпан.',
+    one:'Для этого пилота разрешён один запрос.',repeated:'Новый запрос доступен только после учёта предыдущего.',
+    invalid:'Проверенный ответ не сохранён. Завершённый запрос всё равно может учитываться в лимите.',
     summary:'Обзор',objective:'Цели',assessment:'Оценивание',submission:'Сроки',deliverable:'Итоговая работа'},
   kk: {title:'Ашық силлабустан үзінділер',consent:'Осы ашық силлабус үшін AxForge-қа рұқсат беру',
     revoke:'AxForge келісімін қайтарып алу',closed:'AxForge бұл материал үшін қолжетімді емес.',send:'Үзінділерді табу',
     intent:'Силлабус бөлімі',pending:'Жауап расталмады. Сұрау автоматты түрде қайталанбайды.',check:'Сақталған жауапты тексеру',
     saved:'Жауап курс чатының тарихында расталды.',limited:'Ортақ лимитке жеттіңіз.',
+    one:'Осы сынаққа бір сұрауға рұқсат берілген.',repeated:'Алдыңғы сұрау есепке алынған соң ғана жаңа сұрау қолжетімді.',
+    invalid:'Расталған жауап сақталмады. Аяқталған сұрау лимитке есептелуі мүмкін.',
     summary:'Шолу',objective:'Мақсаттар',assessment:'Бағалау',submission:'Мерзімдер',deliverable:'Қорытынды жұмыс'},
 }
 
@@ -64,6 +70,20 @@ export function AxForgePublicPanel({client,thread,locale,locked,onReceipt,onChec
     })
   }
 
+  async function refreshAfterKnown(signal, clearCode) {
+    // Never reopen from a stale offer or after unknown usage. Only a fresh
+    // authenticated positive read can reopen a bounded recurring control.
+    setScope(old=>old && {...old,available:false})
+    setStatus(clearCode)
+    if (scope?.capacity_mode!=='bounded_nonrenewing') return
+    try {
+      const next=await client.publicAxStatus(thread,{signal})
+      if (!signal.aborted && next.capacity_mode==='bounded_nonrenewing') setScope(next)
+    } catch {
+      // Preserve the verified result/revoke option, keep the next send closed.
+    }
+  }
+
   function send() {
     if (!scope?.available || !scope.accepted || locked || pending.current || inflight.current) return
     const key=crypto.randomUUID()
@@ -74,14 +94,16 @@ export function AxForgePublicPanel({client,thread,locale,locked,onReceipt,onChec
         await onReceipt(key,message.id,signal)
         signal.throwIfAborted()
         pending.current=null
-        setScope(old=>old && {...old,available:false}) // one dated nonrenewing public account slot
-        setStatus('saved')
+        await refreshAfterKnown(signal,'saved')
       } catch(error) {
         if (signal.aborted) return
         if (['assistant_daily_limit','assistant_rate_limit','unavailable_before_mark','route_unverified','capacity_unverified','personal_window_refresh'].includes(error?.code)) {
           pending.current=null
           if (error.code==='capacity_unverified') setScope(old=>old && {...old,available:false})
           setStatus(error?.code?.endsWith('_limit') || error.code==='capacity_unverified'?'limited':'closed')
+        } else if (error?.code==='invalid' || error?.code==='discarded') {
+          pending.current=null  // definite settled native result, never automatic resend
+          await refreshAfterKnown(signal,'invalid')
         } else setStatus('pending')
       }
     })
@@ -94,8 +116,7 @@ export function AxForgePublicPanel({client,thread,locale,locked,onReceipt,onChec
       if (await onCheck(key,signal)) {
         signal.throwIfAborted()
         pending.current=null
-        setScope(old=>old && {...old,available:false}) // readback cannot re-arm the consumed slot
-        setStatus('saved')
+        await refreshAfterKnown(signal,'saved')
       } else setStatus('pending')
     })
   }
@@ -104,6 +125,8 @@ export function AxForgePublicPanel({client,thread,locale,locked,onReceipt,onChec
   return <details className="sc-assistant-panel">
     <summary>{t.title} · AxForge</summary>
     <p lang={lang}>{scope.notice.disclosure[lang]}</p>
+    {scope.capacity_mode==='bounded_nonrenewing' && <small>{t.repeated}</small>}
+    {scope.capacity_mode==='single_use_no_rollover' && <small>{t.one}</small>}
     {scope.withdrawable && <button type="button" className="sc-action" disabled={busy} onClick={()=>consent(false)}>{t.revoke}</button>}
     {scope.accepted ? <>
       {scope.available && <>

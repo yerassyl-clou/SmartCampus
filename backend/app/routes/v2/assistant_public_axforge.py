@@ -12,7 +12,7 @@ from starlette.responses import JSONResponse
 
 from ...auth_v2 import require_actor
 from ...services.assistant.axforge_public_delivery import PublicOutcome
-from ...services.assistant.axforge_public_policy import MODEL, NOTICE, OPERATOR
+from ...services.assistant.axforge_public_policy import BOUNDED, ONE_SHOT, MODEL, NOTICE, OPERATOR
 from ...services.assistant.axforge_public_notice import DIGEST, DISCLOSURE
 from .assistant import AssistantMessage
 
@@ -38,7 +38,7 @@ class _Question(BaseModel):
 
 
 class ActivatedPublicService(Protocol):
-    async def scope_status(self,actor: str,thread_id: UUID) -> tuple[bool,bool,bool] | None: ...
+    async def scope_status(self,actor: str,thread_id: UUID) -> tuple[bool,bool,bool,str] | None: ...
     async def save_consent(self,actor: str,thread_id: UUID,key: UUID,accepted: bool) -> bool: ...
     async def public_message(self,actor: str,thread_id: UUID,key: UUID,intent: str,language: str) -> PublicOutcome: ...
 
@@ -79,10 +79,12 @@ def install_public_axforge_router(api,env,service: ActivatedPublicService | None
             return reply(request,"invalid_request",422)
         try:
             state=await service.scope_status(actor,thread_id)
-            if (type(state) is tuple and len(state)==3 and all(type(v) is bool for v in state)
-                and (state[0] or state[2])):
-                ready,accepted,withdrawable=state
-                return reply(request,{"available":ready,"accepted":accepted,"withdrawable":withdrawable,"notice":_NOTICE})
+            if (type(state) is tuple and len(state)==4 and all(type(v) is bool for v in state[:3])
+                and state[3] in (ONE_SHOT,BOUNDED,"closed")
+                and (state[0] or state[2]) and (not state[0] or state[3]!="closed")):
+                ready,accepted,withdrawable,mode=state
+                return reply(request,{"available":ready,"accepted":accepted,"withdrawable":withdrawable,
+                                      "capacity_mode":mode,"notice":_NOTICE})
         except Exception:
             pass
         return reply(request,"disabled",404)

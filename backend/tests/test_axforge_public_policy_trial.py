@@ -144,3 +144,39 @@ def test_exact_signed_public_wire_alias_remains_distinct_from_billed_model(singl
 def test_correctly_signed_but_unqualified_one_shot_public_mapping_rejected(changes):
     grant,*_=make(changes=_mapped(single=True)|changes)
     assert grant is None
+
+
+def bounded_fields():
+    return _mapped(single=True)|{"funding_mode":policy.BOUNDED,"recurring_authorized":True,"aggregate_policy_sha":"8"*64,"max_input":7012}
+
+
+def test_recurring_needs_exact_independent_mode_fields_and_second_runtime_gate():
+    good=bounded_fields()
+    reviewed,*_=make(changes=good,env_changes={policy.BOUNDED_GATE:policy.BOUNDED_GATE_VALUE})
+    assert reviewed and reviewed.funding_mode==policy.BOUNDED and reviewed.aggregate_policy_sha=="8"*64
+    no_gate,*_=make(changes=good)
+    wrong,*_=make(changes=good,env_changes={policy.BOUNDED_GATE:"1"})
+    assert no_gate is None and wrong is None
+    first,*_=make(changes=_mapped(single=True),env_changes={policy.BOUNDED_GATE:policy.BOUNDED_GATE_VALUE})
+    assert first and first.funding_mode==policy.ONE_SHOT and first.aggregate_policy_sha is None
+
+
+@pytest.mark.parametrize("changed",[
+    {"funding_mode":"bounded_nonrenewing_v1"},{"funding_mode":policy.ONE_SHOT},
+    {"recurring_authorized":False},{"recurring_authorized":1},
+    {"aggregate_policy_sha":"0"*64},{"aggregate_policy_sha":"8"*63},
+    {"max_input":7013},{"long_budget":True},{"no_rollover":False},
+    {"period_start":1},{"period_end":1},{"nonrenewing_cutoff":4102444800},
+    {"no_outstanding_unknown_meter":False},{"exclusive_current_writer":False},
+    {"no_paid_or_bonus_balance":False},{"delivery_mode":"automatic_fallback"},
+    {"outside_used_upper":2_699_999,"outside_holds_upper":2},
+])
+def test_recurring_signed_negative_never_promotes_r5_or_weakens_privacy_budget(changed):
+    value,*_=make(changes=bounded_fields()|changed,env_changes={policy.BOUNDED_GATE:policy.BOUNDED_GATE_VALUE})
+    assert value is None
+
+
+def test_recurring_cannot_be_encoded_as_manifest_without_signed_fields():
+    missing=_mapped(single=True)|{"funding_mode":policy.BOUNDED}
+    value,*_=make(changes=missing,env_changes={policy.BOUNDED_GATE:policy.BOUNDED_GATE_VALUE})
+    assert value is None
