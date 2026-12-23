@@ -22,6 +22,7 @@ from pydantic import ValidationError as PydanticValidationError
 from ..grading import grades
 from ..syllabus_evidence import passages
 from .context import FullSyllabusContext
+from .prompt import explicit_translation_locale, question_transform
 
 Status = Literal["grounded", "partial", "conflict", "missing", "clarify", "social"]
 Locale = Literal["en", "ru", "kk"]
@@ -525,7 +526,7 @@ def _matched_values(
 # Controlled paraphrases preserve the order of the topic and its modifiers.
 # Outside these forms, quote original text rather than guessing entailment.
 _TOPIC_LEAD = re.compile(
-    r"^(?:(?:the |this )?course (?:introduces|covers|explores|teaches|focuses on)|"
+    r"^(?:(?:the |this )?course (?:introduces|covers|explores|teaches|focuses on|gives an introduction to)|"
     r"(?:этот )?курс (?:знакомит с|охватывает|посвящён|посвящен|изучает)|"
     r"(?:осы )?пән(?:нің мақсаты)?|(?:main )?topics?|тем[аы]|тақырыбы)\b[\s:—-]*", re.I)
 _TOPIC_TERMS = [
@@ -555,14 +556,51 @@ def _topic_matches(clause: str, source: str) -> bool:
     return bool(subject and subject == _topic_key(clause))
 
 
-def _supported(clause: str, quotes: tuple[_LocatedQuote, ...]) -> bool:
+# Let short explanations rephrase an explicit definition without accepting
+# evidence merely because it contains the same words. Both the defined term
+# and its full defined meaning must still match, in the same order.
+_DEFINITION = re.compile(
+    r"^(.+?) (?:is defined as|определяется как) (.+)$", re.I,
+)
+_DEFINITION_EXPLANATION = re.compile(r"^(.+?) (?:means|означает) (.+)$", re.I)
+_PLAIN_LANGUAGE_LEAD = re.compile(
+    r"^(?:in (?:simple|plain) (?:terms|language)|проще говоря|қарапайым тілмен айтқанда),\s+", re.I,
+)
+_REQUESTED_DEFINITION = re.compile(
+    r"^(?:please )?(?:explain(?: the term)?|summari[sz]e the definition of) "
+    r"(?P<term>[^.!?;:,]{1,100}?)(?: in (?:simple|plain) (?:terms|language|words))?[.!?]?$"
+    r"|^(?:пожалуйста,? )?объясни(?:те)? (?:термин )?"
+    r"(?P<ru_term>[^.!?;:,]{1,100}?)(?: простыми словами)?[.!?]?$", re.I,
+)
+
+
+def _named_definition_term(term: str) -> str:
+    return re.sub(r"^(?:a|an|the) ", "", _key(term))
+
+
+def _requested_definition_term(question: str) -> str | None:
+    request = _REQUESTED_DEFINITION.fullmatch(_key(question))
+    return _named_definition_term(request["term"] or request["ru_term"]) if request else None
+
+
+def _definition_key(clause: str, pattern: re.Pattern = _DEFINITION) -> tuple[str, str] | None:
+    match = pattern.fullmatch(_key(clause).rstrip("."))
+    return match.groups() if match else None
+
+
+def _supported(clause: str, quotes: tuple[_LocatedQuote, ...], *, definition_term: str | None = None) -> bool:
     facts = _values(clause)
     flags = _flags(clause)
+    definition = _definition_key(clause, _DEFINITION_EXPLANATION) if definition_term and not facts and not flags else None
+    if definition and _named_definition_term(definition[0]) != definition_term:
+        definition = None
     for quote in quotes:
         for source in _candidate_sources(quote):
             if not flags == _flags(source) or flags != _flags(quote.surrounding):
                 continue
             if _key(clause) == _key(source) or not facts and _topic_matches(clause, source):
+                return True
+            if definition is not None and not _values(source) and definition == _definition_key(source):
                 return True
             if facts and _matched_values(facts, _values(source)) and _related(clause, source, numeric=True):
                 return True
@@ -715,11 +753,34 @@ def _requested_fields(question: str) -> tuple[frozenset[str], frozenset[str]]:
     return (labels & _ASSESSMENTS, frozenset(kinds)) if kinds else (frozenset(), frozenset())
 
 
+# Narrow exception: a generic request to reword one policy, not arbitrary
+# extra words that may name a different assignment or explicitly ask a date.
+_QUALITATIVE_POLICY_QUESTION = re.compile(
+    r"(?:please\s+)?(?:explain|summari[sz]e|translate) (?:the )?"
+    r"(?:(?:course|project|lab|assignment|exam|homework) )?"
+    r"(?:deadline|duration|credits?)(?: policy| rules| instructions)"
+    r"(?: in (?:plain|simple) (?:terms|language|words)| (?:in|into|to) (?:english|russian|kazakh))?"
+    r"[.!?]?", re.I,
+)
+
+
+def _qualitative_policy_requested(question: str, allowed_units: frozenset[str]) -> frozenset[str]:
+    if not _QUALITATIVE_POLICY_QUESTION.fullmatch(question.strip()):
+        return frozenset()
+    fields = {
+        "deadline": {"date"}, "credits": {"ects", "credits"}, "duration": {"hour", "minute"},
+    }
+    matching = frozenset(field for field, units in fields.items()
+                         if allowed_units <= units and _ALIASES[field].search(question))
+    return matching if len(matching) == 1 else frozenset()
+
+
 def _require_requested_fields(question: str, texts: list[str], status: Status) -> None:
     roles, allowed_units = _requested_fields(question)
     if not allowed_units:
         return
     found = set()
+    qualitative = _qualitative_policy_requested(question, allowed_units)
     requested_overview = bool(re.search(
         r"\b(?:what is covered|what (?:does|will) (?:the |this )?course cover|course overview|"
         r"о ч[её]м (?:этот|данный) курс|что изучают|что охватывает курс|курс не туралы)\b",
@@ -737,6 +798,12 @@ def _require_requested_fields(question: str, texts: list[str], status: Status) -
             # The claim has already passed same-source, exact-quote validation.
             # An explicitly requested course overview need not contain a grade.
             overview_found = True
+            continue
+        if (not measures and qualitative & _labels(text) and not _values(text)
+                and (not roles or roles & labels)):
+            # The claim already passed exact source, qualifier and scope
+            # checks. It still has to refer to the policy the student asked for.
+            found.update(labels)
             continue
         if not measures or not measures & allowed_units or measures - allowed_units:
             raise _Unsupported(AnswerRejection.SEMANTIC)
@@ -796,6 +863,34 @@ def _require_conflicts(status: Status, texts: list[str], snapshot: FullSyllabusC
     for key, values in possible.items():
         if len(values) > 1 and (status != "conflict" or values - selected[key]):
             raise ValidationError()
+
+
+_KAZAKH_LETTER = re.compile(r"[ӘәІіҢңҒғҮүҰұҚқӨөҺһ]")
+_KAZAKH_WORDS = frozenset(("бойынша", "немесе", "емтихан", "мамыр", "жоба", "және", "тапсыру"))
+
+
+def _has_translation_language(text: str, locale: Locale) -> bool:
+    # A good sentence cannot certify a different-language sentence in the
+    # same claim. Numbers alone do not select a language.
+    clauses = [clause for clause in _clauses(text) if _WORD.search(clause)]
+    return bool(clauses) and all(_translation_clause_language(clause, locale) for clause in clauses)
+
+
+def _translation_clause_language(clause: str, locale: Locale) -> bool:
+    # Conservative script evidence, not a language detector or an entailment
+    # check. One borrowed word in the requested script is never sufficient.
+    words = _WORD.findall(clause)
+    cyrillic = sum(bool(_CYRILLIC.search(word)) for word in words)
+    latin = sum(bool(_LATIN.search(word)) for word in words)
+    if locale == "en":
+        return latin > cyrillic and (not cyrillic or latin >= 2)
+    if cyrillic <= latin or (latin and cyrillic < 2):
+        return False
+    kazakh_words = {word.casefold() for word in words if _KAZAKH_LETTER.search(word)}
+    if locale == "kk":
+        return bool(kazakh_words and (len(kazakh_words) > 1 or
+                                    _KAZAKH_WORDS.intersection(word.casefold() for word in words)))
+    return not kazakh_words
 
 
 def _wrong_script(text: str, locale: Locale) -> bool:
@@ -1044,11 +1139,14 @@ def _line_matches(question: str, quote: _LocatedQuote, snapshot: FullSyllabusCon
 def _verify_claim(
     text: str, quotes: tuple[_LocatedQuote, ...], snapshot: FullSyllabusContext,
     *, locale: Locale, question: str, status: Status, requested_week: set[str], grading,
+    explicit_translation: bool = False, translation_excerpt_only: bool = False,
 ) -> tuple[str, str]:
     notes = _NOTES[locale]
     if not all(_line_matches(question, quote, snapshot) for quote in quotes):
         raise _Unsupported(AnswerRejection.SEMANTIC)
-    clauses = _clauses(text)
+    explain = question_transform(question) in ("explain", "summarize") and not _LINE_QUERY.search(question)
+    definition_term = _requested_definition_term(question) if explain else None
+    clauses = _clauses(_PLAIN_LANGUAGE_LEAD.sub("", text, count=1) if explain else text)
     if not clauses:
         raise ValidationError()
     render_text = text
@@ -1058,7 +1156,7 @@ def _verify_claim(
     week_heading_only = requested_week and exact_original and all(
         unit in ("week", "number") and number in requested_week for number, unit in numeric_values
     )
-    if different_script and numeric_values and not week_heading_only:
+    if different_script and numeric_values and not week_heading_only and not translation_excerpt_only:
         # Exact foreign-language grading rows remain visible in their
         # citations, but are not accepted as the answer assertion.
         raise _Unsupported(AnswerRejection.SEMANTIC)
@@ -1070,7 +1168,7 @@ def _verify_claim(
 
     quote_fallback = False
     if (
-        status in ("grounded", "partial")
+        status in ("grounded", "partial") and not explicit_translation
         and not requested_week and not _values(text) and not exact_original and _OVERVIEW_QUERY.search(question)
         and not (len(quotes) == 1 and _topic_matches(text, quotes[0].text))
         and all(_OVERVIEW_SOURCE.search(quote.surrounding) and _safe_quote_for_text(quote.text)
@@ -1099,7 +1197,7 @@ def _verify_claim(
                 )
             }
         else:
-            local = {i for i, quote in enumerate(quotes) if _supported(clause, (quote,))}
+            local = {i for i, quote in enumerate(quotes) if _supported(clause, (quote,), definition_term=definition_term)}
         if not local and not requested_week and _values(clause) and len(quotes) > 1:
             if grading is None:
                 grading = _grading_facts(snapshot)
@@ -1227,6 +1325,7 @@ def _validate(
         raise ValidationError()  # Multi-week aggregation is not inferred.
     withheld = AnswerRejection.SCHEMA if dropped else None
     verified = False
+    translation = explicit_translation_locale(question)
     for claim in result.claims:
         text = claim.text.strip()
         if not _safe_quote_for_text(text) or any(ord(char) < 32 for char in text):
@@ -1241,10 +1340,15 @@ def _validate(
             raise ValidationError(AnswerRejection.QUOTE) from None
         # Check provenance and safety for every claim, even those dropped
         # later. Do not allocate citation ordinals until the fact survives.
+        wrong_translation = translation is not None and not _has_translation_language(text, translation)
+        excerpt_only = wrong_translation and delivery and result.status != "conflict"
         try:
+            if wrong_translation and not excerpt_only:
+                raise _Unsupported(AnswerRejection.SEMANTIC)
             text, render_text = _verify_claim(
                 text, quotes, snapshot, locale=locale, question=question,
                 status=result.status, requested_week=requested_week, grading=grading,
+                explicit_translation=translation is not None, translation_excerpt_only=excerpt_only,
             )
         except _Unsupported as exc:
             if result.status == "conflict":
@@ -1256,7 +1360,14 @@ def _validate(
             text = excerpt
             render_text = notes["quote"] + ": «" + excerpt + "»"
         else:
-            verified = True
+            if excerpt_only:
+                # The claim and citations passed the same-source proof, but
+                # the requested language did not. Publish only cited originals.
+                withheld = AnswerRejection.SEMANTIC
+                originals = " ".join("«" + quote.text + "»" for quote in quotes)
+                render_text = notes["quote"] + ": " + originals
+            else:
+                verified = True
 
         used: set[int] = set()
         for quote in quotes:
