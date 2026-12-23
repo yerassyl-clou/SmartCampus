@@ -18,6 +18,7 @@ from .workspace import Key, Payload, page, require_actor, response
 from ...data.activity import record
 from ...data.assistant_release_pg import ReleaseSequencePin, lock_release_pin
 from ...data.workspace_pg import mutate, owned_deadline, transaction
+from ...services.assistant.contracts import PERSONAL_MARK_MIN_REMAINING_SECONDS
 from ...services.chat_v2 import answer, groq_request_logging_safe, groq_selector, GROQ_CHAT_URL, LEAD
 from ...services.deadline_candidates import extract_candidates
 from ...services.ordinary_groq_authority import (
@@ -554,12 +555,33 @@ def admit(db, actor, operation, budget, writer, pin):
             raise HTTPException(409, "operation_conflict")
         if result != "newly_marked" or type(mark["remaining_ms"]) is not int or not 0 < mark["remaining_ms"] <= 5000:
             raise HTTPException(503, "provider_unavailable")
-        return started + mark["remaining_ms"] / 1000
+        deadline = started + mark["remaining_ms"] / 1000
+        if deadline - monotonic() < PERSONAL_MARK_MIN_REMAINING_SECONDS:
+            raise HTTPException(429, "chat_limit")
+        return deadline
     except RaiseException as exc:
         if exc.diag.message_primary in ("ai_quota_reached", "ai_in_flight_limit_reached"):
             raise HTTPException(429, "chat_limit") from None
         if exc.diag.message_primary == "groq_capacity_unverified":
             raise HTTPException(503, "provider_unavailable") from None
+        raise
+
+
+def _prepare_ordinary_mark(db, actor, operation, writer, pin, grant, epoch, approved, fence_deadline):
+    # Keep the marker savepoint open through the caller's immediate COMMIT.
+    # Releasing it here adds a SQL round trip after the last deadline check.
+    db.execute("SAVEPOINT ordinary_groq_precommit")
+    try:
+        canonical_deadline = admit(db, actor, operation, 1500, writer, pin)
+        _bind_recipient_receipt(db,operation,grant,epoch,approved)
+        recipient_deadline = monotonic() + (grant.expires_at - time())
+        deadline = min(fence_deadline, canonical_deadline, recipient_deadline)
+        if deadline - monotonic() < PERSONAL_MARK_MIN_REMAINING_SECONDS:
+            raise HTTPException(429, "chat_limit")
+        return deadline
+    except Exception:
+        db.execute("ROLLBACK TO SAVEPOINT ordinary_groq_precommit")
+        db.execute("RELEASE SAVEPOINT ordinary_groq_precommit")
         raise
 
 
@@ -737,9 +759,10 @@ class _GroqBodyFence(SyncByteStream):
 
 
 class _GroqWireFence:
-    def __init__(self, commit_mark, release_live=None):
+    def __init__(self, commit_mark, release_live=None, *, canonical_precommit=False):
         self._commit_mark = commit_mark
         self._release_live = release_live
+        self._canonical_precommit = canonical_precommit
         self._deadline = None
         self._committed = False
         self._used = False
@@ -751,7 +774,8 @@ class _GroqWireFence:
         # Anchor before reserving/marking, never grant a fresh five seconds
         # to a receipt whose transaction was delayed.
         self._deadline = monotonic() + _GROQ_MARK_LEASE_SECONDS
-        canonical_deadline = self._commit_mark()
+        canonical_deadline = (self._commit_mark(self._deadline) if self._canonical_precommit
+                              else self._commit_mark())
         self._committed = True
         if canonical_deadline is not None:
             self._deadline = min(self._deadline, canonical_deadline)
@@ -787,11 +811,12 @@ class _GroqWireFence:
         request.stream = _GroqBodyFence(request.stream, self._remaining)
 
 
-def select_answer(body, rows, secret, before_send, observe_usage=None, *, release_live=None, eligible=None):
+def select_answer(body, rows, secret, before_send, observe_usage=None, *,
+                  release_live=None, eligible=None, canonical_precommit=False):
     if not secret or before_send is None or not groq_request_logging_safe():
         raise HTTPException(503, "provider_unavailable")
     tokens = 0  # Zero if no eligible excerpt or the prompt is too large.
-    fence = _GroqWireFence(before_send, release_live)
+    fence = _GroqWireFence(before_send, release_live, canonical_precommit=canonical_precommit)
 
     def usage(count):
         nonlocal tokens
@@ -928,14 +953,10 @@ def send(request: Request, ident: UUID, body: Question, key: Key, actor=Depends(
         elif not result:
             rows = _ordinary_context(db,course_id,body.question)
 
-        def before_send():
+        def before_send(fence_deadline):
             nonlocal commit_attempted, dispatched
-            # Roll back a denied reservation without losing the request receipt.
-            with db.transaction():
-                canonical_deadline = admit(db, actor, operation, 1500, writer, pin)
-                _bind_recipient_receipt(db,operation,grant,epoch,approved)
-                if monotonic() >= canonical_deadline:
-                    raise HTTPException(503, "provider_unavailable")
+            canonical_deadline = _prepare_ordinary_mark(db, actor, operation, writer, pin, grant,
+                                                        epoch, approved, fence_deadline)
             # No I/O until both marks are durable and both leases still hold.
             # Mark intent *before* the driver call: a lost ACK can mean either
             # durable marks or rollback. It never licenses a fallback/retry.
@@ -971,7 +992,7 @@ def send(request: Request, ident: UUID, body: Question, key: Key, actor=Depends(
                         result, tokens = select_answer(
                             body, rows, writer.secret, before_send, remember_usage,
                             release_live=lambda:_ordinary_release_still_live(actor,operation,writer,pin,grant),
-                            eligible=qualify)
+                            eligible=qualify, canonical_precommit=True)
                     except HTTPException as denied:
                         # Local fallback only follows a definite pre-commit
                         # denial. An unresolved commit is not a local turn.
