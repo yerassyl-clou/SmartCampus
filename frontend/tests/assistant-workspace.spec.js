@@ -12,7 +12,7 @@ const result={id:message,role:'assistant',text:'The final exam is worth 40%.',lo
   outcome:'grounded',provider:'openrouter',model:'z-ai/glm-5.3:free'}
 const operatingFixture={provider:'openrouter',model:'z-ai/glm-5.3:free',operator:'Approved operator',privacy_summary:'Fixture data policy.'}
 
-async function setup(page,{off=false,legacy=false,accepted=false,stale=false,hiddenSource=false,followUp=true,first=false,gate,malformed=false,technical=false,terminal=null,loseLocal=false,localClosed=false,readyLocal=true,statusGate,statusFailsOnRefresh=false,pausedRevocation=false}={}) {
+async function setup(page,{off=false,legacy=false,accepted=false,stale=false,hiddenSource=false,followUp=true,first=false,gate,malformed=false,technical=false,terminal=null,loseLocal=false,localClosed=false,readyLocal=true,autoComplete=false,statusGate,statusFailsOnRefresh=false,pausedRevocation=false}={}) {
   await page.addInitScript(()=>localStorage.setItem('sb-127-auth-token',JSON.stringify({
     access_token:'test-access',refresh_token:'test-refresh',token_type:'bearer',
     expires_at:Math.floor(Date.now()/1000)+3600,user:{id:'fake'},
@@ -90,6 +90,9 @@ async function setup(page,{off=false,legacy=false,accepted=false,stale=false,hid
       }
       const key=req.headers()['idempotency-key']
       if (key) calls.checks.push(key)
+      // Deterministically settle the simulated provider on its first
+      // same-key history read. The browser should not need a Retry click.
+      if (autoComplete && !acknowledged && key && key===calls.assistant[0]?.[1]) calls.complete()
       const acknowledged_id=(malformed || acknowledged) && key && calls.assistant.some(([,id])=>key===id)?message:undefined
       return reply({items:rows,next_cursor:null,acknowledged_id})
     }
@@ -167,7 +170,7 @@ test('status outage after selection never sends a draft through the ordinary rou
 })
 
 test('explicit consent, specific document, exact request retry and canonical source history',async({page})=>{
-  const calls=await setup(page)
+  const calls=await setup(page,{autoComplete:true})
   await page.getByRole('checkbox',{name:'AI for syllabus',exact:true}).check()
   await expect(page.getByText('Approved operator',{exact:true})).toBeVisible()
   await expect(page.getByText('Fixture data policy.')).toBeVisible()
@@ -186,12 +189,11 @@ test('explicit consent, specific document, exact request retry and canonical sou
   await expect(page.getByRole('button',{name:'Send',exact:true})).toBeEnabled()
   expect(calls.consent[0][0]).toEqual({notice_version:'assistant-v1',accepted:true,include_recent_context:false,include_tasks:false})
   await page.getByRole('button',{name:'Send',exact:true}).click()
-  await expect(page.getByRole('textbox')).toHaveValue('What is the final grade weight?')
-  calls.complete()
-  await page.getByRole('button',{name:'Retry',exact:true}).click()
   await expect(page.getByText(result.text)).toBeVisible()
   await expect(page.getByText('AI today · 1 of 15')).toBeVisible()
   expect(calls.assistant).toHaveLength(1)
+  expect(calls.local).toHaveLength(0)
+  expect(calls.checks).toContain(calls.assistant[0][1])
   expect(calls.assistant[0][0]).toEqual({question:'What is the final grade weight?',locale:'en',document_id:document,include_recent_context:false})
   expect(calls.legacy).toHaveLength(0)
   await page.getByRole('button',{name:'Open source'}).click()
@@ -215,16 +217,17 @@ test('explicit consent, specific document, exact request retry and canonical sou
 })
 
 test('canonical source removal is not overridden by metadata in POST',async({page})=>{
-  const calls=await setup(page,{accepted:true,hiddenSource:true})
+  const calls=await setup(page,{accepted:true,hiddenSource:true,autoComplete:true})
   await page.getByRole('checkbox',{name:'AI for syllabus',exact:true}).check()
   await page.getByRole('combobox',{name:'Syllabus',exact:true}).selectOption(document)
   await page.getByRole('textbox').fill('What is the final grade weight?')
   await page.getByRole('button',{name:'Send',exact:true}).click()
-  calls.complete()
-  await page.getByRole('button',{name:'Retry',exact:true}).click()
   await expect(page.getByText('[Source removed]',{exact:true})).toBeVisible()
   await expect(page.getByText('AI service and model',{exact:true})).toHaveCount(0)
   await expect(page.getByRole('button',{name:'Open source'})).toHaveCount(0)
+  expect(calls.assistant).toHaveLength(1)
+  expect(calls.local).toHaveLength(0)
+  expect(calls.checks).toContain(calls.assistant[0][1])
 })
 
 test('old 404 backend remains ordinary, with no assistant writes',async({page})=>{
@@ -291,7 +294,7 @@ test('long syllabus names and localized assistant fit supported viewport widths'
 
 
 test('follow-ups add just one opt-in flag and accurately disclose source lines',async({page})=>{
-  const calls=await setup(page)
+  const calls=await setup(page,{autoComplete:true})
   await page.getByRole('checkbox',{name:'AI for syllabus',exact:true}).check()
   await page.getByRole('combobox',{name:'Syllabus',exact:true}).selectOption(document)
   await expect(page.getByText(/Previous questions, answers and tasks are never sent/)).toBeVisible()
@@ -307,10 +310,10 @@ test('follow-ups add just one opt-in flag and accurately disclose source lines',
     document_id:document,include_recent_context:true})
   expect(calls.consent[0][0]).toEqual({notice_version:'assistant-v1',accepted:true,
     include_recent_context:true,include_tasks:false})
-  calls.complete()
-  await page.getByRole('button',{name:'Retry',exact:true}).click()
   await expect(page.getByText(result.text)).toBeVisible()
   expect(calls.assistant).toHaveLength(1)
+  expect(calls.local).toHaveLength(0)
+  expect(calls.checks).toContain(calls.assistant[0][1])
   await expect(thisQuestion).not.toBeChecked()
   await page.getByRole('textbox').fill('What about attendance?')
   await page.getByRole('button',{name:'Send',exact:true}).click()
