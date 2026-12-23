@@ -2,13 +2,25 @@
 -- Installation creates no account row, actor grant, key, capsule or active canary.
 BEGIN;
 SET LOCAL lock_timeout='3s';
+SET LOCAL statement_timeout='15s';
 DO $install$
 BEGIN
  IF current_setting('smartcampus.phase2_preview_install_ref',true) IS DISTINCT FROM 'tuzspnktaesibhpecrzo'
     OR to_regclass('smartcampus_private.preview_route_receipts') IS NULL
     OR to_regclass('smartcampus_private.production_admission') IS NOT NULL
     OR to_regprocedure('smartcampus_personal.mark(uuid,text,uuid,integer,uuid,text,text,boolean)') IS NULL
+    OR to_regclass('smartcampus_personal.activation') IS NULL
+    OR to_regclass('smartcampus_private.ordinary_groq_policy') IS NULL
+    OR to_regclass('smartcampus_private.groq_preview_one_shot') IS NULL
+    OR NOT EXISTS(SELECT FROM pg_catalog.pg_trigger t
+         WHERE t.tgrelid=to_regclass('public.ai_usage_ledger') AND t.tgname='groq_preview_exclusive_mark'
+           AND t.tgfoid=to_regprocedure('smartcampus_private.groq_preview_require_one_shot()')
+           AND t.tgenabled IN('O','A') AND t.tgdeferrable AND t.tginitdeferred)
  THEN RAISE EXCEPTION 'exact_phase2_preview_required'; END IF;
+ IF NOT EXISTS(SELECT FROM smartcampus_personal.activation a WHERE a.singleton AND a.phase='dormant' FOR SHARE)
+    OR NOT EXISTS(SELECT FROM smartcampus_private.ordinary_groq_policy g
+        WHERE g.singleton AND g.enforced AND NOT g.free_no_paid_verified AND g.valid_until IS NULL FOR SHARE)
+ THEN RAISE EXCEPTION 'phase2_preview_canonical_and_groq_writer_must_be_dormant'; END IF;
 END
 $install$;
 
@@ -21,6 +33,35 @@ CREATE TABLE smartcampus_private.phase2_preview_axforge_account (
  paused boolean NOT NULL DEFAULT true,
  revision bigint NOT NULL DEFAULT 0
 );
+-- Exactly one independently approved registered QA actor for this test DB.
+-- It confers no workspace/admin permissions and is initially empty.
+CREATE TABLE smartcampus_private.phase2_preview_axforge_qa_acl (
+ singleton boolean PRIMARY KEY DEFAULT true CHECK(singleton),
+ owner_key uuid NOT NULL,
+ deployment text NOT NULL CHECK(deployment~'^dpl_[A-Za-z0-9]{8,64}$'),
+ build_sha text NOT NULL CHECK(build_sha~'^[a-f0-9]{40}$'),
+ tenant text NOT NULL CHECK(tenant='tuzspnktaesibhpecrzo'),
+ document_id uuid NOT NULL,
+ source_original_sha text NOT NULL CHECK(source_original_sha~'^[a-f0-9]{64}$'),
+ source_text_sha text NOT NULL CHECK(source_text_sha~'^[a-f0-9]{64}$'),
+ valid_until timestamptz NOT NULL CHECK(isfinite(valid_until)),
+ disabled boolean NOT NULL DEFAULT true,
+ FOREIGN KEY(owner_key,document_id) REFERENCES public.documents(owner_key,id) ON DELETE CASCADE
+);
+CREATE FUNCTION smartcampus_private.phase2_axforge_qa_acl_scope() RETURNS trigger
+LANGUAGE plpgsql SET search_path='' AS $$
+BEGIN
+ IF (new.singleton,new.owner_key,new.deployment,new.build_sha,new.tenant,new.document_id,new.source_original_sha,new.source_text_sha,new.valid_until)
+   IS DISTINCT FROM
+    (old.singleton,old.owner_key,old.deployment,old.build_sha,old.tenant,old.document_id,old.source_original_sha,old.source_text_sha,old.valid_until)
+   OR new.disabled IS NOT TRUE
+ THEN RAISE EXCEPTION USING ERRCODE='42501',MESSAGE='phase2_axforge_qa_scope_immutable'; END IF;
+ RETURN NEW;
+END
+$$;
+CREATE TRIGGER phase2_axforge_qa_acl_revocation_only BEFORE UPDATE ON smartcampus_private.phase2_preview_axforge_qa_acl
+ FOR EACH ROW EXECUTE FUNCTION smartcampus_private.phase2_axforge_qa_acl_scope();
+
 CREATE TABLE smartcampus_private.phase2_preview_axforge_policy (
  approval text PRIMARY KEY CHECK(approval~'^[a-f0-9]{64}$'),
  manifest text NOT NULL CHECK(length(manifest) BETWEEN 300 AND 6000
@@ -115,7 +156,7 @@ CREATE INDEX phase2_axforge_attempt_account ON smartcampus_private.phase2_previe
 DO $acl$
 DECLARE t text;
 BEGIN
- FOREACH t IN ARRAY ARRAY['phase2_preview_axforge_account','phase2_preview_axforge_policy','phase2_preview_axforge_head',
+ FOREACH t IN ARRAY ARRAY['phase2_preview_axforge_qa_acl','phase2_preview_axforge_account','phase2_preview_axforge_policy','phase2_preview_axforge_head',
   'phase2_preview_axforge_attempt'] LOOP
    EXECUTE format('ALTER TABLE smartcampus_private.%I ENABLE ROW LEVEL SECURITY',t);
    EXECUTE format('REVOKE ALL ON smartcampus_private.%I FROM PUBLIC,anon,authenticated,service_role,smartcampus_workspace_api',t);
@@ -153,17 +194,29 @@ CREATE TRIGGER phase2_axforge_account_epoch BEFORE UPDATE OR DELETE ON smartcamp
 CREATE TRIGGER phase2_axforge_account_notruncate BEFORE TRUNCATE ON smartcampus_private.phase2_preview_axforge_account
  FOR EACH STATEMENT EXECUTE FUNCTION smartcampus_private.phase2_axforge_account_immutable();
 
-CREATE FUNCTION smartcampus_private.phase2_axforge_actor() RETURNS uuid
+CREATE FUNCTION smartcampus_private.phase2_axforge_subject() RETURNS uuid
 LANGUAGE plpgsql VOLATILE SECURITY DEFINER SET search_path='' AS $$
+DECLARE who uuid:=auth.uid();
 BEGIN
- IF current_setting('role',true) IS DISTINCT FROM 'smartcampus_workspace_api'
+ IF current_setting('role',true) IS DISTINCT FROM 'smartcampus_workspace_api' OR who IS NULL
     OR (nullif(current_setting('request.jwt.claims',true),'')::jsonb->>'iss')
        IS DISTINCT FROM 'https://tuzspnktaesibhpecrzo.supabase.co/auth/v1'
     OR public.current_user_has_active_consent() IS NOT TRUE
     OR smartcampus_private.workspace_access_status() IS DISTINCT FROM 'active'
-    OR smartcampus_private.api_operator() IS NOT TRUE
+    OR NOT EXISTS(SELECT FROM public.auth_profiles p WHERE p.owner_key=who AND p.account_class='registered' FOR SHARE)
  THEN RETURN NULL; END IF;
- RETURN auth.uid();
+ RETURN who;
+END
+$$;
+
+CREATE FUNCTION smartcampus_private.phase2_axforge_actor() RETURNS uuid
+LANGUAGE plpgsql VOLATILE SECURITY DEFINER SET search_path='' AS $$
+DECLARE who uuid:=smartcampus_private.phase2_axforge_subject();
+BEGIN
+ IF who IS NULL OR NOT EXISTS(SELECT FROM smartcampus_private.phase2_preview_axforge_qa_acl a
+   WHERE a.singleton AND a.owner_key=who AND NOT a.disabled AND a.valid_until>clock_timestamp() FOR SHARE)
+ THEN RETURN NULL; END IF;
+ RETURN who;
 END
 $$;
 
@@ -180,12 +233,29 @@ DECLARE
  tail text;
  ts timestamptz;
 BEGIN
- IF who IS NULL OR p_tenant IS DISTINCT FROM 'tuzspnktaesibhpecrzo' THEN RETURN; END IF;
+ IF who IS NULL OR p_tenant IS DISTINCT FROM 'tuzspnktaesibhpecrzo'
+    OR to_regclass('smartcampus_private.production_admission') IS NOT NULL
+    OR to_regclass('smartcampus_private.preview_route_receipts') IS NULL
+    OR NOT EXISTS(SELECT FROM smartcampus_personal.activation a WHERE a.singleton AND a.phase='dormant' FOR SHARE)
+    OR NOT EXISTS(SELECT FROM smartcampus_private.ordinary_groq_policy g
+       WHERE g.singleton AND g.enforced AND NOT g.free_no_paid_verified AND g.valid_until IS NULL FOR SHARE)
+    OR NOT EXISTS(SELECT FROM pg_catalog.pg_trigger t
+         WHERE t.tgrelid=to_regclass('public.ai_usage_ledger') AND t.tgname='groq_preview_exclusive_mark'
+           AND t.tgfoid=to_regprocedure('smartcampus_private.groq_preview_require_one_shot()')
+           AND t.tgenabled IN('O','A') AND t.tgdeferrable AND t.tginitdeferred)
+ THEN RETURN; END IF;
  PERFORM pg_advisory_xact_lock(11706102,1);
  SELECT q.* INTO f FROM smartcampus_private.phase2_preview_axforge_head h
  JOIN smartcampus_private.phase2_preview_axforge_policy q ON (q.approval,q.sequence)=(h.approval,h.sequence)
+ JOIN smartcampus_private.phase2_preview_axforge_qa_acl qa ON qa.singleton AND
+  (qa.owner_key,qa.deployment,qa.build_sha,qa.tenant,qa.document_id)=(q.owner_key,q.deployment,q.build_sha,q.tenant,q.document_id)
+ JOIN smartcampus_private.phase2_preview_axforge_account ac ON ac.singleton AND NOT ac.paused
+  AND ac.account_tag=q.manifest::jsonb->>'account_tag' AND ac.funding_mode=q.funding_mode
  WHERE h.deployment=p_deployment AND q.build_sha=p_sha AND q.tenant=p_tenant AND NOT q.revoked AND q.owner_key=who
- FOR SHARE OF h,q;
+  AND q.funding_mode='single_use_no_rollover' AND (q.manifest::jsonb->>'qa_actor_scope')='dedicated-synthetic-preview-single-use-v1'
+  AND qa.source_original_sha=q.manifest::jsonb->>'source_original_sha' AND qa.source_text_sha=q.manifest::jsonb->>'source_text_sha'
+  AND NOT qa.disabled AND qa.valid_until>=q.expires_at AND qa.valid_until>clock_timestamp()
+ FOR SHARE OF h,q,qa,ac;
  IF NOT FOUND THEN RETURN; END IF;
  k:=f.manifest::jsonb;
  SELECT m.chunk_count,m.text_sha256,m.source_proof,d0.source_sha256 INTO d FROM public.documents d0
@@ -362,7 +432,10 @@ CREATE FUNCTION smartcampus_private.phase2_axforge_settle(
  p_operation uuid,p_receipt uuid,p_deployment text,p_sha text,p_ref text,p_approval text,p_wire text,
  p_validated boolean,p_input int,p_output int,p_latency int
 ) RETURNS text LANGUAGE plpgsql VOLATILE SECURITY DEFINER SET search_path='' AS $$
-DECLARE who uuid:=smartcampus_private.phase2_axforge_actor(); q smartcampus_private.phase2_preview_axforge_attempt%ROWTYPE;
+-- Exact old receipt accounting is not a new authorization. If the QA
+-- ACL was revoked or the account paused after the wire, known usage
+-- can still settle as discarded without revealing a result.
+DECLARE who uuid:=smartcampus_private.phase2_axforge_subject(); q smartcampus_private.phase2_preview_axforge_attempt%ROWTYPE;
  target text;
  matched boolean;
 BEGIN
@@ -393,11 +466,15 @@ CREATE FUNCTION smartcampus_private.phase2_axforge_result(p_operation uuid,p_app
 RETURNS TABLE(state text,billed_input integer,billed_output integer,latency_ms integer,wire_model text)
 LANGUAGE sql VOLATILE SECURITY DEFINER SET search_path='' AS $$
  SELECT a.state,a.billed_input,a.billed_output,a.latency_ms,a.wire_model FROM smartcampus_private.phase2_preview_axforge_attempt a
+ JOIN smartcampus_private.phase2_preview_axforge_policy f ON f.approval=a.approval
  WHERE (a.operation,a.approval,a.owner_key)=(p_operation,p_approval,smartcampus_private.phase2_axforge_actor())
+ AND EXISTS(SELECT FROM smartcampus_private.phase2_axforge_locked(f.deployment,f.build_sha,f.tenant) live
+            WHERE live.approval=a.approval)
 $$;
 
 REVOKE ALL ON FUNCTION smartcampus_private.phase2_axforge_advance(),smartcampus_private.phase2_axforge_account_immutable(),
- smartcampus_private.phase2_axforge_actor(),smartcampus_private.phase2_axforge_match_meter(),
+ smartcampus_private.phase2_axforge_actor(),smartcampus_private.phase2_axforge_subject(),
+ smartcampus_private.phase2_axforge_qa_acl_scope(),smartcampus_private.phase2_axforge_match_meter(),
  smartcampus_personal.attach_phase2_preview_axforge(uuid,uuid,text,text,text,text)
  FROM PUBLIC,anon,authenticated,service_role,smartcampus_workspace_api;
 REVOKE ALL ON FUNCTION smartcampus_private.phase2_axforge_locked(text,text,text),

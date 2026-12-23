@@ -30,12 +30,18 @@ def fixture():
     return key,row,doc
 
 
-def test_bundled_default_empty_and_separate_from_production_registry():
+def test_empty_schema_and_reviewed_bundle_are_separate_from_production_registry():
     public,row,doc=fixture()
-    assert auth.load_public_review_pins(other_release_pins={})=={}
+    assert auth.decode_public_review_pins(doc(),other_release_pins={})=={}
     p=auth.decode_public_review_pins(doc(row),other_release_pins={})
     assert p[row["kid"]].public_key.public_bytes_raw()==public.public_bytes_raw()
-    assert row["kid"] not in platform._public_keys(platform._PINS)[1]
+    other=platform._public_keys(platform._PINS)[1]
+    bundled=auth.load_public_review_pins(other_release_pins=other)
+    assert bundled.keys().isdisjoint(other.keys())
+    assert all(kid.startswith("phase2-axforge-preview-") for kid in bundled)
+    assert {pin.public_key.public_bytes_raw() for pin in bundled.values()}.isdisjoint(
+        pin.public_key.public_bytes_raw() for pin in other.values()
+    )
 
 
 @pytest.mark.parametrize("purpose",["issue","revoke","groq-ordinary","groq-preview"])

@@ -48,6 +48,7 @@ _FIELDS = frozenset((
     "no_paid_plan_or_topup","exact_authenticated_catalog","exact_response_identity","actor_opt_in",
 ))
 _ONE_SHOT="single_use_no_rollover"
+_QA_SCOPE="dedicated-synthetic-preview-single-use-v1"
 _ONE_SHOT_FIELDS=frozenset(("funding_mode","no_rollover","cycle_reset_date_only","nonrenewing_cutoff","actual_vendor_used"))
 _WIRE_MAP_FIELDS=frozenset(("wire_billing_map","vendor_usage_evidence_sha","official_wire_docs_sha"))
 _POSITIVE = (
@@ -83,6 +84,7 @@ class PreviewPermit:
     quote: str = field(repr=False)
     key_digest: str = field(repr=False)
     wire_model: str
+    qa_scope_authorized: bool
     vercel_team_id: str
     vercel_project_id: str
     vercel_deployment_id: str
@@ -163,10 +165,12 @@ def verify_permit(row,target,actor,keys,*,now=time.time):
         d=json.loads(raw,object_pairs_hook=_parse_pairs)
         if type(d) is not dict or _canon(d)!=raw:
             return None
-        scopes=d.keys()
+        has_qa="qa_actor_scope" in d
+        scopes=d.keys()-{"qa_actor_scope"}
         mapped=scopes==_FIELDS|_ONE_SHOT_FIELDS|_WIRE_MAP_FIELDS
         single=mapped or scopes==_FIELDS|_ONE_SHOT_FIELDS
         if not single and scopes!=_FIELDS: return None
+        if has_qa and (not single or d["qa_actor_scope"]!=_QA_SCOPE): return None
         actual_wire = WIRE_ALIAS if mapped else MODEL
         if (d["schema"],d["tenant"],d["deployment"],d["sha"],d["hostname"],d["actor"],d["wire_model"],
             d["billing_model"],d["operator"],d["region"])!=(MODE,TENANT,*target.sql()[:2],target.backend_hostname,
@@ -231,7 +235,7 @@ def verify_permit(row,target,actor,keys,*,now=time.time):
         body=freeze_wire(quote,actual_wire)
         if body is None or not compare_digest(_sha(quote.encode("ascii")),d["quote_sha"]) or not compare_digest(_sha(body),d["wire_sha"]):
             return None
-        return PreviewPermit(proof,actor,body,d["wire_sha"],quote,d["credential_sha"],actual_wire,d["team"],d["project"],
+        return PreviewPermit(proof,actor,body,d["wire_sha"],quote,d["credential_sha"],actual_wire,has_qa,d["team"],d["project"],
                              target.vercel_deployment_id,d["expires_at"])
     except (PyJWTError,ValueError,KeyError,AttributeError,TypeError,UnicodeError,RecursionError,OverflowError):
         return None
@@ -295,7 +299,7 @@ async def preview_readiness(env,actor,*,request,keys,platform_ok,store,clock=tim
     if target is None or not _uid(actor): return False
     try:
         permit=verify_permit(await run_in_threadpool(store.review,actor,target),target,actor,keys,now=clock)
-        return (permit is not None and platform_ok(request,permit) is True
+        return (permit is not None and permit.qa_scope_authorized and platform_ok(request,permit) is True
                 and target_from_env(env)==target and clock()<permit.expires_at)
     except Exception:
         return False
@@ -309,7 +313,7 @@ async def canary(env,actor,operation,*,request,keys,platform_ok,store,transport=
     try:
         permit=verify_permit(await run_in_threadpool(store.review,actor,target),target,actor,keys,now=clock)
         def ready():
-            return (permit is not None and target_from_env(env)==target and clock()<permit.expires_at
+            return (permit is not None and permit.qa_scope_authorized and target_from_env(env)==target and clock()<permit.expires_at
                     and platform_ok(request,permit) is True and target_from_env(env)==target and clock()<permit.expires_at)
         if not ready():
             return {"status":"disabled"}
@@ -366,7 +370,7 @@ async def canary(env,actor,operation,*,request,keys,platform_ok,store,transport=
         return {"status":"send_pending"}
     if saved not in ("accepted","invalid","uncertain","discarded"):
         return {"status":"send_pending"}
-    if not ready():
+    if not ready() or not await preview_readiness(env,actor,request=request,keys=keys,platform_ok=platform_ok,store=store,clock=clock):
         return {"status":"disabled"}
     return _public({"state":saved,"billed_input":i,"billed_output":o,"latency_ms":duration,"wire_model":permit.wire_model})
 

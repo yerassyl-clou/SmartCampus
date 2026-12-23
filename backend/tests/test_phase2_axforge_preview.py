@@ -106,7 +106,7 @@ class DB:
 
 
 def test_actual_router_one_mock_request_same_key_replay_scope_and_no_exposed_content(monkeypatch):
-    env,_,keys,row,_=fixtures()
+    env,_,keys,row,_=fixtures(single_use_fields()|{"qa_actor_scope":ax._QA_SCOPE})
     db=DB(row)
     api=FastAPI()
     api.dependency_overrides[require_actor]=lambda:ACTOR
@@ -139,7 +139,7 @@ def quote_absent(response):
 
 @pytest.mark.parametrize("state", ["wrong_key","platform","alias","late","timeout","bad_usage"])
 def test_negative_cases_preserve_holds_and_never_auto_send(monkeypatch,state):
-    env,_,keys,row,_=fixtures()
+    env,_,keys,row,_=fixtures(single_use_fields()|{"qa_actor_scope":ax._QA_SCOPE})
     db=DB(row)
     if state=="wrong_key": env[ax.KEY]="AIza_wrong_provider"
     calls=[]
@@ -204,3 +204,23 @@ def test_pinned_one_shot_mapping_not_generic_model_normalization():
         {"billing_model":"qwen3.8-27b"},{"funding_mode":"exact_utc_30d"},{"wire_sha":sh(ax.freeze_wire(QUOTE))}):
         _,pin,keys,row,_=fixtures(mapped|bad)
         assert ax.verify_permit(row,pin,ACTOR,keys) is None
+
+
+@pytest.mark.parametrize("fields",[
+    {},single_use_fields(),mapped_one_shot_fields(),
+    {"qa_actor_scope":ax._QA_SCOPE},
+    single_use_fields()|{"qa_actor_scope":"old-admin-scope"},
+])
+def test_old_or_unreviewed_non_admin_scope_never_enters_send_lane(fields):
+    env,_,keys,row,_=fixtures(fields)
+    db=DB(row)
+    status=asyncio.run(ax.canary(env,ACTOR,OP,request=object(),keys=keys,
+        platform_ok=lambda *_:True,store=db))
+    assert status=={"status":"disabled"} and db.marks==0 and db.settles==0
+
+def test_new_signed_exact_scope_is_tagged_independently():
+    env,pin,keys,row,_=fixtures(mapped_one_shot_fields()|{"qa_actor_scope":ax._QA_SCOPE})
+    assert ax.verify_permit(row,pin,ACTOR,keys).qa_scope_authorized is True
+    db=DB(row)
+    assert asyncio.run(ax.preview_readiness(env,ACTOR,request=object(),keys=keys,platform_ok=lambda *_:True,store=db))
+    assert db.marks==0 and db.settles==0

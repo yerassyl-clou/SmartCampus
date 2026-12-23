@@ -110,7 +110,6 @@ export async function openWorkspaceSession(config, session, { signal: lifetime, 
     const requestSignal = AbortSignal.any([lifetime, signal, AbortSignal.timeout(longWrite ? 35000 : 15000)].filter(Boolean))
     requestSignal.throwIfAborted()
     requireOwnedPath(method, path)
-    if (path==='/_ops/phase2/axforge-canary' && eligibility.role!=='admin') throw new WorkspaceApiError('invalid-input')
     const checkingSend = method === 'GET' && path.startsWith('/threads/') && idempotencyKey !== undefined
     const key = method !== 'GET' || checkingSend ? requireWorkspaceUuid(idempotencyKey) : undefined
     let response

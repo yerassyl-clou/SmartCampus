@@ -20,7 +20,7 @@ export const v2Routes = Object.freeze({
   settings: {path: '/app/settings', access: 'verified-session'},
   admin: {path: '/app/admin', access: 'verified-admin'},
   ...(phase2GroqPreview ? {groqPreview: {path:'/app/ops/groq-preview',access:'verified-session'}} : {}),
-  ...(phase2AxForgePreview ? {axForgePreview: {path:'/app/ops/axforge-preview',access:'verified-admin'}} : {}),
+  ...(phase2AxForgePreview ? {axForgePreview: {path:'/app/ops/axforge-preview',access:'verified-session'}} : {}),
 });
 
 const privateRoutes = Object.values(v2Routes).filter(route => route.access.startsWith('verified'))

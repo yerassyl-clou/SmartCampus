@@ -54,8 +54,7 @@ export default function ServicePage({ session, authConfig, route, t, locale, sig
     ? reporting.createAdminSource(call) : null, [call, route.id, session.role, consentGranted])
   if (!consentGranted) return <Consent {...{session,t,signOut,recheck}}/>
   if (route.id === 'groqPreview' && phase2GroqPreview) return <GroqPreviewCanary call={call}/>
-  if (route.id === 'axForgePreview' && phase2AxForgePreview) return session.role==='admin' ?
-    <AxForgePreviewCanary call={call} locale={locale}/> : <Card><p role="alert">{t('analyticsUnavailable')}</p></Card>
+  if (route.id === 'axForgePreview' && phase2AxForgePreview) return <AxForgePreviewCanary call={call} locale={locale}/>
   if (route.id === 'profile') return <Profile {...{session,t}}/>
   if (route.id === 'settings') return <AccountControls {...{session,t,signOut,recheck}}/>
   if (route.id === 'admin') return source ? <AdminReport {...{source,t,locale}}/> :

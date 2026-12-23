@@ -60,7 +60,7 @@ export function AxForgePreviewCanary({call,locale='ru'}) {
 
   return <section aria-label={copy.title}>
     <h2>{copy.title}</h2>
-    <p>{copy.notice}</p>
+    {state!=='checking'&&state!=='closed'&&<p>{copy.notice}</p>}
     {state==='ready'&&<>
       <label><input type="checkbox" checked={confirmed} onChange={e=>setConfirmed(e.target.checked)}/> {copy.acknowledge}</label>
       <button type="button" disabled={!confirmed} onClick={run}>{copy.run}</button>

@@ -50,9 +50,14 @@ def call(*args,error=None):
         assert result.returncode==0,result.stderr
 
 def run():
-    single="--single" in sys.argv or "--single-unknown" in sys.argv
-    unknown="--single-unknown" in sys.argv
-    funding=mapped_one_shot_fields() if single else {}
+    paused="--single-pause" in sys.argv
+    single=paused or "--single" in sys.argv or "--single-unknown" in sys.argv or "--single-revoke" in sys.argv
+    unknown="--single-unknown" in sys.argv or "--single-revoke" in sys.argv
+    revoked="--single-revoke" in sys.argv
+    funding=(mapped_one_shot_fields()|{"qa_actor_scope":ax._QA_SCOPE}) if single else {}
+    outsider="44444444-4444-4444-8444-444444444444"
+    admin="11111111-1111-4111-8111-111111111111"
+    sessions={ACTOR:SESSION,outsider:UUID(int=199),admin:UUID(int=198)}
     with tempfile.TemporaryDirectory(prefix="sc-ax-p2-preview-",dir="/tmp") as tmp:
         base=Path(tmp)
         d=base/"data"
@@ -79,6 +84,15 @@ def run():
             sql("-c",flag,"-f",own,error="exact_phase2_preview_required")
             sql("-f",OPS/"preview_cloudflare_receipt.sql")
             sql("-f",own,error="exact_phase2_preview_required")
+            sql("-c",flag,"-f",own,error="exact_phase2_preview_required")  # Groq exclusive native guard absent
+            sql("-c","UPDATE smartcampus_private.ordinary_groq_policy SET enforced=true WHERE singleton")
+            sql("-c","SET smartcampus.groq_preview_install_ref='tuzspnktaesibhpecrzo'","-f",OPS/"ordinary_groq_protected_preview.sql")
+            sql("-c","ALTER TABLE public.ai_usage_ledger DISABLE TRIGGER groq_preview_exclusive_mark")
+            sql("-c",flag,"-f",own,error="exact_phase2_preview_required")
+            sql("-c","ALTER TABLE public.ai_usage_ledger ENABLE TRIGGER groq_preview_exclusive_mark")
+            sql("-c","UPDATE smartcampus_private.ordinary_groq_policy SET enforced=false WHERE singleton")
+            sql("-c",flag,"-f",own,error="phase2_preview_canonical_and_groq_writer_must_be_dormant")
+            sql("-c","UPDATE smartcampus_private.ordinary_groq_policy SET enforced=true WHERE singleton")
             sql("-c","CREATE TABLE smartcampus_private.production_admission(block boolean)")
             sql("-c",flag,"-f",own,error="exact_phase2_preview_required")
             sql("-c","DROP TABLE smartcampus_private.production_admission")
@@ -92,7 +106,7 @@ def run():
                 with dbconnect() as db:
                     assert role in ("smartcampus_workspace_api","anon","authenticated","service_role")
                     db.execute("SET LOCAL ROLE "+role)
-                    claims=dict(sub=actor,session_id=str(SESSION),role="authenticated",aud="authenticated",iss=issuer,
+                    claims=dict(sub=actor,session_id=str(sessions[actor]),role="authenticated",aud="authenticated",iss=issuer,
                         is_anonymous=False,exp=4_000_000_000,amr=[{"method":"oauth"}])
                     db.execute("SELECT set_config('request.jwt.claim.sub',%s,true),set_config('request.jwt.claims',%s,true)",
                        (actor,json.dumps(claims)))
@@ -108,9 +122,11 @@ def run():
                        fields["period_start"],fields["period_end"],fields.get("funding_mode","exact_utc_30d"),fields["wire_model"],
                        fields.get("cycle_reset_date_only"),fields.get("nonrenewing_cutoff"),fields["reviewed_at"],fields["expires_at"]))
             with dbconnect() as db:
-                db.execute("INSERT INTO auth.sessions(id,user_id) VALUES(%s,%s)",(SESSION,ACTOR))
-                db.execute("""UPDATE public.auth_profiles SET verified_consent=true,consent_version='privacy-v2',consent_accepted_at=now()
-                            WHERE owner_key=%s""",(ACTOR,))
+                for fixture,session in sessions.items():
+                    db.execute("INSERT INTO auth.sessions(id,user_id) VALUES(%s,%s)",(session,fixture))
+                    db.execute("UPDATE smartcampus_private.launch_participants SET issuer=%s WHERE owner_key=%s",(ISS,fixture))
+                    db.execute("""UPDATE public.auth_profiles SET verified_consent=true,consent_version='privacy-v2',consent_accepted_at=now()
+                                WHERE owner_key=%s""",(fixture,))
                 db.execute("INSERT INTO public.courses(id,owner_key,title) VALUES(%s,%s,'Synthetic only')",(COURSE,ACTOR))
                 db.execute("""INSERT INTO public.documents(id,owner_key,course_id,title,ingestion_status,is_syllabus,
                      source_sha256,source_format,page_count,source_bytes) VALUES(%s,%s,%s,'Synthetic rehearsal','ready',true,%s,'pdf',3,128)""",
@@ -129,12 +145,34 @@ def run():
             store=ax.PreviewStore(tx)
             assert store.review(ACTOR,target) is None
             seed_review(row,proof)
-            assert store.review(ACTOR,target) is None  # enrolled student is not the Preview operator
+            assert store.review(ACTOR,target) is None  # even a signed actor needs the native ACL
+            assert store.review(outsider,target) is None and store.review(admin,target) is None
             with dbconnect() as db:
-                db.execute("UPDATE smartcampus_private.launch_participants SET issuer=%s,role='operator' WHERE owner_key=%s",(ISS,ACTOR))
-                db.execute("UPDATE public.auth_profiles SET is_admin=true WHERE owner_key=%s",(ACTOR,))
-                db.execute("INSERT INTO public.operator_acl(owner_key) VALUES(%s)",(ACTOR,))
+                db.execute("""INSERT INTO smartcampus_private.phase2_preview_axforge_qa_acl
+                   (owner_key,deployment,build_sha,tenant,document_id,source_original_sha,source_text_sha,valid_until,disabled)
+                   VALUES(%s,%s,%s,%s,%s,%s,%s,to_timestamp(%s),false)""",
+                   (ACTOR,*record,DOC,proof["source_original_sha"],full,proof["expires_at"]+300))
+            with tx(ACTOR) as db:
+                assert db.execute("SELECT smartcampus_private.api_operator() AS allowed").fetchone()=={"allowed":False}
+            with tx(admin) as db:
+                assert db.execute("SELECT smartcampus_private.api_operator() AS allowed").fetchone()=={"allowed":True}
+            assert store.review(outsider,target) is None and store.review(admin,target) is None
+            if not single:
+                assert store.review(ACTOR,target) is None
+                permit=ax.verify_permit(row,target,ACTOR,pins)
+                assert permit and not permit.qa_scope_authorized
+                assert store.mark(ACTOR,OP,target,permit)["result"]=="route_unverified"
+                print("PASS prior exact-period/admin-shaped proof cannot arm the dedicated S8 single-use canary")
+                return
+            assert store.review(ACTOR,target) is None  # active ACL and signed proof are not enough: account is paused
+            with dbconnect() as db:
+                db.execute("UPDATE smartcampus_private.phase2_preview_axforge_account SET paused=false")
             assert store.review(ACTOR,target)==row
+            try:
+                with tx(ACTOR) as db:
+                    db.execute("SELECT * FROM smartcampus_private.phase2_preview_axforge_qa_acl")
+            except psycopg.errors.InsufficientPrivilege: pass
+            else: raise AssertionError("active QA actor could see live ACL rows")
             with tx(ACTOR,issuer="https://wrong.supabase.co/auth/v1") as db:
                 assert db.execute("SELECT * FROM smartcampus_private.phase2_axforge_locked(%s,%s,%s)",record).fetchone() is None
             for role in ("anon","authenticated","service_role"):
@@ -144,8 +182,11 @@ def run():
                 else: raise AssertionError("untrusted role read closed canary")
             permit=ax.verify_permit(row,target,ACTOR,pins)
             assert permit
-            assert store.mark(ACTOR,OP,target,permit)["result"]=="capacity_unverified"
             with dbconnect() as db:
+                db.execute("UPDATE smartcampus_private.phase2_preview_axforge_account SET paused=true")
+            assert store.mark(ACTOR,OP,target,permit)["result"]=="route_unverified"
+            with dbconnect() as db:
+                assert db.execute("SELECT count(*) AS n FROM smartcampus_private.phase2_preview_axforge_attempt").fetchone()=={"n":0}
                 db.execute("UPDATE smartcampus_private.phase2_preview_axforge_account SET paused=false")
                 db.execute("UPDATE public.courses SET deleted_at=now() WHERE id=%s",(COURSE,))
             assert store.mark(ACTOR,OP,target,permit)["result"]=="route_unverified"
@@ -160,7 +201,9 @@ def run():
                         assert db.execute("""SELECT a.receipt=m.receipt AS ok FROM smartcampus_private.phase2_preview_axforge_attempt a
                           JOIN smartcampus_personal.attempt m ON m.operation_id=a.operation WHERE a.operation=%s""",
                           (state["op"],)).fetchone()=={"ok":True}  # real commit observed before connect
-                        if state["delete_after_connect"]:
+                        if revoked:
+                            db.execute("UPDATE smartcampus_private.phase2_preview_axforge_qa_acl SET disabled=true")
+                        elif state["delete_after_connect"]:
                             db.execute("UPDATE public.documents SET deleted_at=now() WHERE id=%s",(DOC,))
                     return self
                 async def write(self,data,timeout=None): state["writes"].append(data)
@@ -169,6 +212,12 @@ def run():
                     self.done=True
                     if unknown:
                         return b"HTTP/1.1 503 Service Unavailable\r\nContent-Length: 0\r\n\r\n"
+                    if paused:
+                        # The exact request already crossed the fake wire. A real
+                        # successful reply has known usage, but is no longer publishable.
+                        assert b"".join(state["writes"]).endswith(ax.freeze_wire(QUOTE,proof["wire_model"]))
+                        with dbconnect() as db:
+                            db.execute("UPDATE smartcampus_private.phase2_preview_axforge_account SET paused=true")
                     raw=json.dumps(wire_reply(model=proof["wire_model"]).body).encode()
                     return b"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: "+str(len(raw)).encode()+b"\r\n\r\n"+raw
                 async def aclose(self): pass
@@ -184,11 +233,36 @@ def run():
                 app.dependency_overrides[require_actor]=lambda:ACTOR
                 assert install_phase2_axforge(app,env,keys=keys,platform_ok=lambda *_:True,store=store)
                 client=TestClient(app)
-                return lambda:client.post(ax.PATH,headers={"idempotency-key":str(oid)},json={"confirmation":"synthetic-only"})
+                if paused:
+                    assert client.get(ax.PATH).status_code==200
+                return client,lambda:client.post(ax.PATH,headers={"idempotency-key":str(oid)},json={"confirmation":"synthetic-only"})
 
             with patch.object(httpcore,"AnyIOBackend",FakeBackend):
-                send=endpoint(pins,OP)
+                client,send=endpoint(pins,OP)
                 first,repeat=send(),send()
+                if paused:
+                    assert first.status_code==repeat.status_code==client.get(ax.PATH).status_code==404,first.json()
+                    assert state["transport_runs"]==1 and len(state["writes"])>=2
+                    assert store.result(ACTOR,OP,permit) is None  # standalone cached-result check
+                    with dbconnect() as db:
+                        assert db.execute("""SELECT a.state,a.accounted,a.billed_input,a.billed_output,m.state AS canonical
+                           FROM smartcampus_private.phase2_preview_axforge_attempt a
+                           JOIN smartcampus_personal.attempt m ON m.operation_id=a.operation""").fetchall()==[
+                           {"state":"discarded","accounted":102,"billed_input":80,"billed_output":22,"canonical":"terminal"}]
+                        assert db.execute("SELECT count(*) AS n FROM public.messages").fetchone()=={"n":0}
+                        assert db.execute("SELECT count(*) AS n FROM smartcampus_private.groq_preview_dispatch").fetchone()=={"n":0}
+                    print("PASS account paused after wire: exact known usage settles as discarded; GET/result/replay denied; no message/other dispatch")
+                    return
+                if revoked:
+                    assert first.status_code==repeat.status_code==404,first.json()
+                    assert state["transport_runs"]==1 and state["writes"]==[]
+                    with dbconnect() as db:
+                        assert db.execute("""SELECT a.state,a.accounted,m.state AS canonical
+                           FROM smartcampus_private.phase2_preview_axforge_attempt a
+                           JOIN smartcampus_personal.attempt m ON m.operation_id=a.operation""").fetchone()==(
+                           {"state":"uncertain","accounted":1328,"canonical":"uncertain"})
+                    print("PASS S8 ACL revoked post-TLS: no bearer/body, inaccessible result, durable uncertain hold")
+                    return
                 assert first.json()["data"]==repeat.json()["data"] and first.json()["data"]["status"]==("uncertain" if unknown else "accepted"),first.json()
                 assert state["transport_runs"]==1 and len(state["writes"])>=2
                 heads,body=b"".join(state["writes"]).split(b"\r\n\r\n",1)
@@ -196,54 +270,38 @@ def run():
                 assert first.json()["data"]["wire_model"]==proof["wire_model"] and first.json()["data"]["model"]==ax.MODEL
                 assert full.encode() not in body and ACTOR not in first.text and DOC not in first.text
                 assert QUOTE not in first.text and SECRET not in first.text
+                if not unknown:
+                    assert store.result(ACTOR,OP,permit)["state"]=="accepted"
+                    with dbconnect() as db:
+                        db.execute("UPDATE smartcampus_private.phase2_preview_axforge_account SET paused=true")
+                    assert store.result(ACTOR,OP,permit) is None
+                    assert client.get(ax.PATH).status_code==send().status_code==404
+                    with dbconnect() as db:
+                        db.execute("UPDATE smartcampus_private.phase2_preview_axforge_account SET paused=false")
                 _,_,new_keys,new_row,new_proof=fixtures({"source_text_sha":full,"sequence":2,
                     "period_start":proof["period_start"],"period_end":proof["period_end"]}|funding)
                 seed_review(new_row,new_proof)
-                if single:
-                    # Renewing proof/operation cannot consume a second account
-                    # slot even after the original one-shot settled successfully.
-                    assert store.review(ACTOR,target)==new_row
-                    second=endpoint(new_keys,OP2)()
-                    assert second.status_code==409 and second.json()["error"]["code"]=="phase2_axforge_already_marked",second.json()
-                    assert state["transport_runs"]==1
-                    with dbconnect() as db:
-                        assert db.execute("""SELECT a.state,a.accounted,a.period_start,a.funding_mode,m.state AS canonical
-                          FROM smartcampus_private.phase2_preview_axforge_attempt a
-                          JOIN smartcampus_personal.attempt m ON m.operation_id=a.operation""").fetchall()==[
-                           {"state":"uncertain" if unknown else "accepted","accounted":1328 if unknown else 102,
-                            "period_start":None,"funding_mode":"single_use_no_rollover","canonical":"uncertain" if unknown else "terminal"}]
-                    sql("-c","UPDATE smartcampus_private.phase2_preview_axforge_account SET funding_mode='exact_utc_30d',first_period_start=now()",
-                        error="phase2_axforge_account_rebase")
-                    print("PASS native ASGI/read scope/no-rollover funding with no UTC period; second signed epoch cannot send, "
-                          + ("unknown hold preserved" if unknown else "settled usage preserved"))
-                    return
-                state.update(op=OP2,writes=[],delete_after_connect=True)
-                second=endpoint(new_keys,OP2)()
-                assert second.json()["data"]["status"]=="uncertain",second.json()
-                assert state["transport_runs"]==2 and state["writes"]==[],state["writes"]
+                # A new signed epoch cannot create a second account marker.
+                assert store.review(ACTOR,target)==new_row
+                _,send_second=endpoint(new_keys,OP2)
+                second=send_second()
+                assert second.status_code==409 and second.json()["error"]["code"]=="phase2_axforge_already_marked",second.json()
+                assert state["transport_runs"]==1
                 with dbconnect() as db:
-                    totals=db.execute("""SELECT a.state,a.accounted,p.state AS central FROM smartcampus_private.phase2_preview_axforge_attempt a
-                         JOIN smartcampus_personal.attempt p ON a.operation=p.operation_id ORDER BY a.marked_at""").fetchall()
-                    assert totals==[{"state":"accepted","accounted":102,"central":"terminal"},
-                                    {"state":"uncertain","accounted":1328,"central":"uncertain"}],totals
+                    assert db.execute("""SELECT a.state,a.accounted,a.period_start,a.funding_mode,m.state AS canonical
+                      FROM smartcampus_private.phase2_preview_axforge_attempt a
+                      JOIN smartcampus_personal.attempt m ON m.operation_id=a.operation""").fetchall()==[
+                       {"state":"uncertain" if unknown else "accepted","accounted":1328 if unknown else 102,
+                        "period_start":None,"funding_mode":"single_use_no_rollover","canonical":"uncertain" if unknown else "terminal"}]
                     assert db.execute("SELECT count(*) AS n FROM public.messages").fetchone()=={"n":0}
-                    db.execute("UPDATE public.documents SET deleted_at=NULL WHERE id=%s",(DOC,))
-                    # Explicitly recreate reviewed extraction proof only in
-                    # the fictional fixture: the real soft-delete trigger
-                    # intentionally removed it. A newer signed scope follows.
-                    db.execute("""INSERT INTO smartcampus_private.document_text_manifests(owner_key,document_id,chunk_count,text_sha256,source_proof)
-                       VALUES(%s,%s,3,%s,%s) ON CONFLICT(owner_key,document_id) DO NOTHING""",
-                       (ACTOR,DOC,full,Jsonb(dict(version=1,format="pdf",
-                        source_sha256=proof["source_original_sha"],pages=["ocr_verified"]*3))))
-                assert store.mark(ACTOR,UUID(int=99),target,permit)["result"]=="route_unverified"
-                _,_,third_keys,third_row,third_proof=fixtures({"source_text_sha":full,"sequence":3,
-                    "period_start":proof["period_start"],"period_end":proof["period_end"]})
-                seed_review(third_row,third_proof)
-                check=store.mark(ACTOR,UUID(int=99),target,ax.verify_permit(third_row,target,ACTOR,third_keys))
-                assert check["result"]=="capacity_unverified",check["result"]
-                sql("-c","UPDATE smartcampus_private.phase2_preview_axforge_attempt SET state='invalid' WHERE state='accepted'",
-                    error="phase2_axforge_settlement_immutable")
-            print("PASS exact operator ASGI, native Preview RLS and meter, single fake wire/replay, revoked source after TLS sends zero bearer/body; balances 102 and held 1328")
+                    assert db.execute("SELECT phase FROM smartcampus_personal.activation WHERE singleton").fetchone()=={"phase":"dormant"}
+                    assert db.execute("SELECT count(*) AS n FROM smartcampus_private.groq_preview_dispatch").fetchone()=={"n":0}
+                sql("-c","UPDATE smartcampus_private.phase2_preview_axforge_account SET funding_mode='exact_utc_30d',first_period_start=now()",
+                    error="phase2_axforge_account_rebase")
+                sql("-c","UPDATE smartcampus_private.phase2_preview_axforge_qa_acl SET owner_key='44444444-4444-4444-8444-444444444444'",
+                    error="phase2_axforge_qa_scope_immutable")
+                print("PASS scoped non-admin S8 vs normal student/admin, second signed epoch cannot send, "
+                      + ("unknown hold preserved" if unknown else "settled usage preserved"))
         finally:
             call(PG/"pg_ctl","-D",d,"-m","immediate","-w","stop")
 

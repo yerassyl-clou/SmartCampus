@@ -49,15 +49,20 @@ test('real verified transport uses just the code-owned AxForge endpoint and synt
   assert.ok(calls.every(c=>c.authorization==='Bearer synthetic-test-token'))
 })
 
-test('student and off-build flags cannot reach the canary path',async t=>{
-  let calls=0
-  t.mock.method(globalThis,'fetch',async()=>{calls++;return new Response(JSON.stringify({request_id:'mock',data:{...verified,role:'student'}}),{status:200})})
+test('unlisted registered actor may only check the server ACL; off-build still cannot reach the path',async t=>{
+  const calls=[]
+  t.mock.method(globalThis,'fetch',async(url,options)=>{
+    calls.push([url,options.method])
+    const session=url.endsWith('/session')
+    return new Response(JSON.stringify(session ? {request_id:'mock',data:{...verified,role:'student'}} :
+      {request_id:'scope',error:{code:'phase2_axforge_disabled'}}),{status:session?200:404})
+  })
   const open=await previewTransport()
   const student=await open({apiOrigin:''},{access_token:'student-fixture'})
-  await assert.rejects(student.call('GET',axForgeCanaryPath))
+  await assert.rejects(createAxForgeCanarySource(student.call).review(),{code:'phase2_axforge_disabled'})
   const closed=await closedSession({apiOrigin:''},{access_token:'closed-fixture'})
   await assert.rejects(closed.call('GET',axForgeCanaryPath))
-  assert.equal(calls,2)
+  assert.deepEqual(calls,[['/api/v2/session',undefined],['/api/v2'+axForgeCanaryPath,'GET'],['/api/v2/session',undefined]])
 })
 
 test('mismatched provider identity, unknown meters and returned content do not render',async()=>{
