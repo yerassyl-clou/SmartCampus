@@ -8,13 +8,14 @@ from .assistant_follow_up_pg import check_references
 from .assistant_pg import (PreparedRequest, _assemble_locked_source, _consent_state,
                            _current_consent_epoch, _hash, _notice, _receipt, _synthetic_allowed,
                            matches_prepared_source, require_pinned_preview_fixture)
-from .assistant_release_pg import lock_production_release
+from .assistant_release_pg import ReleaseSequencePin, lock_production_release
 from .workspace_pg import transaction
 from ..routes.v2.assistant import AssistantFailure, AssistantMessage
 from ..routes.v2.pg_chat import digest, messages
 from ..services.assistant.context import ContextError, MAX_CHUNKS
 from ..services.assistant.contracts import ProviderResult
 from ..services.assistant.diagnostics import diagnostic
+from ..services.assistant.providers.cloudflare import MODEL as CLOUDFLARE_MODEL
 from ..services.assistant.validate import ValidatedAnswer, validate_for_delivery
 
 
@@ -49,7 +50,16 @@ def validate_delivery(source: PreparedRequest, payload, result: ProviderResult, 
         or type(result.output_tokens) is not int or not 1 <= result.output_tokens <= 4_000_000
     ):
         raise AssistantFailure("assistant_unavailable")
-    body = validate_for_delivery(result.content, source.source, locale=payload.locale, question=payload.question)
+    focused_partial = (
+        source.production_scope is True and type(source.release_pin) is ReleaseSequencePin
+        and source.preview_fixture_guard is None and source.declared_syllabus is True
+        and source.source.coverage == "manifest_verified"
+        and source.follow_up_refs is None and not source.include_recent_context and not source.include_tasks
+        and result.provider == "cloudflare" and result.model == CLOUDFLARE_MODEL
+        and result.finish_reason == "stop" and result.usage_known is True
+    )
+    body = validate_for_delivery(result.content, source.source, locale=payload.locale, question=payload.question,
+                                 allow_focused_original_partial=focused_partial)
     if body.withheld:
         diagnostic(result.provider, "validation", body.withheld.value, usage_known=result.usage_known)
     return CheckedDelivery(

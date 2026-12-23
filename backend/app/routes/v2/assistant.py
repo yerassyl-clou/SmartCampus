@@ -12,7 +12,7 @@ from typing import Annotated, Literal, Protocol
 from uuid import UUID
 from zoneinfo import ZoneInfo
 
-from fastapi import APIRouter, Depends, Request
+from fastapi import APIRouter, Depends, HTTPException, Request
 from pydantic import Field, StrictBool, field_validator, model_validator
 from starlette.responses import JSONResponse
 
@@ -42,6 +42,7 @@ ERRORS = {
     "send_pending": 409,
     "assistant_delivery_uncertain": 409,
     "assistant_operation_closed": 409,
+    "assistant_local_no_evidence": 409,
     "context_too_large": 422,
     "assistant_rate_limit": 429,
     "assistant_daily_limit": 429,
@@ -94,6 +95,10 @@ class AssistantQuestion(Payload):
         return value
 
 
+class ProvisionalQuestion(AssistantQuestion):
+    notice_version: Notice
+
+
 class ConsentState(Payload):
     accepted: StrictBool = False
     has_unrevoked: StrictBool = False
@@ -126,6 +131,17 @@ class Citation(Payload):
     chunk_id: UUID
     page_or_section: Annotated[str, Field(strict=True, min_length=1, max_length=300)]
     quote: Annotated[str, Field(strict=True, min_length=1, max_length=12000)]
+
+
+class ProvisionalExcerpt(Payload):
+    status: Literal["provisional_excerpt", "no_matching_excerpt"]
+    citations: Annotated[list[Citation], Field(max_length=2)]
+
+    @model_validator(mode="after")
+    def check_result_shape(self):
+        if bool(self.citations) != (self.status == "provisional_excerpt"):
+            raise ValueError("inconsistent provisional result")
+        return self
 
 
 class AssistantMessage(Payload):
@@ -208,6 +224,9 @@ def get_assistant_service(request: Request, actor=Depends(require_actor)) -> Ass
             return DisabledAssistant()
         # Never assign the result globally or feed it any request headers.
         return adapter.resolve(os.environ) or DisabledAssistant()
+    from ...services.assistant.preview_local_recovery import PreviewLocalRecovery, is_recovery_preview
+    if is_recovery_preview(os.environ):
+        return bound if type(bound) is PreviewLocalRecovery and bound.allows(request, actor) else DisabledAssistant()
     if bound is None:
         return DisabledAssistant()
     if (os.getenv("VERCEL_ENV") == "preview" and os.getenv("VERCEL_TARGET_ENV") == "preview"
@@ -255,10 +274,92 @@ def write_consent(request: Request, payload: ConsentWrite, key: Key,
 @router.post("/threads/{ident}/assistant/messages")
 def ask(request: Request, ident: UUID, payload: AssistantQuestion, key: Key,
         actor=Depends(require_actor), service=Depends(get_assistant_service)):
+    from ...services.assistant.preview_local_recovery import PreviewLocalRecovery
+
+    if type(service) is PreviewLocalRecovery:
+        try:
+            code = service.simulate(actor, ident, key, payload)
+        except AssistantFailure as exc:
+            return assistant_problem(request, exc)
+        if code is None:
+            # Deliberate opaque fault for the fixed synthetic key; no origin is
+            # claimed and no typed pre-send fallback code is generated.
+            return JSONResponse({"detail": "protected Preview fault simulation"}, status_code=503,
+                                headers={"Cache-Control": "private, no-store"})
+        return assistant_problem(request, AssistantFailure(code))
+
     try:
         data = service.ask(actor=actor, key=key, thread_id=ident, payload=payload)
         if any(citation.document_id != payload.document_id for citation in data.citations):
             raise AssistantFailure("assistant_unavailable")
     except AssistantFailure as exc:
+        from ...data.assistant_local_fallback import close_before_dispatch
+
+        try:
+            close_before_dispatch(actor, ident, key, payload, exc.code)
+        except (AssistantFailure, HTTPException):
+            # Do not mask the original outcome or imply a local receipt when
+            # its ownership, source eligibility, or commit is not confirmed.
+            pass
         return assistant_problem(request, exc)
     return response(request, data.model_dump(mode="json"))
+
+
+def _preview_recovery_scope(request, actor, ident, key, payload=None, *, lane, service=None):
+    from ...services.assistant.preview_local_recovery import PreviewLocalRecovery, is_recovery_preview
+
+    if not is_recovery_preview(os.environ):
+        return None
+    if service is None:
+        service = get_assistant_service(request, actor)
+    if type(service) is not PreviewLocalRecovery:
+        raise AssistantFailure("assistant_disabled")
+    kind = service.key_scope(ident, key, payload)
+    if (lane == "local" and kind == "opaque") or (lane == "excerpt" and kind != "opaque"):
+        raise AssistantFailure("assistant_operation_closed")
+    return service
+
+
+@router.get("/threads/{ident}/assistant/local-answer")
+def local_answer_status(request: Request, ident: UUID, key: Key, actor=Depends(require_actor)):
+    from ...data.assistant_local_fallback import recovery_status
+
+    try:
+        qa = _preview_recovery_scope(request, actor, ident, key, lane="status")
+        opts = {"qa_guard": qa.db_guard} if qa else {}
+        return response(request, recovery_status(actor, ident, key, **opts))
+    except AssistantFailure as exc:
+        return assistant_problem(request, exc)
+
+
+@router.post("/threads/{ident}/assistant/local-answer")
+def recover_local_answer(request: Request, ident: UUID, payload: AssistantQuestion, key: Key,
+                         actor=Depends(require_actor)):
+    """No model, external consent update, provider retry or provider result."""
+    from ...data.assistant_local_fallback import local_after_terminal
+
+    try:
+        qa = _preview_recovery_scope(request, actor, ident, key, payload, lane="local")
+        opts = {"qa_guard": qa.db_guard} if qa else {}
+        data = local_after_terminal(request, actor, ident, key, payload, **opts)
+    except AssistantFailure as exc:
+        return assistant_problem(request, exc)
+    return response(request, data)
+
+@router.post("/threads/{ident}/assistant/local-excerpt")
+def view_provisional_excerpt(request: Request, ident: UUID, payload: ProvisionalQuestion, key: Key,
+                             actor=Depends(require_actor), service=Depends(get_assistant_service)):
+    """Read only. Never publishes a chat message or starts a provider request."""
+    from ...data.assistant_provisional import approved_notice_manifest, provisional_excerpt
+
+    try:
+        qa = _preview_recovery_scope(request, actor, ident, key, payload, lane="excerpt", service=service)
+        approved = qa.notices() if qa else approved_notice_manifest(service, actor)
+        opts = {"qa_guard": qa.db_guard} if qa else {}
+        result = ProvisionalExcerpt.model_validate(
+            provisional_excerpt(actor, ident, key, payload, approved_notices=approved, **opts)
+        )
+    except AssistantFailure as exc:
+        return assistant_problem(request, exc)
+    return JSONResponse(response(request, result.model_dump(mode="json")),
+                        headers={"Cache-Control": "private, no-store"})

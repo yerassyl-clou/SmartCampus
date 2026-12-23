@@ -28,6 +28,7 @@ QUESTION = ("Please summarize the syllabus: course objective, grading breakdown,
             "submission cutoff, and closing deliverable.")
 _BRANCH = "integration/smartcampus-course-ai-v2"
 _COMBINED_BRANCH = "integration/smartcampus-assistant-multi-v1"
+_RELIABILITY_BRANCH = "integration/smartcampus-assistant-reliability"
 _GATE = "protected-synthetic-v2"
 _EXPIRE_SECONDS = 3 * 60 * 60
 _SHA = re.compile(r"[a-f0-9]{40}\Z", re.ASCII)
@@ -82,7 +83,7 @@ def _read_gate(env, now):
     if (type(now) not in (int, float) or not math.isfinite(now)
             or env.get("VERCEL") != "1" or env.get("VERCEL_ENV") != "preview"
             or env.get("VERCEL_TARGET_ENV") != "preview"
-            or branch not in (_BRANCH, _COMBINED_BRANCH)
+            or branch not in (_BRANCH, _COMBINED_BRANCH, _RELIABILITY_BRANCH)
             or env.get("SMARTCAMPUS_RELEASE_MODE") != "workspace"
             or env.get("SMARTCAMPUS_WORKSPACE_SERVICE") != "1"
             or env.get("SMARTCAMPUS_WORKSPACE_AUTH") != "1"

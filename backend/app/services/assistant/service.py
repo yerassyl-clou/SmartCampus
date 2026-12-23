@@ -29,6 +29,7 @@ from .orchestrator import (
 from .prompt import render, resolve_effective_locale
 from .providers._http import send_once
 from .routing_v2 import V2, SyntheticRoutingPlan
+from .timing import CANONICAL_CF_REQUEST_SECONDS
 from .validate import ValidationError
 
 _SUPPORTED = frozenset({"openrouter", "gemini", "cloudflare"})  # no parallel Groq ledger
@@ -126,7 +127,7 @@ class SynchronousAssistant:
                  send: Callable[..., WireReply] = send_once, monotonic: Callable[[], float] = time.monotonic,
                  utc_now: Callable[[], datetime] = _utc_now, production_scope: bool = False,
                  release_pin: ReleaseSequencePin | None = None, synthetic_routing_v2: bool = False,
-                 preview_fixture_guard=None):
+                 preview_fixture_guard=None, canonical_cf_long_read: bool = False):
         self._approved_notices = dict(approved_notices)
         self._routes_factory = routes_factory
         self._hooks_factory = hooks_factory
@@ -138,6 +139,11 @@ class SynchronousAssistant:
         self._release_pin = release_pin if self._production_scope else None
         self._v2 = synthetic_routing_v2 is True
         self._fixture_guard = preview_fixture_guard
+        self._canonical_cf_long_read = canonical_cf_long_read is True
+        if self._canonical_cf_long_read and (not self._production_scope or self._v2
+                or self._fixture_guard is not None or len(self._approved_notices) != 1
+                or next(iter(self._approved_notices.values())).provider != "cloudflare"):
+            self._enabled = False
         if self._production_scope and (self._v2 or type(self._release_pin) is not ReleaseSequencePin):
             self._enabled = False
         if self._fixture_guard is not None:
@@ -169,7 +175,7 @@ class SynchronousAssistant:
         # Host monotonic clock is used only in normal runtime; tests using a
         # different monotonic domain leave the request context unset.
         started = min(now, entry) if self._monotonic is time.monotonic and entry is not None else now
-        deadline = started + REQUEST_SECONDS
+        deadline = started + (CANONICAL_CF_REQUEST_SECONDS if self._canonical_cf_long_read else REQUEST_SECONDS)
         if now >= deadline:
             raise AssistantFailure("assistant_timeout")
 
@@ -233,7 +239,7 @@ class SynchronousAssistant:
             raise AssistantFailure("assistant_unavailable") from None
         if self._monotonic() >= deadline:
             raise AssistantFailure("assistant_timeout")
-        if not routes:
+        if not routes or self._canonical_cf_long_read and set(routes) != {"cloudflare"}:
             # No operation, counters or quota admission when all models were
             # ruled out before attempting a hold.
             raise AssistantFailure("assistant_unavailable")
@@ -324,7 +330,8 @@ class SynchronousAssistant:
         )
         dispatch_plan = (SyntheticRoutingPlan(routes, allow_fallback=chosen.allow_fallback) if self._v2 else routes)
         outcome = run_assistant(dispatch_plan, callbacks, send=send, monotonic=self._monotonic,
-                                started_at=started, production=self._production_scope)
+                                started_at=started, production=self._production_scope,
+                                canonical_cf_long_read=self._canonical_cf_long_read)
         observed.clear()
         if outcome.code == "completed":
             if isinstance(outcome.value, AssistantMessage):

@@ -77,7 +77,7 @@ export default function ServiceCourseDocuments({
             !['reserved','processing','ready','failed','uploading','uploaded'].includes(row.status)) {
           throw new Error('Invalid document')
         }
-        return {id:requireWorkspaceUuid(row.id),title:row.title,status:row.status}
+        return {id:requireWorkspaceUuid(row.id),title:row.title,status:row.status,version:row.version}
       }, signal)
       if (signal.aborted) return
       loaded = true

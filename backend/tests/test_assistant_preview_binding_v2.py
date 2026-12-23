@@ -120,7 +120,10 @@ def test_boot_fails_closed(case):
     assert not env.secret_reads
 
 
-@pytest.fixture(params=("integration/smartcampus-course-ai-v2", "integration/smartcampus-assistant-multi-v1"), ids=("existing-branch", "combined-branch"))
+@pytest.fixture(params=(
+    "integration/smartcampus-course-ai-v2", "integration/smartcampus-assistant-multi-v1",
+    "integration/smartcampus-assistant-reliability",
+), ids=("existing-branch", "combined-branch", "reliability-branch"))
 def lab(monkeypatch, request):
     now = int(time.time())
     env, row = values(now)
@@ -385,7 +388,10 @@ def test_actual_finite_boot_is_resolved_by_fastapi_and_not_in_production(monkeyp
     assert get_assistant_service(request) is revoke
 
 
-@pytest.mark.parametrize("approved_branch", ("integration/smartcampus-course-ai-v2", "integration/smartcampus-assistant-multi-v1"))
+@pytest.mark.parametrize("approved_branch", (
+    "integration/smartcampus-course-ai-v2", "integration/smartcampus-assistant-multi-v1",
+    "integration/smartcampus-assistant-reliability",
+))
 def test_integration_never_issues_v1_or_reuses_another_branch_approval(approved_branch):
     from backend.app.routes.v2.application import _bind_hosted_preview_assistant
 
@@ -412,19 +418,25 @@ def test_held_gate_does_not_advertise_follow_up(monkeypatch):
                                  payload=ConsentWrite(accepted=True, notice_version="qa")).follow_up_references
 
 
+@pytest.mark.parametrize("approved_branch", (
+    "integration/smartcampus-assistant-multi-v1", "integration/smartcampus-assistant-reliability",
+))
 @pytest.mark.parametrize(("key", "value", "revoke_only"), [
     ("VERCEL_GIT_COMMIT_REF", "main", False),
     ("VERCEL_GIT_COMMIT_REF", "integration/smartcampus-assistant-multi-v1-extra", False),
+    ("VERCEL_GIT_COMMIT_REF", "integration/smartcampus-assistant-reliability-extra", False),
+    ("VERCEL_GIT_COMMIT_REF", "integration/smartcampus-assistant-phase2", False),
+    ("SMARTCAMPUS_SUPABASE_URL", "https://wrong-preview-tenant.supabase.co", False),
     ("VERCEL_GIT_COMMIT_SHA", "a" * 40, True),
     ("VERCEL_ENV", "production", False),
     ("VERCEL_TARGET_ENV", "production", False),
     ("SMARTCAMPUS_ASSISTANT_PREVIEW_REVOKE_GATE", None, False),
 ])
-def test_combined_branch_requires_exact_role_pins_and_independent_revocation(key, value, revoke_only):
+def test_held_branch_requires_exact_role_pins_and_independent_revocation(approved_branch, key, value, revoke_only):
     from backend.app.routes.v2.application import _bind_hosted_preview_assistant
 
     env, _ = values(int(time.time()))
-    env["VERCEL_GIT_COMMIT_REF"] = "integration/smartcampus-assistant-multi-v1"
+    env["VERCEL_GIT_COMMIT_REF"] = approved_branch
     if value is None:
         del env[key]
     else:

@@ -14,6 +14,10 @@ from .workspace import router, response, pg_router
 def _bind_hosted_preview_assistant(env):
     if env.get("VERCEL_ENV") != "preview":
         return None
+    from ...services.assistant.preview_local_recovery import is_recovery_preview, preview_local_recovery
+    if is_recovery_preview(env):
+        # Exclusive even when absent or invalid. Never fall through to a sender.
+        return preview_local_recovery(env)
     if "SMARTCAMPUS_ASSISTANT_PREVIEW_V2_GATE" in env:
         from ...services.assistant.preview_binding import preview_revocation_assistant
         from ...services.assistant.preview_binding_v2 import preview_assistant_v2
@@ -44,7 +48,8 @@ if service:
         if os.getenv("SMARTCAMPUS_ASSISTANT_AXFORGE_PUBLIC_GATE") == "signed-public-edition-v1":
             from ...services.assistant.axforge_public_bootstrap import bind_public_axforge
             bind_public_axforge(api,os.environ)
-    elif os.getenv("VERCEL_ENV") == "preview" and os.getenv("VERCEL_TARGET_ENV") == "preview":
+    elif (os.getenv("VERCEL_ENV") == "preview" and os.getenv("VERCEL_TARGET_ENV") == "preview"
+          and os.getenv("VERCEL_GIT_COMMIT_REF") != "integration/smartcampus-assistant-local-recovery"):
         # All dedicated canary routers must share this single trusted request
         # identity boundary. No inference adapter is added to ordinary chat.
         preview_needs_platform_identity = False
@@ -67,6 +72,10 @@ if service:
     bound = _bind_hosted_preview_assistant(os.environ)
     if bound is not None:
         api.state.bound_syllabus_assistant = bound
+        from ...services.assistant.preview_local_recovery import PreviewLocalRecovery
+        if type(bound) is PreviewLocalRecovery:
+            from ...services.assistant.production_bootstrap import FunctionIdentityBoundary
+            api.add_middleware(FunctionIdentityBoundary)
 
 
 def install_preview_source_proof_runtime(adapter):

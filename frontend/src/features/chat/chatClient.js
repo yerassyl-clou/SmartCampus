@@ -77,6 +77,22 @@ function assistantHistoryMetadata(value) {
       assistantProviders[provider].has(model) && outcomes?.has(outcome) ? {provider, model, outcome} : null
 }
 
+const drillModes = ['rate','unavailable','opaque']
+const drillQuestion = 'What is the final exam weight?'
+function qaDrill(data, consent) {
+  if (data.qa_no_transport !== undefined && data.qa_no_transport !== true) throw new ChatApiError()
+  const plan = data.qa_recovery
+  if (plan == null) return null
+  if (data.qa_no_transport !== true || !consent.current || consent.recent || consent.tasks ||
+      plan.question !== drillQuestion || !plan.operations || Array.isArray(plan.operations) ||
+      typeof plan.operations !== 'object') throw new ChatApiError()
+  const entries = Object.entries(plan.operations)
+  if (entries.some(([key])=>!drillModes.includes(key)) ||
+      new Set(entries.map(([,value])=>requireUuid(value))).size !== entries.length) throw new ChatApiError()
+  return {course:requireUuid(plan.course_id),thread:requireUuid(plan.thread_id),
+    document:requireUuid(plan.document_id),question:plan.question,operations:Object.fromEntries(entries)}
+}
+
 export function assistantStatusRow(data) {
   const resetIn = Date.parse(data?.resets_at) - Date.parse(data?.server_time)
   if (typeof data?.available !== 'boolean' || (data.notice_version !== null && !notice(data.notice_version)) ||
@@ -115,6 +131,9 @@ export function assistantStatusRow(data) {
     noticeVersion: data.notice_version ?? inConsent.notice_version ?? null,
     consent, recipients, used:data.used, limit:data.daily_limit,
     resetsAt:data.resets_at,
+    ...(data.qa_no_transport === undefined && data.qa_recovery === undefined ? {} : {
+      qaOnly:data.qa_no_transport === true, qaRecovery:qaDrill(data,consent),
+    }),
   }
 }
 
@@ -291,6 +310,37 @@ export function createChatClient(call) {
     },
     async listAssistantDocuments(courseId, options = {}) {
       return call('GET', '/courses/' + requireUuid(courseId) + '/documents' + pageQuery(options), { signal:options.signal })
+    },
+    async provisionalExcerpt(threadId,input,{idempotencyKey,signal,noticeVersion}={}) {
+      if (!notice(noticeVersion)) throw new ChatApiError()
+      const doc=requireUuid(input?.document_id)
+      const {data}=await call('POST','/threads/'+requireUuid(threadId)+'/assistant/local-excerpt',{
+        body:{...input,notice_version:noticeVersion},signal,idempotencyKey:requireUuid(idempotencyKey),
+      })
+      // No canonical message ID, provider, or synthetic assistant prose.
+      if (!data || Object.keys(data).sort().join(',')!=='citations,status' || !Array.isArray(data.citations) ||
+          !(data.status==='provisional_excerpt' && data.citations.length>=1 && data.citations.length<=2 ||
+            data.status==='no_matching_excerpt' && data.citations.length===0)) throw new ChatApiError()
+      const citations=data.citations.map(sourceRow)
+      if (citations.some(c=>c.document_id!==doc || new TextEncoder().encode(c.quote).length>600)) throw new ChatApiError()
+      return {status:data.status,citations}
+    },
+    async localAnswerStatus(threadId, {idempotencyKey,signal} = {}) {
+      const {data} = await call('GET','/threads/' + requireUuid(threadId) + '/assistant/local-answer', {
+        idempotencyKey:requireUuid(idempotencyKey),signal,
+      })
+      if (data?.state === 'saved') return {state:'saved',id:requireUuid(data.id)}
+      if (!['ready','waiting','no_evidence'].includes(data?.state)) throw new ChatApiError()
+      return {state:data.state}
+    },
+    async sendLocalAnswer(threadId, input, {idempotencyKey,signal} = {}) {
+      const response = await call('POST','/threads/' + requireUuid(threadId) + '/assistant/local-answer', {
+        body:input,idempotencyKey:requireUuid(idempotencyKey),signal,
+      })
+      const row = messageRow(response?.data)
+      if (row.role !== 'assistant' || row.assistant || !row.citations.length ||
+          row.citations.some(c => c.document_id !== input.document_id)) throw new ChatApiError()
+      return row
     },
     async sendAssistantMessage(threadId, input, {idempotencyKey,signal} = {}) {
       const {question,locale,document_id,include_recent_context} = input ?? {}

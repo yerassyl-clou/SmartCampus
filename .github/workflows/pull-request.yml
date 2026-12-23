@@ -4,7 +4,7 @@ on:
   # PR jobs validate GitHub's proposed merge. Repeat the same gates on
   # the actual commit used by Preview and, after approval, production.
   push:
-    branches: [main, 'integration/smartcampus-release-candidate', 'feature/full-syllabus-assistant', 'integration/smartcampus-course-ai-v2', 'integration/smartcampus-assistant-multi-v1', 'integration/smartcampus-assistant-phase2']
+    branches: [main, 'integration/smartcampus-release-candidate', 'feature/full-syllabus-assistant', 'integration/smartcampus-course-ai-v2', 'integration/smartcampus-assistant-multi-v1', 'integration/smartcampus-assistant-phase2', 'integration/smartcampus-assistant-reliability', 'integration/smartcampus-assistant-local-recovery']
   pull_request:
     branches: [main, 'codex/final-*', 'integration/**', 'rc/**']
 
@@ -96,8 +96,37 @@ jobs:
           .venv/bin/python tools/closed_stage/compatibility.py
           SMARTCAMPUS_CHAT_TEST=1 SMARTCAMPUS_POSTGRES_TEST=1 .venv/bin/python -m pytest -q \
             backend/tests/test_pg_chat.py backend/tests/test_groq_chat.py backend/tests/test_text_uploads.py backend/tests/test_account_control.py
+      - name: Verify local recovery on native PostgreSQL without provider traffic
+        if: github.event_name == 'push' && github.ref == 'refs/heads/integration/smartcampus-assistant-local-recovery'
+        env:
+          SMARTCAMPUS_CHAT_TEST: '1'
+          PYTHON_DOTENV_DISABLED: '1'
+          OPENAI_API_KEY: ''
+          GROQ_API_KEY: ''
+        run: |
+          test -x "$(pg_config --bindir)/initdb"
+          export PATH="$(pg_config --bindir):$PATH"
+          report="$(mktemp "$RUNNER_TEMP/assistant-local-recovery.XXXXXX")"
+          trap 'rm -f "$report"' EXIT
+          .venv/bin/python -B -m pytest -q --junitxml="$report" \
+            backend/tests/test_assistant_publish_pg.py::test_real_pg_success_atomic_rollback_and_duplicate \
+            backend/tests/test_assistant_preview_local_recovery.py::test_native_signed_preview_faults
+          .venv/bin/python -B - "$report" <<'PYTHON'
+          import sys
+          from xml.etree import ElementTree
+
+          names = {f"test_real_pg_success_atomic_rollback_and_duplicate[{name}]"
+                   for name in ("grounded", "partial", "uncertain", "invalid_output")}
+          names.add("test_native_signed_preview_faults")
+          cases = ElementTree.parse(sys.argv[1]).findall(".//testcase")
+          if (len(cases) != 5 or {case.attrib.get("name") for case in cases} != names
+                  or any(case.find(result) is not None for case in cases
+                         for result in ("skipped", "error", "failure"))):
+              raise SystemExit("All five named native PostgreSQL cases must actually pass (no skips).")
+          print("Verified 5/5 executed native PostgreSQL cases with no skips.")
+          PYTHON
       - name: Verify Assistant release budgets in disposable PostgreSQL
-        if: github.ref == 'refs/heads/feature/full-syllabus-assistant' || github.ref == 'refs/heads/integration/smartcampus-course-ai-v2' || github.ref == 'refs/heads/main' || github.head_ref == 'integration/smartcampus-course-ai-v2' || github.ref == 'refs/heads/integration/smartcampus-assistant-multi-v1' || github.head_ref == 'integration/smartcampus-assistant-multi-v1' || github.ref == 'refs/heads/integration/smartcampus-assistant-phase2' || github.head_ref == 'integration/smartcampus-assistant-phase2'
+        if: github.ref == 'refs/heads/feature/full-syllabus-assistant' || github.ref == 'refs/heads/integration/smartcampus-course-ai-v2' || github.ref == 'refs/heads/main' || github.head_ref == 'integration/smartcampus-course-ai-v2' || github.ref == 'refs/heads/integration/smartcampus-assistant-multi-v1' || github.head_ref == 'integration/smartcampus-assistant-multi-v1' || github.ref == 'refs/heads/integration/smartcampus-assistant-phase2' || github.head_ref == 'integration/smartcampus-assistant-phase2' || github.ref == 'refs/heads/integration/smartcampus-assistant-reliability' || github.head_ref == 'integration/smartcampus-assistant-reliability'
         run: |
           export SMARTCAMPUS_LOCAL_POSTGRES_BIN="$(pg_config --bindir)"
           .venv/bin/python -B tools/full_syllabus/check_ordinary_groq_postgres.py
