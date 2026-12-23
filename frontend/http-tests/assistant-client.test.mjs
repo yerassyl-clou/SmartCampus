@@ -102,3 +102,47 @@ test('terminal verification failure offers a specific example, not retry or subs
     assert.notEqual(assistantLabel(locale,result.key),assistantLabel(locale,'pending'))
   }
 })
+
+test('explicit local-only ordinary request is frozen, strict and preserves legacy fields',async()=>{
+  const calls=[]
+  const client=createChatClient(async(...args)=>{calls.push(args);return {data:{id}}})
+  const body={question:'Salinity?',locale:'en'}
+  await client.sendMessage(id,{...body,local_only:true},{idempotencyKey:other})
+  await client.sendMessage(id,{...body,local_only:true},{idempotencyKey:other})
+  await client.sendMessage(id,{...body,local_only:false},{idempotencyKey:id})
+  await client.sendMessage(id,body,{idempotencyKey:id})
+  assert.deepEqual(calls[0],calls[1])
+  assert.deepEqual(calls[2],calls[3])
+  assert.deepEqual(calls[0].slice(0,2),['POST','/threads/'+id+'/messages'])
+  assert.deepEqual(calls[0][2].body,{...body,local_only:true})
+  assert.deepEqual(calls[2][2].body,body)
+  await assert.rejects(client.sendMessage(id,{...body,local_only:'true'},{idempotencyKey:id}))
+  assert.equal(calls.length,4)
+})
+
+test('fresh unavailable status selects local mode without rewriting pending operations',async()=>{
+  const {assistantMode}=await import('../src/features/chat/assistantMode.js')
+  const base={status:{available:false},checking:false,preferred:true,primaryOffered:true}
+  assert.deepEqual(assistantMode(base),{active:false,localOnly:true})
+  assert.deepEqual(assistantMode({...base,preferred:undefined}),{active:false,localOnly:true})
+  assert.deepEqual(assistantMode({...base,preferred:false}),{active:false,localOnly:true})
+  assert.deepEqual(assistantMode({...base,pendingSourceId:id}),{active:true,localOnly:true})
+  assert.deepEqual(assistantMode({...base,preferred:undefined,pendingOrdinary:true}),{active:false,localOnly:true})
+  assert.deepEqual(assistantMode({...base,status:{available:true}}),{active:true,localOnly:false})
+  assert.deepEqual(assistantMode({...base,checking:true}),{active:true,localOnly:false})
+  assert.deepEqual(assistantMode({...base,status:{available:false,qaOnly:true}}),{active:true,localOnly:false})
+  assert.deepEqual(assistantMode({...base,status:null}),{active:true,localOnly:false})
+  for(const locale of ['en','ru','kk']) assert.ok(assistantLabel(locale,'offlineLocalMode'))
+})
+
+
+test('local source UUID is frozen in the ordinary payload and never sent with legacy/provider mode',async()=>{
+  const calls=[];const client=createChatClient(async(...args)=>{calls.push(args);return {data:{id}}})
+  const body={question:'What is the final exam weight?',locale:'en',local_only:true,local_document_id:other}
+  await client.sendMessage(id,body,{idempotencyKey:id})
+  await client.sendMessage(id,body,{idempotencyKey:id})
+  assert.deepEqual(calls[0],calls[1]);assert.deepEqual(calls[0][2].body,body)
+  for(const input of [{...body,local_only:false},{...body,local_document_id:''},{...body,local_document_id:null},{...body,local_document_id:'unknown'}])
+    await assert.rejects(client.sendMessage(id,input,{idempotencyKey:id}))
+  assert.equal(calls.length,2)
+})

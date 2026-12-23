@@ -7,6 +7,7 @@ import json
 import math
 import re
 import sys
+import time
 from contextlib import ExitStack, closing
 from io import BytesIO
 
@@ -16,6 +17,10 @@ MAX_SCANS = 16
 MAX_PIXELS = 6_000_000
 MAX_SIDE = 4096
 SCALE = 3  # 216 dpi for ordinary pages
+# Optional production-only metadata may never consume the decoding budget.
+PROOF_EXTRA_SECONDS = 1.0
+PROOF_ABANDON_AFTER = 45.0
+PROOF_OBJECTS_PER_PAGE = 4096
 
 
 class Rejected(Exception):
@@ -60,11 +65,12 @@ def render(page):
         return bitmap.to_pil().copy()
 
 
-def native_units(page, text, locator):
+def native_units(page, text, locator, *, layout=None):
     # PDFium reassembles columns that some producers encode one word at a
     # time. Keep the strict reader's text if a crop box hides any large part.
-    with closing(page.get_textpage()) as layer:
-        layout = layer.get_text_bounded()
+    if layout is None:
+        with closing(page.get_textpage()) as layer:
+            layout = layer.get_text_bounded()
     length = len("".join(text.split()))
     if length and length * .97 <= len("".join(layout.split())) <= length * 1.05:
         text = layout
@@ -118,7 +124,7 @@ def low_resolution_scan(page, image_type):
     return False
 
 
-def _proves_native_text(source, page, native, parts, text_type):
+def _proves_native_text(source, page, native, parts, text_type, layout, *, deadline=None):
     """Narrowly attest simple native pages, never visual/OCR completeness.
 
     Both readers agree on every non-whitespace codepoint in order. Treat
@@ -132,22 +138,27 @@ def _proves_native_text(source, page, native, parts, text_type):
         if not compact or compact != "".join("".join(text.split()) for _, text in parts):
             return False
         seen_object = False
-        for obj in page.get_objects():
+        if deadline is not None and time.monotonic() >= deadline:
+            return False
+        for number, obj in enumerate(page.get_objects(), 1):
             seen_object = True
             if obj.type != text_type:
                 return False
-        if not seen_object:
-            return False
-        with closing(page.get_textpage()) as layer:
-            other = layer.get_text_bounded()
-        return compact == "".join(other.split())
+            if deadline is not None and (number > PROOF_OBJECTS_PER_PAGE or time.monotonic() >= deadline):
+                return False
+        # Reuse the *same* independent PDFium text already required by
+        # ordinary native_units. No second native text extraction.
+        return seen_object and compact == "".join(layout.split()) and (
+            deadline is None or time.monotonic() < deadline)
     except Exception:
         return False
 
 
-def decode(data, *, source_proof=False):
+def decode(data, *, source_proof=False, bounded_source_proof=False):
     from pypdf import PdfReader
     import pypdfium2 as pdfium
+    started = time.monotonic()
+    remaining_proof = PROOF_EXTRA_SECONDS
 
     data = normalize_trailer(data)
     reader = PdfReader(BytesIO(data), strict=True)
@@ -173,10 +184,23 @@ def decode(data, *, source_proof=False):
                 raise Rejected("document_too_complex")
             with closing(pdf[n - 1]) as page:
                 if not needs_ocr(page, native, pdfium.raw.FPDF_PAGEOBJ_IMAGE):
-                    parts = native_units(page, native, locator)
+                    if native_proof and bounded_source_proof and (
+                            remaining_proof <= 0 or time.monotonic() >= started + PROOF_ABANDON_AFTER):
+                        native_proof = False
                     if native_proof:
-                        parts = list(parts)
-                        native_proof = _proves_native_text(source, page, native, parts, pdfium.raw.FPDF_PAGEOBJ_TEXT)
+                        with closing(page.get_textpage()) as layer:
+                            layout = layer.get_text_bounded()
+                        parts = list(native_units(page, native, locator, layout=layout))
+                        before = time.monotonic()
+                        deadline = min(before + remaining_proof, started + PROOF_ABANDON_AFTER) if bounded_source_proof else None
+                        native_proof = _proves_native_text(source, page, native, parts,
+                                                         pdfium.raw.FPDF_PAGEOBJ_TEXT, layout, deadline=deadline)
+                        if bounded_source_proof:
+                            remaining_proof -= time.monotonic() - before
+                            if remaining_proof <= 0:
+                                native_proof = False
+                    else:
+                        parts = native_units(page, native, locator)
                 else:
                     # Current OCR confidence is not complete-source evidence.
                     # Even a correct number or a nonempty page is insufficient.
@@ -224,8 +248,10 @@ if __name__ == "__main__":
     limit_process()
     sys.addaudithook(offline)
     try:
+        mode = sys.argv[1:]
         result = decode(sys.stdin.buffer.read(10_000_001),
-                        source_proof=sys.argv[1:] == ["--source-proof-v1"])
+                        source_proof=mode in (["--source-proof-v1"], ["--source-proof-v1-bounded"]),
+                        bounded_source_proof=mode == ["--source-proof-v1-bounded"])
     except Rejected as exc:
         result = str(exc)
     except (MemoryError, OverflowError, RecursionError):

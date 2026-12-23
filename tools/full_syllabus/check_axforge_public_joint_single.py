@@ -27,10 +27,11 @@ from backend.app.data.assistant_release_pg import ReleaseSequencePin
 from backend.app.services.assistant.production_bootstrap import FunctionIdentityBoundary, _TOKENS
 from backend.app.services.assistant.vercel_identity import verify_vercel_identity
 
-assert len(sys.argv) in (2,3) and (len(sys.argv)==2 or sys.argv[2] in ("--bounded","--one-shot-under-overlay")),(
-    "usage: check_axforge_public_joint_single.py <PG16 bin directory> [--bounded|--one-shot-under-overlay]")
-OVERLAY_RUN=len(sys.argv)==3
+assert len(sys.argv) in (2,3) and (len(sys.argv)==2 or sys.argv[2] in ("--bounded","--one-shot-under-overlay","--local-invalid")),(
+    "usage: check_axforge_public_joint_single.py <PG16 bin directory> [--bounded|--one-shot-under-overlay|--local-invalid]")
+OVERLAY_RUN=len(sys.argv)==3 and sys.argv[2] in ("--bounded","--one-shot-under-overlay")
 BOUNDED_RUN=OVERLAY_RUN and sys.argv[2]=="--bounded"
+LOCAL_INVALID=len(sys.argv)==3 and sys.argv[2]=="--local-invalid"
 PG=Path(sys.argv[1]).resolve(strict=True)
 assert (PG/"postgres").is_file() and (PG/"initdb").is_file()
 SOURCE=ROOT/"tools/full_syllabus/check_axforge_public_publication_single.py"
@@ -260,17 +261,32 @@ def native_app(db,expected,keys,*,interrupt=False):
     first=client.get(route)
     assert first.status_code==200,first.json()
     assert first.json()["data"]["available"] and not first.json()["data"]["accepted"]
+    assert first.json()["data"]["document_id"]==DOC
+    wrong=str(UUID(int=9901))
+    wrong_consent=client.post(route+"/consent",headers={"idempotency-key":str(UUID(int=998))},
+                      json={"accepted":True,"notice":p.NOTICE,"notice_sha":boot.DIGEST,"document_id":wrong})
+    assert wrong_consent.status_code==404,wrong_consent.json()
+    assert client.get(route).json()["data"]["accepted"] is False
     agree=client.post(route+"/consent",headers={"idempotency-key":str(UUID(int=100))},
-                      json={"accepted":True,"notice":p.NOTICE,"notice_sha":boot.DIGEST})
+                      json={"accepted":True,"notice":p.NOTICE,"notice_sha":boot.DIGEST,"document_id":DOC})
     assert agree.status_code==200,agree.json()
+    wrong_source=client.post(route,headers={"idempotency-key":str(UUID(int=999))},
+                      json={"intent":"objective","language":"en","document_id":wrong})
+    assert wrong_source.status_code==404,wrong_source.json()
+    assert db.execute("SELECT count(*) AS n FROM smartcampus_private.assistant_operations").fetchone()=={"n":0}
+    assert db.execute("SELECT count(*) AS n FROM smartcampus_private.axp_charge").fetchone()=={"n":0}
     # Exercise a confirmed capacity denial after a genuine native claim; only
     # the mock native mark return is substituted, never an ACK or paid wire.
     async def known_capacity(*_):
         return "capacity_unverified"
     cancelled_key=str(UUID(int=109))
     with patch.object(boot.PGPublicWriter,"mark_public",known_capacity):
-        denial=client.post(route,headers={"idempotency-key":cancelled_key},json={"intent":"objective","language":"en"})
-    assert denial.status_code==409 and denial.json()["error"]["code"]=="capacity_unverified",denial.json()
+        denial=client.post(route,headers={"idempotency-key":cancelled_key},json={"intent":"objective","language":"en","document_id":DOC})
+    assert denial.status_code==200,denial.json()
+    local=denial.json()["data"]
+    assert local=={"kind":"local_public_excerpt","reason":"known_cancelled_before_mark","citations":[
+        {"document_id":DOC,"chunk_id":CHUNK,"page_or_section":"page:1","quote":QUOTE}]},local
+    assert db.execute("SELECT count(*) AS n FROM public.messages").fetchone()=={"n":0}
     assert db.execute("SELECT state FROM smartcampus_private.assistant_operations WHERE operation_key=%s",
         (UUID(cancelled_key),)).fetchone()=={"state":"cancelled"}
     assert db.execute("SELECT count(*) AS n FROM smartcampus_private.axp_charge").fetchone()=={"n":0}
@@ -290,7 +306,7 @@ def native_app(db,expected,keys,*,interrupt=False):
                 return b"HTTP/1.1 503 Service Unavailable\r\nContent-Length: 0\r\n\r\n"
             v={"model":d.WIRE_ALIAS,"usage":{"prompt_tokens":140,"completion_tokens":41,"total_tokens":181},
                 "choices":[{"finish_reason":"stop","message":{"role":"assistant","content":json.dumps(
-                    {"quotes":[{"slot":"S1","quote":QUOTE}]})}}]}
+                    {"quotes":[{"slot":"S1","quote":"Not in the approved syllabus." if LOCAL_INVALID else QUOTE}]})}}]}
             out=json.dumps(v).encode()
             return b"HTTP/1.1 200 OK\r\nContent-Length: "+str(len(out)).encode()+b"\r\n\r\n"+out
         async def aclose(self): pass
@@ -301,22 +317,44 @@ def native_app(db,expected,keys,*,interrupt=False):
             state["calls"]+=1
             return Stream()
     ops={"idempotency-key":str(UUID(int=101))}
+    if LOCAL_INVALID:
+        with patch.object(httpcore,"AnyIOBackend",Backend):
+            posted=client.post(route,headers=ops,json={"intent":"objective","language":"en","document_id":DOC})
+            repeat=client.post(route,headers=ops,json={"intent":"objective","language":"en","document_id":DOC})
+        assert posted.status_code==200,posted.json()
+        assert posted.json()["data"]=={"kind":"local_public_excerpt","reason":"known_invalid","citations":[
+            {"document_id":DOC,"chunk_id":CHUNK,"page_or_section":"page:1","quote":QUOTE}]},posted.json()
+        assert repeat.status_code==409 and repeat.json()["error"]["code"]=="send_pending",repeat.json()
+        assert state["calls"]==1
+        assert db.execute("SELECT state,error_class FROM smartcampus_private.assistant_operations WHERE operation_key=%s",
+            (UUID(int=101),)).fetchone()=={"state":"failed","error_class":"axforge_public_invalid"}
+        assert db.execute("SELECT state,outcome,actual_input,actual_output FROM smartcampus_private.axp_charge").fetchone()=={
+            "state":"accounted","outcome":"invalid","actual_input":140,"actual_output":41}
+        assert db.execute("SELECT state FROM smartcampus_personal.attempt").fetchone()=={"state":"terminal"}
+        assert db.execute("SELECT count(*) AS n FROM public.messages").fetchone()=={"n":0}
+        removed=client.post(route+"/consent",headers={"idempotency-key":str(UUID(int=102))},
+                       json={"accepted":False,"notice":p.NOTICE,"notice_sha":boot.DIGEST})
+        assert removed.status_code==200
+        no=client.post(route,headers=ops,json={"intent":"objective","language":"en","document_id":DOC})
+        assert no.status_code==404 and state["calls"]==1
+        print("PASS local invalid/cancel: one native accounted physical mock; first-party exact temporary excerpts only, no history or second wire, revoked denies")
+        return
     if BOUNDED_RUN:
         pending=None
         with patch.object(httpcore,"AnyIOBackend",Backend):
             for index in range(2):
                 key={"idempotency-key":str(UUID(int=101+index))}
-                turn=client.post(route,headers=key,json={"intent":"objective","language":"en"})
+                turn=client.post(route,headers=key,json={"intent":"objective","language":"en","document_id":DOC})
                 assert turn.status_code==200,turn.json()
-                again=client.post(route,headers=key,json={"intent":"objective","language":"en"})
+                again=client.post(route,headers=key,json={"intent":"objective","language":"en","document_id":DOC})
                 assert again.json()["data"]==turn.json()["data"],again.json()
                 assert state["calls"]==1+index
                 scope=client.get(route).json()["data"]
                 assert scope["available"] and scope["capacity_mode"]=="bounded_nonrenewing"
-            pending=client.post(route,headers={"idempotency-key":str(UUID(int=105))},json={"intent":"objective","language":"en"})
+            pending=client.post(route,headers={"idempotency-key":str(UUID(int=105))},json={"intent":"objective","language":"en","document_id":DOC})
             assert pending.status_code==409 and pending.json()["error"]["code"]=="uncertain",pending.json()
             assert client.get(route).json()["data"]["available"] is False
-            denied=client.post(route,headers={"idempotency-key":str(UUID(int=106))},json={"intent":"objective","language":"en"})
+            denied=client.post(route,headers={"idempotency-key":str(UUID(int=106))},json={"intent":"objective","language":"en","document_id":DOC})
             assert denied.status_code==409 and denied.json()["error"]["code"]=="capacity_unverified",denied.json()
         charges=db.execute("SELECT state,count(*),sum(input_hold+output_hold) gross,sum(actual_input+actual_output) actual"
                            " FROM smartcampus_private.axp_charge GROUP BY state ORDER BY state").fetchall()
@@ -333,7 +371,7 @@ def native_app(db,expected,keys,*,interrupt=False):
             # could account/publish. Never tell the app it was not sent.
             raise RuntimeError("synthetic stopped worker before settlement")
         with patch.object(httpcore,"AnyIOBackend",Backend),patch.object(boot.PGPublicWriter,"finish_public",no_settlement):
-            paused=client.post(route,headers=ops,json={"intent":"objective","language":"en"})
+            paused=client.post(route,headers=ops,json={"intent":"objective","language":"en","document_id":DOC})
         assert paused.status_code==409 and paused.json()["error"]["code"]=="send_pending",paused.json()
         saved=db.execute("SELECT state,input_hold,output_hold FROM smartcampus_private.axp_charge").fetchone()
         assert saved["state"]=="marked" and state["calls"]==1
@@ -348,15 +386,15 @@ def native_app(db,expected,keys,*,interrupt=False):
             (UUID(int=101),)).fetchone()=={"state":"uncertain","error_class":"axforge_public_expired_uncertain"}
         assert db.execute("SELECT count(*) AS n FROM public.messages").fetchone()=={"n":0}
         with patch.object(httpcore,"AnyIOBackend",Backend):
-            fresh=client.post(route,headers={"idempotency-key":str(UUID(int=106))},json={"intent":"objective","language":"en"})
+            fresh=client.post(route,headers={"idempotency-key":str(UUID(int=106))},json={"intent":"objective","language":"en","document_id":DOC})
         assert fresh.status_code==409 and fresh.json()["error"]["code"]=="capacity_unverified" and state["calls"]==1
         print("PASS joint unknown ACK after physical mock: sweep reports native+canonical uncertain, exact gross retained, zero history, no second wire")
         return
     with patch.object(httpcore,"AnyIOBackend",Backend):
-        posted=client.post(route,headers=ops,json={"intent":"objective","language":"en"})
-        repeat=client.post(route,headers=ops,json={"intent":"objective","language":"en"})
+        posted=client.post(route,headers=ops,json={"intent":"objective","language":"en","document_id":DOC})
+        repeat=client.post(route,headers=ops,json={"intent":"objective","language":"en","document_id":DOC})
         fresh_id=UUID(int=105)
-        second=client.post(route,headers={"idempotency-key":str(fresh_id)},json={"intent":"objective","language":"en"})
+        second=client.post(route,headers={"idempotency-key":str(fresh_id)},json={"intent":"objective","language":"en","document_id":DOC})
     assert second.status_code==409 and second.json()["error"]["code"]=="capacity_unverified",second.json()
     assert db.execute("SELECT count(*) AS n FROM smartcampus_private.assistant_operations WHERE operation_key=%s",
                       (fresh_id,)).fetchone()=={"n":0}
@@ -374,12 +412,12 @@ def native_app(db,expected,keys,*,interrupt=False):
     removed=client.post(route+"/consent",headers={"idempotency-key":str(UUID(int=102))},
         json={"accepted":False,"notice":p.NOTICE,"notice_sha":boot.DIGEST})
     assert removed.status_code==200 and removed.json()["data"]["accepted"] is False
-    denied=client.post(route,headers={"idempotency-key":str(UUID(int=103))},json={"intent":"objective","language":"en"})
+    denied=client.post(route,headers={"idempotency-key":str(UUID(int=103))},json={"intent":"objective","language":"en","document_id":DOC})
     assert denied.status_code==404 and state["calls"]==1
     print("PASS joint actual ASGI + fixture-signed OIDC > socketless native PG16 RLS > fixed TLS mock > exact cited canonical history/replay; one 181-token charge and CF unpaused; native unmarked cancel frees the shared slot; fresh key cannot reuse lifetime permit")
 
 
-for interrupted in ((False,) if BOUNDED_RUN else (False,True)):
+for interrupted in ((False,) if BOUNDED_RUN or LOCAL_INVALID else (False,True)):
     with tempfile.TemporaryDirectory(prefix="sc-ax-joint-",dir="/tmp") as tmp:
         data=Path(tmp)/"data"
         subprocess.run([str(PG/"initdb"),"-D",str(data),"-U","postgres","--locale=C","--encoding=UTF8",

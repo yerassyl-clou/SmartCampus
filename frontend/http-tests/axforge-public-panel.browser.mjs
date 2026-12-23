@@ -4,22 +4,27 @@ import {chromium} from '@playwright/test'
 
 
 const bounded=process.argv.includes('--bounded')
+const local=process.argv.includes('--local-invalid')?'known_invalid':
+  process.argv.includes('--local-cancelled')?'known_cancelled_before_mark':null
 const pageSource=`<!doctype html><html><body><p id="core">Normal course Cloudflare works independently.</p>
 <div id="fixture"></div><script type="module" src="/__ax-fixture.jsx"></script></body></html>`
-const entry=`import React from 'react';
+const entry=`import React,{useState} from 'react';
 import {createRoot} from 'react-dom/client';
 import {AxForgePublicPanel} from '/src/features/chat/AxForgePublicPanel.jsx';
 import {createChatClient} from '/src/features/chat/chatClient.js';
 const thread='1242d338-b9d1-446b-aafb-fe295729cc71';
+const doc='11111111-1111-4111-8111-111111111111';
 const requests=[]; window.observed=requests;
-let accepted=false, sends=0; const bounded=${bounded};
+let accepted=false, sends=0; const bounded=${bounded}, local=${JSON.stringify(local)};
 const client=createChatClient(async(method,path,options={})=>{
  requests.push([method,path,options.body,options.idempotencyKey]);
- if(method==='GET') return {data:{available:true,accepted,withdrawable:accepted,capacity_mode:bounded?'bounded_nonrenewing':'single_use_no_rollover',
+ if(method==='GET') return {data:{available:true,accepted,withdrawable:accepted,document_id:doc,capacity_mode:bounded?'bounded_nonrenewing':'single_use_no_rollover',
  notice:{version:'axforge-public-eea-overnight-ram-v1',provider:'axforge',operator:'AxForge',model:'qwen3.8-27b-nvfp4',
  sha256:'465d22c360fe0c85e4d99d5684c28a53cbe5a431f927ba1d48fca0f868e21b1e',disclosure:{en:'In-memory retention',ru:'Возможна остановка хранения после ночного перезапуска',kk:'Жедел жады'}}}};
  if(path.endsWith('/consent')) {accepted=options.body.accepted;return {data:{accepted}};}
  sends+=1;
+ if(local && sends===1) return {data:{kind:'local_public_excerpt',reason:local,citations:[{
+    document_id:doc,chunk_id:'33333333-3333-4333-8333-333333333333',page_or_section:'page:1',quote:'Exact local source fixture.'}]}};
  if(bounded && sends===1) return {data:{id:'22222222-2222-4222-8222-222222222222',role:'assistant',text:'Test exact quote.',locale:'ru',
     kind:'grounded',provider:'axforge',model:'qwen3.8-27b-nvfp4',outcome:'grounded',citations:[{
     document_id:'11111111-1111-4111-8111-111111111111',chunk_id:'33333333-3333-4333-8333-333333333333',
@@ -27,9 +32,15 @@ const client=createChatClient(async(method,path,options={})=>{
  if(sends===(bounded?2:1)) throw Object.assign(new Error('lost ACK'),{code:'send_pending'});
  throw new Error('unexpected automatic second send');
 });
-createRoot(document.getElementById('fixture')).render(<AxForgePublicPanel client={client} thread={thread} locale="ru" locked={false}
+function TestApp(){
+ const [chosen,choose]=useState('55555555-5555-4555-8555-555555555555');
+ return <><button onClick={()=>choose(doc)}>Choose reviewed document</button><AxForgePublicPanel client={client} thread={thread}
+ selectedDocumentId={chosen} readyDocuments={[{id:doc,title:'Published course fixture',version:1}]} locale="ru" locked={false}
+ renderSource={citation=><button onClick={()=>requests.push(['read',citation])}>Read local citation</button>}
 onReceipt={async(key,msg)=>{if(!bounded) throw new Error('unexpected provider reply');requests.push(['history',key,msg])}}
-onCheck={async(key)=>{requests.push(['check',key]);return !bounded}}/>);`
+onCheck={async(key)=>{requests.push(['check',key]);return !bounded}}/></>;
+}
+createRoot(document.getElementById('fixture')).render(<TestApp/>);`
 
 const server=await createServer({root:process.cwd(),server:{host:'127.0.0.1',port:0},plugins:[{name:'public-ax-test-fixture',
  configureServer(vite){vite.middlewares.use((req,res,next)=>{if(req.url==='/__ax-fixture') {
@@ -47,11 +58,28 @@ try {
   await page.route('**/*',route=>route.request().url().startsWith(base+'/')?route.continue():route.abort())
   await page.goto(base+'/__ax-fixture')
   await page.getByText('Выдержки из открытого силлабуса · AxForge').click({timeout:6000})
-  await page.getByRole('button',{name:'Разрешить AxForge для этого открытого силлабуса'}).click()
+  const consent=page.getByRole('button',{name:'Разрешить AxForge для этого открытого силлабуса'})
+  assert.equal(await consent.isDisabled(),true)
+  assert.equal(await page.evaluate(()=>window.observed.filter(([m])=>m==='POST').length),0)
+  await page.getByRole('button',{name:'Выбрать этот проверенный открытый силлабус'}).click()
+  assert.equal(await page.evaluate(()=>window.observed.filter(([m])=>m==='POST').length),0)
+  assert.ok(await page.getByText('Published course fixture',{exact:true}).isVisible())
+  await consent.click()
   const select=page.getByRole('combobox',{name:'Раздел силлабуса'})
   await select.selectOption('assessment')
   const send=page.getByRole('button',{name:'Найти выдержки'})
   await send.click()
+  if (local) {
+    await page.getByText('Временные локальные выдержки (не ответ ИИ и не сохранённая история).').waitFor()
+    assert.ok(await page.getByText('Exact local source fixture.',{exact:true}).isVisible())
+    assert.equal(await send.count(),0)
+    assert.equal(await page.getByRole('button',{name:'Проверить сохранённый ответ'}).count(),0)
+    assert.ok(await page.getByText(local==='known_invalid'?
+      'AxForge не вернул проверенный ответ; завершённый запрос может учитываться.':
+      'Внешний запрос отменён до отправки.').isVisible())
+    await page.getByRole('button',{name:'Read local citation'}).click()
+    assert.equal(await page.evaluate(()=>window.observed.filter(([m])=>m==='history'||m==='check').length),0)
+  } else {
   if (bounded) {
     await page.getByText('Ответ подтверждён в истории чата курса.').waitFor()
     // The second send control is unlocked only after the new native status
@@ -72,6 +100,7 @@ try {
     await page.getByText('Ответ подтверждён в истории чата курса.').waitFor()
     assert.equal(await send.count(),0)
   }
+  }
   const revoke=page.getByRole('button',{name:'Отозвать согласие на AxForge'})
   await revoke.click()
   await revoke.waitFor({state:'detached'})
@@ -79,9 +108,16 @@ try {
   const observed=await page.evaluate(()=>window.observed)
   const sendRows=observed.filter(([m,p])=>m==='POST'&&!p.endsWith('/consent'))
   assert.equal(sendRows.length,bounded?2:1)
-  assert.deepEqual(sendRows[0][2],{language:'ru',intent:'assessment'})
-  if (bounded) {
-    assert.deepEqual(sendRows[1][2],{language:'ru',intent:'objective'})
+  assert.deepEqual(sendRows[0][2],{language:'ru',intent:'assessment',document_id:'11111111-1111-4111-8111-111111111111'})
+  if (local) {
+    assert.equal(await page.getByText('Временные локальные выдержки (не ответ ИИ и не сохранённая история).').count(),0)
+    assert.deepEqual(observed.find(([m])=>m==='read')[1],{
+      document_id:'11111111-1111-4111-8111-111111111111',chunk_id:'33333333-3333-4333-8333-333333333333',
+      page_or_section:'page:1',quote:'Exact local source fixture.'})
+    assert.equal(observed.filter(([m])=>m==='history'||m==='check').length,0)
+    console.log('PASS Chromium known local excerpt: separate temporary citation, no canonical history or automatic resend, revoke clears')
+  } else if (bounded) {
+    assert.deepEqual(sendRows[1][2],{language:'ru',intent:'objective',document_id:'11111111-1111-4111-8111-111111111111'})
     assert.notEqual(sendRows[1][3],sendRows[0][3])
     assert.equal(observed.find(([m])=>m==='history')[1],sendRows[0][3])
     assert.equal(observed.find(([m])=>m==='check')[1],sendRows[1][3])

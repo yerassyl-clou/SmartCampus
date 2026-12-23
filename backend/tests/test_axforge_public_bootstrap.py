@@ -66,11 +66,11 @@ def test_native_write_uses_exact_accept_and_revocation_guard_and_literals(monkey
     monkeypatch.setattr(svc,"current",lambda *_:assembled)
     monkeypatch.setattr(svc,"one",query)
     key=UUID(int=55)
-    assert run(svc.save_consent(str(source.actor),source.thread,key,True))
+    assert run(svc.save_consent(str(source.actor),source.thread,key,True,source.document))
     disabled=replace(assembled,guard=None,grant=None)
     monkeypatch.setattr(svc,"current",lambda *_:disabled)
-    assert not run(svc.save_consent(str(source.actor),source.thread,key,True))
-    assert run(svc.scope_status(str(source.actor),source.thread))==(False,False,True,"closed")
+    assert not run(svc.save_consent(str(source.actor),source.thread,key,True,source.document))
+    assert run(svc.scope_status(str(source.actor),source.thread))==(False,False,True,"closed",None)
     assert run(svc.save_consent(str(source.actor),source.thread,key,False))
     assert seen==[(True,True),(False,False)]
 
@@ -91,11 +91,11 @@ def test_saved_native_operation_replay_and_prior_other_physical_mark_do_not_laun
         raise AssertionError("No SQL mark or wire should occur")
     monkeypatch.setattr(svc,"one",query)
     monkeypatch.setattr(svc,"current",lambda *_:sealed)
-    out=run(svc.public_message(str(source.actor),source.thread,UUID(int=7),"summary","en"))
+    out=run(svc.public_message(str(source.actor),source.thread,UUID(int=7),"summary","en",source.document))
     assert out.result=="send_pending" and len(seen)==3
-    monkeypatch.setattr(svc,"one",lambda *_:{"result":"saved","operation_id":source.operation})
+    monkeypatch.setattr(svc,"one",lambda *_:{"result":"saved","operation_id":source.operation,"document_id":source.document})
     monkeypatch.setattr(svc,"replay",lambda a,t,k,operation,g:d.PublicOutcome("partial") if operation==source.operation else None)
-    assert run(svc.public_message(str(source.actor),source.thread,UUID(int=7),"summary","en")).result=="partial"
+    assert run(svc.public_message(str(source.actor),source.thread,UUID(int=7),"summary","en",source.document)).result=="partial"
 
 
 @pytest.mark.parametrize(("ack","expected"),[("grounded","committed"),("conflict","rolled_back")])
@@ -202,7 +202,7 @@ def test_preflight_source_budget_failure_never_claims_shared_slot(monkeypatch):
     def no_query(*_a,**_kw):
         pytest.fail("Oversize material must never reach shared claim")
     monkeypatch.setattr(service,"one",no_query)
-    assert run(service.public_message(str(source.actor),source.thread,UUID(int=7),"summary","en")).result=="unavailable_before_mark"
+    assert run(service.public_message(str(source.actor),source.thread,UUID(int=7),"summary","en",source.document)).result=="unavailable_before_mark"
 
 
 def test_revalidated_claim_difference_only_closes_exact_owned_true_claim(monkeypatch):
@@ -219,7 +219,7 @@ def test_revalidated_claim_difference_only_closes_exact_owned_true_claim(monkeyp
                 and params[1].obj==assembled.guard and kw=={"consent":False})
         return {"state":"cancelled"}
     monkeypatch.setattr(service,"one",query)
-    assert run(service.public_message(str(source.actor),source.thread,UUID(int=7),"assessment","en")).result=="unavailable_before_mark"
+    assert run(service.public_message(str(source.actor),source.thread,UUID(int=7),"assessment","en",source.document)).result=="unavailable_before_mark"
     assert len(calls)==2
     calls.clear()
     def commit_lost(*a,**kw):
@@ -227,7 +227,7 @@ def test_revalidated_claim_difference_only_closes_exact_owned_true_claim(monkeyp
         raise OSError("claim commit lost")
     monkeypatch.setattr(service,"one",commit_lost)
     with pytest.raises(OSError):
-        run(service.public_message(str(source.actor),source.thread,UUID(int=7),"assessment","en"))
+        run(service.public_message(str(source.actor),source.thread,UUID(int=7),"assessment","en",source.document))
     assert len(calls)==1 and "claim" in calls[0]
 
 
@@ -242,16 +242,16 @@ def test_consumed_account_hides_new_offer_without_revoke_or_same_key_replay_loss
         if "admission_available" in sql:
             return {"available":False}
         if "claim_axforge_public_operation" in sql:
-            return {"result":"saved","operation_id":source.operation}
+            return {"result":"saved","operation_id":source.operation,"document_id":source.document}
         if "write_axforge_public_consent" in sql:
             assert p[2] is False and p[3].obj==signed.revoke_guard
             return {"result":"revoked"}
         pytest.fail(sql)
     monkeypatch.setattr(service,"one",query)
     monkeypatch.setattr(service,"replay",lambda *_:d.PublicOutcome("grounded"))
-    assert run(service.scope_status(str(source.actor),source.thread))==(False,True,True,"single_use_no_rollover")
-    assert not run(service.save_consent(str(source.actor),source.thread,UUID(int=23),True))
-    assert run(service.public_message(str(source.actor),source.thread,UUID(int=25),"assessment","en")).result=="grounded"
+    assert run(service.scope_status(str(source.actor),source.thread))==(False,True,True,"single_use_no_rollover",source.document)
+    assert not run(service.save_consent(str(source.actor),source.thread,UUID(int=23),True,source.document))
+    assert run(service.public_message(str(source.actor),source.thread,UUID(int=25),"assessment","en",source.document)).result=="grounded"
     assert run(service.save_consent(str(source.actor),source.thread,UUID(int=26),False))
 
 
@@ -274,5 +274,48 @@ def test_bounded_read_only_ui_projection_exposes_mode_not_account_or_budget(monk
     data=TestClient(api).get(f"/threads/{source.thread}/assistant/public-material").json()["data"]
     assert data["available"] and data["accepted"] and data["withdrawable"]
     assert data["capacity_mode"]=="bounded_nonrenewing"
-    assert set(data)=={"available","accepted","withdrawable","capacity_mode","notice"}
+    assert set(data)=={"available","accepted","withdrawable","capacity_mode","notice","document_id"}
+    assert data["document_id"]==str(source.document)
     assert "admission_available" in called[0] and len(called)==1
+
+
+def test_real_user_explicit_selection_required_before_consent_claim_or_wire(monkeypatch):
+    from backend.app.routes.v2.assistant_public_axforge import install_public_axforge_router
+    env,source,grant=case()
+    bound=make_bound(source,grant,env)
+    wrong=UUID(int=999)
+    svc=b.ProductionPublicService(env,{},platform=lambda _:True)
+    monkeypatch.setattr(svc,"current",lambda *_:bound)
+    def denied(*_a,**_kw):
+        pytest.fail("Wrong selected source must never reach a native claim or send")
+    monkeypatch.setattr(svc,"one",denied)
+    assert not run(svc.save_consent(str(source.actor),source.thread,UUID(int=19),True,wrong))
+    assert not run(svc.save_consent(str(source.actor),source.thread,UUID(int=19),True,None))
+    assert run(svc.public_message(str(source.actor),source.thread,UUID(int=19),"assessment","en",wrong)).result=="disabled"
+    assert run(svc.public_message(str(source.actor),source.thread,UUID(int=19),"assessment","en",None)).result=="disabled"
+    app=FastAPI()
+    app.dependency_overrides[require_actor]=lambda:str(source.actor)
+    assert install_public_axforge_router(app,env,svc)
+    http=TestClient(app)
+    path=f"/threads/{source.thread}/assistant/public-material"
+    hdr={"idempotency-key":str(UUID(int=19))}
+    body={"document_id":str(wrong),"intent":"assessment","language":"en"}
+    assert http.post(path,json=body,headers=hdr).status_code==404
+    vote={"notice":d.NOTICE,"notice_sha":DIGEST,"accepted":True}
+    assert http.post(path+"/consent",json=vote|{"document_id":str(wrong)},headers=hdr).status_code==404
+    assert http.post(path+"/consent",json=vote,headers=hdr).status_code==422
+    assert http.post(path,json={"intent":"assessment","language":"en"},headers=hdr).status_code==422
+    assert http.post(path,json=body|{"question":"Grade my private homework"},headers=hdr).status_code==422
+    assert http.post(path,json=body|{"intent":"assess_student"},headers=hdr).status_code==422
+    assert http.post(path,json=body|{"document_id":str(UUID(int=0))},headers=hdr).status_code==422
+
+
+def test_saved_receipt_cannot_be_retargeted_to_another_document(monkeypatch):
+    env,source,grant=case()
+    signed=make_bound(source,grant,env)
+    service=b.ProductionPublicService(env,{},platform=lambda _:True)
+    monkeypatch.setattr(service,"current",lambda *_:signed)
+    monkeypatch.setattr(service,"one",lambda *_:{"result":"saved","operation_id":source.operation,"document_id":UUID(int=999)})
+    monkeypatch.setattr(service,"replay",lambda *_:pytest.fail("Wrong-source replay must not expose content"))
+    out=run(service.public_message(str(source.actor),source.thread,UUID(int=25),"assessment","en",source.document))
+    assert out.result=="send_pending"

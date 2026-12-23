@@ -11,7 +11,7 @@ const path='/threads/'+thread+'/assistant/public-material'
 const digest='465d22c360fe0c85e4d99d5684c28a53cbe5a431f927ba1d48fca0f868e21b1e'
 const verified={verified:true,allowed_mode:'workspace',role:'student',consent_state:'accepted',
   current_notice_version:'test',notice_version:'test'}
-const scope={available:true,accepted:false,withdrawable:false,capacity_mode:'single_use_no_rollover',notice:{provider:'axforge',operator:'AxForge',
+const scope={available:true,accepted:false,withdrawable:false,document_id:doc,capacity_mode:'single_use_no_rollover',notice:{provider:'axforge',operator:'AxForge',
   model:'qwen3.8-27b-nvfp4',version:'axforge-public-eea-overnight-ram-v1',sha256:digest,
   disclosure:{en:'Exact terms',ru:'Точные условия',kk:'Нақты шарттар'}}}
 const saved={role:'assistant',id:key,provider:'axforge',model:'qwen3.8-27b-nvfp4',locale:'ru',kind:'grounded',outcome:'partial',
@@ -37,9 +37,9 @@ test('real verified workspace only sends exact finite selectors + separate diges
   const session=await open({apiOrigin:''},{access_token:'fixture-not-real'})
   const client=createChatClient(session.call)
   assert.deepEqual(await client.publicAxStatus(thread),scope)
-  assert.equal((await client.publicAxConsent(thread,{accepted:true,notice_sha:digest},{idempotencyKey:key})).accepted,true)
-  assert.equal((await client.publicAxSend(thread,{intent:'assessment',language:'ru'},{idempotencyKey:key})).assistant.outcome,'partial')
-  await assert.rejects(client.publicAxSend(thread,{intent:'Student free text',language:'ru'},{idempotencyKey:key}))
+  assert.equal((await client.publicAxConsent(thread,{accepted:true,notice_sha:digest,document_id:doc},{idempotencyKey:key})).accepted,true)
+  assert.equal((await client.publicAxSend(thread,{intent:'assessment',language:'ru',document_id:doc},{idempotencyKey:key})).assistant.outcome,'partial')
+  await assert.rejects(client.publicAxSend(thread,{intent:'Student free text',language:'ru',document_id:doc},{idempotencyKey:key}))
   await assert.rejects(session.call('GET',path+'?q=external'))
   await assert.rejects(session.call('GET',path+'/consent'))
   await assert.rejects(session.call('PUT',path,{idempotencyKey:key}))
@@ -47,8 +47,8 @@ test('real verified workspace only sends exact finite selectors + separate diges
   assert.deepEqual(requests,[
     ['/api/v2/session',undefined,undefined,undefined],
     ['/api/v2'+path,'GET',undefined,undefined],
-    ['/api/v2'+path+'/consent','POST',JSON.stringify({accepted:true,notice:'axforge-public-eea-overnight-ram-v1',notice_sha:digest}),key],
-    ['/api/v2'+path,'POST',JSON.stringify({intent:'assessment',language:'ru'}),key],
+    ['/api/v2'+path+'/consent','POST',JSON.stringify({accepted:true,notice:'axforge-public-eea-overnight-ram-v1',notice_sha:digest,document_id:doc}),key],
+    ['/api/v2'+path,'POST',JSON.stringify({intent:'assessment',language:'ru',document_id:doc}),key],
   ])
 })
 
@@ -62,7 +62,7 @@ test('default transport closed and no reply with substitute model can enter cano
   assert.deepEqual(calls,['/api/v2/session'])
   for (const patch of [{model:'qwen3.8-27b'},{provider:'cloudflare'},{outcome:'conflict'}]) {
     const client=createChatClient(async()=>({data:{...saved,...patch}}))
-    await assert.rejects(client.publicAxSend(thread,{intent:'summary',language:'en'},{idempotencyKey:key}))
+    await assert.rejects(client.publicAxSend(thread,{intent:'summary',language:'en',document_id:doc},{idempotencyKey:key}))
   }
 })
 
@@ -72,5 +72,41 @@ test('public capacity status admits exact recurring mode but no guessed aliases 
   assert.equal((await client('bounded_nonrenewing').publicAxStatus(thread)).capacity_mode,'bounded_nonrenewing')
   for (const mode of [undefined,true,'bounded_nonrenewing_v1','closed','monthly','single_use_no_rollover ']) {
     await assert.rejects(client(mode).publicAxStatus(thread))
+  }
+})
+
+
+test('selected public source must be bound in consent, FAQ and returned citations',async()=>{
+  const calls=[]
+  const other='44444444-4444-4444-8444-444444444444'
+  const client=createChatClient(async(...args)=>{calls.push(args);return {data:saved}})
+  await assert.rejects(client.publicAxConsent(thread,{accepted:true,notice_sha:digest},{idempotencyKey:key}))
+  await assert.rejects(client.publicAxSend(thread,{intent:'assessment',language:'ru'},{idempotencyKey:key}))
+  await assert.rejects(client.publicAxSend(thread,{intent:'evaluate_student',language:'ru',document_id:doc},{idempotencyKey:key}))
+  assert.equal(calls.length,0)
+  await assert.rejects(client.publicAxSend(thread,{intent:'assessment',language:'ru',document_id:other},{idempotencyKey:key}))
+  assert.equal(calls.length,1)
+  const missing=createChatClient(async()=>({data:{...scope,document_id:null}}))
+  await assert.rejects(missing.publicAxStatus(thread))
+  const closed=createChatClient(async()=>({data:{...scope,available:false,withdrawable:true,document_id:null,capacity_mode:'closed'}}))
+  assert.equal((await closed.publicAxStatus(thread)).withdrawable,true)
+})
+
+test('known local public excerpt is distinct from provider history and strict source-bound',async()=>{
+  const local={kind:'local_public_excerpt',reason:'known_invalid',citations:saved.citations}
+  const requested={intent:'assessment',language:'ru',document_id:doc}
+  const client=createChatClient(async()=>({data:local}))
+  const out=await client.publicAxSend(thread,requested,{idempotencyKey:key})
+  assert.deepEqual(out,local)
+  assert.equal(out.id,undefined);assert.equal(out.assistant,undefined)
+  const other='44444444-4444-4444-8444-444444444444'
+  for (const wrong of [
+    {...local,reason:'uncertain'}, {...local,id:key}, {...local,provider:'axforge'},
+    {...local,citations:[{...saved.citations[0],document_id:other}]},
+    {...local,citations:[{...saved.citations[0],provider:'axforge'}]},
+    {...local,citations:[saved.citations[0],saved.citations[0]]},
+    {...local,citations:[]},
+  ]) {
+    await assert.rejects(createChatClient(async()=>({data:wrong})).publicAxSend(thread,requested,{idempotencyKey:key}))
   }
 })

@@ -1,7 +1,8 @@
-"""Optional proof persistence for future protected Preview composition.
+"""Persist separately derived native PDF facts during an owned live upload.
 
-No upload route mounts this helper by default. The existing completion RPC
-is untouched. No source proof is created when the worker or DB guard is absent.
+The existing completion RPC remains available for legacy, OCR and DOCX.
+The typed writer is used only when the trusted parser and DB guard support
+it; the metadata is not a provider authorization or a public-source label.
 """
 import json
 

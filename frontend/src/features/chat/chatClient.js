@@ -7,6 +7,16 @@ const publicGroqHelp = new Map([
 ])
 export const publicAxNotice = 'axforge-public-eea-overnight-ram-v1'
 export const publicAxIntents = Object.freeze(['summary','objective','assessment','submission','deliverable'])
+// Closed, project-authored FAQ topics. Values are UI copy only; the only
+// approved wire selector is the above enum and the exact selected public doc.
+export const publicAxQuestions = Object.freeze({
+  en:Object.freeze({summary:'What does this syllabus cover?',objective:'What are the course objectives?',
+    assessment:'What grading rules are published?',submission:'What are the submission deadlines?',deliverable:'What is the final deliverable?'}),
+  ru:Object.freeze({summary:'Что входит в этот курс?',objective:'Каковы цели курса?',
+    assessment:'Какие правила оценивания опубликованы?',submission:'Каковы сроки сдачи?',deliverable:'Какова итоговая работа?'}),
+  kk:Object.freeze({summary:'Бұл курста не қамтылады?',objective:'Курстың мақсаттары қандай?',
+    assessment:'Қандай бағалау ережелері жарияланған?',submission:'Тапсыру мерзімдері қандай?',deliverable:'Қорытынды жұмыс қандай?'}),
+})
 const publicAxModel = 'qwen3.8-27b-nvfp4'
 const publicPath = thread => '/threads/' + requireUuid(thread) + '/assistant/public-material'
 const sha = value => typeof value==='string' && /^[0-9a-f]{64}$/.test(value)
@@ -210,12 +220,13 @@ export function createChatClient(call) {
         {signal:options.signal, idempotencyKey:options.idempotencyKey})
     },
     async sendMessage(threadId, input, { idempotencyKey, signal } = {}) {
-      const { question, locale = 'en' } = input ?? {}
-      if (typeof question !== 'string' || !question.trim() || [...question].length > 600 || !locales.has(locale)) {
+      const { question, locale = 'en', local_only = false, local_document_id } = input ?? {}
+      if (typeof question !== 'string' || !question.trim() || [...question].length > 600 || !locales.has(locale) ||
+          typeof local_only !== 'boolean' || (local_document_id!==undefined && !local_only)) {
         throw new ChatApiError()
       }
       return call('POST', '/threads/' + requireUuid(threadId) + '/messages', {
-        body: { question, locale }, idempotencyKey: requireUuid(idempotencyKey), signal,
+        body: { question, locale, ...(local_only ? {local_only:true,...(local_document_id!==undefined ? {local_document_id:requireUuid(local_document_id)} : {})} : {}) }, idempotencyKey: requireUuid(idempotencyKey), signal,
       })
     },
 
@@ -269,27 +280,45 @@ export function createChatClient(call) {
       if (typeof data?.available!=='boolean' || typeof data?.accepted!=='boolean' || typeof data?.withdrawable!=='boolean' ||
           !['single_use_no_rollover','bounded_nonrenewing','closed'].includes(data?.capacity_mode) ||
           (data.available && data.capacity_mode==='closed') ||
+          ((data.available || data.accepted) && !data.document_id) ||
+          (data.document_id!==null && requireUuid(data.document_id)!==data.document_id) ||
           n?.version!==publicAxNotice || n?.provider!=='axforge' || n?.model!==publicAxModel ||
           n?.operator!=='AxForge' || !sha(n.sha256) ||
           [...locales].some(lang=>!textValue(n.disclosure?.[lang],1400))) throw new ChatApiError()
       return data
     },
-    async publicAxConsent(thread,{accepted,notice_sha},{idempotencyKey,signal}={}) {
-      if (typeof accepted!=='boolean' || !sha(notice_sha)) throw new ChatApiError()
+    async publicAxConsent(thread,{accepted,notice_sha,document_id},{idempotencyKey,signal}={}) {
+      if (typeof accepted!=='boolean' || !sha(notice_sha) || (!accepted && document_id!==undefined))
+        throw new ChatApiError()
       const {data} = await call('POST', publicPath(thread) + '/consent', {
-        body:{accepted,notice:publicAxNotice,notice_sha},idempotencyKey:requireUuid(idempotencyKey),signal,
+        body:{accepted,notice:publicAxNotice,notice_sha,...(accepted?{document_id:requireUuid(document_id)}:{})},
+        idempotencyKey:requireUuid(idempotencyKey),signal,
       })
       if (data?.accepted!==accepted) throw new ChatApiError()
       return data
     },
-    async publicAxSend(thread,{intent,language},{idempotencyKey,signal}={}) {
+    async publicAxSend(thread,{intent,language,document_id},{idempotencyKey,signal}={}) {
       if (!publicAxIntents.includes(intent) || !locales.has(language)) throw new ChatApiError()
+      const doc=requireUuid(document_id)
       const {data} = await call('POST',publicPath(thread),{
-        body:{intent,language},idempotencyKey:requireUuid(idempotencyKey),signal,
+        body:{intent,language,document_id:doc},idempotencyKey:requireUuid(idempotencyKey),signal,
       })
+      if (data?.kind==='local_public_excerpt') {
+        if (Object.keys(data).sort().join(',')!=='citations,kind,reason' ||
+            !['known_invalid','known_cancelled_before_mark'].includes(data.reason) ||
+            !Array.isArray(data.citations) || data.citations.length<1 || data.citations.length>4 ||
+            data.citations.some(c=>!c || typeof c!=='object' ||
+              Object.keys(c).sort().join(',')!=='chunk_id,document_id,page_or_section,quote'))
+          throw new ChatApiError()
+        const citations=data.citations.map(sourceRow)
+        if (citations.some(c=>c.document_id!==doc || c.quote.length<12 || c.quote.length>350) ||
+            new Set(citations.map(c=>c.chunk_id)).size!==citations.length) throw new ChatApiError()
+        return {kind:data.kind,reason:data.reason,citations}
+      }
       const result=messageRow(data)
       if (result.assistant?.provider!=='axforge' || result.assistant?.model!==publicAxModel ||
-          !['grounded','partial'].includes(result.assistant?.outcome)) throw new ChatApiError()
+          !['grounded','partial'].includes(result.assistant?.outcome) ||
+          !result.citations.length || result.citations.some(c=>c.document_id!==doc)) throw new ChatApiError()
       return result
     },
 

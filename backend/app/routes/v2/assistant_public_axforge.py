@@ -7,14 +7,15 @@ from typing import Annotated, Literal, Protocol
 from uuid import UUID, uuid4
 
 from fastapi import APIRouter, Depends, Request
-from pydantic import BaseModel, ConfigDict, Field, StrictBool
+from pydantic import BaseModel, ConfigDict, Field, StrictBool, field_validator, model_validator
 from starlette.responses import JSONResponse
 
 from ...auth_v2 import require_actor
 from ...services.assistant.axforge_public_delivery import PublicOutcome
+from ...services.assistant.axforge_public_local_excerpt import LocalPublicExcerpt, KNOWN_CANCELLED, KNOWN_INVALID
 from ...services.assistant.axforge_public_policy import BOUNDED, ONE_SHOT, MODEL, NOTICE, OPERATOR
 from ...services.assistant.axforge_public_notice import DIGEST, DISCLOSURE
-from .assistant import AssistantMessage
+from .assistant import AssistantMessage, Citation
 
 _PATH="/threads/{thread_id}/assistant/public-material"
 _NOTICE={"version":NOTICE,"provider":"axforge","model":MODEL,"operator":OPERATOR,
@@ -24,23 +25,45 @@ _SAFE_ERRORS=frozenset(("disabled","unavailable_before_mark","send_pending","alr
     "route_unverified","discarded","uncertain","invalid"))
 
 
+def _document(value):
+    if value is None:
+        return None
+    if type(value) is not str:
+        raise ValueError("document_id must be a canonical UUID")
+    parsed = UUID(value)
+    if not parsed.int or str(parsed) != value:
+        raise ValueError("document_id must be a canonical UUID")
+    return value
+
+
 class _Consent(BaseModel):
     model_config=ConfigDict(extra="forbid",frozen=True)
     notice: Literal["axforge-public-eea-overnight-ram-v1"]
     accepted: StrictBool
     notice_sha: Annotated[str, Field(strict=True, min_length=64, max_length=64, pattern=r"^[a-f0-9]+$")]
+    document_id: UUID | None = None
+
+    _check_doc = field_validator("document_id", mode="before")(_document)
+
+    @model_validator(mode="after")
+    def selected_only_for_accept(self):
+        if self.accepted != (self.document_id is not None):
+            raise ValueError("Select the reviewed public document before accepting")
+        return self
 
 
 class _Question(BaseModel):
     model_config=ConfigDict(extra="forbid",frozen=True)
     intent: Literal["summary","objective","assessment","submission","deliverable"]
     language: Literal["ru","en","kk"]
+    document_id: UUID
+    _check_doc = field_validator("document_id", mode="before")(_document)
 
 
 class ActivatedPublicService(Protocol):
-    async def scope_status(self,actor: str,thread_id: UUID) -> tuple[bool,bool,bool,str] | None: ...
-    async def save_consent(self,actor: str,thread_id: UUID,key: UUID,accepted: bool) -> bool: ...
-    async def public_message(self,actor: str,thread_id: UUID,key: UUID,intent: str,language: str) -> PublicOutcome: ...
+    async def scope_status(self,actor: str,thread_id: UUID) -> tuple[bool,bool,bool,str,UUID | None] | None: ...
+    async def save_consent(self,actor: str,thread_id: UUID,key: UUID,accepted: bool,document_id: UUID | None) -> bool: ...
+    async def public_message(self,actor: str,thread_id: UUID,key: UUID,intent: str,language: str,document_id: UUID) -> PublicOutcome | LocalPublicExcerpt: ...
 
 
 def _idempotency(request):
@@ -79,12 +102,14 @@ def install_public_axforge_router(api,env,service: ActivatedPublicService | None
             return reply(request,"invalid_request",422)
         try:
             state=await service.scope_status(actor,thread_id)
-            if (type(state) is tuple and len(state)==4 and all(type(v) is bool for v in state[:3])
+            if (type(state) is tuple and len(state)==5 and all(type(v) is bool for v in state[:3])
                 and state[3] in (ONE_SHOT,BOUNDED,"closed")
+                and (state[4] is None or (type(state[4]) is UUID and state[4].int))
+                and (not (state[0] or state[1]) or state[4] is not None)
                 and (state[0] or state[2]) and (not state[0] or state[3]!="closed")):
-                ready,accepted,withdrawable,mode=state
+                ready,accepted,withdrawable,mode,doc=state
                 return reply(request,{"available":ready,"accepted":accepted,"withdrawable":withdrawable,
-                                      "capacity_mode":mode,"notice":_NOTICE})
+                                      "capacity_mode":mode,"document_id":str(doc) if doc else None,"notice":_NOTICE})
         except Exception:
             pass
         return reply(request,"disabled",404)
@@ -95,7 +120,7 @@ def install_public_axforge_router(api,env,service: ActivatedPublicService | None
         if thread_id.int==0 or request.url.query or key is None or body.notice_sha!=DIGEST:
             return reply(request,"invalid_request",422)
         try:
-            if await service.save_consent(actor,thread_id,key,body.accepted) is True:
+            if await service.save_consent(actor,thread_id,key,body.accepted,body.document_id) is True:
                 return reply(request,{"accepted":body.accepted})
         except Exception:
             pass
@@ -107,11 +132,20 @@ def install_public_axforge_router(api,env,service: ActivatedPublicService | None
         if thread_id.int==0 or request.url.query or key is None:
             return reply(request,"invalid_request",422)
         try:
-            out=await service.public_message(actor,thread_id,key,body.intent,body.language)
+            out=await service.public_message(actor,thread_id,key,body.intent,body.language,body.document_id)
+            if type(out) is LocalPublicExcerpt:
+                if (out.reason in (KNOWN_INVALID,KNOWN_CANCELLED) and type(out.citations) is tuple
+                        and 1<=len(out.citations)<=4 and len({c.chunk_id for c in out.citations})==len(out.citations)
+                        and all(type(c) is Citation and c.chunk_id.int and c.document_id==body.document_id and 12<=len(c.quote)<=350
+                                for c in out.citations)):
+                    return reply(request,{"kind":"local_public_excerpt","reason":out.reason,
+                                          "citations":[c.model_dump(mode="json") for c in out.citations]})
+                return reply(request,"send_pending",409)
             if type(out) is not PublicOutcome:
                 return reply(request,"send_pending",409)
             if (out.result in ("grounded","partial") and type(out.message) is AssistantMessage
-                    and (out.message.provider,out.message.model,out.message.outcome)==("axforge",MODEL,out.result)):
+                    and (out.message.provider,out.message.model,out.message.outcome)==("axforge",MODEL,out.result)
+                    and out.message.citations and all(c.document_id==body.document_id for c in out.message.citations)):
                 return reply(request,out.message.model_dump(mode="json"))
             problem=out.result if out.result in _SAFE_ERRORS else "send_pending"
             code=404 if problem=="disabled" else 429 if problem in ("assistant_daily_limit","assistant_rate_limit") else 409

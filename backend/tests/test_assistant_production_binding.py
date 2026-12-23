@@ -420,6 +420,8 @@ def test_mounted_revocation_surface_blocks_acceptance_inference_and_anonymous_ca
         assert client.get("/assistant/status").status_code == 401
         assert client.post("/assistant/consent",headers={"Idempotency-Key":token},
                            json={"notice_version":"old-ui-version","accepted":False}).status_code == 401
+        assert client.post(f"/threads/{token}/assistant/messages",headers={"Idempotency-Key":token},
+                           json={"question":"Hello","locale":"en","document_id":token}).status_code == 401
         assert not seen
         api.dependency_overrides[require_actor] = lambda: ACTOR
         st = client.get("/assistant/status")
@@ -432,7 +434,9 @@ def test_mounted_revocation_surface_blocks_acceptance_inference_and_anonymous_ca
         assert (generate.status_code,generate.json()["error"]["code"]) == (409,"assistant_disabled")
         good = client.post("/assistant/consent",json={"notice_version":"old-ui-version","accepted":False},**base)
         assert good.status_code == 200 and not good.json()["data"]["consent"]["has_unrevoked"]
-    assert seen == [("status",ACTOR),("revoke",ACTOR,token)]
+    # A known no-issue ask may recheck actor-owned revocation-only status;
+    # this fixture has no used counter and therefore still denies generation.
+    assert seen == [("status",ACTOR),("status",ACTOR),("revoke",ACTOR,token)]
 
 
 def test_allowlist_admits_only_pinned_synthetic_syllabus_and_question(monkeypatch):

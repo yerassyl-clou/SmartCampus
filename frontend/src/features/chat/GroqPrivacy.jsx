@@ -70,7 +70,7 @@ function PublicHelpInstall({client,courseId,onLinked}) {
   </details>
 }
 
-export function GroqPrivacy({client,locale,courseId,readyVersion,draftLocked,onChooseQuestion}) {
+export function GroqPrivacy({client,locale,courseId,readyVersion,draftLocked,onChooseQuestion,localOnly=false}) {
   const text = labels[locale] || labels.en
   const [opened, setOpened] = useState(false)
   const [state, setState] = useState(undefined)
@@ -99,7 +99,7 @@ export function GroqPrivacy({client,locale,courseId,readyVersion,draftLocked,onC
     return () => current.current?.abort()
   }, [client])
   async function change(accepted) {
-    if (pending || !state?.configured || (accepted ? !state.available : !state.withdrawable)) return
+    if (pending || !state?.configured || (accepted ? localOnly || !state.available : !state.withdrawable)) return
     setPending(true)
     setProblem(false)
     current.current?.abort()
@@ -124,7 +124,7 @@ export function GroqPrivacy({client,locale,courseId,readyVersion,draftLocked,onC
       if (current.current === controller && !controller.signal.aborted) setPending(false)
     }
   }
-  const install = publicHelpEnabled && locale==='en' && courseId
+  const install = !localOnly && publicHelpEnabled && locale==='en' && courseId
     ? <PublicHelpInstall key={courseId} client={client} courseId={courseId} onLinked={read}/> : null
   if (!state?.configured) return install || null
   return <>{install}<details onToggle={event => {
@@ -135,12 +135,12 @@ export function GroqPrivacy({client,locale,courseId,readyVersion,draftLocked,onC
     <summary>{text[0]}</summary>
     {opened && problem && <div role="status">{text[5]} <Action disabled={pending} onClick={read}>{text[6]}</Action></div>}
     {opened && state?.configured && <>
-      {state.available && <p lang={locale}>{state.disclosure[locale] || state.disclosure.en}</p>}
+      {!localOnly && state.available && <p lang={locale}>{state.disclosure[locale] || state.disclosure.en}</p>}
       <p role="status">{state.accepted ? text[3] : text[4]}</p>
       {state.withdrawable
         ? <Action disabled={pending} onClick={() => change(false)}>{text[2]}</Action>
-        : state.available && <Action disabled={pending} onClick={() => change(true)}>{text[1]}</Action>}
-      {!problem && !pending && state.available && state.accepted && locale==='en' && courseId && onChooseQuestion &&
+        : !localOnly && state.available && <Action disabled={pending} onClick={() => change(true)}>{text[1]}</Action>}
+      {!localOnly && !problem && !pending && state.available && state.accepted && locale==='en' && courseId && onChooseQuestion &&
         <ApprovedPublicQuestions key={courseId+'/'+readyVersion} client={client} courseId={courseId}
           locked={draftLocked} onChoose={onChooseQuestion}/>}
     </>}

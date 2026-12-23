@@ -199,10 +199,10 @@ def test_actual_authenticated_route_rejects_free_fields_and_accepts_revoke_only(
     env,source,proof=case()
     class Service:
         def __init__(self): self.calls=[]
-        async def scope_status(self,a,t): return (False,False,True,"closed")
-        async def save_consent(self,a,t,k,accepted): self.calls.append(("consent",accepted));return not accepted
-        async def public_message(self,a,t,k,intent,language):
-            self.calls.append(("msg",intent,language));return d.PublicOutcome("unavailable_before_mark")
+        async def scope_status(self,a,t): return (False,False,True,"closed",None)
+        async def save_consent(self,a,t,k,accepted,doc): self.calls.append(("consent",accepted,doc));return not accepted
+        async def public_message(self,a,t,k,intent,language,doc):
+            self.calls.append(("msg",intent,language,doc));return d.PublicOutcome("unavailable_before_mark")
     service=Service()
     api=FastAPI()
     assert not install_public_axforge_router(api,env|{"VERCEL_ENV":"preview"},service)
@@ -215,10 +215,10 @@ def test_actual_authenticated_route_rejects_free_fields_and_accepts_revoke_only(
     assert client.get(path).json()["data"]["available"] is False
     assert client.get(path).headers["Cache-Control"]=="no-store"
     assert client.get(path+"?url=x").status_code==422
-    assert client.post(path,headers=headers,json={"intent":"summary","language":"ru","question":"raw"}).status_code==422
-    assert client.post(path,headers=headers,json={"intent":"summary","language":"ru"}).status_code==409
+    assert client.post(path,headers=headers,json={"intent":"summary","language":"ru","document_id":str(source.document),"question":"raw"}).status_code==422
+    assert client.post(path,headers=headers,json={"intent":"summary","language":"ru","document_id":str(source.document)}).status_code==409
     assert client.post(path+"/consent",headers=headers,json={"notice":d.NOTICE,"accepted":False,"notice_sha":DIGEST}).status_code==200
-    assert service.calls==[("msg","summary","ru"),("consent",False)]
+    assert service.calls==[("msg","summary","ru",source.document),("consent",False,None)]
 
 
 def test_publish_citation_must_reopen_same_document_and_unique_original_offsets():

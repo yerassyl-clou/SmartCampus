@@ -68,6 +68,8 @@ jobs:
         run: |
           node http-tests/axforge-public-panel.browser.mjs
           node http-tests/axforge-public-panel.browser.mjs --bounded
+          node http-tests/axforge-public-panel.browser.mjs --local-invalid
+          node http-tests/axforge-public-panel.browser.mjs --local-cancelled
       - run: npx playwright test -c http-tests/playwright.documents.config.js
       - name: Check native file chooser across session revalidation
         run: npx playwright test -c http-tests/playwright.mobile-upload.config.js --project='Android Chromium (emulated)' --project='Desktop Chromium'
@@ -160,6 +162,7 @@ jobs:
         if: github.ref == 'refs/heads/main' || github.ref == 'refs/heads/integration/smartcampus-assistant-phase2' || github.head_ref == 'integration/smartcampus-assistant-phase2'
         run: |
           PG_BIN="$(pg_config --bindir)"
+          SMARTCAMPUS_LOCAL_POSTGRES_BIN="$PG_BIN" .venv/bin/python -B tools/full_syllabus/check_document_source_proof_postgres.py
           AX_CI_DIR="$(mktemp -d /tmp/sc-ax-ci.XXXXXX)"
           trap 'rm -rf "$AX_CI_DIR"' EXIT
           for suite in native publication housekeeping_r5 singleuse_r5 bounded_r6 r5_under_r6; do
@@ -170,6 +173,7 @@ jobs:
           .venv/bin/python -B tools/full_syllabus/check_axforge_public_joint_single.py "$PG_BIN"
           .venv/bin/python -B tools/full_syllabus/check_axforge_public_joint_single.py "$PG_BIN" --one-shot-under-overlay
           .venv/bin/python -B tools/full_syllabus/check_axforge_public_joint_single.py "$PG_BIN" --bounded
+          .venv/bin/python -B tools/full_syllabus/check_axforge_public_joint_single.py "$PG_BIN" --local-invalid
       - working-directory: frontend
         run: |
           npm ci

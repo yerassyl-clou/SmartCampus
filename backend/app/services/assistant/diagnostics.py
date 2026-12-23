@@ -5,7 +5,7 @@ import logging
 
 _CAPTURE = ContextVar("assistant_preview_diagnostics", default=False)
 _LOG = logging.getLogger(__name__)
-_PROVIDERS = frozenset({"openrouter", "cloudflare"})
+_PROVIDERS = frozenset({"openrouter", "cloudflare", "axforge"})
 _LABELS = {
     "transport": frozenset({
         "request_rejected", "invalid_timeout", "sync_worker_required",

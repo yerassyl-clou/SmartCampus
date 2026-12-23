@@ -248,6 +248,10 @@ export function CourseChat({client, courseId, requested, t, locale, draftRef, ma
   const assistant = useAssistant({client,courseId,conversation:slot.current,readRows,readyVersion,
     pendingSourceId:pending?.fullSyllabus ? pending.input.document_id : undefined,
     pendingOrdinary:pending?.fullSyllabus===false})
+  const localDocument = assistant.localSelected!==undefined ? assistant.localSelected :
+    (ready.find(row=>row.id===assistant.selectedDoc?.id && row.version===assistant.selectedDoc?.version)?.id ??
+      (ready.length===1 ? ready[0].id : ''))
+
 
   // Follow replies only while the student is reading the end. A tab hidden
   // with display:none has no scroll geometry and must not reset the anchor.
@@ -554,7 +558,7 @@ export function CourseChat({client, courseId, requested, t, locale, draftRef, ma
       input:fullSyllabus ? {
         question:question.trim(),locale,document_id:assistant.selectedDoc.id,
         include_recent_context:assistant.status.followUp && assistant.status.consent.recent && assistant.includeRecent,
-      } : {question:question.trim(),locale},
+      } : {question:question.trim(),locale,...(assistant.localOnly ? {local_only:true,...(localDocument ? {local_document_id:localDocument} : {})} : {})},
     }
     if (!retry && drillKey) {
       usedDrills.current.add(drillKey)
@@ -785,7 +789,11 @@ export function CourseChat({client, courseId, requested, t, locale, draftRef, ma
         <div className="sc-dock" data-sending={sending}>
         <AssistantPanel value={assistant} locale={locale} locked={composerLocked || retrying}/>
         {publicAxForgeEnabled && active && <AxForgePublicPanel key={active} client={client} thread={active}
+          readyDocuments={ready}
+          selectedDocumentId={selectedReady && assistant.selectedDoc?.status==='ready' ? assistant.selectedDoc.id : null}
           locale={locale} locked={composerLocked || retrying}
+          renderSource={(citation,index)=><VerifiedSource client={client} citation={citation} t={t} number={index+1}
+            multiple={false} onDenied={()=>deny('denied')}/>}
           onReceipt={async (operation, receipt, signal)=>{
             const verified = await loadMessages(active, signal, {key:operation,receipt})
             signal.throwIfAborted()
@@ -847,6 +855,13 @@ export function CourseChat({client, courseId, requested, t, locale, draftRef, ma
           {['closed','unverified','unavailable','uncertain'].includes(assistantProblem) && a('technical')+' '}
           {a(assistantProblem)}
         </p>}
+        {assistant.localOnly && !pending && <>
+          <p role="status">{a('offlineLocalMode')}</p>
+          <label>{a('localSource')} <select value={localDocument} onChange={event=>assistant.choose({localSelected:event.target.value})}>
+            <option value="">{a('localSourceChoose')}</option>
+            {ready.map(row=><option key={row.id} value={row.id}>{row.title}</option>)}
+          </select></label>
+        </>}
         <form className="sc-chat-composer" onSubmit={send}>
           <div ref={menu} className="sc-attach" onKeyDown={event=>{
             if (event.key==='Escape' && options) {
@@ -880,7 +895,7 @@ export function CourseChat({client, courseId, requested, t, locale, draftRef, ma
         {assistant.active ? sending && <span role="status">{t('chatSending')}</span>
           : <>
             {upload && <Usage client={client} t={t} sending={sending}/>}
-            <GroqPrivacy client={client} locale={locale} courseId={courseId} readyVersion={readyVersion}
+            <GroqPrivacy client={client} locale={locale} courseId={courseId} readyVersion={readyVersion} localOnly={assistant.localOnly}
               draftLocked={submitBlocked || retrying || !!pending || !!question.trim()}
               onChooseQuestion={value => {
                 if (!slot.current || slot.current.intent || slot.current.text?.trim() ||

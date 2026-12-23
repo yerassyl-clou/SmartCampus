@@ -16,6 +16,8 @@ from starlette.concurrency import run_in_threadpool
 
 from ...data.workspace_pg import transaction
 from .contracts import WireReply
+from .axforge_response_format import closed_response_object, exact_raw_canary_line, has_side_content
+from .diagnostics import capture_preview_diagnostics, diagnostic
 from .production_axforge_lane import _post
 from .providers.axforge import _unexpected_cost
 from .release_capsule import _json_segment
@@ -242,26 +244,59 @@ def verify_permit(row,target,actor,keys,*,now=time.time):
 
 
 def _classify(reply,quote,wire_model):
-    if (not isinstance(reply,WireReply) or reply.delivery_uncertain or reply.status_code!=200
-        or type(reply.body) is not dict or reply.body.get("model")!=wire_model or _unexpected_cost(reply.body)):
-        return False,None,None
-    u=reply.body.get("usage")
-    if type(u) is not dict: return False,None,None
-    i,o,n=(u.get(k) for k in ("prompt_tokens","completion_tokens","total_tokens"))
-    if any(type(v) is not int for v in (i,o,n)) or not 1<=i<=_INPUT or not 1<=o<=_OUTPUT or i+o!=n:
-        return False,None,None
-    try:
-        choices=reply.body["choices"]
-        if type(choices) is not list or len(choices)!=1: return False,i,o
-        first,=choices
-        msg=first["message"]
-        if (first.get("finish_reason")!="stop" or msg.get("role")!="assistant" or msg.get("tool_calls")
-            or msg.get("reasoning_content") not in (None,"") or type(msg["content"]) is not str or len(msg["content"])>550):
-            return False,i,o
-        return json.loads(msg["content"],object_pairs_hook=_parse_pairs)=={"quote":quote},i,o
-    except (ValueError,KeyError,TypeError,AttributeError,RecursionError):
+    def reject(stage,label,i=None,o=None):
+        diagnostic("axforge",stage,label,usage_known=i is not None and o is not None)
         return False,i,o
 
+    if (not isinstance(reply,WireReply) or reply.delivery_uncertain or reply.error_class is not None
+        or type(reply.status_code) is not int or reply.status_code!=200
+        or type(reply.body) is not dict or "error" in reply.body):
+        return reject("adapter","wire_uncertain")
+    if reply.body.get("model")!=wire_model:
+        return reject("adapter","model_mismatch")
+    if _unexpected_cost(reply.body):
+        return reject("adapter","missing_or_nonzero_cost")
+    u=reply.body.get("usage")
+    if type(u) is not dict:
+        return reject("adapter","upstream_or_usage_shape")
+    i,o,n=(u.get(k) for k in ("prompt_tokens","completion_tokens","total_tokens"))
+    if any(type(v) is not int for v in (i,o,n)) or not 1<=i<=_INPUT or not 1<=o<=_OUTPUT or i+o!=n:
+        return reject("adapter","upstream_or_usage_shape")
+    details=u.get("completion_tokens_details")
+    if details is not None and (type(details) is not dict or any(type(v) is not int or v!=0 for v in details.values())):
+        return reject("adapter","upstream_or_usage_shape")
+    if type(quote) is not str or not _QUOTE.fullmatch(quote):
+        return reject("validation","quote_location_rejected",i,o)
+    try:
+        choices=reply.body["choices"]
+        if type(choices) is not list or len(choices)!=1 or type(choices[0]) is not dict:
+            return reject("adapter","choices_shape_invalid",i,o)
+        first,=choices
+        msg=first["message"]
+        if "error" in first or has_side_content(msg):
+            return reject("adapter","message_shape_invalid",i,o)
+        if first.get("finish_reason")!="stop":
+            return reject("adapter","finish_not_stop",i,o)
+        if msg.get("role")!="assistant" or type(msg.get("content")) is not str:
+            return reject("adapter","message_shape_invalid",i,o)
+        raw=msg["content"]
+        if len(raw)>550:
+            return reject("adapter","content_too_large",i,o)
+        # No substring search. Only the exact reviewed closed canary line
+        # can succeed without JSON, and only after the complete envelope.
+        if exact_raw_canary_line(raw,quote,max_chars=550):
+            return True,i,o
+        try:
+            value=closed_response_object(raw,max_chars=550)
+        except (ValueError,TypeError,RecursionError,UnicodeError):
+            return reject("validation","answer_json_invalid",i,o)
+        if set(value)!={"quote"} or type(value["quote"]) is not str:
+            return reject("validation","answer_schema_invalid",i,o)
+        if value["quote"]!=quote:
+            return reject("validation","quote_location_rejected",i,o)
+        return True,i,o
+    except (ValueError,KeyError,TypeError,AttributeError,RecursionError,UnicodeError):
+        return reject("adapter","message_shape_invalid",i,o)
 
 class PreviewStore:
     def __init__(self,tx=transaction):
@@ -361,7 +396,10 @@ async def canary(env,actor,operation,*,request,keys,platform_ok,store,transport=
     except (TimeoutError,ValueError,TypeError):
         result=WireReply(delivery_uncertain=True)
     duration=max(0,min(30000,round((mono()-send_started)*1000)))
-    verified,i,o=_classify(result,permit.quote,permit.wire_model)
+    # Already marked with the exact protected synthetic permit. Closed
+    # request-local reason labels never contain provider content or IDs.
+    with capture_preview_diagnostics():
+        verified,i,o=_classify(result,permit.quote,permit.wire_model)
     if verified and not ready():
         verified=False  # no positive answer after deployment proof is lost
     try:

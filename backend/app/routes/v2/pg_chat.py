@@ -11,7 +11,7 @@ from uuid import UUID, NAMESPACE_URL, uuid5
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from httpx import Client as HttpClient, SyncByteStream
-from pydantic import Field, StrictBool
+from pydantic import Field, StrictBool, model_validator
 from psycopg import Error as DatabaseError
 
 from .chat import Question
@@ -32,6 +32,18 @@ from ...services.ordinary_groq_transport import GroqWireRejected, OrdinaryGroqTL
 from ...services.syllabus_answers import plan, state_answer, structured_answer
 
 router = APIRouter()
+
+
+class OrdinaryQuestion(Question):
+    # Explicit, first-party only; never authorizes more access or provider IO.
+    local_only: StrictBool = False
+    local_document_id: UUID | None = None
+
+    @model_validator(mode="after")
+    def local_selection(self):
+        if "local_document_id" in self.model_fields_set and (self.local_document_id is None or self.local_only is not True):
+            raise ValueError("local document requires local-only mode and exact UUID")
+        return self
 
 
 def required(row):
@@ -304,6 +316,117 @@ def _ordinary_context(db, course_id, question):
     return db.execute("""
         SELECT chunk_id::text, document_id::text, locator AS page_or_section, excerpt AS quote
         FROM public.read_context(%s,%s,4)""", (course_id,search_query(question))).fetchall()
+
+
+# A filename is a source selector, not a content-search term. Do not let a
+# structured answer silently ignore a named document. Accept exact visible
+# single-token filenames, or an explicitly quoted name including spaces.
+_FILE_SUFFIX = re.compile(r"\.(?:pdf|docx)(?!\w|\.[\w])", re.I)
+_TITLE_REFERENCE = re.compile(r'(?<![\w])(?:document|file|документ\w*|файл\w*|құжат\w*)\s*:?\s*(?:"([^"\r\n]+)"|«([^»\r\n]+)»)', re.I)
+_FILE_REFERENCE = re.compile(r'"([^"\r\n]+\.(?:pdf|docx))"|«([^»\r\n]+\.(?:pdf|docx))»|(?<![\w./\\-])([\w.-]+\.(?:pdf|docx))(?!\w|\.[\w])', re.I)
+# Unquoted filenames require a syntactic source boundary, not simply a
+# suffix of arbitrary preceding words in the question. Unknown multiword
+# names must be quoted or chosen explicitly.
+_SOURCE_CUE = re.compile(r"(?<![\w])(?:in|from|of|for|file|document|в|из|по|файл(?:е|а|у|ом)?|документ(?:е|а|у|ом)?|құжат(?:та|тан|тың|қа|ты)?)$", re.I)
+_LOCAL_SCOPE_TEXT = {
+    "en": "Choose one ready course document, or name its exact filename in quotes. I cannot verify a single source for this question.",
+    "ru": "Выберите один готовый документ курса или укажите его точное имя файла в кавычках. Не удалось однозначно определить источник для этого вопроса.",
+    "kk": "Курстың бір дайын құжатын таңдаңыз немесе файлдың нақты атауын тырнақшаға алыңыз. Бұл сұрақ үшін бір дереккөзді нақты анықтай алмадым.",
+}
+
+
+def _reference_spans(question):
+    # A quoted filename can also be introduced by a document label. Count
+    # only its enclosing source designation, not two separate requests.
+    titles = list(_TITLE_REFERENCE.finditer(question))
+    refs = list(_FILE_REFERENCE.finditer(question))
+    suffixes = list(_FILE_SUFFIX.finditer(question))
+    if len(refs) != len(suffixes):
+        return None
+    return sorted(titles + [r for r in refs if not any(t.start() <= r.start() and r.end() <= t.end() for t in titles)],
+                  key=lambda r:r.start())
+
+
+def _file_references(question, known_labels=None):
+    # For unquoted tokens consider the longest exact existing filename
+    # ending at that suffix. Never silently pick QA12.docx when the actual
+    # question identifies New QA12.docx. If the full alias boundary is
+    # malformed or overlapping, clarify instead. No fuzzy name matching.
+    spans = _reference_spans(question)
+    if spans is None:
+        return None, question
+    names, parts = [], []
+    previous = 0
+    for ref in spans:
+        label = next(g for g in ref.groups() if g is not None).casefold()
+        start, end = ref.span()
+        if ref.re is _FILE_REFERENCE and ref.lastindex==3:
+            prefix = question[:end].casefold()
+            longer = {name for name in (known_labels or ()) if len(name)>len(label)
+                      and name.endswith(label) and prefix.endswith(name)}
+            if longer:
+                # Exact case-folded name matches only at a real preceding
+                # boundary, with no path/token prefix. Duplicate aliases
+                # are rejected later across all current documents.
+                longest = max(longer,key=len)
+                candidates = [i for i in range(start) if question[i:end].casefold()==longest]
+                if len(candidates)!=1:
+                    return None, question
+                start = candidates[0]
+                if start and (question[start-1].isalnum() or question[start-1] in '_.-/\\'):
+                    return None, question
+                label = longest
+            # The preliminary plan is extracted before ownership is loaded;
+            # the actual source chooser alone accepts exact known labels.
+            # After longest-name resolution, require a reliable left cue.
+            if known_labels is not None:
+                before = question[:start].rstrip()
+                if before and before[-1] not in '(:,;[' and not _SOURCE_CUE.search(before):
+                    return None, question
+        if start < previous:
+            return None, question
+        parts.append(question[previous:start]); parts.append(' ')
+        names.append(label); previous=end
+    parts.append(question[previous:])
+    return names, ''.join(parts).strip() or question
+
+
+def _local_source(db, actor, course_id, question, selected):
+    """Resolve one current owned ready source; no cross-course answer fallback."""
+    refs, clean = _file_references(question)
+    if refs is None:
+        return None, question
+    docs = db.execute("""
+        SELECT d.id::text AS document_id,d.title,d.ingestion_status
+        FROM documents d JOIN courses c ON c.owner_key=d.owner_key AND c.id=d.course_id
+        WHERE d.owner_key=%s AND d.course_id=%s AND d.deleted_at IS NULL AND c.deleted_at IS NULL
+        ORDER BY d.id FOR SHARE OF c,d""", (actor, course_id)).fetchall()
+    ready = {row['document_id'] for row in docs if row['ingestion_status']=='ready'}
+    if selected is not None and str(selected) not in ready:
+        return None, question
+    if refs:
+        names = {row['document_id']:{row['title'].casefold()} for row in docs}
+        uploads = db.execute("""
+            SELECT i.document_id::text,i.original_filename FROM public.upload_intents i
+            JOIN documents d ON d.owner_key=i.owner_key AND d.id=i.document_id AND d.course_id=i.course_id
+            WHERE i.owner_key=%s AND i.course_id=%s AND i.status='ready' AND d.deleted_at IS NULL
+            FOR SHARE OF i,d""", (actor, course_id)).fetchall()
+        for row in uploads:
+            if row['document_id'] in names:
+                names[row['document_id']].add(row['original_filename'].casefold())
+        refs, clean = _file_references(question, {label for aliases in names.values() for label in aliases})
+        if not refs:
+            return None, question
+        matches = [{ident for ident, labels in names.items() if ref in labels} for ref in refs]
+        if any(len(found)!=1 for found in matches):
+            return None, question
+        exact = set().union(*matches)
+        if len(exact)!=1 or not exact <= ready or (selected is not None and str(selected) not in exact):
+            return None, question
+        return next(iter(exact)), clean
+    if selected is not None:
+        return str(selected), question
+    return (next(iter(ready)), question) if len(ready)==1 else (None, question)
 
 
 def search_slot(db, thread_id, *, local):
@@ -956,13 +1079,24 @@ def finish(db, request, actor, ident, key, body, result, rows, error=None):
 
 
 @router.post("/threads/{ident}/messages")
-def send(request: Request, ident: UUID, body: Question, key: Key, actor=Depends(require_actor)):
+def send(request: Request, ident: UUID, body: OrdinaryQuestion, key: Key, actor=Depends(require_actor)):
     if not body.question.strip() or "\x00" in body.question:
         raise HTTPException(422, "invalid_request")
     operation = uuid5(NAMESPACE_URL, f"smartcampus/chat/{actor}/{key}")
     # Only the server's structured plan can bypass the provider-search guard.
     # Reuse the same plan for execution so this path can never dispatch Groq.
-    request_plan = plan(body.question, body.locale)
+    local_only = getattr(body, "local_only", False) is True
+    selected = getattr(body, "local_document_id", None)
+    # Even legacy ordinary messages naming a document must not silently
+    # select a different source or send the filename to a provider.
+    source_bound = local_only or bool(_FILE_SUFFIX.search(body.question) or _TITLE_REFERENCE.search(body.question))
+    _, plan_question = _file_references(body.question) if source_bound else ([],body.question)
+    request_plan = plan(plan_question, body.locale)
+    # Legacy ordinary request keys must retain their exact fingerprints.
+    omit = set() if local_only else {"local_only"}
+    if selected is None:
+        omit.add("local_document_id")
+    fingerprint_body = body.model_dump(mode="json", exclude=omit)
     started = False
     with transaction(actor) as db:
         thread(db, actor, ident)
@@ -976,7 +1110,7 @@ def send(request: Request, ident: UUID, body: Question, key: Key, actor=Depends(
                 raise HTTPException(429, "chat_rate_limit")
             return {"pending": True}
 
-        receipt = mutate(db, request, actor, key, body.model_dump(), start)
+        receipt = mutate(db, request, actor, key, fingerprint_body, start)
         if not started:
             if "id" not in receipt:
                 raise HTTPException(receipt.get("status", 409), receipt.get("error", "send_pending"))
@@ -986,7 +1120,7 @@ def send(request: Request, ident: UUID, body: Question, key: Key, actor=Depends(
     # Resolve only the exact production identity/capsules; Preview never
     # loads a key or asks the production resolver. Do not nest approval
     # reads inside the exclusively locked source/business transaction.
-    writer = _ordinary_groq_writer() if not request_plan.fields else None
+    writer = _ordinary_groq_writer() if not (source_bound or request_plan.fields) else None
     pin = _ordinary_release_pin(actor, writer) if writer is not None else None
     grant = _ordinary_recipient_grant(actor,writer) if pin is not None else None
     if pin is None or grant is None:
@@ -1005,13 +1139,33 @@ def send(request: Request, ident: UUID, body: Question, key: Key, actor=Depends(
             db.commit()
             raise error
         db.execute("SELECT smartcampus_private.api_sweep()")
-        states = {r["ingestion_status"] for r in db.execute("""
-            SELECT ingestion_status FROM documents
-            WHERE owner_key=%s AND course_id=%s AND deleted_at IS NULL""", (actor, course_id))}
-        result = state_answer(states, request_plan.locale)
         rows, tokens = [], 0
         syllabus_ids = set()
-        if not result and request_plan.fields:
+        extraction_body = body
+        if source_bound:
+            exact_doc, clean_question = _local_source(db, actor, course_id, body.question, selected)
+            states = {"ready"} if exact_doc else set()
+            if exact_doc is None or plan(clean_question, body.locale) != request_plan:
+                # A resolved multiword filename may alter the preliminary
+                # plan. Never run another intent under an already-claimed
+                # rate lane; ask for a quoted name or explicit selector.
+                result = {"kind":"insufficient", "text":_LOCAL_SCOPE_TEXT[body.locale],
+                          "citations":[], "locale":body.locale}
+            else:
+                extraction_body = body.model_copy(update={"question":clean_question})
+                # Both structured facts and verbatim extractive answers read
+                # exclusively the same locked document, never course-wide.
+                rows = db.execute(STRUCTURED_SOURCES + """
+                    AND d.course_id=%s AND d.id=%s ORDER BY x.chunk_index
+                    LIMIT 500 FOR SHARE OF c,d,x""", (actor, course_id, exact_doc)).fetchall()
+                syllabus_ids = {r["document_id"] for r in rows if r.pop("is_syllabus")}
+                result = None
+        else:
+            states = {r["ingestion_status"] for r in db.execute("""
+                SELECT ingestion_status FROM documents
+                WHERE owner_key=%s AND course_id=%s AND deleted_at IS NULL""", (actor, course_id))}
+            result = state_answer(states, request_plan.locale)
+        if not source_bound and not result and request_plan.fields:
             # At most five live documents, 500 bounded chunks each. Preserve
             # adjacency for legacy cells. Do not use a whole-question AND
             # search, which discards independent sections and translations.
@@ -1020,7 +1174,7 @@ def send(request: Request, ident: UUID, body: Question, key: Key, actor=Depends(
                 LIMIT 2500 FOR SHARE OF c,d,x""", (actor, course_id)).fetchall()
             # Do not misinterpret supplemental worksheets as course metadata.
             syllabus_ids = {r["document_id"] for r in rows if r.pop("is_syllabus")}
-        elif not result:
+        elif not source_bound and not result:
             rows = _ordinary_context(db,course_id,body.question)
 
         def before_send(fence_deadline):
@@ -1056,7 +1210,7 @@ def send(request: Request, ident: UUID, body: Question, key: Key, actor=Depends(
                                            syllabus_ids=syllabus_ids)
             elif not result:
                 if writer is None:
-                    result = extract_answer(body, rows)
+                    result = extract_answer(extraction_body, rows)
                 else:
                     try:
                         result, tokens = select_answer(

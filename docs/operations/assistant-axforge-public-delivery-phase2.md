@@ -61,6 +61,42 @@ or active permit is included. Do not activate from an environment switch alone.
   ownership, consent, source and time before every header and body write.
   Known usage after consent/source/pause changes counts without publication.
 
+## Explicit selected academic FAQ
+
+The production-facing public edition lane serves real people only through the
+specific independently reviewed public document. This candidate does not
+activate a synthetic test as a production permission. It adds no second
+sender or budget writer. The code-owned UI offers finite academic FAQ topics,
+using the existing signed native scope and its consent, budget and canonical
+history. The published grading rules are informational; this is not the
+assessment of a student's performance, admission or examination monitoring.
+The user's typed question, identity, private course text, file and history
+never become vendor inputs.
+
+The verified status now identifies its one approved owned document; positive
+consent and each finite request carry that exact selected document ID. The
+server checks that ID against its current independent edition scope before
+any positive native write or mark; existing native source/digest and consent
+checks still apply atomically. A stale or different doc does not authorize
+another edition. The dedicated panel allows an explicit selection of this one
+Ready owned public document even if the ordinary Assistant is unavailable.
+A missing current source holds the offer, not the existing withdrawal.
+The browser rejects any result with a citation to a different source.
+The provider still receives only already-reviewed public excerpts and
+code-owned intent text, never the document ID.
+
+The separate three-question SmartCampus help catalog is a different public
+source kind and must not be installed or relabelled as an academic syllabus.
+It remains handled by its distinct first-party/Groq governance unless a
+future reviewed public-help admission independently pins its actual public
+edition, has genuine typed source provenance and extends the native source
+contract. The same restriction applies to arbitrary student uploads: the
+current native public scope requires independently witnessed native-text PDF
+proof; the protected synthetic intake is not a production public-intake
+authority. Real publication must use actually admitted lawful native source
+evidence or a separately reviewed production ingestion path, never direct
+source-proof fabrication or a weakened OCR or privacy gate.
+
 ## Independently reviewed native and app integration before mounting
 
 The typed application store now executes the agreed native private ABI for
@@ -256,3 +292,45 @@ sockets and the explicit test fixture GUC, then pass its port and ephemeral
 test password via `AX_R6_TEST_PORT` and `AX_R6_TEST_PASSWORD`. It exercises
 two actual backend PIDs, not a sequential script labeled concurrent.
 None of these fixtures uses a real provider, fresh student data, or hosted DB.
+
+
+## Same-call known native failure: first-party excerpts, not an AI reply
+
+Only a newly claimed public-edition request whose trusted native writer has
+received a positive COMMIT result for a known, accounted invalid response
+(with known tokens) or a proven pre-dispatch cancellation may display this
+temporary separate local result. A raw HTTP 429/5xx, timeout, unknown send,
+generic invalid label, lost database ACK, prior replay, unproven no-claim
+capacity denial, changed/revoked source or policy does not qualify. The
+native operation/receipt, settlement, gross/provider and canonical personal
+meter remain as they were. No history, activity, new reservation, provider
+request, or extra quota is created. No new SQL or API role privilege.
+
+Within a fresh read-only owner transaction, the existing local search lane
+bounds source work, the common assistant lock and existing base authority
+watermark lock fence revocation, and the current native public scope must
+match the exact already-verified signed manifest/capsule identities, edition,
+owned document, fingerprint, current consent epoch and native PDF evidence.
+The current locked source must still have a complete verified manifest and
+match that exact fingerprint. The renderer chooses whole literal reviewed
+sections or whole lines/sentences (12–350 characters), only if each is a
+unique exact passage in the current source and its approved section. Quotes
+have exact document/chunk/page citations, at most four distinct chunks. No
+provider output, arbitrary question, translation, fabricated route or
+completion label is accepted. The distinct typed response has no canonical
+message ID or provider/model identity, and is shown as volatile first-party
+local excerpts, not AI output or saved history; the browser never calls
+the history publication handler for it. Revoke clears it. Ordinary history
+and unknown-delivery reconciliation remain unchanged. If required current
+checks, time or local lane are unavailable, keep the original truthful
+failure; never retry AxForge automatically. This initial same-response
+feature does not replay a temporary excerpt after a lost ACK or reload.
+
+Offline native joint fixture --local-invalid: exact synthetic actor+edition
+and fixture-signed OIDC, committed capacity cancellation leaves zero native
+marks/history, then one mocked successful HTTP transport with invalid
+content settles known 140+41 tokens on the exact operation; local excerpt
+is an exact approved citation, no saved messages, same-key replay cannot
+resend, and consent withdrawal denies. Existing successful, bounded,
+interrupted and overlay fixtures also preserve gross accounting and
+canonical history. No hosted call or public-provider activation evidence.
