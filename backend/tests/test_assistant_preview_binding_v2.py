@@ -120,10 +120,11 @@ def test_boot_fails_closed(case):
     assert not env.secret_reads
 
 
-@pytest.fixture
-def lab(monkeypatch):
+@pytest.fixture(params=("integration/smartcampus-course-ai-v2", "integration/smartcampus-assistant-multi-v1"), ids=("existing-branch", "combined-branch"))
+def lab(monkeypatch, request):
     now = int(time.time())
     env, row = values(now)
+    env["VERCEL_GIT_COMMIT_REF"] = request.param
     clock = [now]
     approvals = []
     payload = AssistantQuestion(question=preview_fixture_v2.QUESTION, locale="ru", document_id=str(DOC))
@@ -384,13 +385,14 @@ def test_actual_finite_boot_is_resolved_by_fastapi_and_not_in_production(monkeyp
     assert get_assistant_service(request) is revoke
 
 
-def test_integration_never_issues_v1_or_reuses_another_branch_approval():
+@pytest.mark.parametrize("approved_branch", ("integration/smartcampus-course-ai-v2", "integration/smartcampus-assistant-multi-v1"))
+def test_integration_never_issues_v1_or_reuses_another_branch_approval(approved_branch):
     from backend.app.routes.v2.application import _bind_hosted_preview_assistant
 
     env, _ = values(int(time.time()))
     env["VERCEL_GIT_COMMIT_REF"] = "feature/full-syllabus-assistant"
     assert mount.preview_assistant_v2(env) is None
-    env["VERCEL_GIT_COMMIT_REF"] = "integration/smartcampus-course-ai-v2"
+    env["VERCEL_GIT_COMMIT_REF"] = approved_branch
     env.pop("SMARTCAMPUS_ASSISTANT_PREVIEW_V2_GATE")
     env["SMARTCAMPUS_ASSISTANT_PREVIEW_GATE"] = "protected-synthetic-v1"
     assert type(_bind_hosted_preview_assistant(env)) is preview_binding.PreviewRevocationAssistant
@@ -408,3 +410,45 @@ def test_held_gate_does_not_advertise_follow_up(monkeypatch):
     assert not assistant.status(actor=OWNER).follow_up_references
     assert not assistant.consent(actor=OWNER, key=KEY,
                                  payload=ConsentWrite(accepted=True, notice_version="qa")).follow_up_references
+
+
+@pytest.mark.parametrize(("key", "value", "revoke_only"), [
+    ("VERCEL_GIT_COMMIT_REF", "main", False),
+    ("VERCEL_GIT_COMMIT_REF", "integration/smartcampus-assistant-multi-v1-extra", False),
+    ("VERCEL_GIT_COMMIT_SHA", "a" * 40, True),
+    ("VERCEL_ENV", "production", False),
+    ("VERCEL_TARGET_ENV", "production", False),
+    ("SMARTCAMPUS_ASSISTANT_PREVIEW_REVOKE_GATE", None, False),
+])
+def test_combined_branch_requires_exact_role_pins_and_independent_revocation(key, value, revoke_only):
+    from backend.app.routes.v2.application import _bind_hosted_preview_assistant
+
+    env, _ = values(int(time.time()))
+    env["VERCEL_GIT_COMMIT_REF"] = "integration/smartcampus-assistant-multi-v1"
+    if value is None:
+        del env[key]
+    else:
+        env[key] = value
+    assert mount.preview_assistant_v2(env) is None
+    bound = _bind_hosted_preview_assistant(env)
+    if revoke_only:
+        assert type(bound) is preview_binding.PreviewRevocationAssistant
+        with pytest.raises(AssistantFailure, match="assistant_disabled"):
+            bound.consent(actor=OWNER, key=KEY, payload=ConsentWrite(accepted=True, notice_version="qa"))
+        with pytest.raises(AssistantFailure, match="assistant_disabled"):
+            bound.ask(actor=OWNER, key=KEY, thread_id=THREAD, payload=None)
+    else:
+        assert bound is None
+    assert not env.secret_reads
+
+
+def test_combined_host_change_invalidates_an_existing_issue_guard():
+    now = int(time.time())
+    env, _ = values(now)
+    env["VERCEL_GIT_COMMIT_REF"] = "integration/smartcampus-assistant-multi-v1"
+    bound = mount.preview_assistant_v2(env, clock=lambda: now)
+    assert type(bound) is mount._DiagnosedFixtureAssistant
+    assert bound._guard.ready(OWNER)
+    env["VERCEL_GIT_COMMIT_REF"] = "integration/smartcampus-course-ai-v2"
+    assert not bound._guard.ready(OWNER)
+    assert not env.secret_reads

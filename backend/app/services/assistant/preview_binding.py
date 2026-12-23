@@ -22,6 +22,7 @@ from .service import SynchronousAssistant
 
 _BRANCH = "feature/full-syllabus-assistant"
 _INTEGRATION_BRANCH = "integration/smartcampus-course-ai-v2"
+_COMBINED_BRANCH = "integration/smartcampus-assistant-multi-v1"
 _SUPPORTED = frozenset(("openrouter", "cloudflare"))
 _FIELDS = frozenset((
     "recipient_id", "provider", "model", "operator", "privacy_summary",
@@ -43,9 +44,13 @@ def _json_pairs(items):
     return row
 
 
-def _protected_preview(env):
+def _protected_preview(env, *, combined_revocation=False):
+    branch = env.get("VERCEL_GIT_COMMIT_REF")
+    branch_allowed = branch in (_BRANCH, _INTEGRATION_BRANCH) or (
+        combined_revocation and branch == _COMBINED_BRANCH and env.get("VERCEL_TARGET_ENV") == "preview"
+    )
     if (env.get("VERCEL") != "1" or env.get("VERCEL_ENV") != "preview"
-            or env.get("VERCEL_GIT_COMMIT_REF") not in (_BRANCH, _INTEGRATION_BRANCH)
+            or not branch_allowed
             or env.get("SMARTCAMPUS_RELEASE_MODE") != "workspace"
             or env.get("SMARTCAMPUS_WORKSPACE_SERVICE") != "1"
             or env.get("SMARTCAMPUS_PRODUCTION_SUPABASE_REF")
@@ -77,7 +82,7 @@ class PreviewRevocationAssistant:
 
 def preview_revocation_assistant(env: Mapping[str, str]):
     def live_host():
-        return (_protected_preview(env) and env.get("SMARTCAMPUS_WORKSPACE_AUTH") == "1"
+        return (_protected_preview(env, combined_revocation=True) and env.get("SMARTCAMPUS_WORKSPACE_AUTH") == "1"
                 and env.get("SMARTCAMPUS_ASSISTANT_PREVIEW_REVOKE_GATE") == "protected-synthetic-revocation-v1")
     return PreviewRevocationAssistant(live_host) if live_host() else None
 

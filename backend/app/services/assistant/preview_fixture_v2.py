@@ -27,6 +27,7 @@ from .routing_v2 import SyntheticRoutingPlan
 QUESTION = ("Please summarize the syllabus: course objective, grading breakdown, "
             "submission cutoff, and closing deliverable.")
 _BRANCH = "integration/smartcampus-course-ai-v2"
+_COMBINED_BRANCH = "integration/smartcampus-assistant-multi-v1"
 _GATE = "protected-synthetic-v2"
 _EXPIRE_SECONDS = 3 * 60 * 60
 _SHA = re.compile(r"[a-f0-9]{40}\Z", re.ASCII)
@@ -60,6 +61,7 @@ class _GatePin:
     owner: str = field(repr=False)
     supabase_ref: str = field(repr=False)
     git_sha: str
+    branch: str
     until: int
 
 
@@ -74,10 +76,13 @@ def _canonical_owner(value):
 
 
 def _read_gate(env, now):
-    if (not isinstance(env, Mapping) or type(now) not in (int, float) or not math.isfinite(now)
+    if not isinstance(env, Mapping):
+        return None
+    branch = env.get("VERCEL_GIT_COMMIT_REF")
+    if (type(now) not in (int, float) or not math.isfinite(now)
             or env.get("VERCEL") != "1" or env.get("VERCEL_ENV") != "preview"
             or env.get("VERCEL_TARGET_ENV") != "preview"
-            or env.get("VERCEL_GIT_COMMIT_REF") != _BRANCH
+            or branch not in (_BRANCH, _COMBINED_BRANCH)
             or env.get("SMARTCAMPUS_RELEASE_MODE") != "workspace"
             or env.get("SMARTCAMPUS_WORKSPACE_SERVICE") != "1"
             or env.get("SMARTCAMPUS_WORKSPACE_AUTH") != "1"
@@ -100,7 +105,7 @@ def _read_gate(env, now):
     expires_at = int(until)
     if not now < expires_at <= now + _EXPIRE_SECONDS:
         return None
-    return _GatePin(owner, ref, sha, expires_at)
+    return _GatePin(owner, ref, sha, branch, expires_at)
 
 
 def _unique_json_pairs(items):
