@@ -166,3 +166,30 @@ test('local recovery CI-only branch has no automatic deployment in either projec
     assert.throws(() => config({...localRecovery, [flag]:'1'}), /Invalid Phase 2 canary/)
   }
 })
+
+test('only content-hashed public Vite files can reuse a cached browser response', () => {
+  for (const {headers} of [config(), config(production)]) {
+    const headersAt = pathname => headers
+      .filter(rule => new RegExp('^' + rule.source + '$').test(pathname))
+      .flatMap(rule => rule.headers)
+    for (const asset of [
+      '/assets/index-CyOvfc7I.js', '/assets/ServicePage-C9vIPuI8.css', '/assets/campus-1Abcxy_1.webp',
+    ]) {
+      const actual = headersAt(asset)
+      assert.deepEqual(Array.from(actual.filter(h => h.key === 'Cache-Control'), h => h.value),
+        ['public, max-age=31536000, immutable'])
+      assert.ok(actual.some(h => h.key === 'Content-Security-Policy'))
+    }
+    for (const pathname of [
+      '/', '/signin', '/privacy', '/index.html', '/auth/callback', '/app/courses', '/app/settings',
+      '/api/v2/session', '/api/v2/settings', '/api/v2/documents/hashed-CyOvfc7I.js',
+      '/assets/dynamic.js', '/assets/subdir/private-CyOvfc7I.js', '/assets/big-CyOvfc7I.json',
+      '/assets/index-CyOvfc7I.js.invalid', '/assets/index-CyOvfc7I.js/', '/campus.png',
+    ]) {
+      const actual = headersAt(pathname)
+      assert.deepEqual(Array.from(actual.filter(h => h.key === 'Cache-Control'), h => h.value),
+        ['private, no-store'], pathname)
+      assert.ok(actual.some(h => h.key === 'Content-Security-Policy'), pathname)
+    }
+  }
+})

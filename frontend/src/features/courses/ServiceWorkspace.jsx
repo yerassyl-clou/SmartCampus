@@ -1,4 +1,5 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react'
+import campusImage from '../../assets/campus.webp'
 import { Glyph } from '../../app/Glyph.jsx'
 import { Action, Card, CourseTabs, Loading, MoreActions } from '../../app/components.jsx'
 import { formatDemoDate } from '../demo/syntheticReplay.js'
@@ -73,6 +74,7 @@ function ServiceWorkspaceView({ client, route, paneRef, locale, translate, inspe
     ? paneRef.current.pane : 'chat')
   function setPane(value) {
     if (paneRef && courseId) paneRef.current = {courseId, pane:value}
+    if (courseId && value==='deadlines' && pane!=='deadlines') setDatesState('loading')
     selectPane(value)
     if (value==='chat' && materials?.documents?.length===0 && !hasHistory) {
       requestAnimationFrame(()=>document.querySelector('#work-chat [data-document-picker]')?.focus())
@@ -118,13 +120,17 @@ function ServiceWorkspaceView({ client, route, paneRef, locale, translate, inspe
         const response = await client.listCourses({ signal })
         return pageData(response.data, courseRow)
       }
-      const courses = courseId
-        ? [courseRow((await client.getCourse(courseId, { signal })).data)]
-        : pageData((await client.listCourses({ limit: 50, signal })).data, courseRow).items
-      if (courseId && courses[0].id !== courseId) throw new Error('Course mismatch')
-      // A slow deadline index must not hold up a verified course or a thread deep link.
-      if (courseId) return {courses,items:[],next:null}
-      const deadlines = pageData((await client.listDeadlines({ signal })).data, deadlineRow)
+      if (courseId) {
+        const course = courseRow((await client.getCourse(courseId, { signal })).data)
+        if (course.id !== courseId) throw new Error('Course mismatch')
+        // A slow deadline index must not hold up a verified course or a thread deep link.
+        return {courses:[course],items:[],next:null}
+      }
+      const [courseResponse, deadlineResponse] = await Promise.all([
+        client.listCourses({ limit: 50, signal }), client.listDeadlines({ signal }),
+      ])
+      const courses = pageData(courseResponse.data, courseRow).items
+      const deadlines = pageData(deadlineResponse.data, deadlineRow)
       return { ...deadlines, courses }
     }
     initial().then(next => {
@@ -139,10 +145,12 @@ function ServiceWorkspaceView({ client, route, paneRef, locale, translate, inspe
   }, [client, courseId, listCourses, attempt, deny])
 
   const pendingDates = useRef(null)
+  const datesView = useRef(null)
   const loadedCourseId = courseId && snapshot?.courses?.[0]?.id
   useEffect(()=>{
-    if (!loadedCourseId) return
+    if (!loadedCourseId || pane!=='deadlines') return
     const scope = new AbortController()
+    datesView.current = scope
     const signal = AbortSignal.any([controller.current.signal,scope.signal])
     const changes = new Map()
     pendingDates.current = changes
@@ -162,9 +170,10 @@ function ServiceWorkspaceView({ client, route, paneRef, locale, translate, inspe
     })
     return ()=>{
       scope.abort()
+      if (datesView.current === scope) datesView.current = null
       if (pendingDates.current === changes) pendingDates.current = null
     }
-  },[client, loadedCourseId, datesAttempt, attempt, deny])
+  },[client, loadedCourseId, pane, datesAttempt, attempt, deny])
 
   async function perform(operation, onError) {
     if (running.current || revoked.current) return 'serviceSaveError'
@@ -187,14 +196,18 @@ function ServiceWorkspaceView({ client, route, paneRef, locale, translate, inspe
   }
 
   async function more() {
+    const dateScope = courseId ? datesView.current : null
+    if (courseId && (pane!=='deadlines' || datesState!=='ready' || !dateScope || dateScope.signal.aborted)) return
     await perform(async signal => {
-      const options = { cursor: snapshot.next, signal }
+      const viewSignal = dateScope ? AbortSignal.any([signal,dateScope.signal]) : signal
+      const options = { cursor: snapshot.next, signal:viewSignal }
       const response = listCourses ? await client.listCourses(options) : await client.listDeadlines(options)
       const next = pageData(response.data, listCourses ? courseRow : deadlineRow)
       if (next.next === snapshot.next) throw new Error('Unchanged cursor')
-      signal.throwIfAborted()
-      setSnapshot(previous => ({ ...previous, next: next.next, items: next.items.reduce(replaceRow, previous.items) }))
-    }, () => setProblem('serviceLoadError'))
+      viewSignal.throwIfAborted()
+      setSnapshot(previous => viewSignal.aborted ? previous :
+        ({ ...previous, next: next.next, items: next.items.reduce(replaceRow, previous.items) }))
+    }, () => { if (!dateScope?.signal.aborted) setProblem('serviceLoadError') })
   }
 
   function openMutation(event, scopeKey, modal, values, mutate, update, validationKey, message = 'saved') {
@@ -355,7 +368,7 @@ function ServiceWorkspaceView({ client, route, paneRef, locale, translate, inspe
     {!snapshot && problem==='serviceLoadError' && <Action onClick={()=>setAttempt(attempt+1)}>{t('retry')}</Action>}
     {snapshot && listCourses && <>
       {draft.dialog && <NewCourse {...{t,client,trigger}} validate={courseRow}/>}
-      <img className="sc-echo" src="/campus.png" alt=""/>
+      <img className="sc-echo" src={campusImage} width="2172" height="724" loading="lazy" decoding="async" alt=""/>
       {!snapshot.items.length && <p className="sc-first">{t('emptyCourses')}</p>}
       <div className="sc-course-list">
         {snapshot.items.map(row => <h2 key={row.id}>
@@ -429,7 +442,8 @@ function ServiceWorkspaceView({ client, route, paneRef, locale, translate, inspe
           </section>
         })}
       </Card>}
-      {snapshot.next && <Action disabled={pending} onClick={more}>{t('serviceLoadMore')}</Action>}
+      {snapshot.next && (!courseId || datesState==='ready') &&
+        <Action disabled={pending} onClick={more}>{t('serviceLoadMore')}</Action>}
     </div>}
     </div>
     {listCourses && snapshot?.next && <Action disabled={pending} onClick={more}>{t('serviceLoadMore')}</Action>}

@@ -7,7 +7,13 @@ import { callbackError, callbackPath, clearPendingSignIn, rememberSignIn } from 
 
 import { CourseUploadDraft } from '../documents/UploadDraft.jsx'
 import { openWorkspaceSession } from './verifiedWorkspace.js'
-const ServicePage = React.lazy(() => import('./ServicePage.jsx'))
+import { loadServicePage, warmServicePage } from './serviceBundles.js'
+
+const ServicePage = React.lazy(loadServicePage)
+function needsServicePage(id) {
+  return ['courses','course','deadlines','thread','admin','settings','profile'].includes(id) ||
+    (phase2GroqPreview && id === 'groqPreview') || (phase2AxForgePreview && id === 'axForgePreview')
+}
 
 export const authConfig = readAuthConfig(import.meta.env)
 
@@ -130,7 +136,9 @@ function sessionScope(session) {
   return { user:session.user.id, token, id }
 }
 
-function useEligibility(attempt) {
+function useEligibility(attempt, routeId) {
+  const currentRoute = useRef(routeId)
+  currentRoute.current = routeId
   const [result,setResult] = useState({state:authConfig ? authState.loading : authState.held})
   const sequence = useRef(0)
   useEffect(() => {
@@ -148,6 +156,9 @@ function useEligibility(attempt) {
       const controller = new AbortController()
       current = controller
       if (active) setResult({state:authState.loading, uploadScope:verified?.uploadScope})
+      // Download and evaluate public code concurrently with /session.
+      // Rendering and all private API requests still wait for verification.
+      if (useService && identity && needsServicePage(currentRoute.current)) warmServicePage(currentRoute.current)
       const next = useService
         ? await openWorkspaceSession(authConfig, session, {
           signal: controller.signal,
@@ -209,7 +220,7 @@ function useEligibility(attempt) {
 export function ProtectedPage({ route, t, locale }) {
   const [attempt,setAttempt] = useState(0)
   const [logout,setLogout] = useState('')
-  const session = useEligibility(attempt)
+  const session = useEligibility(attempt, route.id)
   const {state, role, displayName, email, hasSession} = session
   const privateContent = useRef(null)
   const signIn = '/signin?next=' + encodeURIComponent(allowedReturn(location.pathname))
@@ -288,8 +299,7 @@ export function ProtectedPage({ route, t, locale }) {
       </nav>
     </aside>
     <div className="sc-content">
-    {session.call && (['courses','course','deadlines','thread','admin','settings','profile'].includes(route.id) ||
-      (phase2GroqPreview && route.id==='groqPreview') || (phase2AxForgePreview && route.id==='axForgePreview'))
+    {session.call && needsServicePage(route.id)
       ? <React.Suspense fallback={<p role="status">{t('authChecking')}</p>}>
         <ServicePage {...{session,authConfig,route,t,locale,signOut}} recheck={()=>setAttempt(n=>n+1)}/>
       </React.Suspense>

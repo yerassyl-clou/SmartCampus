@@ -57,6 +57,7 @@ const copy = {
   emptyDocs: ['No documents yet.', 'Документов пока нет.', 'Әзірше құжат жоқ.'],
   serviceDocument: ['Document', 'Документ', 'Құжат'],
   serviceDocumentsError: ['Documents and suggestions could not be loaded.', 'Не удалось загрузить документы и предложения.', 'Құжаттар мен ұсыныстар жүктелмеді.'],
+  serviceCandidatesError: ['Deadline suggestions could not be loaded.', 'Не удалось загрузить предложения по дедлайнам.', 'Тапсыру мерзімдері бойынша ұсыныстар жүктелмеді.'],
   serviceUploadHeld: ['Upload and document deletion are unavailable in this local service.', 'Загрузка и удаление документов недоступны в этом локальном сервисе.', 'Бұл жергілікті қызметте құжаттарды жүктеу және жою қолжетімсіз.'],
   choose: ['Choose a syllabus', 'Выберите силлабус', 'Силлабусты таңдаңыз'],
   upload: ['Upload syllabus', 'Загрузить силлабус', 'Силлабусты жүктеу'],
