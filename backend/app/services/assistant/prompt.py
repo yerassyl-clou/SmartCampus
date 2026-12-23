@@ -10,7 +10,7 @@ from .context import MAX_CHUNKS, MAX_CHUNK_CHARACTERS
 
 Locale = Literal["ru", "kk", "en"]
 SourceReferences = tuple[tuple[int, int], ...]
-SYSTEM_VERSION = "full-syllabus-v6"
+SYSTEM_VERSION = "full-syllabus-v8"
 SYSTEM = """You are SmartCampus, a study assistant for one selected course.
 The locale field is the required language for answer claims: ru means Russian,
 kk means Kazakh, en means English. Keep exact quotations in their source language.
@@ -47,20 +47,33 @@ Each claim is an object with exactly two required keys: "text" (one non-empty
 statement, max 650 characters) and "quotes" (an array of 1 to 3 non-empty
 strings, never a single string). Quotes are exact contiguous substrings of
 syllabus_text, max 450 characters each. Keep labels and values in the quotes.
+Use one short exact quote per fact whenever possible. Prefer under 150 characters.
+Never paste a whole section or a series of unrelated lines into one quote.
 Do not translate, shorten or add ellipses to quotes.
 Format example (do not copy placeholders):
 {"status":"grounded","claims":[{"text":"<source clause>","quotes":["<source clause>"]}],"note":""}
 Choose the exact evidence first. Prefer one complete, uniquely locatable sentence,
 clause or labelled table row per fact. Separate each assessment, deadline and
-topic into its own claim. For a literal question copy the responsive clause
+topic into its own claim. For a grading breakdown, use a separate object for
+each graded item with its own label, value and exact evidence.
+For a literal question copy the responsive clause
 verbatim. Otherwise explain or summarize naturally in the requested language.
 When translation is necessary, translate only the supported claim, retaining
 names, labels, values, units, week numbers and conditions. Do not round numbers,
 guess an ambiguous date, infer rules or include reasoning. Preserve the source
 wording in quotes even when translating the claim.
-For an overview, assemble separate supported claims from the relevant
-sections instead of inventing a combined assertion. Keep only quotes that support
-their claim, including any relevant limits, exceptions or negation.
+For an overview, assemble separate supported claims from the relevant sections.
+For a multipart question, identify each requested field before answering.
+Locate evidence for each field independently across the whole document.
+For objectives, grading, submission deadlines and deliverables, check the
+opening, the distinct assessment section, and the final project section.
+Do not stop after the first match or substitute a deadline for a deliverable.
+Use one claim per item in a verified grade breakdown; skip a total row if it
+only sums the items. Use grounded only if every requested field is covered.
+Keep only quotes that support their claim, including relevant conditions.
+Check each object before returning JSON. Never use empty text, empty quotes,
+blank strings or placeholders inside claims. Omit a fact if it has no valid
+quote. If other facts remain, use partial. If none remain, use missing.
 For missing, clarify or social use an empty claims array. No markdown fences,
 tool calls or hidden reasoning."""
 LOCALES = frozenset(("ru", "kk", "en"))
@@ -70,6 +83,59 @@ FULL_TEXT_LIMIT = MAX_CHUNKS * (MAX_CHUNK_CHARACTERS + 1) - 1
 _BIDI_CONTROLS = frozenset("\u202a\u202b\u202c\u202d\u202e\u2066\u2067\u2068\u2069")
 _WORDS = re.compile(r"[^\W\d_]+", flags=re.UNICODE)
 _QUOTED_TITLE = re.compile(r'"[^"\n]*"|“[^”\n]*”|«[^»\n]*»')
+
+# Read only an explicit transformation request, not a quoted instruction or
+# the mere mention of a language name in a title.
+_TRANSFORM_PREFIX = r"^(?:(?:can|could|would) you |можешь |можете )?(?:please |пожалуйста )?"
+_TRANSFORM_COMMANDS = {
+    "translate": r"(?:translate|переведи|переведите|перевести)\b",
+    "explain": r"(?:explain|объясни|объясните|объяснить|түсіндір|түсіндіріңіз)\b",
+    "summarize": r"(?:summari[sz]e|кратко изложи|кратко изложите|дай краткое резюме)\b",
+}
+_KK_TRANSLATE_END = re.compile(r"\bаудар(?:ыңыз|ып бер(?:іңіз)?)?$")
+_TRANSLATION_TARGETS: dict[Locale, str] = {
+    "en": r"(?:(?:into|to|in) english|на английский(?: язык)?|на английском(?: языке)?|ағылшын тіліне|ағылшынша)",
+    "ru": r"(?:(?:into|to|in) russian|на русский(?: язык)?|на русском(?: языке)?|орыс тіліне|орысша)",
+    "kk": r"(?:(?:into|to|in) kazakh|на казахский(?: язык)?|на казахском(?: языке)?|қазақ тіліне|қазақша)",
+}
+_MULTIPLE_TRANSLATION_TARGETS = re.compile(
+    r"\b(?:and|or|и|или|және|немесе) (?:english|russian|kazakh|английский|русский|казахский|"
+    r"ағылшынша|орысша|қазақша)\b"
+)
+
+
+def _request_phrase(question: str) -> str:
+    unquoted = _QUOTED_TITLE.sub(" ", unicodedata.normalize("NFKC", question))
+    return " ".join(word.casefold() for word in _WORDS.findall(unquoted))
+
+
+def question_transform(question: str) -> str | None:
+    phrase = _request_phrase(question)
+    for kind, command in _TRANSFORM_COMMANDS.items():
+        if re.match(_TRANSFORM_PREFIX + command, phrase):
+            return kind
+    if _KK_TRANSLATE_END.search(phrase):
+        return "translate"
+    return None
+
+
+def explicit_translation_locale(question: str) -> Locale | None:
+    if question_transform(question) != "translate":
+        return None
+    phrase = _request_phrase(question)
+    if _MULTIPLE_TRANSLATION_TARGETS.search(phrase):
+        return None
+    # A language adjective modifying a subject ("to Russian literature")
+    # is not the destination language. Kazakh imperatives can come last.
+    phrase = _KK_TRANSLATE_END.sub("", phrase).rstrip()
+    terminal = r"(?: please| пожалуйста)?$"
+    mentioned = [locale for locale, target in _TRANSLATION_TARGETS.items()
+                 if re.search(r"\b" + target + r"\b", phrase)]
+    if len(mentioned) != 1:
+        return None
+    locale, = mentioned
+    return locale if re.search(r"\b" + _TRANSLATION_TARGETS[locale] + terminal, phrase) else None
+
 
 # A script, an accented letter, and a proper name are not evidence of the
 # question language. Use recognizable question/request syntax instead.
@@ -137,7 +203,11 @@ def _locale(locale: Locale) -> None:
 def resolve_effective_locale(question: str, ui_locale: Locale) -> Locale:
     """Choose a language only on unambiguous linguistic cues; otherwise use the UI language."""
     _locale(ui_locale)
-    clean = unicodedata.normalize("NFKC", _question(question))
+    requested = _question(question)
+    target = explicit_translation_locale(requested)
+    if target is not None:
+        return target
+    clean = unicodedata.normalize("NFKC", requested)
     clean = _QUOTED_TITLE.sub(" ", clean)
     originals = _WORDS.findall(clean)
     phrase = " ".join(word.casefold() for word in originals)

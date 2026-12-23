@@ -1,8 +1,10 @@
 export const providerLabel = {
-  openrouter:'OpenRouter', gemini:'Google Gemini', cloudflare:'Cloudflare Workers AI', groq:'Groq',
+  openrouter:'OpenRouter', gemini:'Google Gemini', cloudflare:'Cloudflare Workers AI', groq:'Groq', axforge:'AxForge',
 }
 
 const copy = {
+  checkingMode:['Checking whether syllabus AI is available…','Проверяем доступность ИИ по силлабусу…','Силлабусқа арналған ЖИ қолжетімділігін тексеріп жатырмыз…'],
+  ordinaryMode:['Use ordinary chat','Использовать обычный чат','Кәдімгі чатты пайдалану'],
   title:['AI for syllabus','ИИ по силлабусу','Силлабусқа арналған ЖИ'],
   explain:['Uses the entire recognized text of one selected syllabus.','Используется весь распознанный текст одного выбранного силлабуса.','Таңдалған бір силлабустың танылған мәтіні толық қолданылады.'],
   disclosure:['If you send a question in this mode, the eligible service below receives your question and all recognized text, not the original file. Services are checked in order. Each is used only where allowed.','При отправке вопроса допущенный сервис из списка получит ваш вопрос и весь распознанный текст, но не исходный файл. Сервисы проверяются по порядку и используются только при разрешении.','Сұрақ жіберілсе, тізімдегі рұқсат етілген қызмет сұрағыңыз бен бүкіл танылған мәтінді алады, түпнұсқа файл емес. Қызметтер ретімен тексеріледі және рұқсат болса ғана қолданылады.'],
@@ -21,6 +23,10 @@ const copy = {
   accept:['Agree to external processing','Разрешить внешнюю обработку','Сыртқы өңдеуге келісу'],
   decline:['Keep ordinary chat','Остаться в обычном чате','Кәдімгі чатта қалу'],
   revoke:['Revoke AI consent','Отозвать согласие на ИИ','ЖИ келісімін қайтарып алу'],
+  privacyControl:['Syllabus AI privacy','Конфиденциальность ИИ по силлабусу','Силлабус ЖИ құпиялылығы'],
+  privacyControlHelp:['You can turn off external AI processing even while syllabus AI is paused. This does not send your question or document.','Можно запретить внешнюю обработку, даже когда ИИ по силлабусу недоступен. Вопрос и документ при этом не отправляются.','Силлабус ЖИ уақытша қолжетімсіз болса да, сыртқы өңдеуді өшіре аласыз. Сұрақ пен құжат жіберілмейді.'],
+  confirmRevoke:['Keep external AI processing off','Запретить внешнюю обработку','Сыртқы өңдеуді өшіру'],
+  revokeConfirmed:['No permission to share your full syllabus is active.','Разрешение на передачу полного текста силлабуса не действует.','Силлабустың толық мәтінін бөлісуге белсенді рұқсат жоқ.'],
   consentError:['Could not confirm the consent change. Try again.','Не удалось подтвердить изменение согласия. Попробуйте ещё раз.','Келісім өзгерісін растау мүмкін болмады. Қайта көріңіз.'],
   recent:['Allow numbered references to previously cited lines in this syllabus','Разрешить ссылки по номерам строк, процитированных ранее в этом силлабусе','Осы силлабуста бұрын дәйексөз алынған жолдардың нөмірлерін пайдалануға рұқсат беру'],
   recentThis:['Use previously cited syllabus lines for this question','Учесть ранее процитированные строки силлабуса в этом вопросе','Осы сұрақта силлабустың бұрын дәйексөз алынған жолдарын ескеру'],

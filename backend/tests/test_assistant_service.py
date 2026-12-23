@@ -338,5 +338,6 @@ def test_production_service_holds_same_pin_through_prepare_runtime_and_publish(l
     assert err.value.code == "assistant_disabled" and not events
     svc = sut.SynchronousAssistant(NOTICES,factory,hooks_factory=CheckedRuntime,enabled=True,
         production_scope=True,release_pin=pin,send=lambda *_a,**_kw:WireReply(200,{}))
-    assert svc.ask(**args).provider == "openrouter"
+    # Production prefers already-authorized Cloudflare to the optional OpenRouter.
+    assert svc.ask(**args).provider == "cloudflare"
     assert observed == ["claim","runtime","publication"]

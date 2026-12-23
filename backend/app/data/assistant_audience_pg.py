@@ -1,6 +1,6 @@
 """Production-only document and canary eligibility, enforced per transaction."""
 from ..routes.v2.assistant import AssistantFailure
-from ..services.assistant.audience import SYNTHETIC_CANARY_QUESTIONS
+from ..services.assistant.audience import GEMINI_SYNTHETIC_QUESTION, GEMINI_SYNTHETIC_RECIPIENT, SYNTHETIC_CANARY_QUESTIONS
 
 
 def production_catalog_allowed(prepared, question):
@@ -8,6 +8,12 @@ def production_catalog_allowed(prepared, question):
     if getattr(prepared, "declared_syllabus", False) is not True:
         return False
     mode = getattr(prepared, "rollout", None)
+    # This fixed synthetic task is distinct from the ordinary question set.
+    if getattr(prepared, "recipient_ids", ()) == (GEMINI_SYNTHETIC_RECIPIENT,):
+        return (mode == "allowlist" and getattr(prepared, "synthetic_approved", False) is True
+                and question == GEMINI_SYNTHETIC_QUESTION and getattr(prepared, "include_recent_context", True) is False
+                and getattr(prepared, "include_tasks", True) is False
+                and getattr(prepared, "follow_up_refs", None) is None)
     return mode == "all" or (
         mode == "allowlist" and getattr(prepared, "synthetic_approved", False) is True
         and isinstance(question, str) and question in SYNTHETIC_CANARY_QUESTIONS

@@ -38,6 +38,9 @@ if service:
     api.include_router(pg_router)
     api.include_router(pg_chat_router)
     api.include_router(assistant_router)
+    if os.getenv("VERCEL_ENV") == "production" and os.getenv("VERCEL_TARGET_ENV") == "production":
+        from ...services.assistant.production_bootstrap import FunctionIdentityBoundary
+        api.add_middleware(FunctionIdentityBoundary)
     bound = _bind_hosted_preview_assistant(os.environ)
     if bound is not None:
         api.state.bound_syllabus_assistant = bound

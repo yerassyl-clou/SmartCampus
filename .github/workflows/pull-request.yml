@@ -4,7 +4,7 @@ on:
   # PR jobs validate GitHub's proposed merge. Repeat the same gates on
   # the actual commit used by Preview and, after approval, production.
   push:
-    branches: [main, 'integration/smartcampus-release-candidate', 'feature/full-syllabus-assistant', 'integration/smartcampus-course-ai-v2']
+    branches: [main, 'integration/smartcampus-release-candidate', 'feature/full-syllabus-assistant', 'integration/smartcampus-course-ai-v2', 'integration/smartcampus-assistant-multi-v1']
   pull_request:
     branches: [main, 'codex/final-*', 'integration/**', 'rc/**']
 
@@ -87,7 +87,7 @@ jobs:
           SMARTCAMPUS_CHAT_TEST=1 SMARTCAMPUS_POSTGRES_TEST=1 .venv/bin/python -m pytest -q \
             backend/tests/test_pg_chat.py backend/tests/test_groq_chat.py backend/tests/test_text_uploads.py backend/tests/test_account_control.py
       - name: Verify Assistant release budgets in disposable PostgreSQL
-        if: github.ref == 'refs/heads/feature/full-syllabus-assistant' || github.ref == 'refs/heads/integration/smartcampus-course-ai-v2' || github.ref == 'refs/heads/main' || github.head_ref == 'integration/smartcampus-course-ai-v2'
+        if: github.ref == 'refs/heads/feature/full-syllabus-assistant' || github.ref == 'refs/heads/integration/smartcampus-course-ai-v2' || github.ref == 'refs/heads/main' || github.head_ref == 'integration/smartcampus-course-ai-v2' || github.ref == 'refs/heads/integration/smartcampus-assistant-multi-v1' || github.head_ref == 'integration/smartcampus-assistant-multi-v1'
         run: |
           export SMARTCAMPUS_LOCAL_POSTGRES_BIN="$(pg_config --bindir)"
           .venv/bin/python -B tools/full_syllabus/check_ordinary_groq_postgres.py

@@ -23,7 +23,7 @@ router = APIRouter()
 request_start_monotonic: ContextVar[float | None] = ContextVar("assistant_request_start_monotonic", default=None)
 ALMATY = ZoneInfo("Asia/Almaty")
 Locale = Literal["ru", "en", "kk"]
-Provider = Literal["openrouter", "gemini", "cloudflare", "groq"]
+Provider = Literal["openrouter", "gemini", "cloudflare", "groq", "axforge"]
 Notice = Annotated[str, Field(strict=True, min_length=1, max_length=64, pattern=r"^[a-zA-Z0-9_.-]+$")]
 Identifier = Annotated[str, Field(strict=True, min_length=1, max_length=120)]
 ERRORS = {
@@ -192,14 +192,17 @@ class DisabledAssistant:
         raise AssistantFailure("assistant_disabled")
 
 
-def get_assistant_service(request: Request) -> AssistantService:
+def get_assistant_service(request: Request, actor=Depends(require_actor)) -> AssistantService:
     # The composition is a trusted in-process server object, never an HTTP,
     # database-supplied class name or environment-only enablement.
     bound = getattr(request.app.state, "bound_syllabus_assistant", None)
     if os.getenv("VERCEL_ENV") == "production":
         adapter = getattr(request.app.state, "production_syllabus_runtime", None)
-        if bound is not None or adapter is None:
+        if bound is not None:
             return DisabledAssistant()
+        if adapter is None:
+            from ...services.assistant.production_bootstrap import resolve_production
+            return resolve_production(os.environ, actor) or DisabledAssistant()
         from ...services.assistant.production_runtime import ProductionRuntimeAdapter
         if type(adapter) is not ProductionRuntimeAdapter:
             return DisabledAssistant()

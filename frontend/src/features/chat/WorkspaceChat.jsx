@@ -152,7 +152,10 @@ function Usage({ client, t, sending }) {
         {t('chatUsage').replace('{used}', usage.used).replace('{limit}', usage.limit)}
         {near && <strong className="sc-warm">{t('chatNearLimit')}</strong>}
       </summary>
-      <small>{t('chatReset')}</small>
+      <small>
+        {t('chatRemaining').replace('{remaining}', Math.max(0, usage.limit - usage.used))}{' '}
+        {t('chatReset')}
+      </small>
     </details> : usage === undefined ? t('chatUsagePending') : <>
       {t('chatUsageUnknown')}
       <Action className="sc-link" disabled={sending} onClick={() => {
@@ -232,8 +235,10 @@ export function CourseChat({client, courseId, requested, t, locale, draftRef, ma
   const [assistantProblem,setAssistantProblem] = useState('')
   // The slot survives URL promotion but changes on a real conversation switch.
   const pending = slot.current?.intent
-  const assistant = useAssistant({client,courseId,conversation:slot.current,readRows,
-    pendingSourceId:pending?.fullSyllabus ? pending.input.document_id : undefined})
+  const readyVersion = JSON.stringify(ready.map(row=>[row.id,row.version]).sort())
+  const assistant = useAssistant({client,courseId,conversation:slot.current,readRows,readyVersion,
+    pendingSourceId:pending?.fullSyllabus ? pending.input.document_id : undefined,
+    pendingOrdinary:pending?.fullSyllabus===false})
 
   // Follow replies only while the student is reading the end. A tab hidden
   // with display:none has no scroll geometry and must not reset the anchor.
@@ -416,6 +421,7 @@ export function CourseChat({client, courseId, requested, t, locale, draftRef, ma
     const {signal} = controller.current
     if (signal.aborted) return
     const retry = !!entry.intent
+    if (!retry && assistant.resolvingDefault) return
     const fullSyllabus = retry ? entry.intent.fullSyllabus : assistant.active
     if (fullSyllabus && (!selectedReady || (retry ? !assistantRetryAllowed : !assistant.canSend))) return
     const operation = entry.intent ??= {
@@ -536,8 +542,9 @@ export function CourseChat({client, courseId, requested, t, locale, draftRef, ma
     assistant.selectedDoc.id===pending.input.document_id && assistant.selectedDoc.version===pending.version &&
     (!pending.input.include_recent_context || (assistant.status.followUp && assistant.status.consent.recent))
   const assistantPending = retrying && pending?.fullSyllabus
-  const submitBlocked = !ready.length || composerLocked || (assistantPending && !assistantRetryAllowed) ||
-    (!retrying && assistant.active && !assistant.canSend) || ((assistantPending || assistant.active) && !selectedReady)
+  const submitBlocked = !ready.length || composerLocked ||
+    (pending ? pending.fullSyllabus && (!assistantRetryAllowed || !selectedReady) :
+      assistant.resolvingDefault || (assistant.active && (!assistant.canSend || !selectedReady)))
   const a = key=>assistantLabel(locale,key)
 
   const waiting = materials?.documents?.filter(row=>row.status!=='ready') ?? []

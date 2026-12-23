@@ -1,4 +1,4 @@
-"""Explicit, unmounted deployment approval resolver. Nothing here mounts itself.
+"""Explicit deployment approval resolver. Nothing here mounts itself.
 
 The caller, not request fields/env, supplies a DeploymentIdentity established
 from verified platform identity and trusted control-plane Git/tenant evidence.
@@ -55,7 +55,7 @@ class ProductionApprovalResolver:
 
     def __init__(self, env: Mapping[str, str], *, verified_deployment: DeploymentIdentity | None,
                  public_keys, token_bounds,
-                 read_approval=read_latest_release_approval, approved_attestation=None):
+                 read_approval=read_latest_release_approval, approved_attestation=None, read_attestation=None):
         self._env, self._expected = env, verified_deployment
         self._keyring = dict(public_keys)
         self._token_bounds = dict(token_bounds)
@@ -63,6 +63,7 @@ class ProductionApprovalResolver:
         # Optional reviewed proof record for a cold build; exact signed digest
         # still applies. None keeps legacy factory's env proof as candidate bytes.
         self._attestation = approved_attestation
+        self._read_attestation = read_attestation
 
     def _verified_host(self):
         target, env = self._expected, self._env
@@ -139,11 +140,20 @@ class ProductionApprovalResolver:
                     and self._current(actor, "issue") == issue
                     and time.time() < min(issue.capsule.expires_at, revoke.capsule.expires_at))
 
+        attestation = self._attestation
+        if self._read_attestation is not None:
+            try:
+                attestation = self._read_attestation(actor=actor, deployment_id=self._expected.vercel_deployment_id)
+            except Exception:
+                return None  # A failed issue proof must leave revocation available.
+            if type(attestation) is not str or not 0 < len(attestation) <= 12_000:
+                return None  # No environment fallback on a missing or invalid proof.
+
         return production_assistant(
             self._env, authorization=ProductionAuthorization(**fields,
                 attestation_sha256=issue.capsule.attestation_sha256),
             token_bounds=self._token_bounds, approval_alive=current,
-            approved_attestation=self._attestation,
+            approved_attestation=attestation,
             release_pin=ReleaseSequencePin(self._expected.vercel_deployment_id, issue.capsule.sequence,
                                            revoke.capsule.sequence,
                                            min(issue.capsule.expires_at, revoke.capsule.expires_at)),

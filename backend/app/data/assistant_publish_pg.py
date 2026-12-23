@@ -29,8 +29,18 @@ class CheckedDelivery:
     body: ValidatedAnswer = field(repr=False)
 
 
-def validate_delivery(source: PreparedRequest, payload, result: ProviderResult) -> CheckedDelivery:
-    if (result.provider not in ("openrouter", "gemini", "cloudflare")
+def _axforge_lane_valid(lane, prepared, payload, provider, model):
+    if lane is None:
+        return False
+    from ..services.assistant.production_axforge_lane import _AxForgeLane
+    return (type(lane) is _AxForgeLane and (provider,model)==("axforge","qwen3.8-27b")
+            and lane._approved_prepared(prepared,payload))
+
+
+def validate_delivery(source: PreparedRequest, payload, result: ProviderResult, *, axforge_lane=None) -> CheckedDelivery:
+    axforge_ok = _axforge_lane_valid(axforge_lane, source, payload, result.provider, result.model)
+    if ((not axforge_ok and result.provider not in ("openrouter", "gemini", "cloudflare"))
+            or axforge_ok and result.usage_known is not True
             or result.finish_reason not in ("stop", "STOP") or not result.content
             or result.error_class or result.delivery_uncertain):
         raise AssistantFailure("assistant_unavailable")
@@ -96,7 +106,7 @@ def _load_saved(db, actor, thread, message_id):
     return AssistantMessage.model_validate(items[0])
 
 
-def _persist_verified(db, *, actor, key, thread, payload, source, checked):
+def _persist_verified(db, *, actor, key, thread, payload, source, checked, witnessed_metadata=False):
     _check_offsets(checked, source)
     db.execute("""
         INSERT INTO public.messages(owner_key,thread_id,role,content,locale)
@@ -114,11 +124,12 @@ def _persist_verified(db, *, actor, key, thread, payload, source, checked):
             VALUES (%s,%s,%s,%s,%s,%s,%s,%s)
             """, (actor, msg, payload.document_id, citation.chunk_id, ordinal, citation.quote_start,
                     citation.quote_end, citation.digest))
-    db.execute("""
-        INSERT INTO smartcampus_private.assistant_message_metadata
-            (message_id,owner_key,thread_id,document_id,provider,model,outcome)
-        VALUES (%s,%s,%s,%s,%s,%s,%s)
-        """, (msg, actor, thread, payload.document_id, checked.provider, checked.model, checked.body.status))
+    if not witnessed_metadata:
+        db.execute("""
+            INSERT INTO smartcampus_private.assistant_message_metadata
+                (message_id,owner_key,thread_id,document_id,provider,model,outcome)
+            VALUES (%s,%s,%s,%s,%s,%s,%s)
+            """, (msg, actor, thread, payload.document_id, checked.provider, checked.model, checked.body.status))
     # Preserve registered-user/release-scope metrics. Neither retry nor
     # ungrounded answers create a new grounded-chat activity.
     record(db, actor, key, "user_messages")
@@ -130,15 +141,16 @@ def _persist_verified(db, *, actor, key, thread, payload, source, checked):
 
 
 def publish_external(*, actor, key, operation, thread, payload, prepared, checked,
-                     approved_notices, latency_ms, countdown_timeout_ms):
+                     approved_notices, latency_ms, countdown_timeout_ms, axforge_lane=None):
     """Atomic settlement, validated pair, canonical metrics, and id-only receipt.
 
     Unbound until the future controller handles all failed/uncertain settlements.
     The legacy Groq ledger has different rules and is intentionally not used here.
     """
+    axforge_ok = _axforge_lane_valid(axforge_lane,prepared,payload,checked.provider,checked.model)
     if (type(latency_ms) is not int or not 0 <= latency_ms <= 600_000
             or type(countdown_timeout_ms) is not int or not 0 < countdown_timeout_ms <= 4_000
-            or checked.provider not in ("openrouter", "gemini", "cloudflare")):
+            or (not axforge_ok and checked.provider not in ("openrouter", "gemini", "cloudflare"))):
         raise AssistantFailure("assistant_unavailable")
     fingerprint = _hash(["POST", "/api/v2/threads/" + str(thread) + "/assistant/messages",
                          payload.model_dump(mode="json")])
@@ -195,19 +207,31 @@ def publish_external(*, actor, key, operation, thread, payload, prepared, checke
 
         lock_production_release(db, prepared)
         require_pinned_preview_fixture(actor, payload, prepared, live=live)
-        settlement = db.execute("""
-            SELECT smartcampus_private.assistant_settle_external(%s,%s,'succeeded',%s,%s,NULL,%s) AS state
-            """, (operation, checked.provider, checked.input_tokens, checked.output_tokens, latency_ms)).fetchone()
+        if axforge_ok:
+            if not axforge_lane._live_publication(db, actor, operation, live, latency_ms):
+                raise AssistantFailure("assistant_disabled")
+            settlement = db.execute(
+                "SELECT smartcampus_private.assistant_axforge_prod_settle(%s,'succeeded',%s,%s,%s) AS state",
+                (operation,checked.input_tokens,checked.output_tokens,latency_ms)).fetchone()
+        else:
+            settlement = db.execute("""
+                SELECT smartcampus_private.assistant_settle_external(%s,%s,'succeeded',%s,%s,NULL,%s) AS state
+                """, (operation, checked.provider, checked.input_tokens, checked.output_tokens, latency_ms)).fetchone()
         if not settlement or settlement["state"] != "succeeded":
             raise AssistantFailure("operation_conflict")
 
         metadata = _persist_verified(db, actor=actor, key=key, thread=thread, payload=payload,
-                                     source=live, checked=checked)
+                                     source=live, checked=checked,**({'witnessed_metadata':True} if axforge_ok else {}))
         if db.execute("""
             UPDATE smartcampus_private.assistant_operations SET state='succeeded',message_id=%s
             WHERE owner_key=%s AND id=%s AND state='sending' AND lease_until>clock_timestamp()
             """, (metadata["id"], actor, operation)).rowcount != 1:
             raise AssistantFailure("operation_conflict")
+        if axforge_ok:
+            witness = db.execute("SELECT smartcampus_private.assistant_axforge_prod_history(%s,%s,%s) AS outcome",
+                                 (operation,metadata["id"],checked.body.status)).fetchone()
+            if not witness or witness["outcome"]!="ok":
+                raise AssistantFailure("operation_conflict")
         if db.execute("""
             UPDATE smartcampus_private.workspace_requests SET result=%s::jsonb
             WHERE owner_key=%s AND operation_id=%s AND fingerprint=%s

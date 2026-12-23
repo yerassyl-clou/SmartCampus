@@ -1,18 +1,21 @@
 """Course chat and human-reviewed dates for the workspace service."""
+from dataclasses import dataclass, field
 from hashlib import sha256
 from itertools import groupby
 import json
 import os
 import re
+from time import monotonic
 from uuid import UUID, NAMESPACE_URL, uuid5
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request
+from httpx import Client as HttpClient, Limits, SyncByteStream
 
 from .chat import Question
 from .workspace import Key, page, require_actor, response
 from ...data.activity import record
 from ...data.workspace_pg import mutate, owned_deadline, transaction
-from ...services.chat_v2 import answer, groq_selector, LEAD
+from ...services.chat_v2 import answer, groq_request_logging_safe, groq_selector, GROQ_CHAT_URL, LEAD
 from ...services.deadline_candidates import extract_candidates
 from ...services.ordinary_groq_limits import log_groq_limits
 from ...services.syllabus_answers import plan, state_answer, structured_answer
@@ -303,38 +306,86 @@ def search_slot(db, thread_id, *, local):
         return False
 
 
-def _hosted():
-    return bool(os.getenv("VERCEL")) or os.getenv("VERCEL_ENV") in ("preview", "production")
+@dataclass(frozen=True)
+class _GroqWriter:
+    tag: str
+    deployment_id: str
+    git_sha: str
+    production_ref: str
+    key_digest: str = field(repr=False)
+    secret: str = field(repr=False)
 
 
-def _strict_chat_budget(db):
-    # The deployed chat_usage RPC returns 15 only for the enforced policy.
-    # This rejects the legacy 110/90/6 path. The actual free-account proof,
-    # rolling headroom and holds are validated by BOTH admission functions.
+def _ordinary_groq_writer():
+    # Preview/local always use local extraction. Never read their key.
+    if (os.getenv("VERCEL") != "1" or os.getenv("VERCEL_ENV") != "production"
+            or os.getenv("VERCEL_TARGET_ENV") != "production"
+            or os.getenv("SMARTCAMPUS_RELEASE_MODE") != "workspace"
+            or os.getenv("SMARTCAMPUS_WORKSPACE_SERVICE") != "1"
+            or os.getenv("SMARTCAMPUS_WORKSPACE_AUTH") != "1"
+            or os.getenv("SMARTCAMPUS_AI_MODE") != "groq"
+            or os.getenv("SMARTCAMPUS_ORDINARY_GROQ_FREE_GATE") != "prod-shared-personal-v1"
+            or not groq_request_logging_safe()):
+        return None
+    deployment = os.getenv("VERCEL_DEPLOYMENT_ID", "")
+    git_sha = os.getenv("VERCEL_GIT_COMMIT_SHA", "")
+    project = os.getenv("SMARTCAMPUS_PRODUCTION_SUPABASE_REF", "")
+    distinct_preview = os.getenv("SMARTCAMPUS_PREVIEW_SUPABASE_REF", "")
     tag = os.getenv("SMARTCAMPUS_ORDINARY_GROQ_ACCOUNT_TAG", "")
-    if not re.fullmatch(r"[a-z0-9][a-z0-9_-]{7,63}", tag):
-        return False
-    row = db.execute("SELECT daily_limit FROM smartcampus_private.chat_usage()").fetchone()
-    return bool(row and row["daily_limit"] == 15)
+    if (not re.fullmatch(r"dpl_[A-Za-z0-9]{8,64}", deployment)
+            or not re.fullmatch(r"[a-f0-9]{40}", git_sha)
+            or not re.fullmatch(r"[a-z0-9]{20}", project)
+            or not re.fullmatch(r"[a-z0-9]{20}", distinct_preview)
+            or distinct_preview == project
+            or os.getenv("SMARTCAMPUS_SUPABASE_URL") != f"https://{project}.supabase.co"
+            or not re.fullmatch(r"[a-z0-9][a-z0-9_-]{7,63}", tag)):
+        return None
+    secret = os.getenv("GROQ_API_KEY", "")
+    if not re.fullmatch(r"gsk_[!-~]{16,252}", secret, re.ASCII):
+        return None
+    return _GroqWriter(tag, deployment, git_sha, project, sha256(secret.encode("ascii")).hexdigest(), secret)
 
 
-def admit(db, actor, operation, budget):
+def admit(db, actor, operation, budget, writer):
     from psycopg.errors import RaiseException
 
-    account_tag = os.getenv("SMARTCAMPUS_ORDINARY_GROQ_ACCOUNT_TAG", "")
-    if re.fullmatch(r"[a-z0-9][a-z0-9_-]{7,63}", account_tag):
-        db.execute("SELECT pg_catalog.set_config('smartcampus.groq_account_tag',%s,true)", (account_tag,))
+    if writer is None or writer != _ordinary_groq_writer():
+        raise HTTPException(503, "provider_unavailable")
+    # An older deployment/schema or the local disposable trial is not a
+    # canonical meter. Both native wrappers must be present before reserving.
+    if not db.execute("""SELECT to_regprocedure(
+            'smartcampus_private.ordinary_groq_writer_ready(smartcampus_private.ordinary_groq_policy)') IS NOT NULL
+        AND to_regprocedure('smartcampus_private.ordinary_begin_with_personal(uuid)') IS NOT NULL
+        AND to_regprocedure('smartcampus_private.ordinary_settle_with_personal(uuid,text)') IS NOT NULL
+        AS ok""").fetchone()["ok"]:
+        raise HTTPException(503, "provider_unavailable")
+    db.execute("""SELECT pg_catalog.set_config('smartcampus.groq_account_tag',%s,true),
+        pg_catalog.set_config('smartcampus.groq_deployment_id',%s,true),
+        pg_catalog.set_config('smartcampus.groq_git_sha',%s,true),
+        pg_catalog.set_config('smartcampus.groq_production_ref',%s,true),
+        pg_catalog.set_config('smartcampus.groq_key_sha256',%s,true)""",
+        (writer.tag, writer.deployment_id, writer.git_sha, writer.production_ref, writer.key_digest))
     try:
         reservation = db.execute("SELECT * FROM smartcampus_private.reserve_ai(%s,'registered',%s,%s)",
                                  (operation, actor, budget)).fetchone()
         if not reservation["created"]:
             raise HTTPException(409, "operation_conflict")
-        if not db.execute("SELECT smartcampus_private.begin_ai_send(%s) AS ok", (operation,)).fetchone()["ok"]:
+        # The wrapper performs the existing vendor mark and the exact same
+        # actor/operation canonical mark in this one savepoint. Convert the
+        # database lease without depending on clocks agreeing between hosts.
+        started = monotonic()
+        mark = db.execute("""SELECT m.result, floor(extract(epoch FROM
+            (m.launch_not_after - clock_timestamp())) * 1000)::integer AS remaining_ms
+            FROM smartcampus_private.ordinary_begin_with_personal(%s) m""",
+            (operation,)).fetchone()
+        result = mark["result"] if mark else None
+        if result in ("assistant_daily_limit", "assistant_rate_limit", "personal_window_refresh"):
             raise HTTPException(429, "chat_limit")
-        # reserve/begin hold the policy row FOR SHARE through commit. Recheck
-        # under that lock so a concurrent rollback cannot permit legacy spend.
-        if _hosted() and not _strict_chat_budget(db):
+        if result in ("already_marked", "operation_conflict"):
+            raise HTTPException(409, "operation_conflict")
+        if result != "newly_marked" or type(mark["remaining_ms"]) is not int or not 0 < mark["remaining_ms"] <= 5000:
             raise HTTPException(503, "provider_unavailable")
+        return started + mark["remaining_ms"] / 1000
     except RaiseException as exc:
         if exc.diag.message_primary in ("ai_quota_reached", "ai_in_flight_limit_reached"):
             raise HTTPException(429, "chat_limit") from None
@@ -346,32 +397,104 @@ def admit(db, actor, operation, budget):
 def settle(db, operation, tokens, outcome):
     db.execute("SELECT * FROM smartcampus_private.settle_ai(%s,%s,%s,%s)",
                (operation, tokens or 0, outcome, tokens is None))
+    # Keep the vendor ledger as sole owner of token units. Do not release
+    # the personal unit or reopen a Groq attempt even on upstream 429.
+    settled = db.execute("""SELECT smartcampus_private.ordinary_settle_with_personal(%s,%s) AS status""",
+        (operation, "uncertain" if tokens is None else "terminal")).fetchone()
+    if not settled or settled["status"] not in ("settled", "already_settled"):
+        # Atomic paired settlement failure leaves the prior gross mark and
+        # pending receipt, never a published unsafe answer or a new send.
+        raise HTTPException(503, "provider_unavailable")
 
 
-def select_answer(body, rows, secret, before_send):
-    if not secret:
-        if os.getenv("SMARTCAMPUS_AI_MODE") == "extractive" and not os.getenv("VERCEL"):
-            return extract_answer(body, rows), 0
-        def unavailable(*args):
+# Cap fresh commit-to-egress age from before the SQL mark. The provider
+# ledger reserves a wider 20s dispatch lag horizon independently.
+_GROQ_MARK_LEASE_SECONDS = 5
+
+
+class _GroqBodyFence(SyncByteStream):
+    def __init__(self, stream, remaining):
+        self._stream = stream
+        self._remaining = remaining
+
+    def __iter__(self):
+        # HTTP/1.1 consumes this stream after DNS/connect/TLS, immediately
+        # before the network write. No user payload is yielded after expiry.
+        for data in self._stream:
+            self._remaining()
+            yield data
+
+    def close(self):
+        self._stream.close()
+
+
+class _GroqWireFence:
+    def __init__(self, commit_mark):
+        self._commit_mark = commit_mark
+        self._deadline = None
+        self._committed = False
+        self._used = False
+        self.expired = False
+
+    def mark(self):
+        if self._deadline is not None:
             raise HTTPException(503, "provider_unavailable")
-        return extract_answer(body, rows, unavailable), 0
-    from openai import OpenAI
+        # Anchor before reserving/marking, never grant a fresh five seconds
+        # to a receipt whose transaction was delayed.
+        self._deadline = monotonic() + _GROQ_MARK_LEASE_SECONDS
+        canonical_deadline = self._commit_mark()
+        self._committed = True
+        if canonical_deadline is not None:
+            self._deadline = min(self._deadline, canonical_deadline)
 
-    # Zero if no eligible excerpt or the prompt exceeds the input allowance.
-    tokens = 0
+    def _remaining(self):
+        if not self._committed or not groq_request_logging_safe():
+            raise HTTPException(503, "provider_unavailable")
+        remaining = self._deadline - monotonic()
+        if not 0 < remaining <= _GROQ_MARK_LEASE_SECONDS:
+            self.expired = True
+            raise HTTPException(503, "provider_dispatch_expired")
+        return remaining
+
+    def request(self, request):
+        if self._used or request.method != "POST" or str(request.url) != GROQ_CHAT_URL:
+            raise HTTPException(503, "provider_unavailable")
+        remaining = self._remaining()
+        self._used = True
+        # No connection, write, or pool wait gets a new independent budget.
+        timeouts = dict(request.extensions["timeout"])
+        for name in ("connect", "write", "pool"):
+            timeouts[name] = min(remaining, timeouts[name])
+        request.extensions["timeout"] = timeouts
+        request.stream = _GroqBodyFence(request.stream, self._remaining)
+
+
+def select_answer(body, rows, secret, before_send, observe_usage=None):
+    if not secret or before_send is None or not groq_request_logging_safe():
+        raise HTTPException(503, "provider_unavailable")
+    tokens = 0  # Zero if no eligible excerpt or the prompt is too large.
+    fence = _GroqWireFence(before_send)
 
     def usage(count):
         nonlocal tokens
-        tokens = count if type(count) is int and 0 < count <= 100000 else None
+        tokens = count if type(count) is int and 0 < count <= 1500 else None
+        if observe_usage is not None:
+            observe_usage(tokens)
 
-    with OpenAI(api_key=secret, base_url="https://api.groq.com/openai/v1",
-                max_retries=0, timeout=8) as client:
+    # Pinned HTTPS, cert verification, no proxy/redirect/retry or SDK logs.
+    with HttpClient(follow_redirects=False, trust_env=False, timeout=8, http2=False,
+                    verify=True, limits=Limits(max_connections=1,max_keepalive_connections=0),
+                    event_hooks={"request": [fence.request]}) as http_client:
         report_limits = (log_groq_limits if os.getenv("SMARTCAMPUS_GROQ_RATE_LIMIT_OBSERVATIONS") == "1"
                          else None)
-        pin_tier = re.fullmatch(r"[a-z0-9][a-z0-9_-]{7,63}",
-                                os.getenv("SMARTCAMPUS_ORDINARY_GROQ_ACCOUNT_TAG", "")) is not None
-        result = extract_answer(body, rows, groq_selector(
-            client, usage, before_send, report_limits, pin_service_tier=pin_tier))
+        try:
+            result = extract_answer(body, rows, groq_selector(
+                http_client, usage, fence.mark, report_limits, secret=secret))
+        except HTTPException:
+            # Normalize any transport-local request/body expiration.
+            if fence.expired:
+                raise HTTPException(503, "provider_dispatch_expired") from None
+            raise
     return result, tokens
 
 
@@ -428,6 +551,7 @@ def send(request: Request, ident: UUID, body: Question, key: Key, actor=Depends(
             items = messages(db, actor, ident, message_id=receipt["id"])["items"]
             return response(request, required(items)[0])
 
+    commit_attempted = False
     dispatched = False
     error = None
     result = None
@@ -460,30 +584,56 @@ def send(request: Request, ident: UUID, body: Question, key: Key, actor=Depends(
                 SELECT chunk_id::text, document_id::text, locator AS page_or_section, excerpt AS quote
                 FROM public.read_context(%s,%s,4)""", (course_id, search_query(body.question))).fetchall()
 
+        writer = _ordinary_groq_writer() if not result and not request_plan.fields else None
+
         def before_send():
-            nonlocal dispatched
+            nonlocal commit_attempted, dispatched
             # Roll back a denied reservation without losing the request receipt.
             with db.transaction():
-                admit(db, actor, operation, 1500)
-            # No I/O until the fingerprint and sending state are durable.
-            # This ends the role/claims scope. Never query this connection again.
+                canonical_deadline = admit(db, actor, operation, 1500, writer)
+                if monotonic() >= canonical_deadline:
+                    raise HTTPException(503, "provider_unavailable")
+            # No I/O until both marks are durable and both leases still hold.
+            # Mark intent *before* the driver call: a lost ACK can mean either
+            # durable marks or rollback. It never licenses a fallback/retry.
+            commit_attempted = True
             db.commit()
             dispatched = True
+            return canonical_deadline
+
+        def remember_usage(known):
+            # Independently metered even when the selection protocol rejects
+            # a paid-in-tokens response and no answer is published.
+            nonlocal tokens
+            tokens = known
 
         try:
             if not result and request_plan.fields:
                 result = structured_answer(request_plan, rows, states, course_title=active["course_title"],
                                            syllabus_ids=syllabus_ids)
             elif not result:
-                groq = os.getenv("SMARTCAMPUS_AI_MODE") == "groq"
-                if _hosted() and (not groq or not _strict_chat_budget(db)):
-                    # Only ordinary chat can answer from a local excerpt. Never
-                    # send or charge for it when hosted capacity is unverified.
+                if writer is None:
                     result = extract_answer(body, rows)
                 else:
-                    secret = os.getenv("GROQ_API_KEY", "").strip() if groq else ""
-                    result, tokens = select_answer(body, rows, secret, before_send)
+                    try:
+                        result, tokens = select_answer(body, rows, writer.secret, before_send, remember_usage)
+                    except HTTPException as denied:
+                        # Local fallback only follows a definite pre-commit
+                        # denial. An unresolved commit is not a local turn.
+                        if (commit_attempted or
+                                denied.detail not in ("provider_unavailable", "chat_limit")):
+                            raise
+                        result = extract_answer(body, rows)
         except Exception as exc:
+            if commit_attempted and not dispatched:
+                # Never reuse this connection or overwrite the original
+                # pending receipt without a positive commit acknowledgement.
+                # Closing also prevents a successful context-exit commit.
+                try:
+                    db.close()
+                except Exception:
+                    pass
+                raise HTTPException(409, "send_pending") from None
             error = exc if isinstance(exc, HTTPException) else HTTPException(503, "provider_unavailable")
         if not dispatched:
             reply = finish(db, request, actor, ident, key, body, result, rows, error)
@@ -491,9 +641,14 @@ def send(request: Request, ident: UUID, body: Question, key: Key, actor=Depends(
     if dispatched:
         # Re-authorize after network I/O. A deleted source must not reappear.
         with transaction(actor) as db:
-            outcome = ("provider_rate_limit" if error and error.detail == "provider_rate_limit"
-                       else "provider_error" if error else "groq")
-            settle(db, operation, None if error else tokens, outcome)
+            outcome = {"provider_rate_limit": "provider_rate_limit",
+                       "provider_invalid_response": "provider_protocol_rejected",
+                       "provider_dispatch_expired": "provider_dispatch_expired"}.get(
+                           error.detail, "provider_error") if error else "groq"
+            # Only structurally trusted usage from the pinned model can
+            # settle a protocol rejection exactly; unknown keeps gross.
+            charged = (tokens or None) if not error or outcome == "provider_protocol_rejected" else None
+            settle(db, operation, charged, outcome)
             if not error:
                 try:
                     thread(db, actor, ident)

@@ -447,7 +447,7 @@ test('exhausted AI allows chat and uncertain sends reuse one intent', async ({pa
     if (path.endsWith('/documents')) return reply(readyPage)
     if (path.endsWith('/session')) return reply(acceptedSession)
     if (path.endsWith('/courses/'+course)) return reply({id:course,name:'Literature'})
-    if (path.endsWith('/usage')) return reply({daily_limit:10,used:10,server_time:'2026-12-18T04:00:00Z',resets_at:'2026-12-18T19:00:00Z'})
+    if (path.endsWith('/usage')) return reply({daily_limit:15,used:15,server_time:'2026-12-18T04:00:00Z',resets_at:'2026-12-18T19:00:00Z'})
     if (req.method()==='POST') {
       keys.push(req.headers()['idempotency-key'])
       if (keys.length===1) return route.abort()
@@ -459,6 +459,19 @@ test('exhausted AI allows chat and uncertain sends reuse one intent', async ({pa
   })
   await page.goto('/app/courses/'+course+'/chats/'+thread)
   await expect(page.getByText(/Local answers still work/)).toBeVisible()
+  const usage = page.locator('.sc-usage details')
+  await expect(usage.locator('summary')).toContainText('15/15')
+  await usage.locator('summary').click()
+  for (const [locale, expected] of [
+    ['ru','Остаток личного лимита — 0. Общая квота'],
+    ['kk','Жеке шегіңізден қалғаны — 0. Ортақ квота'],
+    ['en','Your remaining allowance is 0. The shared quota'],
+  ]) {
+    await page.locator('header select').selectOption(locale)
+    await expect(usage.locator('small')).toBeVisible()
+    await expect(usage.locator('small')).toContainText(expected)
+  }
+  await usage.locator('summary').click()
   const field = page.getByRole('textbox')
   await field.fill('When is the exam?')
   await field.dispatchEvent('keydown',{key:'Enter', keyCode:229, bubbles:true, cancelable:true})
@@ -597,6 +610,7 @@ test('usage has distinct unavailable and near-limit states without blocking the 
   await expect(usage).toContainText('Nearly at the limit')
   await expect(usage.locator('small')).toBeHidden()
   await usage.locator('summary').press('Enter')
+  await expect(usage.locator('small')).toContainText('Your remaining allowance is 2.')
   await expect(usage.locator('small')).toContainText('midnight in Almaty')
   await expect(page.getByRole('textbox')).toHaveValue('Keep this question')
   await expect(page.getByRole('button',{name:'Send'})).toBeEnabled()

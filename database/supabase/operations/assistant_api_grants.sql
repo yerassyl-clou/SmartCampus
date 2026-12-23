@@ -7,6 +7,12 @@ begin
   if to_regrole('smartcampus_workspace_api') is null then
     raise exception 'smartcampus_workspace_api is not provisioned';
   end if;
+  -- A fresh install can create the API role after the evidence migration.
+  -- Older release-lock installations do not yet have the reader.
+  if to_regprocedure('smartcampus_private.assistant_read_attestation(text)') is not null then
+    revoke all on smartcampus_private.assistant_release_evidence from smartcampus_workspace_api;
+    grant execute on function smartcampus_private.assistant_read_attestation(text) to smartcampus_workspace_api;
+  end if;
 end
 $assistant$;
 select smartcampus_private.configure_assistant_api_grants();
