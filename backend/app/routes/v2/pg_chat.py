@@ -1083,8 +1083,8 @@ def send(request: Request, ident: UUID, body: OrdinaryQuestion, key: Key, actor=
     if not body.question.strip() or "\x00" in body.question:
         raise HTTPException(422, "invalid_request")
     operation = uuid5(NAMESPACE_URL, f"smartcampus/chat/{actor}/{key}")
-    # Only the server's structured plan can bypass the provider-search guard.
-    # Reuse the same plan for execution so this path can never dispatch Groq.
+    # The same server-side predicate selects both the bounded first-party
+    # workload lane and the hard exclusion of every external writer.
     local_only = getattr(body, "local_only", False) is True
     selected = getattr(body, "local_document_id", None)
     # Even legacy ordinary messages naming a document must not silently
@@ -1092,6 +1092,7 @@ def send(request: Request, ident: UUID, body: OrdinaryQuestion, key: Key, actor=
     source_bound = local_only or bool(_FILE_SUFFIX.search(body.question) or _TITLE_REFERENCE.search(body.question))
     _, plan_question = _file_references(body.question) if source_bound else ([],body.question)
     request_plan = plan(plan_question, body.locale)
+    guaranteed_local = source_bound or bool(request_plan.fields)
     # Legacy ordinary request keys must retain their exact fingerprints.
     omit = set() if local_only else {"local_only"}
     if selected is None:
@@ -1104,7 +1105,7 @@ def send(request: Request, ident: UUID, body: OrdinaryQuestion, key: Key, actor=
         def start():
             nonlocal started
             admission = ("SELECT smartcampus_private.start_syllabus_chat() AS ok"
-                         if request_plan.fields else "SELECT smartcampus_private.start_chat() AS ok")
+                         if guaranteed_local else "SELECT smartcampus_private.start_chat() AS ok")
             started = db.execute(admission).fetchone()["ok"]
             if not started:
                 raise HTTPException(429, "chat_rate_limit")
@@ -1120,7 +1121,7 @@ def send(request: Request, ident: UUID, body: OrdinaryQuestion, key: Key, actor=
     # Resolve only the exact production identity/capsules; Preview never
     # loads a key or asks the production resolver. Do not nest approval
     # reads inside the exclusively locked source/business transaction.
-    writer = _ordinary_groq_writer() if not (source_bound or request_plan.fields) else None
+    writer = None if guaranteed_local else _ordinary_groq_writer()
     pin = _ordinary_release_pin(actor, writer) if writer is not None else None
     grant = _ordinary_recipient_grant(actor,writer) if pin is not None else None
     if pin is None or grant is None:
@@ -1133,7 +1134,7 @@ def send(request: Request, ident: UUID, body: OrdinaryQuestion, key: Key, actor=
     with transaction(actor) as db:
         active = thread(db, actor, ident)
         course_id = active["course_id"]
-        if not search_slot(db, ident, local=bool(request_plan.fields)):
+        if not search_slot(db, ident, local=guaranteed_local):
             error = HTTPException(429, "chat_rate_limit")
             finish(db, request, actor, ident, key, body, None, [], error)
             db.commit()

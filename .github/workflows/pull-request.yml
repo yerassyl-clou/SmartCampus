@@ -179,4 +179,4 @@ jobs:
           npm ci
           npx playwright install --with-deps chromium
       - run: sh tools/closed_stage/build.sh
-      - run: SC_COHORT=1 sh tools/closed_stage/rehearse.sh
+      - run: SC_COHORT=1 SC_LOCAL_SOURCE_LOAD=1 sh tools/closed_stage/rehearse.sh

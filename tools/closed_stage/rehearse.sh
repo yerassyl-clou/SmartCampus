@@ -26,6 +26,7 @@ stage migrations
 stage check
 if [ "${SC_CHAT_LOAD:-0}" = 1 ]; then .venv/bin/python tools/closed_stage/chat_load.py; fi
 if [ "${SC_COHORT:-0}" = 1 ]; then .venv/bin/python tools/closed_stage/cohort.py; fi
+if [ "${SC_LOCAL_SOURCE_LOAD:-0}" = 1 ]; then .venv/bin/python tools/closed_stage/local_source_load.py; fi
 .venv/bin/python tools/closed_stage/stage.py serve >"$HOME/server.log" 2>&1 &
 server=$!
 curl --retry 8 --retry-connrefused --retry-delay 1 --silent --fail -o /dev/null http://127.0.0.1:5197/

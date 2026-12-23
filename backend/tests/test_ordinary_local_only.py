@@ -82,7 +82,8 @@ def test_forced_local_ordinary_actual_route_exact_source_same_key_and_legacy_fin
     r=post(payload); assert r.status_code==200,r.text
     result=r.json()['data']; assert result['id']==ANSWER and QUOTE in result['text']
     assert db.citations[0][2:4]==(DOC,CHUNK) and db.citations[0][5:7]==(0,len(QUOTE))
-    assert len(db.turn)==2 and len(db.starts)==1 and db.slots==[False]  # same ordinary bounds
+    assert len(db.turn)==2 and len(db.starts)==1 and db.slots==[True]
+    assert 'start_syllabus_chat()' in db.starts[0]
     assert post(payload).json()['data']==result and len(db.turn)==2
     assert post({**payload,'local_only':False}).status_code==409
     assert post({**payload,'local_only':'true'},str(uuid4())).status_code==422
@@ -97,6 +98,7 @@ def test_forced_local_ordinary_actual_route_exact_source_same_key_and_legacy_fin
     assert post({**original,'local_only':False},old).status_code==200
     assert post({**original,'local_only':True},old).status_code==409
     assert len(db.turn)==4 and len(db.starts)==2
+    assert db.slots==[True,False] and 'start_chat()' in db.starts[-1]
     # Two Ready documents, deliberately different content. No exact source
     # means an honest clarification, not a silent answer from the other one.
     second=str(uuid4()); second_chunk=str(uuid4()); second_quote='Salinity concerns a different fixture.'
@@ -104,11 +106,13 @@ def test_forced_local_ordinary_actual_route_exact_source_same_key_and_legacy_fin
     db.uploads.append(dict(document_id=second,original_filename='QA23.pdf'))
     db.sources.append({**SOURCE,'document_id':second,'chunk_id':second_chunk,'quote':second_quote})
     monkeypatch.setattr(pg_chat,'_ordinary_groq_writer',no_provider)
-    # Valid legacy explicit filename with multiple sources is local only.
+    # Valid legacy explicit filename with multiple sources uses the bounded
+    # local lane even though this question does not classify as structured.
     before=len(db.citations)
     named=post({'question':'Salinity in QA12.docx?','locale':'en'},str(uuid4()))
     assert named.status_code==200 and QUOTE in named.json()['data']['text']
     assert db.citations[-1][2:4]==(DOC,CHUNK)
+    assert db.slots[-1] is True and 'start_syllabus_chat()' in db.starts[-1]
     selected=post({**payload,'local_document_id':second},str(uuid4()))
     assert selected.status_code==200 and second_quote in selected.json()['data']['text']
     assert db.citations[-1][2:4]==(second,second_chunk)
@@ -123,8 +127,11 @@ def test_forced_local_ordinary_actual_route_exact_source_same_key_and_legacy_fin
         prior=len(db.citations); r=post({**payload,'question':q,**scope},str(uuid4()))
         assert r.status_code==200 and 'Choose one ready course document' in r.json()['data']['text'],r.text
         assert len(db.citations)==prior
+        assert db.slots[-1] is True and 'start_syllabus_chat()' in db.starts[-1]
+    admissions=len(db.starts)
     for extra in ({'local_document_id':DOC},{'local_only':True,'local_document_id':None}):
         assert post({**original,**extra},str(uuid4())).status_code==422
+    assert len(db.starts)==admissions
     # Name duplicates (even non-ready) are ambiguous; no cross-source fallback.
     db.documents.append(dict(document_id=str(uuid4()),title='QA12.docx',ingestion_status='failed'))
     prior=len(db.citations); r=post({'question':'Salinity in QA12.docx?','locale':'en'},str(uuid4()))
