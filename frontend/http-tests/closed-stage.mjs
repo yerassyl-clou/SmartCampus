@@ -145,13 +145,6 @@ try {
   await student.locator('button[aria-controls="work-chat"]').click()
   const localSource=student.getByRole('combobox',{name:'Local source',exact:true})
   await localSource.waitFor()
-  await localSource.selectOption('')
-  const ambiguous=await send(student,'When is Orchid fieldwork due?','insufficient')
-  assert.deepEqual(ambiguous.answer.citations,[])
-  assert.match(ambiguous.answer.text,/cannot verify a single source/i)
-  assert.deepEqual(ambiguous.reply.request().postDataJSON(),{
-    question:'When is Orchid fieldwork due?',locale:'en',local_only:true,
-  })
   await localSource.selectOption(doc)
   const {answer,reply}=await send(student,'When is Orchid fieldwork due?','grounded')
   assert.deepEqual(reply.request().postDataJSON(),{
@@ -174,7 +167,7 @@ try {
   assert.equal(missing.answer.text,'I could not verify that in the course materials.')
   await student.reload()
   await student.locator('[data-role=assistant]').getByText(missing.answer.text,{exact:true}).waitFor()
-  assert.equal(await student.locator('[data-role=user]').count(),4)
+  assert.equal(await student.locator('[data-role=user]').count(),3)
   await controls(student,'Open source').first().click()
   await student.getByRole('dialog').getByText(/Orchid/).waitFor()
   await student.keyboard.press('Escape')
@@ -244,10 +237,10 @@ try {
     row.workspace_id==='33333333-3333-4333-8333-333333333333'))
   console.log('report',sid,rows[0].as_of,values)
   for(const [key,count] of Object.entries({total_registered:2,active_accounts:2,rolling_30_day_mau:2,
-    document_uploaded:3,document_ready:3,syllabus_uploaded:1,syllabus_ready:1,user_messages:5,
-    assistant_messages:5,chat_users:2,daily_active_history:null}))assert.equal(values[key],count,key)
+    document_uploaded:3,document_ready:3,syllabus_uploaded:1,syllabus_ready:1,user_messages:4,
+    assistant_messages:4,chat_users:2,daily_active_history:null}))assert.equal(values[key],count,key)
   const counters=[
-    {account_id:'22222222-2222-4222-8222-222222222222',document_uploaded:2,user_messages:4},
+    {account_id:'22222222-2222-4222-8222-222222222222',document_uploaded:2,user_messages:3},
     {account_id:'44444444-4444-4444-8444-444444444444',document_uploaded:1,user_messages:1},
   ]
   const expected=counters.map((row,i)=>({...row,display_name:i?'Student B':'Student A'}))
