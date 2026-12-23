@@ -283,6 +283,15 @@ export function createChatClient(call) {
     async listAssistantDocuments(courseId, options = {}) {
       return call('GET', '/courses/' + requireUuid(courseId) + '/documents' + pageQuery(options), { signal:options.signal })
     },
+    async sendLocalAnswer(threadId, input, {idempotencyKey,signal} = {}) {
+      const response = await call('POST','/threads/' + requireUuid(threadId) + '/assistant/local-answer', {
+        body:input,idempotencyKey:requireUuid(idempotencyKey),signal,
+      })
+      const row = messageRow(response?.data)
+      if (row.role !== 'assistant' || row.assistant || !row.citations.length ||
+          row.citations.some(c => c.document_id !== input.document_id)) throw new ChatApiError()
+      return row
+    },
     async sendAssistantMessage(threadId, input, {idempotencyKey,signal} = {}) {
       const {question,locale,document_id,include_recent_context} = input ?? {}
       if (!textValue(question,600) || !locales.has(locale) ||

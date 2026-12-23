@@ -42,6 +42,7 @@ ERRORS = {
     "send_pending": 409,
     "assistant_delivery_uncertain": 409,
     "assistant_operation_closed": 409,
+    "assistant_local_no_evidence": 409,
     "context_too_large": 422,
     "assistant_rate_limit": 429,
     "assistant_daily_limit": 429,
@@ -262,3 +263,15 @@ def ask(request: Request, ident: UUID, payload: AssistantQuestion, key: Key,
     except AssistantFailure as exc:
         return assistant_problem(request, exc)
     return response(request, data.model_dump(mode="json"))
+
+@router.post("/threads/{ident}/assistant/local-answer")
+def recover_local_answer(request: Request, ident: UUID, payload: AssistantQuestion, key: Key,
+                         actor=Depends(require_actor)):
+    """No model, external consent update, provider retry or provider result."""
+    from ...data.assistant_local_fallback import local_after_terminal
+
+    try:
+        data = local_after_terminal(request, actor, ident, key, payload)
+    except AssistantFailure as exc:
+        return assistant_problem(request, exc)
+    return response(request, data)

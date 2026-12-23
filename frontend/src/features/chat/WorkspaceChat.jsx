@@ -365,7 +365,8 @@ export function CourseChat({client, courseId, requested, t, locale, draftRef, ma
       signal.throwIfAborted()
       if (result.confirmed) confirm(entry)
       setRetrying(!!entry.intent)
-      if (entry.intent?.fullSyllabus && id) setAssistantProblem('pending')
+      if (entry.intent?.fullSyllabus && id) setAssistantProblem(entry.intent.localFallback ?
+        entry.intent.localFailure ?? 'localRetry' : 'pending')
       else if (entry.intent) setProblem(id?'chatRetryPending':'chatCreateFailed')
       setQuestion(entry.text)
       remember(result.rows,id)
@@ -413,10 +414,40 @@ export function CourseChat({client, courseId, requested, t, locale, draftRef, ma
     }
   }
 
+  async function recoverLocal() {
+    const entry = slot.current
+    const operation = entry?.intent
+    if (!active || !operation?.localFallback || operation.localFailure || operation.running || operation.receipt ||
+        !controller.current || composerLocked || !ready.some(row=>row.id===operation.input.document_id)) return
+    const {signal} = controller.current
+    if (signal.aborted) return
+    operation.running = true
+    setSending(true)
+    try {
+      const receipt = await client.sendLocalAnswer(active, operation.input, {signal,idempotencyKey:operation.key})
+      signal.throwIfAborted()
+      operation.receipt = receipt.id
+      await refreshHistory(active)
+    } catch (error) {
+      if (signal.aborted) return
+      const access = accessProblem(error)
+      if (access && error.status !== 404) return deny(access)
+      if (error.code==='assistant_local_no_evidence') operation.localFailure='localNoEvidence'
+      else if ([404,422].includes(error.status) || ['assistant_operation_closed','text_incomplete',
+        'resource_missing','idempotency_conflict','invalid_request'].includes(error.code)) {
+        operation.localFailure='localUnavailable'
+      }
+      setAssistantProblem(operation.localFailure ?? 'localRetry')
+    } finally {
+      operation.running = false
+      if (!signal.aborted) setSending(false)
+    }
+  }
+
   async function send(event) {
     event.preventDefault()
     const entry = slot.current
-    if (!ready.length || entry.intent?.running || entry.intent?.receipt || entry.reading || composerLocked) return
+    if (!ready.length || entry.intent?.localFallback || entry.intent?.running || entry.intent?.receipt || entry.reading || composerLocked) return
     if (!question.trim() || [...question.trim()].length > 600) {
       setProblem('chatInvalidQuestion')
       return
@@ -509,8 +540,14 @@ export function CourseChat({client, courseId, requested, t, locale, draftRef, ma
           if (accessProblem(readError)) return deny(accessProblem(readError))
         }
       }
-      if (!uncertain) entry.intent = null
-      setRetrying(uncertain)
+      // Preserve the original immutable input. A typed terminal failure
+      // permits only the separate local endpoint; it is never an AI retry.
+      const localFallback = fullSyllabus && operation.dispatched &&
+        ((error.code === 'assistant_delivery_uncertain' && error.status === 409) ||
+         (error.code === 'assistant_invalid_output' && error.status === 503))
+      if (localFallback) operation.localFallback = true
+      else if (!uncertain) entry.intent = null
+      setRetrying(uncertain || localFallback)
       if (outcome) {
         setAssistantProblem(outcome.key)
         if (outcome.key==='changed') assistant.clearDocs()
@@ -545,8 +582,9 @@ export function CourseChat({client, courseId, requested, t, locale, draftRef, ma
     assistant.status.noticeVersion===pending?.notice && assistant.selectedDoc?.status==='ready' &&
     assistant.selectedDoc.id===pending.input.document_id && assistant.selectedDoc.version===pending.version &&
     (!pending.input.include_recent_context || (assistant.status.followUp && assistant.status.consent.recent))
-  const assistantPending = retrying && pending?.fullSyllabus
-  const submitBlocked = !ready.length || composerLocked ||
+  const localFallback = pending?.localFallback === true
+  const assistantPending = retrying && pending?.fullSyllabus && !localFallback
+  const submitBlocked = !ready.length || composerLocked || localFallback ||
     (pending ? pending.fullSyllabus && (!assistantRetryAllowed || !selectedReady) :
       assistant.resolvingDefault || (assistant.active && (!assistant.canSend || !selectedReady)))
   const a = key=>assistantLabel(locale,key)
@@ -654,6 +692,17 @@ export function CourseChat({client, courseId, requested, t, locale, draftRef, ma
             {a('dispatch')}{' '}
             {assistant.status.recipients.map(({provider,operator})=>providerLabel[provider]+' · '+operator).join(' → ')}
           </p>}
+        {localFallback && !composerLocked && !pending.receipt && <>
+          {!pending.localFailure && <Action onClick={recoverLocal} disabled={!ready.some(row=>row.id===pending.input.document_id)}>
+            {a('localAnswer')}
+          </Action>}
+          <Action onClick={()=>{
+            slot.current.intent=null
+            editQuestion('')
+            setRetrying(false)
+            setAssistantProblem('')
+          }}>{a('localDismiss')}</Action>
+        </>}
         {assistantPending && !composerLocked && <Action onClick={()=>{
           slot.current.intent=null
           editQuestion(question)

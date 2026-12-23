@@ -25,6 +25,7 @@ test('70s is reserved only for the actual canonical full Assistant POST',async t
   const session=await openWorkspaceSession({apiOrigin:''},{access_token:'synthetic-test-token'})
   for(const [host,method,p,expected] of [
     ['https://smartcampus.live','POST',path,70000],
+    ['https://smartcampus.live','POST','/threads/'+id+'/assistant/local-answer',15000],
     ['https://smartcampus.live','POST','/threads/'+id+'/messages',35000],
     ['https://smartcampus.live','POST','/documents/'+id+'/finalize',35000],
     ['https://smartcampus.live','GET','/assistant/status',15000],
@@ -36,5 +37,7 @@ test('70s is reserved only for the actual canonical full Assistant POST',async t
   }
   const seen=calls.length
   await assert.rejects(session.call('POST',path+'?extra=1',{idempotencyKey:id}),{code:'invalid-input'})
+  await assert.rejects(session.call('POST','/threads/'+id+'/assistant/local-answer?extra=1',{idempotencyKey:id}),{code:'invalid-input'})
+  await assert.rejects(session.call('GET','/threads/'+id+'/assistant/local-answer',{idempotencyKey:id}),{code:'invalid-input'})
   assert.equal(calls.length,seen)
 })

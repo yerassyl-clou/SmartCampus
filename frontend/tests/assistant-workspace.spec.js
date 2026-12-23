@@ -12,12 +12,12 @@ const result={id:message,role:'assistant',text:'The final exam is worth 40%.',lo
   outcome:'grounded',provider:'openrouter',model:'z-ai/glm-5.3:free'}
 const operatingFixture={provider:'openrouter',model:'z-ai/glm-5.3:free',operator:'Approved operator',privacy_summary:'Fixture data policy.'}
 
-async function setup(page,{off=false,legacy=false,accepted=false,stale=false,hiddenSource=false,followUp=true,first=false,gate,malformed=false,technical=false,statusGate,statusFailsOnRefresh=false,pausedRevocation=false}={}) {
+async function setup(page,{off=false,legacy=false,accepted=false,stale=false,hiddenSource=false,followUp=true,first=false,gate,malformed=false,technical=false,terminal=null,loseLocal=false,localClosed=false,statusGate,statusFailsOnRefresh=false,pausedRevocation=false}={}) {
   await page.addInitScript(()=>localStorage.setItem('sb-127-auth-token',JSON.stringify({
     access_token:'test-access',refresh_token:'test-refresh',token_type:'bearer',
     expires_at:Math.floor(Date.now()/1000)+3600,user:{id:'fake'},
   })))
-  const calls={assistant:[],legacy:[],consent:[],reads:0,source:0,threads:[],checks:[]}
+  const calls={assistant:[],legacy:[],local:[],consent:[],reads:0,source:0,threads:[],checks:[]}
   let current=accepted, rows=[], recentPermission=false
   const statusPayload=()=>({available:!off,follow_up_references:!off&&followUp,
     notice_version:off&&!pausedRevocation?null:'assistant-v1',used:off&&!pausedRevocation?null:rows.length,
@@ -52,6 +52,7 @@ async function setup(page,{off=false,legacy=false,accepted=false,stale=false,hid
     if (url.pathname.endsWith('/assistant/messages')) {
       calls.assistant.push([req.postDataJSON(),req.headers()['idempotency-key']])
       if (technical) return error(503,'assistant_unavailable')
+      if (terminal) return error(terminal==='assistant_invalid_output'?503:409,terminal)
       if (malformed) {
         rows=[{...result,outcome:'partial',provider:'cloudflare',model:'@cf/zai-org/glm-4.7-flash'}]
         return reply({role:'assistant'})
@@ -60,6 +61,15 @@ async function setup(page,{off=false,legacy=false,accepted=false,stale=false,hid
       rows=[hiddenSource ? {id:message,role:'assistant',text:'[Source removed]',locale:'en',
         kind:'insufficient',citations:[]} : result]
       return reply(result)
+    }
+    if (url.pathname.endsWith('/assistant/local-answer')) {
+      calls.local.push([req.postDataJSON(),req.headers()['idempotency-key']])
+      if (localClosed) return error(409,'assistant_operation_closed')
+      const local={id:message,role:'assistant',locale:'en',kind:'grounded',citations:[citation],
+        text:'From the selected syllabus (local search, no new AI request). The final exam is worth 40%.'}
+      rows=[{id:'88888888-8888-4888-8888-888888888888',role:'user',text:req.postDataJSON().question},local]
+      if (loseLocal && calls.local.length===1) return route.abort()
+      return reply(local)
     }
     if (url.pathname.endsWith('/messages')) {
       if (req.method()==='POST') {
@@ -525,4 +535,53 @@ test('approved public Groq questions are course scoped and only fill an empty or
   expect(requests).toHaveLength(1)
   expect(calls.legacy).toHaveLength(0)
   expect(calls.assistant).toHaveLength(0)
+})
+
+
+for (const terminal of ['assistant_delivery_uncertain','assistant_invalid_output']) {
+  test('terminal '+terminal+' uses only the same-key local answer and history',async({page})=>{
+    const calls=await setup(page,{accepted:true,terminal,loseLocal:true})
+    const field=page.getByRole('textbox')
+    const text='What is the final exam weight?'
+    await field.fill(text)
+    const send=page.getByRole('button',{name:'Send',exact:true})
+    await expect(send).toBeEnabled()
+    await send.click()
+    const find=page.getByRole('button',{name:'Find an answer in the syllabus without AI'})
+    await expect(find).toBeVisible()
+    await expect(field).toHaveValue(text)
+    await field.evaluate(el=>el.form.requestSubmit())
+    expect(calls.assistant).toHaveLength(1)
+    expect(calls.legacy).toHaveLength(0)
+    await find.click()
+    await expect(page.getByText('Could not confirm the local answer. You can try the local search again.',{exact:true})).toBeVisible()
+    await find.click()
+    await expect(page.getByText('From the selected syllabus (local search, no new AI request). The final exam is worth 40%.',{exact:true})).toBeVisible()
+    await expect(page.locator('.sc-chat-transcript').getByText(text,{exact:true})).toHaveCount(1)
+    await expect(field).toHaveValue('')
+    await expect(page.getByText('AI explanation',{exact:true})).toHaveCount(0)
+    expect(calls.local).toEqual([calls.assistant[0],calls.assistant[0]])
+    expect(calls.assistant).toHaveLength(1)
+    expect(calls.legacy).toHaveLength(0)
+  })
+}
+
+
+test('a swept or unproven terminal failure never loops in the local fallback',async({page})=>{
+  const calls=await setup(page,{accepted:true,terminal:'assistant_delivery_uncertain',localClosed:true})
+  const field=page.getByRole('textbox')
+  await field.fill('What is the final exam weight?')
+  const send=page.getByRole('button',{name:'Send',exact:true})
+  await expect(send).toBeEnabled()
+  await send.click()
+  const find=page.getByRole('button',{name:'Find an answer in the syllabus without AI'})
+  await find.click()
+  await expect(page.getByText('Local recovery is not available for this request. No new AI request was sent.',{exact:true})).toBeVisible()
+  await expect(find).toHaveCount(0)
+  await field.evaluate(el=>el.form.requestSubmit())
+  expect(calls.assistant).toHaveLength(1)
+  expect(calls.local).toHaveLength(1)
+  expect(calls.legacy).toHaveLength(0)
+  await page.getByRole('button',{name:'Start a different question'}).click()
+  await expect(field).toHaveValue('')
 })
