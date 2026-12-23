@@ -166,10 +166,12 @@ def test_real_pg_success_atomic_rollback_and_duplicate(monkeypatch, synthetic_ch
         terminal_case = expected_outcome in ("uncertain", "invalid_output")
         payload = AssistantQuestion(question="What is the final exam weight?" if terminal_case else
                                     "Please summarize this syllabus.", locale="en", document_id=str(doc))
-        from backend.app.data.assistant_local_fallback import local_after_terminal
+        from backend.app.data.assistant_local_fallback import close_before_dispatch, local_after_terminal, recovery_status
 
-        local_request = Request({"type":"http", "method":"POST",
-                                 "path":f"/api/v2/threads/{thread}/assistant/local-answer"})
+        path = f"/api/v2/threads/{thread}/assistant/local-answer"
+        local_request = Request({"type":"http", "method":"POST", "path":path, "headers":[],
+                                 "scheme":"http", "server":("fixture.invalid", 80), "query_string":b""})
+        assert local_request.url.path == path
         with pub.transaction(actor, consent=False) as db:
             notice = _notice(db, actor, model_policy)
             result = _write_consent(db, actor=actor, key=uuid4(),
@@ -299,6 +301,25 @@ def test_real_pg_success_atomic_rollback_and_duplicate(monkeypatch, synthetic_ch
                     WHERE owner_key=%s AND operation_id=%s""", (actor,key)).fetchone()[0] == result
                 assert db.execute("""SELECT status,input_tokens,output_tokens FROM smartcampus_private.assistant_attempts
                     WHERE operation_id=%s""", (operation,)).fetchall() == attempts
+                assert db.execute("SELECT * FROM smartcampus_private.assistant_usage_daily ORDER BY 1,2,3").fetchall() == external_budget
+            # Exact native pre-claim 429/504/unavailable seals the original
+            # idempotency key without ever claiming an external operation.
+            pre_key=uuid4()
+            pre_code="assistant_provider_limit" if uncertain else "assistant_timeout"
+            assert recovery_status(actor, thread, pre_key) == {"state":"waiting"}
+            close_before_dispatch(actor,thread,pre_key,payload,pre_code)
+            assert recovery_status(actor, thread, pre_key) == {"state":"ready"}
+            with pytest.raises(AssistantFailure) as rejected_external:
+                pub.claim_prepared(actor=actor,key=pre_key,thread=thread,payload=payload,
+                                   prepared=prepared,approved_notices=model_policy)
+            assert rejected_external.value.code == "operation_conflict"
+            local_pre=local_after_terminal(local_request,actor,thread,pre_key,payload)
+            assert local_pre["citations"] == first_local["citations"] and local_pre["id"] != first_local["id"]
+            assert recovery_status(actor,thread,pre_key) == {"state":"saved","id":local_pre["id"]}
+            assert local_after_terminal(local_request,actor,thread,pre_key,payload) == local_pre
+            with psycopg.connect(dsn) as db:
+                assert db.execute("SELECT count(*) FROM smartcampus_private.assistant_operations WHERE operation_key=%s",
+                                  (pre_key,)).fetchone() == (0,)
                 assert db.execute("SELECT * FROM smartcampus_private.assistant_usage_daily ORDER BY 1,2,3").fetchall() == external_budget
             return
 

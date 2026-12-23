@@ -1,5 +1,6 @@
-"""An explicitly requested, owner-only excerpt after a durable AI failure."""
+"""Owner-only local recovery authorized by durable provider or pre-send proof."""
 from dataclasses import replace
+import json
 import re
 from uuid import NAMESPACE_URL, uuid5
 
@@ -13,7 +14,20 @@ from ..services.assistant.prompt import resolve_effective_locale
 from ..services.assistant.validate import _safe_quote_for_text
 from ..services.syllabus_answers import plan, structured_answer
 
-_TERMINAL = {"uncertain": "uncertain", "failed": "invalid_output"}
+# Refusals, access/source/consent changes and ambiguous commits never create
+# this marker. These are SERVER failure codes, not caller-supplied values.
+_PRE_SEND = frozenset({
+    "assistant_unavailable", "assistant_timeout", "assistant_busy", "assistant_rate_limit",
+    "assistant_daily_limit", "assistant_provider_limit", "assistant_provider_minute_limit",
+    "assistant_provider_daily_limit",
+})
+_TERMINAL = {
+    "uncertain": {"uncertain"},
+    "failed": {"invalid_output", "adapter_invalid", "provider_unavailable", "deadline",
+               "rate_limit", "provider_limit", "provider_minute_limit", "provider_daily_limit",
+               "assistant_rate_limit", "assistant_daily_limit", "skipped_billing"},
+}
+_PRE_SEND_MARKER = "assistant_local_pre_send_v1"
 _LABEL = {
     "en": "From the selected syllabus (local search, no new AI request; this may cover only part of the question).",
     "ru": "Из выбранного силлабуса (локальный поиск без нового запроса к ИИ; ответ может быть неполным).",
@@ -59,42 +73,130 @@ def _local_answer(payload, source, course_title):
     return {**result, "text": _LABEL[payload.locale] + "\n" + result["text"]}, rows
 
 
-def local_after_terminal(request, actor, thread_id, key, payload):
+def _canonical(thread_id, payload):
     locale = resolve_effective_locale(payload.question, payload.locale)
     payload = payload.model_copy(update={"locale": locale})
-    body = payload.model_dump(mode="json")
-    fingerprint = _hash(["POST", "/api/v2/threads/" + str(thread_id) + "/assistant/messages", body])
-    local_key = uuid5(NAMESPACE_URL, f"smartcampus/assistant/local-answer-v1/{actor}/{key}")
+    fingerprint = _hash(["POST", f"/api/v2/threads/{thread_id}/assistant/messages",
+                         payload.model_dump(mode="json")])
+    return payload, fingerprint
+
+
+def _local_key(actor, key):
+    return uuid5(NAMESPACE_URL, f"smartcampus/assistant/local-answer-v1/{actor}/{key}")
+
+
+def close_before_dispatch(actor, thread_id, key, payload, code):
+    """Retire a never-claimed stable key following a server-classified failure."""
+    if code not in _PRE_SEND:
+        return
+    payload, fingerprint = _canonical(thread_id, payload)
+    with transaction(actor, consent=True) as db:
+        db.execute("SET LOCAL statement_timeout = '2500ms'")
+        # A known existing/pending/delivered operation belongs to its existing
+        # lifecycle. Never replace it, including after a lost commit ACK.
+        if db.execute("""
+            SELECT 1 FROM smartcampus_private.workspace_requests
+            WHERE owner_key=%s AND operation_id=%s
+            """, (actor, key)).fetchone():
+            return
+        if not search_slot(db, thread_id, local=True):
+            return
+        source = _fresh_source(db, actor, thread_id, payload.document_id)
+        if source.coverage != "manifest_verified":
+            return
+        # Serialize with claim_prepared. Its first workspace receipt also has
+        # this unique owner/key; neither side can win after the other commits.
+        db.execute("SELECT pg_advisory_xact_lock(11706031,1)")
+        value = {"kind": _PRE_SEND_MARKER, "thread": str(thread_id),
+                 "document": str(payload.document_id), "source": source.fingerprint}
+        db.execute("""
+            INSERT INTO smartcampus_private.workspace_requests(owner_key,operation_id,fingerprint,result)
+            SELECT %s,%s,%s,%s::jsonb
+            WHERE NOT EXISTS (
+                SELECT 1 FROM smartcampus_private.assistant_operations
+                WHERE owner_key=%s AND operation_key=%s
+            )
+            ON CONFLICT (owner_key,operation_id) DO NOTHING
+            """, (actor, key, fingerprint, json.dumps(value), actor, key))
+
+
+def _origin(db, actor, key):
+    return db.execute("""
+        SELECT r.fingerprint, r.result, o.id AS operation, o.state, o.error_class,
+               o.thread_id::text AS thread_id, o.document_id::text AS document_id,
+               o.source_fingerprint, o.request_fingerprint, o.message_id,
+               EXISTS (
+                   SELECT 1 FROM smartcampus_private.assistant_attempts a
+                   WHERE a.operation_id=o.id AND a.status IN ('reserved','sending','blocked')
+               ) AS disallowed_attempt
+        FROM smartcampus_private.workspace_requests r
+        LEFT JOIN smartcampus_private.assistant_operations o
+          ON o.owner_key=r.owner_key AND o.operation_key=r.operation_id
+        WHERE r.owner_key=%s AND r.operation_id=%s
+        """, (actor, key)).fetchone()
+
+
+def _authorization(row, thread_id):
+    if row is None:
+        return None
+    receipt = row["result"]
+    if row["operation"] is None:
+        if (type(receipt) is dict and set(receipt) == {"kind", "thread", "document", "source"}
+                and receipt["kind"] == _PRE_SEND_MARKER and receipt["thread"] == str(thread_id)):
+            return receipt["document"], receipt["source"]
+        return None
+    if (row["thread_id"] != str(thread_id) or row["message_id"] is not None
+            or row["fingerprint"] != row["request_fingerprint"] or row["disallowed_attempt"]
+            or row["error_class"] not in _TERMINAL.get(row["state"], ())
+            or receipt != {"assistant": True, "pending": False,
+                           "state": row["state"], "error": row["error_class"]}):
+        return None
+    return row["document_id"], row["source_fingerprint"]
+
+
+def recovery_status(actor, thread_id, key):
+    """First-party readback only; no source text, mutation, or provider call."""
+    with transaction(actor, consent=True) as db:
+        thread(db, actor, thread_id)
+        origin = _origin(db, actor, key)
+        if not _authorization(origin, thread_id):
+            return {"state": "waiting"}
+        result = db.execute("""
+            SELECT r.result FROM smartcampus_private.workspace_requests r
+            WHERE r.owner_key=%s AND r.operation_id=%s
+            """, (actor, _local_key(actor, key))).fetchone()
+        receipt = result["result"] if result else None
+        if receipt == {"local_source": True, "no_evidence": True}:
+            return {"state":"no_evidence"}
+        if type(receipt) is dict and receipt.get("local_source") is True and receipt.get("id"):
+            saved = db.execute("""
+                SELECT id::text FROM public.messages
+                WHERE owner_key=%s AND thread_id=%s AND id=%s AND role='assistant' AND deleted_at IS NULL
+                """, (actor, thread_id, receipt["id"])).fetchone()
+            return {"state":"saved", "id":saved["id"]} if saved else {"state":"waiting"}
+        return {"state":"ready"}
+
+
+def local_after_terminal(request, actor, thread_id, key, payload):
+    payload, fingerprint = _canonical(thread_id, payload)
+    local_key = _local_key(actor, key)
     with transaction(actor, consent=True) as db:
         db.execute("SET LOCAL statement_timeout = '4s'")
         active = thread(db, actor, thread_id)
-        # Serialize only this fallback. The external lifecycle and its
-        # accounting rows are not written, reopened, refunded or reconciled.
+        # Serialize only this fallback. Original operations and attempts
+        # remain read-only; separate local receipt records one outcome.
         db.execute("SELECT pg_advisory_xact_lock(hashtextextended(%s, 810327))", (str(local_key),))
-        origin = db.execute("""
-            SELECT o.state, o.error_class, o.source_fingerprint, r.result
-            FROM smartcampus_private.assistant_operations o
-            JOIN smartcampus_private.workspace_requests r
-              ON r.owner_key=o.owner_key AND r.operation_id=o.operation_key
-             AND r.fingerprint=o.request_fingerprint
-            WHERE o.owner_key=%s AND o.thread_id=%s AND o.document_id=%s
-              AND o.operation_key=%s AND o.request_fingerprint=%s
-              AND o.first_sent_at IS NOT NULL AND o.message_id IS NULL
-              AND NOT EXISTS (
-                  SELECT 1 FROM smartcampus_private.assistant_attempts a
-                  WHERE a.operation_id=o.id AND a.status IN ('reserved','sending')
-              )
-            """, (actor, thread_id, payload.document_id, key, fingerprint)).fetchone()
-        if (not origin or origin["state"] not in _TERMINAL or _TERMINAL[origin["state"]] != origin["error_class"]
-                or origin["result"] != {"assistant": True, "pending": False,
-                                        "state": origin["state"], "error": origin["error_class"]}):
+        origin = _origin(db, actor, key)
+        authorization = _authorization(origin, thread_id)
+        if (not authorization or origin["fingerprint"] != fingerprint
+                or authorization[0] != str(payload.document_id)):
             raise AssistantFailure("assistant_operation_closed")
         if not search_slot(db, thread_id, local=True):
             raise AssistantFailure("assistant_busy")
         source = _fresh_source(db, actor, thread_id, payload.document_id)
         # The deployed full-syllabus lane requires a current text manifest.
         # Its fingerprint alone cannot distinguish removed coverage proof.
-        if source.coverage != "manifest_verified" or source.fingerprint != origin["source_fingerprint"]:
+        if source.coverage != "manifest_verified" or source.fingerprint != authorization[1]:
             raise AssistantFailure("text_incomplete")
 
         def save():

@@ -12,7 +12,7 @@ from typing import Annotated, Literal, Protocol
 from uuid import UUID
 from zoneinfo import ZoneInfo
 
-from fastapi import APIRouter, Depends, Request
+from fastapi import APIRouter, Depends, HTTPException, Request
 from pydantic import Field, StrictBool, field_validator, model_validator
 from starlette.responses import JSONResponse
 
@@ -261,8 +261,24 @@ def ask(request: Request, ident: UUID, payload: AssistantQuestion, key: Key,
         if any(citation.document_id != payload.document_id for citation in data.citations):
             raise AssistantFailure("assistant_unavailable")
     except AssistantFailure as exc:
+        from ...data.assistant_local_fallback import close_before_dispatch
+
+        try:
+            close_before_dispatch(actor, ident, key, payload, exc.code)
+        except (AssistantFailure, HTTPException):
+            # Do not mask the original outcome or imply a local receipt when
+            # its ownership, source eligibility, or commit is not confirmed.
+            pass
         return assistant_problem(request, exc)
     return response(request, data.model_dump(mode="json"))
+
+
+@router.get("/threads/{ident}/assistant/local-answer")
+def local_answer_status(request: Request, ident: UUID, key: Key, actor=Depends(require_actor)):
+    from ...data.assistant_local_fallback import recovery_status
+
+    return response(request, recovery_status(actor, ident, key))
+
 
 @router.post("/threads/{ident}/assistant/local-answer")
 def recover_local_answer(request: Request, ident: UUID, payload: AssistantQuestion, key: Key,

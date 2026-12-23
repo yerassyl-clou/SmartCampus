@@ -10,7 +10,7 @@ import pytest
 
 from backend.app.data import assistant_local_fallback as local
 from backend.app.data.assistant_pg import _hash
-from backend.app.routes.v2.assistant import router, require_actor
+from backend.app.routes.v2.assistant import AssistantFailure, get_assistant_service, router, require_actor
 from backend.app.routes.v2 import pg_chat
 from backend.app.services.assistant.context import assemble_context
 
@@ -45,6 +45,9 @@ class LocalDB:
         self.searches = 0
         self.active_attempt = False
         self.has_terminal_receipt = True
+        self.marker = None
+        self.claim_on_seal = False
+        self.saved_provider_id = None
         self.source = snapshot()
         self.origin_source = self.source.fingerprint
         self.terminal = {"assistant": True, "pending": False, "state": self.state, "error": self.error}
@@ -55,14 +58,35 @@ class LocalDB:
     def execute(self, sql, args=()):
         if "statement_timeout" in sql or "pg_advisory_xact_lock" in sql:
             return Row(None)
-        if "JOIN smartcampus_private.workspace_requests" in sql:
-            assert "o.message_id IS NULL" in sql and "o.first_sent_at IS NOT NULL" in sql
-            assert "a.status IN ('reserved','sending')" in sql
-            if (args != (str(ACTOR), THREAD, DOC, KEY, ORIGIN) or
-                    not self.allowed or self.active_attempt):
+        if "LEFT JOIN smartcampus_private.assistant_operations" in sql:
+            assert "a.status IN ('reserved','sending','blocked')" in sql
+            if args != (str(ACTOR), KEY):
                 return Row(None)
-            return Row(dict(state=self.state, error_class=self.error, source_fingerprint=self.origin_source,
+            if self.marker:
+                return Row(dict(operation=None, fingerprint=ORIGIN,result=self.marker))
+            if not self.allowed:
+                return Row(None)
+            return Row(dict(operation=UUID(int=902), state=self.state, error_class=self.error,
+                            source_fingerprint=self.origin_source, fingerprint=ORIGIN, request_fingerprint=ORIGIN,
+                            thread_id=str(THREAD),document_id=str(DOC), message_id=self.saved_provider_id,
+                            disallowed_attempt=self.active_attempt,
                             result=self.terminal if self.has_terminal_receipt else {"assistant":True,"pending":True}))
+        if "SELECT 1 FROM smartcampus_private.workspace_requests" in sql:
+            return Row({} if not self.allowed and not self.marker else {"prior": True})
+        if "ON CONFLICT (owner_key,operation_id) DO NOTHING" in sql:
+            assert "WHERE NOT EXISTS" in sql
+            actor,key,fingerprint,result,op_actor,op_key=args
+            assert (actor, key, fingerprint, op_actor, op_key) == (str(ACTOR), KEY, ORIGIN, str(ACTOR), KEY)
+            if self.claim_on_seal:
+                self.allowed, self.has_terminal_receipt = True, False
+            if not self.allowed and not self.marker:
+                self.marker=json.loads(result)
+            return Row(None)
+        if "SELECT r.result" in sql:
+            return Row(self.local_receipts.get(args[1]))
+        if "SELECT id::text FROM public.messages" in sql:
+            assert args == (str(ACTOR), THREAD, str(LOCAL_ID))
+            return Row({"id":str(LOCAL_ID)} if self.turn else None)
         if "SELECT fingerprint,result" in sql:
             assert args[0] == str(ACTOR) and args[1] != KEY
             return Row(self.local_receipts.get(args[1]))
@@ -141,6 +165,66 @@ def lab(monkeypatch):
 
 def post(client, body=BODY, key=KEY, path=PATH):
     return client.post(path,json=body,headers={"Idempotency-Key":str(key)})
+
+
+def status(client):
+    return client.get(PATH,headers={"Idempotency-Key":str(KEY)}).json()["data"]
+
+
+def original_failure(app, client, code):
+    class Failure:
+        def ask(self, **kwargs):
+            raise AssistantFailure(code)
+    app.dependency_overrides[get_assistant_service] = lambda:Failure()
+    return post(client,path=f"/threads/{THREAD}/assistant/messages")
+
+
+@pytest.mark.parametrize("code", ["assistant_unavailable","assistant_timeout","assistant_busy","assistant_rate_limit",
+                                 "assistant_daily_limit","assistant_provider_limit","assistant_provider_minute_limit",
+                                 "assistant_provider_daily_limit"])
+def test_only_server_seals_definite_preclaim_and_exact_original(lab,code):
+    app, client, db = lab
+    db.allowed=False
+    assert status(client) == {"state":"waiting"}
+    assert post(client).status_code == 409 and db.marker is None
+    failed=original_failure(app,client,code)
+    assert failed.json()["error"]["code"] == code
+    assert set(db.marker) == {"kind","thread","document","source"} and QUESTION not in str(db.marker)
+    assert status(client) == {"state":"ready"}
+    assert post(client,{**BODY,"question":QUESTION+" Again?"}).status_code == 409
+    answer=post(client).json()["data"]
+    assert answer["citations"][0]["quote"] == LINE and answer["id"] == str(LOCAL_ID)
+    assert status(client) == {"state":"saved","id":str(LOCAL_ID)}
+    assert post(client).json()["data"] == answer and db.searches == 1
+
+
+@pytest.mark.parametrize("case", ["concurrent_claim","claimed_pending","claimed_success","blocked",
+                                   "consent_required","source_changed"])
+def test_unproven_or_blocked_origins_cannot_seal_or_recover(lab,case):
+    app, client, db = lab
+    db.allowed = case in {"claimed_pending","claimed_success"}
+    db.claim_on_seal = case=="concurrent_claim"
+    db.has_terminal_receipt = case!="claimed_pending"
+    db.saved_provider_id = UUID(int=99) if case=="claimed_success" else None
+    reason={"blocked":"assistant_operation_closed","consent_required":"assistant_consent_required",
+            "source_changed":"text_incomplete"}.get(case,"assistant_unavailable")
+    failed=original_failure(app,client,reason)
+    assert failed.json()["error"]["code"] == reason and db.marker is None
+    assert status(client)=={"state":"waiting"} and post(client).status_code==409
+    assert not db.turn and not db.local_receipts
+
+
+@pytest.mark.parametrize("code", ["deadline","provider_unavailable","rate_limit","provider_limit",
+                                 "provider_minute_limit","provider_daily_limit","assistant_daily_limit"])
+def test_durable_failed_state_allows_local_but_not_blocked_attempt(lab,code):
+    _, client, db = lab
+    db.state,db.error="failed",code
+    db.terminal.update(state="failed",error=code)
+    db.active_attempt=True
+    assert status(client)=={"state":"waiting"} and post(client).status_code==409
+    db.active_attempt=False
+    assert status(client)=={"state":"ready"} and post(client).status_code==200
+    assert status(client)=={"state":"saved","id":str(LOCAL_ID)}
 
 
 @pytest.mark.parametrize(("state","error"),[("uncertain","uncertain"),("failed","invalid_output")])

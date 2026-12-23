@@ -283,6 +283,14 @@ export function createChatClient(call) {
     async listAssistantDocuments(courseId, options = {}) {
       return call('GET', '/courses/' + requireUuid(courseId) + '/documents' + pageQuery(options), { signal:options.signal })
     },
+    async localAnswerStatus(threadId, {idempotencyKey,signal} = {}) {
+      const {data} = await call('GET','/threads/' + requireUuid(threadId) + '/assistant/local-answer', {
+        idempotencyKey:requireUuid(idempotencyKey),signal,
+      })
+      if (data?.state === 'saved') return {state:'saved',id:requireUuid(data.id)}
+      if (!['ready','waiting','no_evidence'].includes(data?.state)) throw new ChatApiError()
+      return {state:data.state}
+    },
     async sendLocalAnswer(threadId, input, {idempotencyKey,signal} = {}) {
       const response = await call('POST','/threads/' + requireUuid(threadId) + '/assistant/local-answer', {
         body:input,idempotencyKey:requireUuid(idempotencyKey),signal,

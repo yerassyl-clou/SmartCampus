@@ -43,7 +43,7 @@ const routes = [
   ['/assistant/status', ['GET']],
   ['/assistant/consent', ['POST']],
   [assistantMessagePath, ['POST']],
-  [assistantLocalAnswerPath, ['POST']],
+  [assistantLocalAnswerPath, ['GET','POST']],
   ['/profile', ['PATCH']],
   ['/account', ['DELETE']],
   ['/admin/metrics', ['GET', 'POST']],

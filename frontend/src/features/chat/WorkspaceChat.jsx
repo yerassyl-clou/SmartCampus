@@ -414,40 +414,83 @@ export function CourseChat({client, courseId, requested, t, locale, draftRef, ma
     }
   }
 
-  async function recoverLocal() {
-    const entry = slot.current
-    const operation = entry?.intent
-    if (!active || !operation?.localFallback || operation.localFailure || operation.running || operation.receipt ||
-        !controller.current || composerLocked || !ready.some(row=>row.id===operation.input.document_id)) return
-    const {signal} = controller.current
-    if (signal.aborted) return
-    operation.running = true
-    setSending(true)
-    try {
-      const receipt = await client.sendLocalAnswer(active, operation.input, {signal,idempotencyKey:operation.key})
-      signal.throwIfAborted()
-      operation.receipt = receipt.id
-      await refreshHistory(active)
-    } catch (error) {
+  async function recoverLocal(entry,operation,id,signal) {
+    // Read-only bounded reconciliation. No external Assistant POST is ever
+    // repeated after a possibly dispatched request.
+    setAssistantProblem('localChecking')
+    for (const delay of [0, 350, 750, 1400]) {
+      if (delay) await new Promise(resolve=>setTimeout(resolve, delay))
       if (signal.aborted) return
-      const access = accessProblem(error)
-      if (access && error.status !== 404) return deny(access)
-      if (error.code==='assistant_local_no_evidence') operation.localFailure='localNoEvidence'
-      else if ([404,422].includes(error.status) || ['assistant_operation_closed','text_incomplete',
-        'resource_missing','idempotency_conflict','invalid_request'].includes(error.code)) {
-        operation.localFailure='localUnavailable'
+      let status
+      const checkSignal=AbortSignal.any([signal,AbortSignal.timeout(3000)])
+      try {
+        const checked=await loadMessages(id,checkSignal,operation)
+        if (signal.aborted) return
+        remember(checked.rows,id)
+        if (checked.confirmed) return confirm(entry)
+        status=await client.localAnswerStatus(id,{signal:checkSignal,idempotencyKey:operation.key})
+        if (signal.aborted) return
+      } catch (error) {
+        if (signal.aborted) return
+        const access=accessProblem(error)
+        if (access && error.status!==404) return deny(access)
+        continue
       }
-      setAssistantProblem(operation.localFailure ?? 'localRetry')
-    } finally {
-      operation.running = false
-      if (!signal.aborted) setSending(false)
+      if (status.state==='saved') {
+        operation.receipt=status.id
+        await refreshHistory(id)
+        return
+      }
+      if (status.state==='no_evidence') {
+        operation.localFailure='localNoEvidence'
+        return setAssistantProblem(operation.localFailure)
+      }
+      if (status.state!=='ready' || operation.localDispatched) continue
+      if (!ready.some(row=>row.id===operation.input.document_id)) {
+        operation.localFailure='localUnavailable'
+        return setAssistantProblem(operation.localFailure)
+      }
+      // One automatic local action per stable original key. If its ACK is
+      // lost, the next iterations only read the durable local/original state.
+      operation.localDispatched=true
+      try {
+        const receipt=await client.sendLocalAnswer(id,operation.input,{signal,idempotencyKey:operation.key})
+        if (signal.aborted) return
+        operation.receipt=receipt.id
+        await refreshHistory(id)
+        return
+      } catch (error) {
+        if (signal.aborted) return
+        const access=accessProblem(error)
+        if (access && error.status!==404) return deny(access)
+        if (error.code==='assistant_local_no_evidence') operation.localFailure='localNoEvidence'
+        else if ([404,422,429].includes(error.status) || ['assistant_operation_closed','text_incomplete',
+          'resource_missing','idempotency_conflict','invalid_request'].includes(error.code)) {
+          operation.localFailure='localUnavailable'
+        }
+        if (operation.localFailure) return setAssistantProblem(operation.localFailure)
+      }
     }
+    if (!signal.aborted) setAssistantProblem(operation.localDispatched ? 'localRetry' : 'pending')
   }
 
   async function send(event) {
     event.preventDefault()
     const entry = slot.current
-    if (!ready.length || entry.intent?.localFallback || entry.intent?.running || entry.intent?.receipt || entry.reading || composerLocked) return
+    if (!ready.length || entry.intent?.running || entry.intent?.receipt || entry.reading || composerLocked) return
+    if (entry.intent?.localFallback) {
+      const operation=entry.intent
+      if (!active || operation.localFailure || !controller.current || controller.current.signal.aborted) return
+      const {signal}=controller.current
+      operation.running=true
+      setSending(true)
+      try { await recoverLocal(entry,operation,active,signal) }
+      finally {
+        operation.running=false
+        if (!signal.aborted) setSending(false)
+      }
+      return
+    }
     if (!question.trim() || [...question.trim()].length > 600) {
       setProblem('chatInvalidQuestion')
       return
@@ -530,6 +573,15 @@ export function CourseChat({client, courseId, requested, t, locale, draftRef, ma
       const provider = providerErrors.has(error.code)
       const uncertain = outcome ? outcome.retry : !provider && (!error.status || error.status >= 500 ||
         error.status===408 || error.code==='protocol' || error.code==='send_pending')
+      const eligibleForReadback = ['assistant_delivery_uncertain','assistant_invalid_output','assistant_unavailable',
+        'assistant_busy','assistant_rate_limit','assistant_daily_limit','assistant_provider_limit',
+        'assistant_provider_minute_limit','assistant_provider_daily_limit'].includes(error.code)
+      if (fullSyllabus && id && operation.dispatched && (uncertain || eligibleForReadback)) {
+        operation.localFallback=true
+        setRetrying(true)
+        await recoverLocal(entry,operation,id,signal)
+        return
+      }
       if (uncertain && id && operation.dispatched) {
         try {
           const {rows,confirmed} = await loadMessages(id,signal,operation)
@@ -540,14 +592,8 @@ export function CourseChat({client, courseId, requested, t, locale, draftRef, ma
           if (accessProblem(readError)) return deny(accessProblem(readError))
         }
       }
-      // Preserve the original immutable input. A typed terminal failure
-      // permits only the separate local endpoint; it is never an AI retry.
-      const localFallback = fullSyllabus && operation.dispatched &&
-        ((error.code === 'assistant_delivery_uncertain' && error.status === 409) ||
-         (error.code === 'assistant_invalid_output' && error.status === 503))
-      if (localFallback) operation.localFallback = true
-      else if (!uncertain) entry.intent = null
-      setRetrying(uncertain || localFallback)
+      if (!uncertain) entry.intent = null
+      setRetrying(uncertain)
       if (outcome) {
         setAssistantProblem(outcome.key)
         if (outcome.key==='changed') assistant.clearDocs()
@@ -584,8 +630,9 @@ export function CourseChat({client, courseId, requested, t, locale, draftRef, ma
     (!pending.input.include_recent_context || (assistant.status.followUp && assistant.status.consent.recent))
   const localFallback = pending?.localFallback === true
   const assistantPending = retrying && pending?.fullSyllabus && !localFallback
-  const submitBlocked = !ready.length || composerLocked || localFallback ||
-    (pending ? pending.fullSyllabus && (!assistantRetryAllowed || !selectedReady) :
+  const submitBlocked = !ready.length || composerLocked ||
+    (localFallback ? !!pending.localFailure || !!pending.receipt || !active :
+      pending ? pending.fullSyllabus && (!assistantRetryAllowed || !selectedReady) :
       assistant.resolvingDefault || (assistant.active && (!assistant.canSend || !selectedReady)))
   const a = key=>assistantLabel(locale,key)
 
@@ -693,9 +740,6 @@ export function CourseChat({client, courseId, requested, t, locale, draftRef, ma
             {assistant.status.recipients.map(({provider,operator})=>providerLabel[provider]+' · '+operator).join(' → ')}
           </p>}
         {localFallback && !composerLocked && !pending.receipt && <>
-          {!pending.localFailure && <Action onClick={recoverLocal} disabled={!ready.some(row=>row.id===pending.input.document_id)}>
-            {a('localAnswer')}
-          </Action>}
           <Action onClick={()=>{
             slot.current.intent=null
             editQuestion('')
