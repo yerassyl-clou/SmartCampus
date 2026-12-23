@@ -12,12 +12,12 @@ const result={id:message,role:'assistant',text:'The final exam is worth 40%.',lo
   outcome:'grounded',provider:'openrouter',model:'z-ai/glm-5.3:free'}
 const operatingFixture={provider:'openrouter',model:'z-ai/glm-5.3:free',operator:'Approved operator',privacy_summary:'Fixture data policy.'}
 
-async function setup(page,{off=false,legacy=false,accepted=false,stale=false,hiddenSource=false,followUp=true,first=false,gate,malformed=false,technical=false,terminal=null,loseLocal=false,localClosed=false,readyLocal=true,autoComplete=false,statusGate,statusFailsOnRefresh=false,pausedRevocation=false}={}) {
+async function setup(page,{off=false,legacy=false,accepted=false,stale=false,hiddenSource=false,followUp=true,first=false,gate,malformed=false,technical=false,terminal=null,loseLocal=false,localClosed=false,readyLocal=true,autoComplete=false,provisional=null,statusGate,statusFailsOnRefresh=false,pausedRevocation=false}={}) {
   await page.addInitScript(()=>localStorage.setItem('sb-127-auth-token',JSON.stringify({
     access_token:'test-access',refresh_token:'test-refresh',token_type:'bearer',
     expires_at:Math.floor(Date.now()/1000)+3600,user:{id:'fake'},
   })))
-  const calls={assistant:[],legacy:[],local:[],consent:[],reads:0,source:0,threads:[],checks:[]}
+  const calls={assistant:[],legacy:[],local:[],excerpts:[],consent:[],reads:0,source:0,threads:[],checks:[]}
   let current=accepted, rows=[], recentPermission=false, acknowledged=false
   calls.complete=()=>{
     acknowledged=true
@@ -66,6 +66,12 @@ async function setup(page,{off=false,legacy=false,accepted=false,stale=false,hid
       if (calls.assistant.length===1) return error(409,'send_pending')
       calls.complete()
       return reply(result)
+    }
+    if (url.pathname.endsWith('/assistant/local-excerpt')) {
+      calls.excerpts.push([req.postDataJSON(),req.headers()['idempotency-key']])
+      if (provisional==='shown') return reply({status:'provisional_excerpt',citations:[citation]})
+      if (provisional==='empty') return reply({status:'no_matching_excerpt',citations:[]})
+      return error(409,'assistant_consent_required')
     }
     if (url.pathname.endsWith('/assistant/local-answer')) {
       if (req.method()==='GET') {
@@ -598,4 +604,51 @@ test('a ready receipt followed by a deliberate local close never repeats either 
   expect(calls.assistant).toHaveLength(1)
   expect(calls.local).toHaveLength(1)
   expect(calls.legacy).toHaveLength(0)
+})
+
+
+test('opaque 504 temporarily shows an excerpt, then replaces it with canonical history on the same key',async({page})=>{
+  const calls=await setup(page,{accepted:true,terminal:'assistant_timeout',readyLocal:false,provisional:'shown'})
+  const field=page.getByRole('textbox')
+  await field.fill('What is the final exam weight?')
+  await page.getByRole('button',{name:'Send',exact:true}).click()
+  const excerpt=page.getByRole('status',{name:'Temporary excerpt from the syllabus'})
+  await expect(excerpt).toContainText(citation.quote)
+  await expect(excerpt).toContainText('Not saved.')
+  await expect(page.locator('.sc-chat-transcript')).toHaveCount(0)
+  expect(calls.excerpts).toEqual([[{...calls.assistant[0][0],notice_version:'assistant-v1'},calls.assistant[0][1]]])
+  expect(calls.local).toHaveLength(0)
+  calls.complete()
+  await expect(page.getByText(result.text,{exact:true})).toBeVisible()
+  await expect(excerpt).toHaveCount(0)
+  await expect(page.locator('.sc-chat-transcript li[data-role="assistant"]')).toHaveCount(1)
+  await expect(field).toHaveValue('')
+  expect(calls.assistant).toHaveLength(1)
+  expect(calls.excerpts).toHaveLength(1)
+  expect(calls.local).toHaveLength(0)
+  expect(calls.legacy).toHaveLength(0)
+})
+
+test('opaque 503 with withheld provisional consent keeps the failed original pending',async({page})=>{
+  const calls=await setup(page,{accepted:true,terminal:'assistant_unavailable',readyLocal:false,provisional:'denied'})
+  const field=page.getByRole('textbox')
+  await field.fill('What is the final exam weight?')
+  await page.getByRole('button',{name:'Send',exact:true}).click()
+  await expect.poll(()=>calls.excerpts.length).toBe(1)
+  await expect(page.getByRole('alert')).toContainText('may still be processing')
+  await expect(page.getByRole('status',{name:'Temporary excerpt from the syllabus'})).toHaveCount(0)
+  expect(calls.assistant).toHaveLength(1)
+  expect(calls.local).toHaveLength(0)
+  expect(calls.legacy).toHaveLength(0)
+})
+
+test('a matching excerpt can honestly be absent without adding assistant history',async({page})=>{
+  const calls=await setup(page,{accepted:true,terminal:'assistant_timeout',readyLocal:false,provisional:'empty'})
+  await page.getByRole('textbox').fill('What is the final exam weight?')
+  await page.getByRole('button',{name:'Send',exact:true}).click()
+  await expect(page.getByRole('status',{name:'Temporary excerpt from the syllabus'})).toContainText('No matching excerpt was found.')
+  await expect(page.locator('.sc-chat-transcript')).toHaveCount(0)
+  expect(calls.assistant).toHaveLength(1)
+  expect(calls.excerpts).toHaveLength(1)
+  expect(calls.local).toHaveLength(0)
 })

@@ -283,6 +283,20 @@ export function createChatClient(call) {
     async listAssistantDocuments(courseId, options = {}) {
       return call('GET', '/courses/' + requireUuid(courseId) + '/documents' + pageQuery(options), { signal:options.signal })
     },
+    async provisionalExcerpt(threadId,input,{idempotencyKey,signal,noticeVersion}={}) {
+      if (!notice(noticeVersion)) throw new ChatApiError()
+      const doc=requireUuid(input?.document_id)
+      const {data}=await call('POST','/threads/'+requireUuid(threadId)+'/assistant/local-excerpt',{
+        body:{...input,notice_version:noticeVersion},signal,idempotencyKey:requireUuid(idempotencyKey),
+      })
+      // No canonical message ID, provider, or synthetic assistant prose.
+      if (!data || Object.keys(data).sort().join(',')!=='citations,status' || !Array.isArray(data.citations) ||
+          !(data.status==='provisional_excerpt' && data.citations.length>=1 && data.citations.length<=2 ||
+            data.status==='no_matching_excerpt' && data.citations.length===0)) throw new ChatApiError()
+      const citations=data.citations.map(sourceRow)
+      if (citations.some(c=>c.document_id!==doc || new TextEncoder().encode(c.quote).length>600)) throw new ChatApiError()
+      return {status:data.status,citations}
+    },
     async localAnswerStatus(threadId, {idempotencyKey,signal} = {}) {
       const {data} = await call('GET','/threads/' + requireUuid(threadId) + '/assistant/local-answer', {
         idempotencyKey:requireUuid(idempotencyKey),signal,

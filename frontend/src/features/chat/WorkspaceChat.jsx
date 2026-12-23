@@ -236,6 +236,7 @@ export function CourseChat({client, courseId, requested, t, locale, draftRef, ma
   },[options])
 
   const [assistantProblem,setAssistantProblem] = useState('')
+  const [provisional,setProvisional] = useState(null)
   // The slot survives URL promotion but changes on a real conversation switch.
   const pending = slot.current?.intent
   const readyVersion = JSON.stringify(ready.map(row=>[row.id,row.version]).sort())
@@ -310,6 +311,7 @@ export function CourseChat({client, courseId, requested, t, locale, draftRef, ma
   }
 
   function confirm(entry) {
+    setProvisional(null)
     entry.text = ''
     entry.intent = null
     setQuestion('')
@@ -335,6 +337,7 @@ export function CourseChat({client, courseId, requested, t, locale, draftRef, ma
     controller.current = scope
     routeId.current = requested
     setMessages(null)
+    setProvisional(null)
     setProblem('')
     setOptions(false)
     setAssistantProblem('')
@@ -383,6 +386,7 @@ export function CourseChat({client, courseId, requested, t, locale, draftRef, ma
 
   function deny(reason) {
     controller.current?.abort()
+    setProvisional(null)
     for (const [key,value] of draftRef.current) {
       if (value===slot.current) draftRef.current.delete(key)
     }
@@ -414,34 +418,37 @@ export function CourseChat({client, courseId, requested, t, locale, draftRef, ma
     }
   }
 
-  async function recoverLocal(entry,operation,id,signal) {
+  async function recoverLocal(entry,operation,id,signal,observing=false) {
     // Read-only bounded reconciliation. No external Assistant POST is ever
     // repeated after a possibly dispatched request.
-    setAssistantProblem('localChecking')
-    for (const delay of [0, 350, 750, 1400]) {
+    if (!observing) setAssistantProblem('localChecking')
+    const live=()=>!signal.aborted && slot.current===entry && entry.intent===operation
+    for (const delay of observing ? [0] : [0, 350, 750, 1400]) {
       if (delay) await new Promise(resolve=>setTimeout(resolve, delay))
-      if (signal.aborted) return
+      if (!live()) return
       let status
       const checkSignal=AbortSignal.any([signal,AbortSignal.timeout(3000)])
       try {
         const checked=await loadMessages(id,checkSignal,operation)
-        if (signal.aborted) return
+        if (!live()) return
         remember(checked.rows,id)
         if (checked.confirmed) return confirm(entry)
         status=await client.localAnswerStatus(id,{signal:checkSignal,idempotencyKey:operation.key})
-        if (signal.aborted) return
+        if (!live()) return
       } catch (error) {
-        if (signal.aborted) return
+        if (!live()) return
         const access=accessProblem(error)
         if (access && error.status!==404) return deny(access)
         continue
       }
       if (status.state==='saved') {
+        setProvisional(null)
         operation.receipt=status.id
         await refreshHistory(id)
         return
       }
       if (status.state==='no_evidence') {
+        setProvisional(null)
         operation.localFailure='localNoEvidence'
         return setAssistantProblem(operation.localFailure)
       }
@@ -452,15 +459,16 @@ export function CourseChat({client, courseId, requested, t, locale, draftRef, ma
       }
       // One automatic local action per stable original key. If its ACK is
       // lost, the next iterations only read the durable local/original state.
+      setProvisional(null)
       operation.localDispatched=true
       try {
         const receipt=await client.sendLocalAnswer(id,operation.input,{signal,idempotencyKey:operation.key})
-        if (signal.aborted) return
+        if (!live()) return
         operation.receipt=receipt.id
         await refreshHistory(id)
         return
       } catch (error) {
-        if (signal.aborted) return
+        if (!live()) return
         const access=accessProblem(error)
         if (access && error.status!==404) return deny(access)
         if (error.code==='assistant_local_no_evidence') operation.localFailure='localNoEvidence'
@@ -471,7 +479,39 @@ export function CourseChat({client, courseId, requested, t, locale, draftRef, ma
         if (operation.localFailure) return setAssistantProblem(operation.localFailure)
       }
     }
-    if (!signal.aborted) setAssistantProblem(operation.localDispatched ? 'localRetry' : 'pending')
+    if (!live() || observing) return
+    setAssistantProblem(operation.localDispatched ? 'localRetry' : 'pending')
+    if (!operation.provisionalEligible || operation.provisionalDispatched || operation.localDispatched ||
+        operation.localFailure || !operation.notice ||
+        !ready.some(row=>row.id===operation.input.document_id && row.version===operation.version)) return
+    operation.provisionalDispatched=true
+    const epoch=assistant.consentEpoch.current
+    let excerpt
+    try {
+      excerpt=await client.provisionalExcerpt(id,operation.input,{idempotencyKey:operation.key,
+        noticeVersion:operation.notice,signal:AbortSignal.any([signal,AbortSignal.timeout(4500)])})
+    } catch {
+      return // No proof, stale consent, or storage outage: remain honestly pending.
+    }
+    if (!live() || epoch!==assistant.consentEpoch.current || operation.receipt) return
+    setProvisional({key:operation.key,thread:id,document:operation.input.document_id,notice:operation.notice,
+      version:operation.version,...excerpt})
+    // This is a bounded, foreground-only check of the *same* stable key.
+    // The excerpt is never inserted in the conversation or in a draft store.
+    void (async ()=>{
+      const expiry=AbortSignal.timeout(55000)
+      for (const delay of [2000,4000,8000,15000,20000]) {
+        await new Promise(resolve=>setTimeout(resolve,delay))
+        if (!live() || expiry.aborted || epoch!==assistant.consentEpoch.current ||
+            operation.receipt || operation.localFailure) break
+        if (operation.running || entry.reading) continue
+        operation.running=true
+        try { await recoverLocal(entry,operation,id,AbortSignal.any([signal,expiry]),true) }
+        catch { /* No automatic second send from a readback failure. */ }
+        finally { operation.running=false }
+      }
+      setProvisional(previous=>previous?.key===operation.key ? null : previous)
+    })()
   }
 
   async function send(event) {
@@ -578,6 +618,9 @@ export function CourseChat({client, courseId, requested, t, locale, draftRef, ma
         'assistant_provider_minute_limit','assistant_provider_daily_limit'].includes(error.code)
       if (fullSyllabus && id && operation.dispatched && (uncertain || eligibleForReadback)) {
         operation.localFallback=true
+        operation.provisionalEligible=error?.name==='TimeoutError' ||
+          (!error.status && ['network','protocol'].includes(error.code)) ||
+          ([503,504].includes(error.status) && ['http','protocol','assistant_unavailable','assistant_timeout'].includes(error.code))
         setRetrying(true)
         await recoverLocal(entry,operation,id,signal)
         return
@@ -629,6 +672,10 @@ export function CourseChat({client, courseId, requested, t, locale, draftRef, ma
     assistant.selectedDoc.id===pending.input.document_id && assistant.selectedDoc.version===pending.version &&
     (!pending.input.include_recent_context || (assistant.status.followUp && assistant.status.consent.recent))
   const localFallback = pending?.localFallback === true
+  const showProvisional=provisional && provisional.key===pending?.key && !pending?.receipt &&
+    !pending?.localFailure && provisional.thread===active && assistant.status?.consent.current===true &&
+    provisional.notice===assistant.status.noticeVersion && !assistant.write.revokedRequested &&
+    ready.some(row=>row.id===provisional.document && row.version===provisional.version)
   const assistantPending = retrying && pending?.fullSyllabus && !localFallback
   const submitBlocked = !ready.length || composerLocked ||
     (localFallback ? !!pending.localFailure || !!pending.receipt || !active :
@@ -739,9 +786,20 @@ export function CourseChat({client, courseId, requested, t, locale, draftRef, ma
             {a('dispatch')}{' '}
             {assistant.status.recipients.map(({provider,operator})=>providerLabel[provider]+' · '+operator).join(' → ')}
           </p>}
+        {showProvisional && <section role="status" className="sc-provisional-excerpt" aria-label={a('temporaryExcerpt')}>
+          <strong>{a('temporaryExcerpt')}</strong>
+          <p>{a(provisional.status==='no_matching_excerpt'?'temporaryMissing':'temporaryDetail')}</p>
+          {provisional.citations.map((citation,index)=>
+            <div key={citation.chunk_id+':'+index}>
+              <blockquote dir="auto">{citation.quote}</blockquote>
+              <VerifiedSource client={client} citation={citation} t={t} onDenied={()=>deny('denied')}
+                number={index+1} multiple={provisional.citations.length>1}/>
+            </div>)}
+        </section>}
         {localFallback && !composerLocked && !pending.receipt && <>
           <Action onClick={()=>{
             slot.current.intent=null
+            setProvisional(null)
             editQuestion('')
             setRetrying(false)
             setAssistantProblem('')

@@ -167,6 +167,8 @@ def test_real_pg_success_atomic_rollback_and_duplicate(monkeypatch, synthetic_ch
         payload = AssistantQuestion(question="What is the final exam weight?" if terminal_case else
                                     "Please summarize this syllabus.", locale="en", document_id=str(doc))
         from backend.app.data.assistant_local_fallback import close_before_dispatch, local_after_terminal, recovery_status
+        from backend.app.data.assistant_provisional import provisional_excerpt
+        from backend.app.routes.v2.assistant import ProvisionalQuestion
 
         path = f"/api/v2/threads/{thread}/assistant/local-answer"
         local_request = Request({"type":"http", "method":"POST", "path":path, "headers":[],
@@ -183,6 +185,19 @@ def test_real_pg_success_atomic_rollback_and_duplicate(monkeypatch, synthetic_ch
         assert prepared.source.full_text == "\n".join(source_rows)
         assert prepared.source.coverage == "manifest_verified" and prepared.follow_up_refs is None
         assert not prepared.synthetic_approved
+
+        if terminal_case:
+            temp=ProvisionalQuestion.model_validate({**payload.model_dump(mode="json"),
+                                                     "notice_version":prepared.notice_version})
+            temp_key=uuid4()
+            initial=provisional_excerpt(actor,thread,temp_key,temp,approved_notices=model_policy)
+            assert initial["status"]=="provisional_excerpt"
+            assert set(initial)=={"status","citations"}
+            assert all(c["document_id"]==str(doc) and c["quote"] in source_rows[1] for c in initial["citations"])
+            with psycopg.connect(dsn) as db:
+                assert db.execute("SELECT count(*) FROM public.messages WHERE thread_id=%s",(thread,)).fetchone()==(0,)
+                assert db.execute("SELECT count(*) FROM smartcampus_private.workspace_requests WHERE operation_id=%s",
+                                  (temp_key,)).fetchone()==(0,)
 
         def remove_manifest():
             with psycopg.connect(dsn) as db:
@@ -209,6 +224,8 @@ def test_real_pg_success_atomic_rollback_and_duplicate(monkeypatch, synthetic_ch
         operation, state, first = pub.claim_prepared(actor=actor,key=key,thread=thread,
             payload=payload,prepared=prepared,approved_notices=model_policy)
         assert (state, first) == ("pending", True)
+        if terminal_case:
+            assert provisional_excerpt(actor,thread,key,temp,approved_notices=model_policy)==initial
         with pytest.raises(AssistantFailure) as pending:
             local_after_terminal(local_request, actor, thread, key, payload)
         assert pending.value.code == "assistant_operation_closed"
@@ -255,6 +272,9 @@ def test_real_pg_success_atomic_rollback_and_duplicate(monkeypatch, synthetic_ch
             expected = "assistant_delivery_uncertain" if uncertain else "assistant_invalid_output"
             assert closed.value.code == expected and closed.value.retry_after_seconds is None
             assert page(thread) == {"items":[], "next_cursor":None}
+            with pytest.raises(AssistantFailure) as terminal_provisional:
+                provisional_excerpt(actor,thread,key,temp,approved_notices=model_policy)
+            assert terminal_provisional.value.code=="assistant_operation_closed"
             with psycopg.connect(dsn) as db:
                 attempts = db.execute("""SELECT status,input_tokens,output_tokens
                     FROM smartcampus_private.assistant_attempts WHERE operation_id=%s""", (operation,)).fetchall()
@@ -321,6 +341,13 @@ def test_real_pg_success_atomic_rollback_and_duplicate(monkeypatch, synthetic_ch
                 assert db.execute("SELECT count(*) FROM smartcampus_private.assistant_operations WHERE operation_key=%s",
                                   (pre_key,)).fetchone() == (0,)
                 assert db.execute("SELECT * FROM smartcampus_private.assistant_usage_daily ORDER BY 1,2,3").fetchall() == external_budget
+            with pub.transaction(actor, consent=False) as db:
+                _write_consent(db,actor=actor,key=uuid4(),
+                               payload=ConsentWrite(accepted=False,notice_version=prepared.notice_version),
+                               approved_notices=model_policy,dispatch_ready=True)
+            with pytest.raises(AssistantFailure) as revoked_provisional:
+                provisional_excerpt(actor,thread,temp_key,temp,approved_notices=model_policy)
+            assert revoked_provisional.value.code=="assistant_consent_required"
             return
 
         claims = [{"text":row, "quotes":[row]} for row in source_rows]

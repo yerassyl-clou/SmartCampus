@@ -95,6 +95,10 @@ class AssistantQuestion(Payload):
         return value
 
 
+class ProvisionalQuestion(AssistantQuestion):
+    notice_version: Notice
+
+
 class ConsentState(Payload):
     accepted: StrictBool = False
     has_unrevoked: StrictBool = False
@@ -127,6 +131,17 @@ class Citation(Payload):
     chunk_id: UUID
     page_or_section: Annotated[str, Field(strict=True, min_length=1, max_length=300)]
     quote: Annotated[str, Field(strict=True, min_length=1, max_length=12000)]
+
+
+class ProvisionalExcerpt(Payload):
+    status: Literal["provisional_excerpt", "no_matching_excerpt"]
+    citations: Annotated[list[Citation], Field(max_length=2)]
+
+    @model_validator(mode="after")
+    def check_result_shape(self):
+        if bool(self.citations) != (self.status == "provisional_excerpt"):
+            raise ValueError("inconsistent provisional result")
+        return self
 
 
 class AssistantMessage(Payload):
@@ -291,3 +306,19 @@ def recover_local_answer(request: Request, ident: UUID, payload: AssistantQuesti
     except AssistantFailure as exc:
         return assistant_problem(request, exc)
     return response(request, data)
+
+@router.post("/threads/{ident}/assistant/local-excerpt")
+def view_provisional_excerpt(request: Request, ident: UUID, payload: ProvisionalQuestion, key: Key,
+                             actor=Depends(require_actor), service=Depends(get_assistant_service)):
+    """Read only. Never publishes a chat message or starts a provider request."""
+    from ...data.assistant_provisional import approved_notice_manifest, provisional_excerpt
+
+    try:
+        approved = approved_notice_manifest(service, actor)
+        result = ProvisionalExcerpt.model_validate(
+            provisional_excerpt(actor, ident, key, payload, approved_notices=approved)
+        )
+    except AssistantFailure as exc:
+        return assistant_problem(request, exc)
+    return JSONResponse(response(request, result.model_dump(mode="json")),
+                        headers={"Cache-Control": "private, no-store"})
