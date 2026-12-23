@@ -182,8 +182,12 @@ export function AssistantPanel({value,locale,locked}) {
     </details>
   }
 
+  const drill = status?.qaOnly === true
   const compact = active && status?.available && status.consent.current && selectedDoc?.status==='ready'
-  const notice = active && status?.available && <>
+  const notice = active && status?.available && (drill ? <>
+      <p>This test uses one synthetic syllabus and only runs local recovery on SmartCampus.</p>
+      <Action disabled={locked || docs.loading} onClick={clearDocs}>{a('docsRefresh')}</Action>
+    </> : <>
       <p>{a('explain')}</p>
       <p>{a('budget')}</p>
       <Action disabled={locked || docs.loading} onClick={clearDocs}>{a('docsRefresh')}</Action>
@@ -193,7 +197,7 @@ export function AssistantPanel({value,locale,locked}) {
       <p>{a('privacy')}</p>
       <p>{a('noFact')}</p>
       <p>{a(status.followUp ? 'consentRecent' : 'noMemory')}</p>
-  </>
+  </>)
 
   return <section className="sc-assistant-panel" aria-label={a('title')}>
     <div className="sc-assistant-controls">
@@ -202,8 +206,8 @@ export function AssistantPanel({value,locale,locked}) {
         onChange={event=>choose({active:event.target.checked,includeRecent:false})} />
       <strong>{a('title')}</strong>
     </label>
-    {active && <Action disabled={locked} onClick={()=>choose({active:false,includeRecent:false})}>{a('ordinaryMode')}</Action>}
-    {canManage && <Action disabled={checking || write.pending} onClick={()=>consent(false)}>{a('revoke')}</Action>}
+    {active && !drill && <Action disabled={locked} onClick={()=>choose({active:false,includeRecent:false})}>{a('ordinaryMode')}</Action>}
+    {canManage && <Action disabled={checking || write.pending} onClick={()=>consent(false)}>{drill?'Withdraw rehearsal consent':a('revoke')}</Action>}
     </div>
     {!!write.error && <p role="alert" className="sc-error">{a('consentError')}</p>}
     {active && !status?.available && <p role="status">{a('unavailable')}</p>}
@@ -226,15 +230,15 @@ export function AssistantPanel({value,locale,locked}) {
       {docs.items?.length===0 && <p role="status">{a('empty')}</p>}
       {selectedDoc?.status && selectedDoc.status!=='ready' && <p role="status">{a(docState(selectedDoc.status))}</p>}
       {compact ? <details>
-        <summary>{a('sharing')}</summary>
+        <summary>{drill?'Rehearsal data':a('sharing')}</summary>
         {notice}
       </details> : notice}
       {!status.consent.current && <>
-        <p role="status">{a('needConsent')}</p>
+        <p role="status">{drill?'Consent is required to run this synthetic rehearsal.':a('needConsent')}</p>
         {status.followUp && <label><input type="checkbox" checked={allowRecent} disabled={write.pending || locked}
           onChange={event=>choose({allowRecent:event.target.checked})}/> {a('recent')}</label>}
         <div className="sc-actions">
-          <Action disabled={write.pending || locked || checking || selectedDoc?.status!=='ready'} onClick={()=>consent(true)}>{a('accept')}</Action>
+          <Action disabled={write.pending || locked || checking || selectedDoc?.status!=='ready'} onClick={()=>consent(true)}>{drill?'Allow this synthetic rehearsal':a('accept')}</Action>
           <Action disabled={write.pending || locked} onClick={()=>choose({active:false,selected:'',allowRecent:false})}>{a('decline')}</Action>
         </div>
       </>}

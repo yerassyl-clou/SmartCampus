@@ -33,7 +33,7 @@ def _consent(db, actor, notice, approved_notices):
     if current.rollout == "off" or current.version != notice or not current.recipient_ids:
         return None
     active = db.execute("""
-        SELECT c.accepted_at, c.include_recent_context, c.recipients
+        SELECT c.accepted_at, c.include_recent_context, c.include_tasks, c.recipients
         FROM smartcampus_private.assistant_consents c
         WHERE c.owner_key=%s AND c.notice_version=%s AND c.revoked_at IS NULL
           AND NOT EXISTS (
@@ -87,7 +87,7 @@ def _pending_source(db, actor, thread_id, key, payload, fingerprint, notice, epo
     return row["source_fingerprint"]
 
 
-def provisional_excerpt(actor, thread_id, key, request, *, approved_notices):
+def provisional_excerpt(actor, thread_id, key, request, *, approved_notices, qa_guard=None):
     original = AssistantQuestion(question=request.question, locale=request.locale, document_id=str(request.document_id),
                                  include_recent_context=request.include_recent_context)
     payload, fingerprint = _canonical(thread_id, original)
@@ -105,6 +105,8 @@ def provisional_excerpt(actor, thread_id, key, request, *, approved_notices):
         if (source.coverage != "manifest_verified" or
                 original_hash is not None and original_hash != source.fingerprint):
             raise AssistantFailure("text_incomplete")
+        if qa_guard:
+            qa_guard(db, source)
         try:
             result, _ = _local_answer(payload, source, active["course_title"])
         except AssistantFailure as exc:
@@ -123,4 +125,6 @@ def provisional_excerpt(actor, thread_id, key, request, *, approved_notices):
         bound_hash = _pending_source(db, actor, thread_id, key, payload, fingerprint, request.notice_version, epoch)
         if bound_hash is not None and bound_hash != source.fingerprint:
             raise AssistantFailure("text_incomplete")
+        if qa_guard:
+            qa_guard(db, source)
         return {"status": "provisional_excerpt" if cites else "no_matching_excerpt", "citations": cites}

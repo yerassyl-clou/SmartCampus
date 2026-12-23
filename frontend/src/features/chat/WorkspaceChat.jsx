@@ -14,6 +14,9 @@ const courseHref = id => v2Routes.course.path.replace(':id', id)
 const threadHref = (courseId, threadId) => v2Routes.thread.path
   .replace(':courseId', courseId).replace(':threadId', threadId)
 
+const probeLabels = Object.freeze({rate:'Prepare 429 limit test',
+  unavailable:'Prepare known 503 test',opaque:'Prepare opaque 503 test'})
+
 async function readRows(list, parse, signal) {
   const rows = new Map()
   const cursors = new Set()
@@ -237,6 +240,8 @@ export function CourseChat({client, courseId, requested, t, locale, draftRef, ma
 
   const [assistantProblem,setAssistantProblem] = useState('')
   const [provisional,setProvisional] = useState(null)
+  const [armedDrill,setArmedDrill] = useState(null)
+  const usedDrills = useRef(new Set())
   // The slot survives URL promotion but changes on a real conversation switch.
   const pending = slot.current?.intent
   const readyVersion = JSON.stringify(ready.map(row=>[row.id,row.version]).sort())
@@ -541,14 +546,19 @@ export function CourseChat({client, courseId, requested, t, locale, draftRef, ma
     if (!retry && assistant.resolvingDefault) return
     const fullSyllabus = retry ? entry.intent.fullSyllabus : assistant.active
     if (fullSyllabus && (!selectedReady || (retry ? !assistantRetryAllowed : !assistant.canSend))) return
+    if (!retry && assistant.status?.qaOnly && (!fullSyllabus || !drillKey || usedDrills.current.has(drillKey))) return
     const operation = entry.intent ??= {
-      threadKey:crypto.randomUUID(), key:crypto.randomUUID(), fullSyllabus,
+      threadKey:crypto.randomUUID(), key:drillKey ?? crypto.randomUUID(), fullSyllabus,
       notice:fullSyllabus ? assistant.status.noticeVersion : undefined,
       version:fullSyllabus ? assistant.selectedDoc.version : undefined,
       input:fullSyllabus ? {
         question:question.trim(),locale,document_id:assistant.selectedDoc.id,
         include_recent_context:assistant.status.followUp && assistant.status.consent.recent && assistant.includeRecent,
       } : {question:question.trim(),locale},
+    }
+    if (!retry && drillKey) {
+      usedDrills.current.add(drillKey)
+      setArmedDrill(null)
     }
     const consentEpoch = assistant.consentEpoch.current
     operation.running = true
@@ -677,7 +687,15 @@ export function CourseChat({client, courseId, requested, t, locale, draftRef, ma
     provisional.notice===assistant.status.noticeVersion && !assistant.write.revokedRequested &&
     ready.some(row=>row.id===provisional.document && row.version===provisional.version)
   const assistantPending = retrying && pending?.fullSyllabus && !localFallback
+  const plan = assistant.status?.qaRecovery
+  const scopedDrill = assistant.status?.qaOnly && assistant.canSend && locale==='en' &&
+    plan?.thread===active && plan?.course===courseId && plan?.document===assistant.selectedDoc?.id ? plan : null
+  const drillKey = scopedDrill && armedDrill && armedDrill.conversation===slot.current &&
+    armedDrill.notice===assistant.status.noticeVersion && armedDrill.epoch===assistant.consentEpoch.current &&
+    armedDrill.version===assistant.selectedDoc.version && scopedDrill.operations[armedDrill.mode]===armedDrill.key &&
+    question.trim()===scopedDrill.question && !usedDrills.current.has(armedDrill.key) ? armedDrill.key : null
   const submitBlocked = !ready.length || composerLocked ||
+    (assistant.status?.qaOnly && !pending && !drillKey) ||
     (localFallback ? !!pending.localFailure || !!pending.receipt || !active :
       pending ? pending.fullSyllabus && (!assistantRetryAllowed || !selectedReady) :
       assistant.resolvingDefault || (assistant.active && (!assistant.canSend || !selectedReady)))
@@ -781,7 +799,18 @@ export function CourseChat({client, courseId, requested, t, locale, draftRef, ma
             remember(verified.rows,active)
             return true
           }} />}
-        {assistant.active && assistant.selectedDoc?.status==='ready' && assistant.status?.recipients.length>0 &&
+        {assistant.status?.qaOnly && <section aria-label="Protected no-transport rehearsal">
+          <p>Protected Preview rehearsal. No request goes to any AI provider.</p>
+          {scopedDrill && Object.entries(scopedDrill.operations).map(([mode,key])=>
+            <Action key={key} disabled={composerLocked || retrying || !!pending || usedDrills.current.has(key) ||
+              (!!question.trim() && question.trim()!==scopedDrill.question)} onClick={()=>{
+                if (!slot.current || slot.current.intent || usedDrills.current.has(key)) return
+                setArmedDrill({mode,key,conversation:slot.current,notice:assistant.status.noticeVersion,
+                  epoch:assistant.consentEpoch.current,version:assistant.selectedDoc.version})
+                editQuestion(scopedDrill.question)
+              }}>{probeLabels[mode]}</Action>)}
+        </section>}
+        {!assistant.status?.qaOnly && assistant.active && assistant.selectedDoc?.status==='ready' && assistant.status?.recipients.length>0 &&
           <p className="sc-assistant-dispatch" dir="auto">
             {a('dispatch')}{' '}
             {assistant.status.recipients.map(({provider,operator})=>providerLabel[provider]+' · '+operator).join(' → ')}

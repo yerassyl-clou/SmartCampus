@@ -12,7 +12,7 @@ const result={id:message,role:'assistant',text:'The final exam is worth 40%.',lo
   outcome:'grounded',provider:'openrouter',model:'z-ai/glm-5.3:free'}
 const operatingFixture={provider:'openrouter',model:'z-ai/glm-5.3:free',operator:'Approved operator',privacy_summary:'Fixture data policy.'}
 
-async function setup(page,{off=false,legacy=false,accepted=false,stale=false,hiddenSource=false,followUp=true,first=false,gate,malformed=false,technical=false,terminal=null,loseLocal=false,localClosed=false,readyLocal=true,autoComplete=false,provisional=null,statusGate,statusFailsOnRefresh=false,pausedRevocation=false}={}) {
+async function setup(page,{off=false,legacy=false,accepted=false,stale=false,hiddenSource=false,followUp=true,first=false,gate,malformed=false,technical=false,terminal=null,opaqueFailure=null,qaProbe=null,loseLocal=false,localClosed=false,readyLocal=true,autoComplete=false,provisional=null,statusGate,statusFailsOnRefresh=false,pausedRevocation=false}={}) {
   await page.addInitScript(()=>localStorage.setItem('sb-127-auth-token',JSON.stringify({
     access_token:'test-access',refresh_token:'test-refresh',token_type:'bearer',
     expires_at:Math.floor(Date.now()/1000)+3600,user:{id:'fake'},
@@ -31,6 +31,7 @@ async function setup(page,{off=false,legacy=false,accepted=false,stale=false,hid
       notice_version:current?(stale?'assistant-old':'assistant-v1'):null,
       include_recent_context:recentPermission,include_tasks:false},
     recipients:off?[]:[operatingFixture],
+    ...(qaProbe?{qa_no_transport:true,qa_recovery:current?qaProbe:null}:{}),
   })
   await page.route('**/api/v2/**',async route=>{
     const req=route.request()
@@ -56,9 +57,11 @@ async function setup(page,{off=false,legacy=false,accepted=false,stale=false,hid
     }
     if (url.pathname.endsWith('/assistant/messages')) {
       calls.assistant.push([req.postDataJSON(),req.headers()['idempotency-key']])
+      if (opaqueFailure==='network') return route.abort('timedout')
+      if (opaqueFailure==='http') return route.fulfill({status:503,json:{detail:'protected Preview fault simulation'}})
       if (technical) return error(503,'assistant_unavailable')
       if (terminal) return error(({assistant_invalid_output:503,assistant_unavailable:503,
-        assistant_provider_limit:429,assistant_timeout:504})[terminal]??409,terminal)
+        assistant_provider_limit:429,assistant_provider_minute_limit:429,assistant_timeout:504})[terminal]??409,terminal)
       if (malformed) {
         rows=[{...result,outcome:'partial',provider:'cloudflare',model:'@cf/zai-org/glm-4.7-flash'}]
         return reply({role:'assistant'})
@@ -560,7 +563,7 @@ test('approved public Groq questions are course scoped and only fill an empty or
 
 
 for (const terminal of ['assistant_delivery_uncertain','assistant_invalid_output',
-  'assistant_timeout','assistant_provider_limit','assistant_unavailable']) {
+  'assistant_timeout','assistant_provider_limit','assistant_provider_minute_limit','assistant_unavailable']) {
   test('terminal '+terminal+' automatically uses one authorized same-key local answer',async({page})=>{
     const calls=await setup(page,{accepted:true,terminal,loseLocal:true})
     const field=page.getByRole('textbox')
@@ -580,7 +583,7 @@ for (const terminal of ['assistant_delivery_uncertain','assistant_invalid_output
 }
 
 test('a swept or unproven terminal failure never tries either external or local POST again',async({page})=>{
-  const calls=await setup(page,{accepted:true,terminal:'assistant_delivery_uncertain',readyLocal:false})
+  const calls=await setup(page,{accepted:true,terminal:'assistant_delivery_uncertain',readyLocal:false,provisional:'shown'})
   const field=page.getByRole('textbox')
   await field.fill('What is the final exam weight?')
   const send=page.getByRole('button',{name:'Send',exact:true})
@@ -591,6 +594,7 @@ test('a swept or unproven terminal failure never tries either external or local 
   await expect(page.getByRole('alert')).toContainText('may still be processing')
   expect(calls.assistant).toHaveLength(1)
   expect(calls.local).toHaveLength(0)
+  expect(calls.excerpts).toHaveLength(0)
   expect(calls.legacy).toHaveLength(0)
   await page.getByRole('button',{name:'Start a different question'}).click()
   await expect(field).toHaveValue('')
@@ -651,4 +655,79 @@ test('a matching excerpt can honestly be absent without adding assistant history
   expect(calls.assistant).toHaveLength(1)
   expect(calls.excerpts).toHaveLength(1)
   expect(calls.local).toHaveLength(0)
+})
+
+for (const opaqueFailure of ['http','network']) {
+  test('opaque '+opaqueFailure+' only shows an unsaved same-key excerpt, not an AI retry',async({page})=>{
+    const calls=await setup(page,{accepted:true,opaqueFailure,readyLocal:false,provisional:'shown'})
+    await page.getByRole('textbox').fill('What is the final exam weight?')
+    await page.getByRole('button',{name:'Send',exact:true}).click()
+    const provisional=page.getByRole('status',{name:'Temporary excerpt from the syllabus'})
+    await expect(provisional).toContainText(citation.quote)
+    await expect(provisional).toContainText('Not saved.')
+    await expect(page.locator('.sc-chat-transcript')).toHaveCount(0)
+    expect(calls.assistant).toHaveLength(1)
+    expect(calls.excerpts.map(([,key])=>key)).toEqual([calls.assistant[0][1]])
+    expect(calls.checks.every(key=>key===calls.assistant[0][1])).toBe(true)
+    expect(calls.local).toHaveLength(0)
+    expect(calls.legacy).toHaveLength(0)
+  })
+}
+
+
+const drillKeys={
+  rate:'11111111-2222-4333-8444-555555555555',
+  unavailable:'11111111-2222-4333-8444-555555555556',
+  opaque:'11111111-2222-4333-8444-555555555557',
+}
+const drillPlan={course_id:course,thread_id:thread,document_id:document,question:'What is the final exam weight?',
+  operations:drillKeys}
+
+test('signed-in rehearsal arms only a fixed same-thread key via the ordinary Send button',async({page})=>{
+  const calls=await setup(page,{terminal:'assistant_provider_minute_limit',qaProbe:drillPlan})
+  const box=page.getByRole('textbox')
+  const send=page.getByRole('button',{name:'Send',exact:true})
+  await expect(page.getByRole('region',{name:'Protected no-transport rehearsal'})).toBeVisible()
+  await expect(page.getByRole('button',{name:'Agree to external processing'})).toHaveCount(0)
+  await expect(page.getByRole('button',{name:'Prepare 429 limit test',exact:true})).toHaveCount(0)
+  await page.getByRole('button',{name:'Allow this synthetic rehearsal',exact:true}).click()
+  await expect(page.getByRole('button',{name:'Withdraw rehearsal consent',exact:true})).toBeVisible()
+  await box.fill(drillPlan.question)
+  await expect(send).toBeDisabled()
+  await page.getByRole('button',{name:'Prepare 429 limit test',exact:true}).click()
+  await expect(box).toHaveValue(drillPlan.question)
+  expect(calls.assistant).toHaveLength(0)
+  await box.fill('Another question about the syllabus')
+  await expect(send).toBeDisabled()
+  await box.fill(drillPlan.question)
+  await expect(send).toBeEnabled()
+  await send.click()
+  await expect(page.getByText('From the selected syllabus (local search, no new AI request). The final exam is worth 40%.')).toBeVisible()
+  expect(calls.assistant.map(([,key])=>key)).toEqual([drillKeys.rate])
+  expect(calls.local.map(([,key])=>key)).toEqual([drillKeys.rate])
+  expect(calls.legacy).toHaveLength(0)
+  await expect(page.getByRole('button',{name:'Prepare 429 limit test',exact:true})).toBeDisabled()
+})
+
+test('rehearsal plan for a different thread cannot arm or send',async({page})=>{
+  const calls=await setup(page,{accepted:true,qaProbe:{...drillPlan,thread_id:otherDoc}})
+  await expect(page.getByRole('region',{name:'Protected no-transport rehearsal'})).toBeVisible()
+  await page.getByRole('textbox').fill(drillPlan.question)
+  await expect(page.getByRole('button',{name:'Prepare 429 limit test',exact:true})).toHaveCount(0)
+  await expect(page.getByRole('button',{name:'Send',exact:true})).toBeDisabled()
+  await page.getByRole('textbox').evaluate(el=>el.form.requestSubmit())
+  expect(calls.assistant).toHaveLength(0)
+  expect(calls.legacy).toHaveLength(0)
+})
+
+test('first-party rehearsal opaque case uses its own key only for one temporary excerpt',async({page})=>{
+  const calls=await setup(page,{accepted:true,opaqueFailure:'http',provisional:'shown',qaProbe:drillPlan})
+  await page.getByRole('button',{name:'Prepare opaque 503 test',exact:true}).click()
+  await page.getByRole('button',{name:'Send',exact:true}).click()
+  await expect(page.getByRole('status',{name:'Temporary excerpt from the syllabus'})).toContainText('Not saved.')
+  await expect(page.locator('.sc-chat-transcript')).toHaveCount(0)
+  expect(calls.assistant.map(([,key])=>key)).toEqual([drillKeys.opaque])
+  expect(calls.excerpts.map(([,key])=>key)).toEqual([drillKeys.opaque])
+  expect(calls.local).toHaveLength(0)
+  expect(calls.legacy).toHaveLength(0)
 })

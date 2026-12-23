@@ -14,6 +14,10 @@ from .workspace import router, response, pg_router
 def _bind_hosted_preview_assistant(env):
     if env.get("VERCEL_ENV") != "preview":
         return None
+    from ...services.assistant.preview_local_recovery import is_recovery_preview, preview_local_recovery
+    if is_recovery_preview(env):
+        # Exclusive even when absent or invalid. Never fall through to a sender.
+        return preview_local_recovery(env)
     if "SMARTCAMPUS_ASSISTANT_PREVIEW_V2_GATE" in env:
         from ...services.assistant.preview_binding import preview_revocation_assistant
         from ...services.assistant.preview_binding_v2 import preview_assistant_v2
@@ -63,6 +67,10 @@ if service:
     bound = _bind_hosted_preview_assistant(os.environ)
     if bound is not None:
         api.state.bound_syllabus_assistant = bound
+        from ...services.assistant.preview_local_recovery import PreviewLocalRecovery
+        if type(bound) is PreviewLocalRecovery:
+            from ...services.assistant.production_bootstrap import FunctionIdentityBoundary
+            api.add_middleware(FunctionIdentityBoundary)
 
 
 def install_preview_source_proof_runtime(adapter):

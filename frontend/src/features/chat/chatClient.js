@@ -77,6 +77,22 @@ function assistantHistoryMetadata(value) {
       assistantProviders[provider].has(model) && outcomes?.has(outcome) ? {provider, model, outcome} : null
 }
 
+const drillModes = ['rate','unavailable','opaque']
+const drillQuestion = 'What is the final exam weight?'
+function qaDrill(data, consent) {
+  if (data.qa_no_transport !== undefined && data.qa_no_transport !== true) throw new ChatApiError()
+  const plan = data.qa_recovery
+  if (plan == null) return null
+  if (data.qa_no_transport !== true || !consent.current || consent.recent || consent.tasks ||
+      plan.question !== drillQuestion || !plan.operations || Array.isArray(plan.operations) ||
+      typeof plan.operations !== 'object') throw new ChatApiError()
+  const entries = Object.entries(plan.operations)
+  if (entries.some(([key])=>!drillModes.includes(key)) ||
+      new Set(entries.map(([,value])=>requireUuid(value))).size !== entries.length) throw new ChatApiError()
+  return {course:requireUuid(plan.course_id),thread:requireUuid(plan.thread_id),
+    document:requireUuid(plan.document_id),question:plan.question,operations:Object.fromEntries(entries)}
+}
+
 export function assistantStatusRow(data) {
   const resetIn = Date.parse(data?.resets_at) - Date.parse(data?.server_time)
   if (typeof data?.available !== 'boolean' || (data.notice_version !== null && !notice(data.notice_version)) ||
@@ -115,6 +131,9 @@ export function assistantStatusRow(data) {
     noticeVersion: data.notice_version ?? inConsent.notice_version ?? null,
     consent, recipients, used:data.used, limit:data.daily_limit,
     resetsAt:data.resets_at,
+    ...(data.qa_no_transport === undefined && data.qa_recovery === undefined ? {} : {
+      qaOnly:data.qa_no_transport === true, qaRecovery:qaDrill(data,consent),
+    }),
   }
 }
 

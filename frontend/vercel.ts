@@ -27,11 +27,13 @@ if ((phase2Canary && !phase2Preview) || (phase2Preview && previewProject !== 'tu
 if (env.VITE_SMARTCAMPUS_PUBLIC_AXFORGE === '1' && (!production || env.VERCEL_TARGET_ENV !== 'production')) {
   throw new Error('Invalid public-material production feature configuration')
 }
-const assistantPreview = env.VERCEL_ENV === 'preview' &&
-  [assistantPreviewBranch, integrationBranch, multiProviderBranch, phase2Branch, reliabilityBranch].includes(env.VERCEL_GIT_COMMIT_REF)
+const recoveryPreview = workspace && env.VERCEL_ENV === 'preview' && env.VERCEL_GIT_COMMIT_REF === localRecoveryCiBranch
+const assistantPreview = recoveryPreview || (env.VERCEL_ENV === 'preview' &&
+  [assistantPreviewBranch, integrationBranch, multiProviderBranch, phase2Branch, reliabilityBranch].includes(env.VERCEL_GIT_COMMIT_REF))
 const immutableBackend = /^https:\/\/smartcampus-backend-[a-z0-9]{9}-yerassyl-clous-projects\.vercel\.app$/
 if (assistantPreview && (
-  (env.VERCEL_GIT_COMMIT_REF === reliabilityBranch && env.VERCEL_TARGET_ENV !== 'preview') ||
+  ([reliabilityBranch, localRecoveryCiBranch].includes(env.VERCEL_GIT_COMMIT_REF) && env.VERCEL_TARGET_ENV !== 'preview') ||
+  (recoveryPreview && previewProject !== 'tuzspnktaesibhpecrzo') ||
   env.VERCEL !== '1' || !workspace || env.VITE_SMARTCAMPUS_WORKSPACE_SERVICE !== '1' ||
   env.VITE_API_BASE_URL !== undefined ||
   !/^sb_publishable_[A-Za-z0-9_-]+$/.test(env.VITE_SUPABASE_PUBLISHABLE_KEY || '') ||

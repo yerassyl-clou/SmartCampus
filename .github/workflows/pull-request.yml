@@ -107,19 +107,21 @@ jobs:
           report="$(mktemp "$RUNNER_TEMP/assistant-local-recovery.XXXXXX")"
           trap 'rm -f "$report"' EXIT
           .venv/bin/python -B -m pytest -q --junitxml="$report" \
-            backend/tests/test_assistant_publish_pg.py::test_real_pg_success_atomic_rollback_and_duplicate
+            backend/tests/test_assistant_publish_pg.py::test_real_pg_success_atomic_rollback_and_duplicate \
+            backend/tests/test_assistant_preview_local_recovery.py::test_native_signed_preview_faults
           .venv/bin/python -B - "$report" <<'PYTHON'
           import sys
           from xml.etree import ElementTree
 
           names = {f"test_real_pg_success_atomic_rollback_and_duplicate[{name}]"
                    for name in ("grounded", "partial", "uncertain", "invalid_output")}
+          names.add("test_native_signed_preview_faults")
           cases = ElementTree.parse(sys.argv[1]).findall(".//testcase")
-          if (len(cases) != 4 or {case.attrib.get("name") for case in cases} != names
+          if (len(cases) != 5 or {case.attrib.get("name") for case in cases} != names
                   or any(case.find(result) is not None for case in cases
                          for result in ("skipped", "error", "failure"))):
-              raise SystemExit("All four named native PostgreSQL cases must actually pass (no skips).")
-          print("Verified 4/4 executed native PostgreSQL cases with no skips.")
+              raise SystemExit("All five named native PostgreSQL cases must actually pass (no skips).")
+          print("Verified 5/5 executed native PostgreSQL cases with no skips.")
           PYTHON
       - name: Verify Assistant release budgets in disposable PostgreSQL
         if: github.ref == 'refs/heads/feature/full-syllabus-assistant' || github.ref == 'refs/heads/integration/smartcampus-course-ai-v2' || github.ref == 'refs/heads/main' || github.head_ref == 'integration/smartcampus-course-ai-v2' || github.ref == 'refs/heads/integration/smartcampus-assistant-multi-v1' || github.head_ref == 'integration/smartcampus-assistant-multi-v1' || github.ref == 'refs/heads/integration/smartcampus-assistant-phase2' || github.head_ref == 'integration/smartcampus-assistant-phase2' || github.ref == 'refs/heads/integration/smartcampus-assistant-reliability' || github.head_ref == 'integration/smartcampus-assistant-reliability'

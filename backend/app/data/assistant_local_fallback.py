@@ -85,7 +85,7 @@ def _local_key(actor, key):
     return uuid5(NAMESPACE_URL, f"smartcampus/assistant/local-answer-v1/{actor}/{key}")
 
 
-def close_before_dispatch(actor, thread_id, key, payload, code):
+def close_before_dispatch(actor, thread_id, key, payload, code, *, qa_guard=None):
     """Retire a never-claimed stable key following a server-classified failure."""
     if code not in _PRE_SEND:
         return
@@ -94,15 +94,20 @@ def close_before_dispatch(actor, thread_id, key, payload, code):
         db.execute("SET LOCAL statement_timeout = '2500ms'")
         # A known existing/pending/delivered operation belongs to its existing
         # lifecycle. Never replace it, including after a lost commit ACK.
-        if db.execute("""
+        seen = db.execute("""
             SELECT 1 FROM smartcampus_private.workspace_requests
             WHERE owner_key=%s AND operation_id=%s
-            """, (actor, key)).fetchone():
+            """, (actor, key)).fetchone()
+        if seen and qa_guard is None:
             return
         if not search_slot(db, thread_id, local=True):
+            if qa_guard:
+                raise AssistantFailure("assistant_busy")
             return
         source = _fresh_source(db, actor, thread_id, payload.document_id)
-        if source.coverage != "manifest_verified":
+        if qa_guard:
+            qa_guard(db, source)
+        if seen or source.coverage != "manifest_verified":
             return
         # Serialize with claim_prepared. Its first workspace receipt also has
         # this unique owner/key; neither side can win after the other commits.
@@ -118,6 +123,8 @@ def close_before_dispatch(actor, thread_id, key, payload, code):
             )
             ON CONFLICT (owner_key,operation_id) DO NOTHING
             """, (actor, key, fingerprint, json.dumps(value), actor, key))
+        if qa_guard:
+            qa_guard(db, source)
 
 
 def _origin(db, actor, key):
@@ -154,9 +161,12 @@ def _authorization(row, thread_id):
     return row["document_id"], row["source_fingerprint"]
 
 
-def recovery_status(actor, thread_id, key):
+def recovery_status(actor, thread_id, key, *, qa_guard=None):
     """First-party readback only; no source text, mutation, or provider call."""
     with transaction(actor, consent=True) as db:
+        if qa_guard:
+            # Same transaction and consent/source locks as the origin/ID read.
+            qa_guard(db)
         thread(db, actor, thread_id)
         origin = _origin(db, actor, key)
         if not _authorization(origin, thread_id):
@@ -177,7 +187,7 @@ def recovery_status(actor, thread_id, key):
         return {"state":"ready"}
 
 
-def local_after_terminal(request, actor, thread_id, key, payload):
+def local_after_terminal(request, actor, thread_id, key, payload, *, qa_guard=None):
     payload, fingerprint = _canonical(thread_id, payload)
     local_key = _local_key(actor, key)
     with transaction(actor, consent=True) as db:
@@ -198,6 +208,8 @@ def local_after_terminal(request, actor, thread_id, key, payload):
         # Its fingerprint alone cannot distinguish removed coverage proof.
         if source.coverage != "manifest_verified" or source.fingerprint != authorization[1]:
             raise AssistantFailure("text_incomplete")
+        if qa_guard:
+            qa_guard(db, source)
 
         def save():
             try:
@@ -224,6 +236,8 @@ def local_after_terminal(request, actor, thread_id, key, payload):
                     or any(citation["document_id"] != str(payload.document_id) for citation in items[0]["citations"])):
                 raise AssistantFailure("text_incomplete")
             data = items[0]
+        if qa_guard:
+            qa_guard(db, source)
     if data is None:
         # Return the typed failure only after the no-evidence receipt commits.
         raise AssistantFailure("assistant_local_no_evidence")
