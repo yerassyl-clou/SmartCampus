@@ -77,6 +77,7 @@ def mountable(env):
             and env.get("SMARTCAMPUS_PREVIEW_SUPABASE_REF")==TENANT
             and env.get("SMARTCAMPUS_SUPABASE_URL")==f"https://{TENANT}.supabase.co"
             and "GROQ_API_KEY" not in env
+            and "SMARTCAMPUS_GROQ_PRODUCTION_KEY" not in env
             and not any(env.get(name) for name in ("SMARTCAMPUS_PRODUCTION_SUPABASE_REF",
                 "SMARTCAMPUS_PRODUCTION_WORKSPACE","SMARTCAMPUS_ORDINARY_GROQ_FREE_GATE",
                 "SMARTCAMPUS_ASSISTANT_PREVIEW_GATE","SMARTCAMPUS_ASSISTANT_PREVIEW_V2_GATE")))

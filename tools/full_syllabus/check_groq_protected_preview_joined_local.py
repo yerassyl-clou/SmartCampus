@@ -121,7 +121,8 @@ with connect() as con:
     with pytest.MonkeyPatch.context() as mp:
         for k,v in env.items():
             mp.setenv(k,v)
-        for k in ("GROQ_API_KEY","SMARTCAMPUS_ASSISTANT_PREVIEW_GATE","SMARTCAMPUS_ASSISTANT_PREVIEW_V2_GATE",
+        for k in ("GROQ_API_KEY","SMARTCAMPUS_GROQ_PRODUCTION_KEY",
+                  "SMARTCAMPUS_ASSISTANT_PREVIEW_GATE","SMARTCAMPUS_ASSISTANT_PREVIEW_V2_GATE",
                   "SMARTCAMPUS_ORDINARY_GROQ_FREE_GATE","SMARTCAMPUS_PRODUCTION_SUPABASE_REF","OPENAI_LOG"):
             mp.delenv(k,raising=False)
         from backend.app.data import workspace_pg

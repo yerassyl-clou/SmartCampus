@@ -347,7 +347,8 @@ def _ordinary_groq_writer():
             or os.getenv("SMARTCAMPUS_SUPABASE_URL") != f"https://{project}.supabase.co"
             or not re.fullmatch(r"[a-z0-9][a-z0-9_-]{7,63}", tag)):
         return None
-    secret = os.getenv("GROQ_API_KEY", "")
+    # The legacy key is intentionally never read or used by this pinned writer.
+    secret = os.getenv("SMARTCAMPUS_GROQ_PRODUCTION_KEY", "")
     if not re.fullmatch(r"gsk_[!-~]{16,252}", secret, re.ASCII):
         return None
     return _GroqWriter(tag, deployment, git_sha, project, sha256(secret.encode("ascii")).hexdigest(), secret)

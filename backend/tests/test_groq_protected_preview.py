@@ -55,7 +55,8 @@ def runtime(monkeypatch):
     }
     for k,v in env.items():
         monkeypatch.setenv(k,v)
-    for k in ("GROQ_API_KEY","SMARTCAMPUS_ORDINARY_GROQ_FREE_GATE","SMARTCAMPUS_ASSISTANT_PREVIEW_GATE",
+    for k in ("GROQ_API_KEY","SMARTCAMPUS_GROQ_PRODUCTION_KEY","SMARTCAMPUS_ORDINARY_GROQ_FREE_GATE",
+              "SMARTCAMPUS_ASSISTANT_PREVIEW_GATE",
               "SMARTCAMPUS_ASSISTANT_PREVIEW_V2_GATE","SMARTCAMPUS_PRODUCTION_SUPABASE_REF",
               "SMARTCAMPUS_PRODUCTION_WORKSPACE","OPENAI_LOG"):
         monkeypatch.delenv(k,raising=False)
@@ -78,6 +79,7 @@ def runtime(monkeypatch):
     {"VERCEL_GIT_COMMIT_SHA":"b"*40},{"VERCEL_DEPLOYMENT_ID":"dpl_DifferentProof012"},
     {"SMARTCAMPUS_PREVIEW_SUPABASE_REF":"b"*20},{"SMARTCAMPUS_SUPABASE_URL":"https://not-preview.invalid"},
     {"GROQ_API_KEY":"gsk_legacy_fake"},{"SMARTCAMPUS_ASSISTANT_PREVIEW_V2_GATE":"old-active"},
+    {"SMARTCAMPUS_GROQ_PRODUCTION_KEY":""},{"SMARTCAMPUS_GROQ_PRODUCTION_KEY":"gsk_prod_fixture_fails_closed"},
     {"SMARTCAMPUS_GROQ_PREVIEW_PROFILE_SHA256":"a"*64},
 ])
 def test_groq_preview_exact_environment(runtime,tamper):
@@ -88,6 +90,17 @@ def test_groq_preview_exact_environment(runtime,tamper):
         assert canary._authority(str(uuid4()),os.environ) is None
     finally:
         _TOKENS.reset(token)
+
+
+def test_preview_rejects_misplaced_production_key_by_membership_only(runtime):
+    class NoKeyRead(dict):
+        def get(self,key,*args):
+            assert key not in ("GROQ_API_KEY","SMARTCAMPUS_GROQ_PRODUCTION_KEY")
+            return super().get(key,*args)
+    env=NoKeyRead(os.environ)
+    assert canary.mountable(env)
+    env["SMARTCAMPUS_GROQ_PRODUCTION_KEY"]=""
+    assert not canary.mountable(env)
 
 
 def test_groq_preview_rejects_prod_or_body_supplied_platform_tokens(runtime):

@@ -148,7 +148,7 @@ def _production_config(monkeypatch, dsn=None):
     for name, value in dict(VERCEL="1", VERCEL_ENV="production", VERCEL_TARGET_ENV="production",
                             VERCEL_DEPLOYMENT_ID=DEPL, VERCEL_GIT_COMMIT_SHA=GIT,
                             SMARTCAMPUS_RELEASE_MODE="workspace", SMARTCAMPUS_WORKSPACE_SERVICE="1",
-                            SMARTCAMPUS_WORKSPACE_AUTH="1", SMARTCAMPUS_AI_MODE="groq", GROQ_API_KEY=KEY,
+                            SMARTCAMPUS_WORKSPACE_AUTH="1", SMARTCAMPUS_AI_MODE="groq", SMARTCAMPUS_GROQ_PRODUCTION_KEY=KEY,
                             SMARTCAMPUS_ORDINARY_GROQ_FREE_GATE="prod-shared-personal-v1",
                             SMARTCAMPUS_ORDINARY_GROQ_ACCOUNT_TAG=TAG,
                             SMARTCAMPUS_PRODUCTION_SUPABASE_REF=PROD,
@@ -307,10 +307,20 @@ def test_nonproduction_or_unpinned_config_never_reads_key(monkeypatch, change):
         monkeypatch.setenv(name,value)
     read = pg_chat.os.getenv
     def no_key(name, *args):
-        assert name != "GROQ_API_KEY"
+        assert name not in ("GROQ_API_KEY","SMARTCAMPUS_GROQ_PRODUCTION_KEY")
         return read(name,*args)
     monkeypatch.setattr(pg_chat.os,"getenv",no_key)
     assert pg_chat._ordinary_groq_writer() is None
+
+
+def test_production_writer_never_falls_back_to_legacy_key(monkeypatch):
+    _production_config(monkeypatch)
+    monkeypatch.delenv("SMARTCAMPUS_GROQ_PRODUCTION_KEY")
+    monkeypatch.setenv("GROQ_API_KEY",KEY)
+    assert pg_chat._ordinary_groq_writer() is None
+    monkeypatch.setenv("SMARTCAMPUS_GROQ_PRODUCTION_KEY",KEY)
+    monkeypatch.setenv("GROQ_API_KEY","gsk_WRONG_LEGACY_IGNORED")
+    assert pg_chat._ordinary_groq_writer().secret==KEY
 
 
 def test_native_dormant_single_writer_and_15th_16th(monkeypatch, synthetic_chat_cluster):
@@ -346,7 +356,7 @@ def test_native_dormant_single_writer_and_15th_16th(monkeypatch, synthetic_chat_
                 ("VERCEL_DEPLOYMENT_ID","dpl_wrongSYNTHETIC"),
                 ("VERCEL_GIT_COMMIT_SHA","e"*40),
                 ("SMARTCAMPUS_ORDINARY_GROQ_ACCOUNT_TAG","wrong_fixture_account"),
-                ("GROQ_API_KEY","gsk_DIFFERENT_FAKE_NOT_A_REAL_KEY"),
+                ("SMARTCAMPUS_GROQ_PRODUCTION_KEY","gsk_DIFFERENT_FAKE_NOT_A_REAL_KEY"),
                 ("VERCEL_ENV","preview"),
             ):
                 with monkeypatch.context() as changed:
@@ -637,7 +647,7 @@ def test_debug_logging_blocks_before_key_client_mark_or_wire(monkeypatch,caplog,
         caplog.set_level(logging.DEBUG,logger="openai")
     read=pg_chat.os.getenv
     def no_key(name,*args):
-        assert name!="GROQ_API_KEY","must not load credential when logs are unsafe"
+        assert name not in ("GROQ_API_KEY","SMARTCAMPUS_GROQ_PRODUCTION_KEY"),"must not load credential when logs are unsafe"
         return read(name,*args)
     monkeypatch.setattr(pg_chat.os,"getenv",no_key)
     def no_sdk(*args,**kwargs):

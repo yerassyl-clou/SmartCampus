@@ -171,7 +171,7 @@ def test_native_groq_offer_requires_current_grant_lane_policy_and_owned_source(m
             assert opt_in["available"] is opt_in["accepted"] is opt_in["withdrawable"] is True
             # Active database proof is insufficient for a different runtime key.
             with monkeypatch.context() as scoped:
-                scoped.setenv("GROQ_API_KEY","gsk_"+"W"*64)
+                scoped.setenv("SMARTCAMPUS_GROQ_PRODUCTION_KEY","gsk_"+"W"*64)
                 wrong=status()
                 assert wrong["available"] is wrong["accepted"] is False and wrong["withdrawable"] is True
                 with pytest.raises(HTTPException,match="provider_unavailable"):
