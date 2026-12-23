@@ -11,7 +11,10 @@ from .workspace_pg import mutate, transaction
 from ..routes.v2.assistant import AssistantFailure
 from ..routes.v2.pg_chat import extract_answer, messages, save_turn, search_slot, thread
 from ..services.assistant.prompt import resolve_effective_locale
-from ..services.assistant.validate import _safe_quote_for_text
+from ..services.assistant.validate import (
+    _safe_quote_for_text, local_course_overview_excerpt, local_course_overview_scope_end,
+    local_course_overview_scope_quote_safe,
+)
 from ..services.syllabus_answers import plan, structured_answer
 
 # Refusals, access/source/consent changes and ambiguous commits never create
@@ -34,6 +37,22 @@ _LABEL = {
     "kk": "Таңдалған силлабустан (жергілікті іздеу, ЖИ-ге жаңа сұрау жіберілген жоқ; жауап толық болмауы мүмкін).",
 }
 
+# A closed list of generic requests about the selected course only. Do
+# not interpret arbitrary titles, compound questions, or another file.
+_LOCAL_OVERVIEW_REQUEST = {
+    "en": frozenset((
+        "what is this course about", "what is the course about", "what is covered in this course",
+        "tell me about the content of this course", "summarize this course", "summarize the syllabus",
+    )),
+    "ru": frozenset((
+        "расскажи о содержании курса", "расскажите о содержании курса", "о чём этот курс", "о чем этот курс",
+        "привет, о чём этот курс", "привет, о чем этот курс", "сделай краткое содержание силлабуса",
+    )),
+    "kk": frozenset((
+        "бұл пән не туралы", "бұл курс не туралы", "бұл пәннің мазмұнын айтып бер", "пән не туралы",
+    )),
+}
+
 
 def _local_answer(payload, source, course_title):
     rows = [dict(document_id=str(source.document_id), chunk_id=str(span.chunk_id),
@@ -45,6 +64,21 @@ def _local_answer(payload, source, course_title):
         r"кратко изложи(?:те)? (?:этот )?силлабус)[.!?]?", payload.question, re.I
     ):
         request_plan = replace(request_plan, fields=("overview",))
+
+    question = " ".join(payload.question.casefold().split()).rstrip(".?!")
+    exact_generic_overview = question in _LOCAL_OVERVIEW_REQUEST[payload.locale]
+    generic_overview = exact_generic_overview or (
+        request_plan.fields == ("overview",) and not request_plan.target
+    )
+    scope_end = None
+    if generic_overview:
+        scope_end = (local_course_overview_scope_end(source)
+                     if source.document_id == payload.document_id else None)
+        if scope_end is None:
+            # Both renderers must answer the selected current syllabus, not
+            # a later assignment, other course or stale section in the text.
+            raise AssistantFailure("assistant_local_no_evidence")
+    span_starts = {str(span.chunk_id): span.start for span in source.spans}
 
     def safe(result):
         if result["kind"] != "grounded" or not result["citations"]:
@@ -58,6 +92,12 @@ def _local_answer(payload, source, course_title):
                     or citation["page_or_section"] != row["page_or_section"]
                     or not _safe_quote_for_text(quote) or quote not in row["quote"]):
                 return False
+            if generic_overview:
+                offset = row["quote"].index(quote)
+                if (not local_course_overview_scope_quote_safe(quote)
+                        or offset != row["quote"].rfind(quote)
+                        or span_starts[citation["chunk_id"]] + offset + len(quote) > scope_end):
+                    return False
         return len(result["citations"]) <= 32
 
     # Existing structured local answers provide supported syllabus facts. KK
@@ -67,7 +107,18 @@ def _local_answer(payload, source, course_title):
         result = structured_answer(request_plan, rows, {"ready"}, course_title=course_title,
                                    syllabus_ids={str(source.document_id)})
     if result is None or not safe(result):
-        result = extract_answer(payload, rows)
+        if exact_generic_overview:
+            # Do not replace a failed overview proof with loose keyword hits
+            # (even an untrusted document could repeat the question).
+            excerpt = (local_course_overview_excerpt(source)
+                       if source.document_id == payload.document_id else None)
+            if excerpt is None:
+                raise AssistantFailure("assistant_local_no_evidence")
+            index, quote = excerpt
+            result = dict(kind="grounded", locale=payload.locale, text=f"«{quote}» [1]",
+                          citations=[dict(rows[index], quote=quote)])
+        else:
+            result = extract_answer(payload, rows)
     if not safe(result):
         raise AssistantFailure("assistant_local_no_evidence")
     return {**result, "text": _LABEL[payload.locale] + "\n" + result["text"]}, rows

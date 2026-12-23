@@ -140,13 +140,10 @@ def digest(locator, text):
     return sha256((locator + "\0" + text).encode()).hexdigest()
 
 
-def history_metadata(db, actor, thread_id, message_ids):
-    # Ordinary deployments/rollback may not have this additive migration or
-    # its fresh-install API grant. Do not reference the table until available.
-    if not message_ids or not db.execute("""
-        SELECT pg_catalog.has_table_privilege(
-          pg_catalog.to_regclass('smartcampus_private.assistant_message_metadata'), 'SELECT') AS allowed
-        """).fetchone()["allowed"]:
+def history_metadata(db, actor, thread_id, message_ids, *, allowed):
+    # Capability is sampled in this page's selected-message query. The
+    # additive table is never referenced here when absent or ungranted.
+    if not message_ids or not allowed:
         return {}
     rows = db.execute("""
         SELECT a.message_id::text AS id, a.provider, a.model, a.outcome, (d.id IS NOT NULL) AS source_live
@@ -203,9 +200,31 @@ def restore_message(rows, metadata=None):
     return item
 
 
-def messages(db, actor, ident, cursor=0, limit=1, message_id=None):
+def _history_receipt_key(value):
+    # Preserve the old UUID::text equality exactly. In particular uppercase,
+    # unhyphenated, malformed and whitespace-padded keys never acknowledged
+    # a receipt. Bind a canonical UUID so the existing composite PK is usable.
+    if not value:
+        return None
+    try:
+        key = UUID(value)
+    except (ValueError, AttributeError, TypeError):
+        return None
+    return key if str(key) == value else None
+
+
+def messages(db, actor, ident, cursor=0, limit=1, message_id=None, *, receipt_key=None):
     # Paginate turns before joining citations. A multi-row answer is one
-    # message and cannot straddle a page boundary.
+    # message and cannot straddle a page boundary. The optional read-only
+    # receipt lookup and fresh metadata capability share this round trip.
+    receipt_column = "NULL::text AS history_receipt_id"
+    params = (actor, ident, cursor, message_id, message_id, limit+1)
+    if receipt_key is not None:
+        receipt_column = """
+            (SELECT r.result->>'id' FROM smartcampus_private.workspace_requests r
+             WHERE r.owner_key=%s AND r.operation_id=%s) AS history_receipt_id
+        """
+        params += (actor, receipt_key)
     rows = db.execute("""
         WITH selected AS (
           SELECT m.* FROM messages m
@@ -215,20 +234,32 @@ def messages(db, actor, ident, cursor=0, limit=1, message_id=None):
         )
         SELECT m.id::text,m.role,m.content AS text,m.locale,m.chat_seq,m.answer_kind,m.citation_count,
                mc.ordinal,mc.quote_start,mc.quote_end,mc.quote_hash,
-               x.id::text AS chunk_id,x.document_id::text,x.locator,x.excerpt
+               x.id::text AS chunk_id,x.document_id::text,x.locator,x.excerpt,
+               CASE WHEN m.role='assistant' THEN (SELECT pg_catalog.has_table_privilege(
+                 pg_catalog.to_regclass('smartcampus_private.assistant_message_metadata'), 'SELECT'))
+               ELSE false END AS history_metadata_allowed,
+               """ + receipt_column + """
         FROM selected m
         LEFT JOIN message_citations mc ON mc.owner_key=m.owner_key AND mc.message_id=m.id
         LEFT JOIN documents d ON d.owner_key=mc.owner_key AND d.id=mc.document_id
              AND d.deleted_at IS NULL AND d.ingestion_status='ready'
         LEFT JOIN document_chunks x ON x.owner_key=d.owner_key AND x.document_id=d.id
              AND x.id=mc.chunk_id AND x.deleted_at IS NULL
-        ORDER BY m.chat_seq,mc.ordinal""", (actor, ident, cursor, message_id, message_id, limit+1))
+        ORDER BY m.chat_seq,mc.ordinal""", params)
     groups = [(seq, list(group)) for seq, group in groupby(rows, lambda item: item["chat_seq"])]
     groups_page = groups[:limit]
-    metadata = history_metadata(db, actor, ident,
-        [group[0]["id"] for _, group in groups_page if group[0]["role"] == "assistant"])
+    assistants = [group[0] for _, group in groups_page if group[0]["role"] == "assistant"]
+    metadata = history_metadata(db, actor, ident, [row["id"] for row in assistants],
+        allowed=any(row["history_metadata_allowed"] for row in assistants))
     items = [restore_message(group, metadata.get(group[0]["id"])) for _, group in groups_page]
-    return {"items": items, "next_cursor": str(groups[limit-1][0]) if len(groups)>limit else None}
+    data = {"items": items, "next_cursor": str(groups[limit-1][0]) if len(groups)>limit else None}
+    # The receipt can only acknowledge an assistant row on this owner's
+    # actual visible page, never a sentinel, sibling thread or user row.
+    if receipt_key is not None and groups_page:
+        receipt = groups_page[0][1][0]["history_receipt_id"]
+        if receipt and any(item["role"] == "assistant" and item["id"] == receipt for item in items):
+            data["acknowledged_id"] = receipt
+    return data
 
 
 def save_turn(db, actor, ident, body, result, sources):
@@ -258,17 +289,10 @@ def history(request: Request, ident: UUID, cursor: int = Query(0, ge=0),
             limit: int = Query(20, ge=1, le=50), actor=Depends(require_actor)):
     with transaction(actor, consent=True) as db:
         thread(db, actor, ident)
-        data = messages(db, actor, ident, cursor, limit)
-        # A lost POST can be reconciled without replaying it. Only acknowledge
-        # an assistant row already visible on this owner's current page.
-        key = request.headers.get("Idempotency-Key")
-        if key:
-            receipt = db.execute("""
-                SELECT result->>'id' AS id FROM smartcampus_private.workspace_requests
-                WHERE owner_key=%s AND operation_id::text=%s
-            """, (actor, key)).fetchone()
-            if receipt and any(m["role"] == "assistant" and m["id"] == receipt["id"] for m in data["items"]):
-                data["acknowledged_id"] = receipt["id"]
+        # A lost POST can be reconciled without replaying it. The canonical
+        # key is scoped to this actor and only the selected visible page.
+        key = _history_receipt_key(request.headers.get("Idempotency-Key"))
+        data = messages(db, actor, ident, cursor, limit, receipt_key=key)
         return response(request, data)
 
 
