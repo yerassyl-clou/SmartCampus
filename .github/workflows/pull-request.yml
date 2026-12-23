@@ -97,7 +97,7 @@ jobs:
           SMARTCAMPUS_CHAT_TEST=1 SMARTCAMPUS_POSTGRES_TEST=1 .venv/bin/python -m pytest -q \
             backend/tests/test_pg_chat.py backend/tests/test_groq_chat.py backend/tests/test_text_uploads.py backend/tests/test_account_control.py
       - name: Verify local recovery on native PostgreSQL without provider traffic
-        if: github.event_name == 'push' && github.ref == 'refs/heads/integration/smartcampus-assistant-local-recovery'
+        if: github.ref == 'refs/heads/main' || github.ref == 'refs/heads/integration/smartcampus-assistant-local-recovery' || github.head_ref == 'integration/smartcampus-assistant-local-recovery' || github.ref == 'refs/heads/integration/smartcampus-assistant-phase2' || github.head_ref == 'integration/smartcampus-assistant-phase2'
         env:
           SMARTCAMPUS_CHAT_TEST: '1'
           PYTHON_DOTENV_DISABLED: '1'
@@ -138,6 +138,24 @@ jobs:
           export PATH="$(pg_config --bindir):$PATH"
           SMARTCAMPUS_CHAT_TEST=1 .venv/bin/python -m pytest -q backend/tests/test_groq_phase2_signed_native.py
           bash tools/full_syllabus/ci_phase2_preview.sh
+      - name: Verify reviewed Groq public help and minimum dispatch lease in disposable PostgreSQL
+        if: github.ref == 'refs/heads/main' || github.ref == 'refs/heads/integration/smartcampus-assistant-phase2' || github.head_ref == 'integration/smartcampus-assistant-phase2'
+        env:
+          PYTHON_DOTENV_DISABLED: '1'
+          OPENAI_API_KEY: ''
+          GROQ_API_KEY: ''
+        run: |
+          PG_BIN="$(pg_config --bindir)"
+          GROUPED_PG_DIR="$(mktemp -d /tmp/sc-groq-grouped-ci.XXXXXX)"
+          trap 'rm -rf "$GROUPED_PG_DIR"' EXIT
+          slot=0
+          for suite in check_groq_public_help_single check_personal_minimum_mark_lease_postgres; do
+            slot=$((slot + 1))
+            suite_dir="$GROUPED_PG_DIR/slot-$slot"
+            mkdir "$suite_dir"
+            "$PG_BIN/initdb" -D "$suite_dir/data" -U postgres --locale=C --encoding=UTF8 --auth-local=trust --auth-host=reject --no-sync
+            .venv/bin/python -B "tools/full_syllabus/$suite.py" "$PG_BIN/postgres" "$suite_dir/data"
+          done
       - name: Verify public AxForge native controls and cited history without provider traffic
         if: github.ref == 'refs/heads/main' || github.ref == 'refs/heads/integration/smartcampus-assistant-phase2' || github.head_ref == 'integration/smartcampus-assistant-phase2'
         run: |
