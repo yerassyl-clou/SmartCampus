@@ -6,6 +6,7 @@ import json
 import os
 import re
 from time import monotonic, time
+from typing import Literal
 from uuid import UUID, NAMESPACE_URL, uuid5
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request
@@ -23,7 +24,7 @@ from ...services.chat_v2 import answer, groq_request_logging_safe, groq_selector
 from ...services.deadline_candidates import extract_candidates
 from ...services.ordinary_groq_authority import (
     DISCLOSURE as GROQ_DISCLOSURE, NOTICE as GROQ_NOTICE, NOTICE_SHA256 as GROQ_NOTICE_SHA256,
-    OrdinaryGroqGrant, RECIPIENT as GROQ_RECIPIENT,
+    OrdinaryGroqGrant, RECIPIENT as GROQ_RECIPIENT, PUBLIC_HELP_GATE, PUBLIC_HELP_MODE,
 )
 from ...services.ordinary_groq_public_help import PUBLIC_HELP
 from ...services.ordinary_groq_limits import log_groq_limits
@@ -438,7 +439,8 @@ def _ordinary_recipient_grant(actor,writer):
 def _ordinary_recipient_matches(writer,grant):
     return (writer is not None and type(grant) is OrdinaryGroqGrant
             and grant.deployment_id==writer.deployment_id and grant.account_tag==writer.tag
-            and grant.key_sha256==writer.key_digest and time()<grant.expires_at)
+            and grant.key_sha256==writer.key_digest and time()<grant.expires_at
+            and (grant.public_catalog_sha256 is None or os.getenv(PUBLIC_HELP_GATE)==PUBLIC_HELP_MODE))
 
 
 def _bind_recipient_credentials(db,grant):
@@ -446,25 +448,52 @@ def _bind_recipient_credentials(db,grant):
        set_config('smartcampus.groq_capsule_sha256',%s,true),set_config('smartcampus.groq_manifest_sha256',%s,true),
        set_config('smartcampus.groq_recipient_expires',%s,true),set_config('smartcampus.groq_notice_version',%s,true),
        set_config('smartcampus.groq_notice_sha256',%s,true),set_config('smartcampus.groq_proof_class',%s,true),
-       set_config('smartcampus.groq_evidence_sha256',%s,true)""",
+       set_config('smartcampus.groq_evidence_sha256',%s,true),
+       set_config('smartcampus.groq_public_catalog_sha256',%s,true)""",
        (str(grant.sequence),grant.capsule_sha256,grant.manifest_sha256,str(grant.expires_at),
-        grant.notice,grant.notice_sha256,grant.proof_class,grant.evidence_sha256))
+        grant.notice,grant.notice_sha256,grant.proof_class,grant.evidence_sha256,grant.public_catalog_sha256 or ""))
+    if grant.public_catalog_sha256 is not None:
+        # An old/partial deployment cannot interpret the catalog-only grant.
+        # Never let R5's manual permit authorize it after setting a new GUC.
+        installed=db.execute("""SELECT to_regprocedure(
+          'smartcampus_private.ordinary_groq_public_help_grant(text)') IS NOT NULL AS ok""").fetchone()
+        if not installed or installed["ok"] is not True:
+            raise HTTPException(503,"provider_unavailable")
+        ready=db.execute("""SELECT smartcampus_private.ordinary_groq_public_help_grant(%s) AS ok""",
+                         (grant.public_catalog_sha256,)).fetchone()
+        if not ready or ready["ok"] is not True:
+            raise HTTPException(503,"provider_unavailable")
+
+
+def _is_catalog_help_pair(grant,payload):
+    if grant.public_catalog_sha256 is None:
+        return True
+    item=next((row for row in PUBLIC_HELP if row[0]=="withdraw-groq-consent"),None)
+    return (type(payload) is _GroqPayloadPin and item is not None and payload.locale=="en"
+            and payload.question_sha256==sha256(item[1].encode("ascii")).hexdigest()
+            and payload.quote_sha256==sha256(item[2].encode("ascii")).hexdigest())
 
 
 def _find_recipient_epoch(db,writer,pin,grant,payload):
-    if type(payload) is not _GroqPayloadPin or not _ordinary_recipient_matches(writer,grant):
+    if (type(payload) is not _GroqPayloadPin or not _ordinary_recipient_matches(writer,grant)
+            or not _is_catalog_help_pair(grant,payload)):
         return None
     if not db.execute("""SELECT to_regprocedure(
       'smartcampus_private.ordinary_groq_find_consent(uuid,uuid,text,text,text)') IS NOT NULL AS ok""").fetchone()["ok"]:
         return None
     _bind_ordinary_marker_context(db,writer,pin)
-    _bind_recipient_credentials(db,grant)
+    try:
+        _bind_recipient_credentials(db,grant)
+    except HTTPException:
+        return None
     row=db.execute("""SELECT smartcampus_private.ordinary_groq_find_consent(%s,%s,%s,%s,%s) AS epoch""",
        (payload.document_id,payload.chunk_id,payload.locale,payload.question_sha256,payload.quote_sha256)).fetchone()
     return row["epoch"] if row and type(row["epoch"]) is UUID else None
 
 
 def _bind_recipient_receipt(db,operation,grant,epoch,payload):
+    if not _is_catalog_help_pair(grant,payload):
+        raise HTTPException(503,"provider_unavailable")
     _bind_recipient_credentials(db,grant)
     row=db.execute("""SELECT smartcampus_private.ordinary_groq_bind_recipient(%s,%s,%s,%s,%s,%s,%s) AS ok""",
        (operation,epoch,payload.document_id,payload.chunk_id,payload.locale,
@@ -477,7 +506,10 @@ def _recipient_live(db,operation,writer,pin,grant):
     if not _ordinary_recipient_matches(writer,grant):
         return False
     _bind_ordinary_marker_context(db,writer,pin)
-    _bind_recipient_credentials(db,grant)
+    try:
+        _bind_recipient_credentials(db,grant)
+    except HTTPException:
+        return False
     row=db.execute("""SELECT smartcampus_private.ordinary_groq_recipient_live(%s) AS ok""",(operation,)).fetchone()
     return bool(row and row["ok"] is True)
 
@@ -572,6 +604,10 @@ def _prepare_ordinary_mark(db, actor, operation, writer, pin, grant, epoch, appr
     # Releasing it here adds a SQL round trip after the last deadline check.
     db.execute("SAVEPOINT ordinary_groq_precommit")
     try:
+        if grant.public_catalog_sha256 is not None:
+            if not _is_catalog_help_pair(grant,approved):
+                raise HTTPException(503,"provider_unavailable")
+            _bind_recipient_credentials(db,grant)
         canonical_deadline = admit(db, actor, operation, 1500, writer, pin)
         _bind_recipient_receipt(db,operation,grant,epoch,approved)
         recipient_deadline = monotonic() + (grant.expires_at - time())
@@ -702,6 +738,40 @@ def ordinary_groq_public_questions(request:Request,ident:UUID,actor=Depends(requ
         except DatabaseError:
             questions = []  # Mixed schema/timeout: leave the local composer usable.
     return response(request,{"locale":"en","questions":questions})
+
+
+class PublicGroqHelpInstall(Payload):
+    edition: Literal["smartcampus-public-groq-help-v1"]
+
+
+@router.post("/courses/{ident}/chat/groq-public-help")
+def install_ordinary_groq_public_help(request:Request,ident:UUID,body:PublicGroqHelpInstall,key:Key,
+                                      actor=Depends(require_actor)):
+    """Explicit link of a normal Ready upload, not an inference or consent action."""
+    if request.url.query:
+        raise HTTPException(422,"invalid_request")
+    if os.getenv(PUBLIC_HELP_GATE)!=PUBLIC_HELP_MODE:
+        raise HTTPException(404,"resource_missing")
+    writer,pin,grant=_groq_consent_authority(actor)
+    if (not _ordinary_release_pin_matches(writer,pin) or not _ordinary_recipient_matches(writer,grant)
+            or grant.public_catalog_sha256 is None):
+        raise HTTPException(404,"resource_missing")
+    with transaction(actor) as db:
+        course(db,actor,ident)
+        if not db.execute("""SELECT to_regprocedure(
+          'smartcampus_private.ordinary_groq_attach_public_help(uuid)') IS NOT NULL AS ok""").fetchone()["ok"]:
+            raise HTTPException(404,"resource_missing")
+        def attach():
+            _bind_ordinary_marker_context(db,writer,pin)
+            _bind_recipient_credentials(db,grant)
+            row=db.execute("SELECT smartcampus_private.ordinary_groq_attach_public_help(%s) AS result",
+                           (ident,)).fetchone()
+            if not row or row["result"] not in ("linked","already_linked"):
+                raise HTTPException(404,"resource_missing")
+            return {"attachment_recorded":True}
+        # This receipt records an attachment only; it never claims live permit,
+        # current Groq consent or availability, including on idempotent replay.
+        return response(request,mutate(db,request,actor,key,body.model_dump(),attach))
 
 
 @router.get("/chat/privacy/groq")

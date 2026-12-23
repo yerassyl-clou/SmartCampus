@@ -78,8 +78,14 @@ def test_ordinary_final_fence_is_before_any_commit_and_retains_only_definite_mar
     monkeypatch.setattr(pg_chat, "admit", native)
     monkeypatch.setattr(pg_chat, "_bind_recipient_receipt", recipient_bind)
     db = SimpleNamespace(execute=sql)
+    legacy_grant = pg_chat.OrdinaryGroqGrant(
+        deployment_id="dpl_FixtureOnly", sequence=1, expires_at=recipient,
+        notice="fixture-notice", notice_sha256="a" * 64, proof_class="approved_public_nonpersonal",
+        capsule_sha256="b" * 64, manifest_sha256="c" * 64, evidence_sha256="d" * 64,
+        account_tag="fixture_account", key_sha256="e" * 64, public_catalog_sha256=None,
+    )
     call = lambda: pg_chat._prepare_ordinary_mark(
-        db, "actor", "operation", None, None, SimpleNamespace(expires_at=recipient), None, None, fence,
+        db, "actor", "operation", None, None, legacy_grant, None, None, fence,
     )
     if accepted:
         assert call() == 104.5

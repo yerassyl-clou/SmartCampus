@@ -52,6 +52,9 @@ const routes = [
   ['/courses/' + uuidSegment + '/(deadlines|uploads)', ['POST']],
   ['/courses/' + uuidSegment + '/threads', ['GET', 'POST']],
   ['/courses/' + uuidSegment + '/chat/groq-questions', ['GET']],
+  ...(import.meta.env?.VITE_SMARTCAMPUS_GROQ_PUBLIC_HELP === '1' ? [
+    ['/courses/' + uuidSegment + '/chat/groq-public-help', ['POST']],
+  ] : []),
   ['/deadlines', ['GET']],
   ['/deadlines/' + uuidSegment, ['PATCH', 'DELETE']],
   ['/documents/' + uuidSegment, ['DELETE']],
@@ -68,7 +71,7 @@ function requireOwnedPath(method, path) {
   const [pathname] = path.split('?', 1)
   if (pathname !== path && (pathname.startsWith('/assistant/') || pathname.endsWith('/assistant/messages') ||
       pathname.includes('/assistant/public-material') || pathname==='/chat/privacy/groq' || pathname.startsWith('/_ops/phase2/') ||
-      pathname.endsWith('/chat/groq-questions'))) {
+      pathname.endsWith('/chat/groq-questions') || pathname.endsWith('/chat/groq-public-help'))) {
     throw new WorkspaceApiError('invalid-input')
   }
   if (!routes.some(([route, methods]) => methods.includes(method) && route.test(pathname))) {

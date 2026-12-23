@@ -213,6 +213,13 @@ export function createChatClient(call) {
       })
     },
 
+    async installOrdinaryGroqPublicHelp(courseId,{idempotencyKey,signal} = {}) {
+      const {data} = await call('POST','/courses/'+requireUuid(courseId)+'/chat/groq-public-help',{
+        idempotencyKey:requireUuid(idempotencyKey),signal,body:{edition:'smartcampus-public-groq-help-v1'},
+      })
+      if (data?.attachment_recorded !== true) throw new ChatApiError()
+    },
+
     async ordinaryGroqPrivacy({signal} = {}) {
       const {data} = await call('GET','/chat/privacy/groq',{signal})
       if (data?.configured === false) return {configured:false}

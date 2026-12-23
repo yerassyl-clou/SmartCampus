@@ -7,6 +7,9 @@ import re
 from .assistant.release_capsule import CapsuleNotVerified, _unique_pairs, verify_release_capsule
 
 PURPOSE = "groq-ordinary"
+PUBLIC_HELP_SCHEMA = "groq-ordinary-short-public-help-v1"
+PUBLIC_HELP_GATE = "SMARTCAMPUS_ORDINARY_GROQ_PUBLIC_HELP_GATE"
+PUBLIC_HELP_MODE = "reviewed-public-help-v1"
 RECIPIENT = "groq-personal-inference-short-v1"
 NOTICE = "ordinary-groq-nonpersonal-v1"
 DISCLOSURE = {
@@ -58,6 +61,7 @@ class OrdinaryGroqGrant:
     evidence_sha256: str = field(repr=False)
     account_tag: str = field(repr=False)
     key_sha256: str = field(repr=False)
+    public_catalog_sha256: str | None = field(default=None, repr=False)
 
 
 def verify_recipient_row(row, *, expected, public_keys, writer_account, writer_key):
@@ -72,9 +76,18 @@ def verify_recipient_row(row, *, expected, public_keys, writer_account, writer_k
         raw=row["manifest"]
         digest=sha256(raw.encode("ascii")).hexdigest()
         manifest=json.loads(raw,object_pairs_hook=_unique_pairs,parse_constant=lambda _:None)
-        if (type(manifest) is not dict or canonical(manifest)!=raw
-                or manifest.keys()!=FIXED.keys()|{"notice_sha256","proof_class","evidence_sha256","account_tag","key_sha256"}
-                or any(type(manifest[k]) is not type(v) or manifest[k]!=v for k,v in FIXED.items())
+        if type(manifest) is not dict or canonical(manifest)!=raw:
+            raise CapsuleNotVerified()
+        extras = {"notice_sha256","proof_class","evidence_sha256","account_tag","key_sha256"}
+        wants_catalog = manifest.get("schema") == PUBLIC_HELP_SCHEMA
+        proof = {**FIXED,"schema":PUBLIC_HELP_SCHEMA} if wants_catalog else FIXED
+        if wants_catalog:
+            extras.add("public_catalog_sha256")
+        catalog_sha = manifest.get("public_catalog_sha256")
+        if (manifest.keys()!=FIXED.keys()|extras
+                or any(type(manifest[k]) is not type(v) or manifest[k]!=v for k,v in proof.items())
+                or (wants_catalog and (manifest["proof_class"]!="approved_public_nonpersonal"
+                    or type(catalog_sha) is not str or not _HEX64.fullmatch(catalog_sha) or catalog_sha=="0"*64))
                 or manifest["notice_sha256"]!=NOTICE_SHA256 or manifest["proof_class"] not in CLASSES
                 or not _HEX64.fullmatch(manifest["evidence_sha256"]) or not _HEX64.fullmatch(manifest["key_sha256"])
                 or not _ACCOUNT.fullmatch(manifest["account_tag"])
@@ -83,6 +96,6 @@ def verify_recipient_row(row, *, expected, public_keys, writer_account, writer_k
             raise CapsuleNotVerified()
         return OrdinaryGroqGrant(expected.vercel_deployment_id,grant.sequence,grant.expires_at,
             NOTICE,NOTICE_SHA256,manifest["proof_class"],sha256(row["capsule"].encode("ascii")).hexdigest(),
-            digest,manifest["evidence_sha256"],manifest["account_tag"],manifest["key_sha256"])
+            digest,manifest["evidence_sha256"],manifest["account_tag"],manifest["key_sha256"],catalog_sha)
     except (AttributeError,TypeError,KeyError,ValueError,UnicodeError,RecursionError):
         raise CapsuleNotVerified() from None

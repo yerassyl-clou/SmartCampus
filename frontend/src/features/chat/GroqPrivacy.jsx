@@ -31,6 +31,45 @@ function ApprovedPublicQuestions({client,courseId,locked,onChoose}) {
   </div>
 }
 
+const publicHelpEnabled = import.meta.env?.VITE_SMARTCAMPUS_GROQ_PUBLIC_HELP === '1'
+
+function PublicHelpInstall({client,courseId,onLinked}) {
+  const [status,setStatus] = useState(null)
+  const request = useRef(null)
+  const operation = useRef(null)
+  useEffect(() => () => request.current?.abort(),[])
+  async function attach() {
+    if (request.current || status === 'linked') return
+    const controller = new AbortController()
+    request.current = controller
+    operation.current ??= crypto.randomUUID()
+    setStatus('working')
+    try {
+      await client.installOrdinaryGroqPublicHelp(courseId,{idempotencyKey:operation.current,signal:controller.signal})
+      if (!controller.signal.aborted) {
+        setStatus('linked')
+        onLinked()
+      }
+    } catch {
+      if (!controller.signal.aborted) {
+        operation.current = null
+        setStatus('error')
+      }
+    } finally {
+      if (request.current===controller) request.current=null
+    }
+  }
+  return <details>
+    <summary>Optional public SmartCampus help</summary>
+    <p>Download the reviewed help file and add it to this course in Materials without marking it as a syllabus.
+    Then link that exact file. This does not give Groq consent or send a request.</p>
+    <a href="/smartcampus-public-groq-help-v1.docx" download>Download reviewed public help</a>
+    <Action type="button" disabled={status==='working'||status==='linked'} onClick={attach}>Link reviewed help</Action>
+    {status==='linked' && <p role="status">Public help attachment recorded. Groq privacy is separate.</p>}
+    {status==='error' && <p role="status">Could not link public help. Check the exact file is Ready and not marked as a syllabus.</p>}
+  </details>
+}
+
 export function GroqPrivacy({client,locale,courseId,readyVersion,draftLocked,onChooseQuestion}) {
   const text = labels[locale] || labels.en
   const [opened, setOpened] = useState(false)
@@ -85,8 +124,10 @@ export function GroqPrivacy({client,locale,courseId,readyVersion,draftLocked,onC
       if (current.current === controller && !controller.signal.aborted) setPending(false)
     }
   }
-  if (!state?.configured) return null
-  return <details onToggle={event => {
+  const install = publicHelpEnabled && locale==='en' && courseId
+    ? <PublicHelpInstall key={courseId} client={client} courseId={courseId} onLinked={read}/> : null
+  if (!state?.configured) return install || null
+  return <>{install}<details onToggle={event => {
     const open = event.currentTarget.open
     setOpened(open)
     if (open && !pending) read()
@@ -103,5 +144,5 @@ export function GroqPrivacy({client,locale,courseId,readyVersion,draftLocked,onC
         <ApprovedPublicQuestions key={courseId+'/'+readyVersion} client={client} courseId={courseId}
           locked={draftLocked} onChoose={onChooseQuestion}/>}
     </>}
-  </details>
+  </details></>
 }

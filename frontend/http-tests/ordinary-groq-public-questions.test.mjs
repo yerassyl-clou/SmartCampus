@@ -36,3 +36,32 @@ test('an unrecognized, edited or repeated server prompt is never returned', asyn
     await assert.rejects(client.ordinaryGroqQuestions(course),{code:'invalid-input'})
   }
 })
+
+test('public help installer sends only the edition and cannot run on default transport', async t => {
+  const idempotencyKey='33333333-3333-4333-8333-333333333333'
+  const proposed=[]
+  const unit=createChatClient(async (...args)=>{
+    proposed.push(args)
+    return {data:{attachment_recorded:true}}
+  })
+  await unit.installOrdinaryGroqPublicHelp(course,{idempotencyKey})
+  assert.deepEqual(proposed,[
+    ['POST','/courses/'+course+'/chat/groq-public-help',{
+      body:{edition:'smartcampus-public-groq-help-v1'},idempotencyKey,signal:undefined,
+    }],
+  ])
+  const previous=globalThis.fetch
+  const calls=[]
+  t.after(()=>{globalThis.fetch=previous})
+  globalThis.fetch=async (url,init)=>{
+    calls.push([url,init.method])
+    return new Response(JSON.stringify({data:{verified:true,allowed_mode:'workspace',role:'student',
+      consent_state:'accepted',current_notice_version:'v2',notice_version:'v2'}}))
+  }
+  const transport=await openWorkspaceTransport({apiOrigin:''},{access_token:'test-local-only'})
+  await assert.rejects(createChatClient(transport).installOrdinaryGroqPublicHelp(course,{idempotencyKey}),
+    {code:'invalid-input'})
+  await assert.rejects(transport('POST','/courses/'+course+'/chat/groq-public-help?course=other'),
+    {code:'invalid-input'})
+  assert.deepEqual(calls,[['/api/v2/session',undefined]])
+})
