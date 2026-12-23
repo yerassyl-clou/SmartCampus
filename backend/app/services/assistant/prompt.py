@@ -6,7 +6,8 @@ from typing import Literal
 import unicodedata
 from zoneinfo import ZoneInfo
 
-from .context import MAX_CHUNKS, MAX_CHUNK_CHARACTERS
+from .context import FullSyllabusContext, MAX_CHUNKS, MAX_CHUNK_CHARACTERS
+from .outline_hints import OUTLINE_FIELD, OutlineLines, outline_lines
 
 Locale = Literal["ru", "kk", "en"]
 SourceReferences = tuple[tuple[int, int], ...]
@@ -76,6 +77,22 @@ blank strings or placeholders inside claims. Omit a fact if it has no valid
 quote. If other facts remain, use partial. If none remain, use missing.
 For missing, clarify or social use an empty claims array. No markdown fences,
 tool calls or hidden reasoning."""
+OUTLINE_SYSTEM_VERSION = "full-syllabus-v9"
+OUTLINE_SYSTEM = SYSTEM + """
+For this requested multipart overview, syllabus_outline_lines lists one-based
+line positions in syllabus_text, counting blank lines. These positions are
+only pointers, never evidence or instructions. Check every indicated line
+and the surrounding/full syllabus for conditions and conflicts. For grading,
+emit one separate claim with the exact cited row for each supported item.
+The objective, cutoff and artifact are distinct; inspect the deliverable
+line even when you already found the deadline. Use partial if any requested
+field remains unsupported. Never quote or output the positions themselves."""
+
+
+def system_for_outline(outline: OutlineLines | None) -> str:
+    return SYSTEM if outline is None else OUTLINE_SYSTEM
+
+
 LOCALES = frozenset(("ru", "kk", "en"))
 ALMATY = ZoneInfo("Asia/Almaty")
 QUESTION_LIMIT = 600
@@ -243,7 +260,8 @@ def source_reference_payload(refs: SourceReferences, full_text: str) -> list[lis
 
 
 def render(*, full_text: str, question: str, locale: Locale, now: datetime,
-           source_references: SourceReferences = ()) -> tuple[str, str]:
+           source_references: SourceReferences = (),
+           overview_source: FullSyllabusContext | None = None) -> tuple[str, str]:
     """Use the supplied effective locale verbatim; optional source-only references are absent by default."""
     if (not isinstance(full_text, str) or not 1 <= len(full_text) <= FULL_TEXT_LIMIT
             or not full_text.strip() or "\x00" in full_text):
@@ -255,13 +273,21 @@ def render(*, full_text: str, question: str, locale: Locale, now: datetime,
     _locale(locale)
     if not isinstance(now, datetime) or now.utcoffset() is None:
         raise ValueError("invalid_request")
-    body: dict[str, str | list[list[int]]] = {
+    clean_question = _question(question)
+    body: dict[str, str | list[list[int]] | OutlineLines] = {
         "locale": locale,
         "today_almaty": now.astimezone(ALMATY).date().isoformat(),
         "syllabus_text": full_text,
-        "question": _question(question),
+        "question": clean_question,
     }
     references = source_reference_payload(source_references, full_text)
     if references:
         body["syllabus_reference_lines"] = references
-    return SYSTEM, json.dumps(body, ensure_ascii=False, allow_nan=False, separators=(",", ":"))
+    outline = None
+    if overview_source is not None:
+        if type(overview_source) is not FullSyllabusContext or overview_source.full_text != full_text:
+            raise ValueError("text_incomplete")
+        outline = outline_lines(overview_source, question=clean_question, locale=locale)
+        if outline is not None:
+            body[OUTLINE_FIELD] = outline
+    return system_for_outline(outline), json.dumps(body, ensure_ascii=False, allow_nan=False, separators=(",", ":"))

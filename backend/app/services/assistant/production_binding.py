@@ -21,7 +21,8 @@ from ...data.assistant_release_pg import ReleaseSequencePin
 from ...routes.v2.assistant import AssistantFailure, DisabledAssistant
 from .catalog import ServerRouteCatalog, VerifiedCapacity
 from .contracts import ROUTES, WireReply, WireRequest
-from .prompt import source_reference_payload
+from .prompt import source_reference_payload, system_for_outline
+from .outline_hints import OUTLINE_FIELD, cloudflare_only_recipient, outline_field_matches, outline_lines
 from .providers import openrouter, cloudflare
 from .providers._http import WITHHELD_CREDENTIAL, _validate_binding, send_once
 from .orchestrator import RoutingStop
@@ -358,6 +359,8 @@ def production_assistant(env: Mapping[str, str], *,
     catalog = ServerRouteCatalog(manifest={k: v.cap for k, v in routes.items()},
                                  get_secret=placeholder_or_account, clock=clock, monotone=monotone)
 
+    approved_notices = {recipient: value.notice for recipient, value in routes.items()}
+
     def verified_catalog(**request):
         prepared = request["prepared"]
         source = getattr(prepared, "source", None)
@@ -374,7 +377,17 @@ def production_assistant(env: Mapping[str, str], *,
         fields = {"locale", "today_almaty", "syllabus_text", "question"}
         if lines:
             fields.add("syllabus_reference_lines")
+        outline = None
+        if (type(envelope) is dict and getattr(prepared, "production_scope", None) is True
+                and getattr(prepared, "release_pin", None) == release_pin
+                and cloudflare_only_recipient(prepared, approved_notices)):
+            outline = outline_lines(source, question=envelope.get("question"), locale=envelope.get("locale"))
+        if outline is not None:
+            fields.add(OUTLINE_FIELD)
+            if request["system"] != system_for_outline(outline):
+                return {}
         if (not isinstance(envelope, dict) or set(envelope) != fields
+                or not outline_field_matches(envelope, outline)
                 or envelope.get("syllabus_reference_lines", []) != lines
                 or envelope["syllabus_text"] != source.full_text
                 or not production_catalog_allowed(prepared, envelope.get("question"))):
@@ -431,7 +444,7 @@ def production_assistant(env: Mapping[str, str], *,
                 return super().mark(attempt, request)
 
         hooks = _FreshApprovalRuntime
-    return _ProductionService({k: v.notice for k, v in routes.items()}, verified_catalog,
+    return _ProductionService(approved_notices, verified_catalog,
                               hooks_factory=hooks, enabled=True, send=authorized_send, monotonic=monotone,
                               live_host=verified_host, live_proofs=checked_host, production_scope=True,
                               release_pin=release_pin)

@@ -214,7 +214,7 @@ def preview_assistant_v2(env: Mapping[str, str], *, clock=time.time, combined_gu
 
     extra = {"preview_consent_guard": consent_guard} if consent_guard is not None else {}
     service = SynchronousAssistant(
-        {recipient: notice}, gate.wrap_catalog(single_cloudflare),
+        {recipient: notice}, gate.wrap_catalog(single_cloudflare, outline_cloudflare=True),
         hooks_factory=gate.wrap_runtime(runtime_factory), enabled=True,
         send=_preview_send, production_scope=False, synthetic_routing_v2=True, preview_fixture_guard=gate,
         **extra,

@@ -263,7 +263,13 @@ def _cloudflare_profile(now):
 
 @pytest.fixture
 def combined_http(monkeypatch):
-    values = env(data(), **{preview_binding_v2.PROOF_ENV: json.dumps(_cloudflare_profile(int(time.time())))})
+    now = int(time.time())
+    values = env(data(), **{
+        preview_binding_v2.PROOF_ENV: json.dumps(_cloudflare_profile(now)),
+        # Individual test rows get created later with their own 120s TTL.
+        # Keep the fixed deployment deadline beyond them on a second boundary.
+        "SMARTCAMPUS_ASSISTANT_PREVIEW_V2_UNTIL": str(now + 600),
+    })
     for k, v in values.items():
         monkeypatch.setenv(k, v)
     current = {"row": None, "installed": True, "selects": 0, "after_read": None}
@@ -421,7 +427,7 @@ def test_real_api_engine_compiles_one_exact_send_after_sql_commit(monkeypatch, p
         monkeypatch.setenv(k, v)
     lines = (
         "Course objectives: This course teaches paper map reading.",
-        "Assessment Breakdown", "Labs | 24%", "Project | 33%", "Final exam | 43%",
+        "Assessment Breakdown", "Labs | 24%", "Project | 33%", "Final exam | 43%", "Total | 100%",
         "Project deadline: 20 May 2027.", "Final line: The capstone is a folded river basin poster.",
     )
     text = "\n".join(lines)
@@ -433,6 +439,11 @@ def test_real_api_engine_compiles_one_exact_send_after_sql_commit(monkeypatch, p
         {"chunk_id": UUID(int=100 + i), "chunk_index": i, "locator": f"paragraph:{i+1}", "excerpt": line}
         for i, line in enumerate(lines)
     ], source_sha256=original, expected_text_sha256=exact_text, expected_chunk_count=len(lines))
+    from backend.app.services.assistant.outline_hints import outline_lines
+
+    # This real optional composition must still send v8 even when the
+    # source is eligible to produce v9 numeric locators for Cloudflare.
+    assert outline_lines(source, question=m.QUESTION, locale="en") is not None
     operation = UUID(int=78)
     events, checked = [], []
 
@@ -490,7 +501,8 @@ def test_real_api_engine_compiles_one_exact_send_after_sql_commit(monkeypatch, p
         assert set(envelope) == {"locale", "today_almaty", "syllabus_text", "question"}
         events.append("exact-http-mock")
         answer = {"status": "grounded", "note": "",
-                  "claims": [{"text": item, "quotes": [item]} for item in lines if item != lines[1]]}
+                  "claims": [{"text": item, "quotes": [item]} for item in lines
+                             if item not in (lines[1], "Total | 100%")]}
         return m.WireReply(200, {
             "model": selected["model"], "usage": {"prompt_tokens": 100, "completion_tokens": 25, "total_tokens": 125},
             "cost": "0.001" if outcome == "nonfree_receipt" else 0,

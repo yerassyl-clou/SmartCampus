@@ -15,12 +15,15 @@ from .assistant_pg import (ExistingOperation, PreparedRequest, _consent_state, _
                            _hash, _notice, _receipt, _synthetic_allowed, matches_prepared_source,
                            require_pinned_preview_fixture)
 from .assistant_publish_pg import _fresh_source, _load_saved
-from .assistant_release_pg import lock_production_release
+from .assistant_release_pg import ReleaseSequencePin, lock_production_release
 from .workspace_pg import transaction
 from ..routes.v2.assistant import AssistantFailure, AssistantQuestion
 from ..services.assistant.contracts import ProviderResult, WireRequest, require_policy
 from ..services.assistant.orchestrator import RoutingSkip, RoutingStop
-from ..services.assistant.prompt import SYSTEM, source_reference_payload
+from ..services.assistant.prompt import source_reference_payload, system_for_outline
+from ..services.assistant.outline_hints import (
+    OUTLINE_FIELD, cloudflare_only_recipient, outline_field_matches, outline_lines,
+)
 from ..services.assistant.providers._http import _validate_binding
 
 _EXTERNAL = frozenset(("openrouter", "cloudflare"))
@@ -197,7 +200,24 @@ class ExternalRuntime:
                 if not expected or not isinstance(got, list) or any(not isinstance(pair, list)
                         or any(type(n) is not int for n in pair) for pair in got) or got != expected:
                     _stop("assistant_follow_up_changed")
-            if (request.prompt.system != SYSTEM or not isinstance(obj, dict)
+            outline = None
+            preview_outline = False
+            if self.prepared.preview_fixture_guard is not None:
+                from ..services.assistant.preview_fixture_v2 import PreviewV2FixtureGuard
+
+                preview_outline = (type(self.prepared.preview_fixture_guard) is PreviewV2FixtureGuard
+                                   and self.prepared.production_scope is False)
+            if ((preview_outline or (self.prepared.production_scope is True
+                                     and type(self.prepared.release_pin) is ReleaseSequencePin))
+                    and cloudflare_only_recipient(self.prepared, self.approved_notices)):
+                outline = outline_lines(self.prepared.source, question=self.payload.question,
+                                        locale=self.payload.locale)
+            if outline is not None:
+                keys.add(OUTLINE_FIELD)
+                if request.provider != "cloudflare":
+                    _stop("text_incomplete")
+            if (request.prompt.system != system_for_outline(outline) or not isinstance(obj, dict)
+                    or not outline_field_matches(obj, outline)
                     or set(obj) != keys
                     or obj["locale"] != self.payload.locale
                     or obj["syllabus_text"] != self.prepared.source.full_text

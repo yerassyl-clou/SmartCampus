@@ -20,7 +20,8 @@ from ...data.assistant_pg import PreparedRequest
 from ...routes.v2.assistant import AssistantFailure, AssistantQuestion
 from .context import ContextError, FullSyllabusContext, assemble_context
 from .orchestrator import RoutingStop
-from .prompt import SYSTEM
+from .prompt import system_for_outline
+from .outline_hints import OUTLINE_FIELD, outline_field_matches, outline_lines
 from .routing_v2 import SyntheticRoutingPlan
 
 
@@ -163,16 +164,22 @@ class PreviewV2FixtureGuard:
         return (self.allows_question(actor, payload) and _pinned_source(prepared)
                 and payload.document_id == prepared.source.document_id)
 
-    def wrap_catalog(self, catalog):
+    def wrap_catalog(self, catalog, *, outline_cloudflare: bool = False):
         """Check the pinned draft before calling provider policy or key lookup."""
         def routes(*, actor, prepared, system, user, deadline):
-            if not self.ready(actor) or not _pinned_source(prepared) or system != SYSTEM:
+            if not self.ready(actor) or not _pinned_source(prepared):
+                return SyntheticRoutingPlan({})
+            expected = (outline_lines(prepared.source, question=QUESTION, locale="en")
+                        if outline_cloudflare is True else None)
+            required = _REQUIRED_PROMPT_FIELDS if expected is None else _REQUIRED_PROMPT_FIELDS | {OUTLINE_FIELD}
+            if system != system_for_outline(expected):
                 return SyntheticRoutingPlan({})
             try:
                 if type(user) is not str or not 0 < len(user) <= prepared.source.utf8_bytes + 4_096:
                     return SyntheticRoutingPlan({})
                 envelope = json.loads(user, object_pairs_hook=_unique_json_pairs)
-                if (type(envelope) is not dict or envelope.keys() != _REQUIRED_PROMPT_FIELDS
+                if (type(envelope) is not dict or envelope.keys() != required
+                        or not outline_field_matches(envelope, expected)
                         or envelope["question"] != QUESTION or envelope["locale"] != "en"
                         or envelope["syllabus_text"] != prepared.source.full_text
                         or type(envelope["today_almaty"]) is not str
@@ -182,7 +189,10 @@ class PreviewV2FixtureGuard:
                 return SyntheticRoutingPlan({})
             picked = catalog(actor=actor, prepared=prepared, system=system, user=user, deadline=deadline)
             # Do not use a legacy route mapping or silent policy fallback.
-            return picked if type(picked) is SyntheticRoutingPlan else SyntheticRoutingPlan({})
+            if (type(picked) is not SyntheticRoutingPlan
+                    or (expected is not None and (picked.allow_fallback or set(picked.routes) - {"cloudflare"}))):
+                return SyntheticRoutingPlan({})
+            return picked
         return routes
 
     def wrap_runtime(self, runtime_factory):

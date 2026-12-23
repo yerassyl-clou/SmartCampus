@@ -27,6 +27,7 @@ from .orchestrator import (
     run_assistant,
 )
 from .prompt import render, resolve_effective_locale
+from .outline_hints import cloudflare_only_recipient
 from .providers._http import send_once
 from .routing_v2 import V2, SyntheticRoutingPlan
 from .validate import ValidationError
@@ -215,8 +216,13 @@ class SynchronousAssistant:
             # Outside the current question and full syllabus the only optional
             # continuity data is a bounded list of verified source line numbers.
             references = prepared.follow_up_refs.lines if prepared.follow_up_refs is not None else ()
+            overview = None
+            if ((self._fixture_guard is not None or self._production_scope)
+                    and cloudflare_only_recipient(prepared, self._approved_notices)):
+                overview = prepared.source
             system, user = render(full_text=prepared.source.full_text, question=payload.question,
-                                  locale=payload.locale, now=self._utc_now(), source_references=references)
+                                  locale=payload.locale, now=self._utc_now(), source_references=references,
+                                  overview_source=overview)
             if self._v2 and (prepared.synthetic_approved is not True
                              or prepared.source.coverage != "manifest_verified"):
                 raise AssistantFailure("text_incomplete")
