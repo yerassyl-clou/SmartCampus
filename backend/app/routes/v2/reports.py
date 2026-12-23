@@ -134,11 +134,23 @@ def account_page(actor, snapshot, page, page_size):
         workspace, release, _ = operator(db, actor)
         metrics = {row["metric"]: row for row in replay(db, snapshot, workspace, release)}
         scope_fields = {k: metrics["document_uploaded"][k] for k in ACCOUNT_SCOPE}
-        accounts = db.execute("""
-            SELECT account_id::text, document_uploaded, user_messages
-            FROM smartcampus_private.report_accounts
-            WHERE snapshot_id=%s ORDER BY account_id LIMIT %s OFFSET %s
-        """, (snapshot, page_size, (page - 1) * (page_size or 0))).fetchall()
+        # Frozen aggregate counts never change when an account is erased.
+        # Count only the surviving roster rows in the same statement as the page.
+        page_rows = db.execute("""
+            SELECT roster.total, entries.account_id::text,
+                   entries.document_uploaded, entries.user_messages
+            FROM (SELECT count(*) AS total FROM smartcampus_private.report_accounts
+                  WHERE snapshot_id=%s) AS roster
+            LEFT JOIN LATERAL (
+                SELECT account_id, document_uploaded, user_messages
+                FROM smartcampus_private.report_accounts
+                WHERE snapshot_id=%s ORDER BY account_id LIMIT %s OFFSET %s
+            ) AS entries ON true
+            ORDER BY entries.account_id
+        """, (snapshot, snapshot, page_size, (page - 1) * (page_size or 0))).fetchall()
+        total = page_rows[0]["total"]  # LEFT JOIN retains the count on an empty page.
+        accounts = [{k: v for k, v in row.items() if k != "total"}
+                    for row in page_rows if row["account_id"] is not None]
         # The unpaged CSV path never fetches names.
         if page_size is not None and accounts:
             current = names(db, [row["account_id"] for row in accounts], snapshot)
@@ -147,8 +159,11 @@ def account_page(actor, snapshot, page, page_size):
                 row["display_name"] = identity["display_name"] if identity else None
                 if identity and identity["name_source"] == "default":
                     row["default_name"] = True
+        frozen_total = metrics["total_registered"]["value"]
+        if isinstance(frozen_total, int) and frozen_total > total:
+            scope_fields["omitted_accounts"] = frozen_total - total
         return dict(scope_fields, page=page, page_size=page_size,
-                    total=metrics["total_registered"]["value"], accounts=accounts)
+                    total=total, accounts=accounts)
 
 
 @router.get("/accounts")

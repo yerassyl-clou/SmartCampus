@@ -92,7 +92,10 @@ function Accounts({ report, source, label }) {
     const controller = new AbortController()
     const { signal } = controller
     source.accounts(report, page, signal).then(data => {
-      if (!signal.aborted) setResult({ page, data })
+      if (signal.aborted) return
+      const lastPage = Math.max(1, Math.ceil(data.total / data.page_size))
+      if (page > lastPage) setPage(lastPage)
+      else setResult({ page, data })
     }).catch(error => {
       if (!signal.aborted) setResult({ page, error:[401,403].includes(error.status) ? 'denied' : 'reportError' })
     })
@@ -111,6 +114,7 @@ function Accounts({ report, source, label }) {
           : !error && <Action primary disabled>{label('accountCsv')}</Action>}
       </div>
     </div>
+    {!!data?.omitted_accounts && <p>{label('omittedAccounts')}</p>}
     {!data ? <p role={error ? 'alert' : 'status'}>{label(error || 'loading')}</p> :
       data.total === 0 ? <p>{label('noAccounts')}</p> : <>
         <p>{label('coverage')} · {label(data.coverage_status)}

@@ -110,3 +110,30 @@ test('empty rosters and pages beyond the end preserve the frozen total', async (
   page.page = 2
   assert.deepEqual((await source.accounts(await source.read(), 2)).accounts, [])
 })
+
+test('an explicitly shortened roster does not rewrite the frozen aggregates', async () => {
+  const rows = structuredClone(data)
+  const expected = rows.find(row => row.metric === 'total_registered').value
+  const a = Array.from({length:expected - 1}, () =>
+    ({account_id:crypto.randomUUID(), document_uploaded:0, user_messages:0}))
+  for (const metric of ['document_uploaded','user_messages']) {
+    Object.assign(rows.find(row => row.metric === metric), rows[1], {metric, value:3})
+  }
+  const page = { ...rows[1], total:expected - 1, omitted_accounts:1, accounts:a, page:1, page_size:25 }
+  const source = createAdminSource(async method => ({data:method === 'POST' ? rows : page}))
+  const historical = await source.read()
+  assert.deepEqual((await source.accounts(historical, 1)).accounts, a)
+  assert.equal(historical.metrics.find(row => row.metric === 'total_registered').value, expected)
+  assert.equal(historical.metrics.find(row => row.metric === 'user_messages').value, 3)
+  for (const value of [null, 0, -1, 2, '1']) {
+    page.omitted_accounts = value
+    await assert.rejects(source.accounts(historical, 1), /account report/)
+  }
+  page.omitted_accounts = 1
+  a[0].user_messages = 4
+  await assert.rejects(source.accounts(historical, 1), /account report/)
+  a[0].user_messages = 1
+  page.page = 2
+  page.accounts = []
+  assert.deepEqual((await source.accounts(historical, 2)).accounts, [])
+})
