@@ -8,6 +8,9 @@ import ServiceWorkspace from '../courses/ServiceWorkspace.jsx'
 import Profile from './Profile.jsx'
 import AccountControls from './AccountControls.jsx'
 import { workspaceClient } from '../courses/workspaceClient.js'
+import { phase2AxForgePreview, phase2GroqPreview } from '../../app/v2Routes.js'
+import { GroqPreviewCanary } from '../qa/GroqPreviewCanary.jsx'
+import { AxForgePreviewCanary } from '../qa/AxForgePreviewCanary.jsx'
 
 function Consent({ session, t, signOut, recheck }) {
   const { call, noticeVersion } = session
@@ -50,6 +53,9 @@ export default function ServicePage({ session, authConfig, route, t, locale, sig
   const source = useMemo(() => route.id === 'admin' && session.role === 'admin' && consentGranted
     ? reporting.createAdminSource(call) : null, [call, route.id, session.role, consentGranted])
   if (!consentGranted) return <Consent {...{session,t,signOut,recheck}}/>
+  if (route.id === 'groqPreview' && phase2GroqPreview) return <GroqPreviewCanary call={call}/>
+  if (route.id === 'axForgePreview' && phase2AxForgePreview) return session.role==='admin' ?
+    <AxForgePreviewCanary call={call} locale={locale}/> : <Card><p role="alert">{t('analyticsUnavailable')}</p></Card>
   if (route.id === 'profile') return <Profile {...{session,t}}/>
   if (route.id === 'settings') return <AccountControls {...{session,t,signOut,recheck}}/>
   if (route.id === 'admin') return source ? <AdminReport {...{source,t,locale}}/> :

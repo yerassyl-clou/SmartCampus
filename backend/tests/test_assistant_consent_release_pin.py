@@ -218,3 +218,31 @@ def test_database_authority_applies_to_fresh_votes_but_never_withdrawal(monkeypa
         assert db.execute("SELECT count(*) FROM smartcampus_private.assistant_consents WHERE revoked_at IS NOT NULL"
                           ).fetchone()[0] == 1
         assert db.execute("SELECT count(*) FROM smartcampus_private.assistant_attempts").fetchone()[0] == 0
+
+
+def test_shared_pause_guard_runs_under_existing_release_locks_before_vote(monkeypatch):
+    journal = Journal()
+    subject(monkeypatch, journal)
+
+    def denied(db):
+        assert db is journal
+        journal.events.append("signed lane paused")
+        return False
+
+    with pytest.raises(AssistantFailure), journal.transaction(str(uuid4()), consent=False):
+        consent._write_consent(journal, actor=str(uuid4()), key=uuid4(), payload=ACCEPT,
+            approved_notices={"reviewed-cf": object()}, dispatch_ready=True, production_scope=True,
+            release_pin=PIN, positive_guard=denied)
+
+    assert journal.events == ["begin", "existing receipt", EXPECTED_GUARD, "signed lane paused", "rollback"]
+    assert not journal.committed
+
+
+def test_shared_pause_guard_does_not_restrict_withdrawal(monkeypatch):
+    journal = Journal()
+    subject(monkeypatch, journal)
+    with journal.transaction(str(uuid4()), consent=False):
+        consent._write_consent(journal, actor=str(uuid4()), key=uuid4(), payload=WITHDRAW,
+            approved_notices={"reviewed-cf": object()}, dispatch_ready=False, production_scope=True,
+            release_pin=PIN, positive_guard=lambda db: pytest.fail("revocation consulted optional lane"))
+    assert journal.committed == ["withdraw", "receipt"]

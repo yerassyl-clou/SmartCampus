@@ -4,6 +4,7 @@ import { Action, Card, Loading, Reader } from '../../app/components.jsx'
 import { v2Routes } from '../../app/v2Routes.js'
 import { assistantFailure, messageRow, sourceRow, threadRow } from './chatClient.js'
 import {AssistantPanel, useAssistant} from './AssistantPanel.jsx'
+import {GroqPrivacy} from './GroqPrivacy.jsx'
 import {assistantLabel,providerLabel} from './assistantCopy.js'
 import {useUploadDraft} from '../documents/UploadDraft.jsx'
 import './workspace-chat.css'
@@ -37,6 +38,7 @@ function readThreads(client, courseId, signal) {
 }
 
 function accessProblem(error) {
+  if (error.code === 'provider_privacy_revoked') return ''
   if (error.status === 401 || error.status === 403) return 'denied'
   if (error.status === 404) return 'chatMissing'
   return ''
@@ -168,7 +170,7 @@ function Usage({ client, t, sending }) {
   </div>
 }
 
-const providerErrors = new Set(['provider_unavailable', 'provider_timeout', 'provider_rate_limit', 'provider_invalid_response'])
+const providerErrors = new Set(['provider_unavailable', 'provider_timeout', 'provider_rate_limit', 'provider_invalid_response', 'provider_privacy_revoked'])
 
 function AddMaterial({t, upload, close, trigger}) {
   const dialog = useRef(null)
@@ -513,7 +515,8 @@ export function CourseChat({client, courseId, requested, t, locale, draftRef, ma
         if (outcome.key==='changed') assistant.clearDocs()
         return
       }
-      setProblem(error.code==='chat_rate_limit'?'chatSlow':error.code==='chat_limit'?'chatAiLimit':
+      setProblem(error.code==='provider_privacy_revoked'?'groqPrivacyRevoked':
+        error.code==='chat_rate_limit'?'chatSlow':error.code==='chat_limit'?'chatAiLimit':
         error.status===429?'chatLimit':!id?'chatCreateFailed':provider?'chatProviderUnavailable':
           uncertain?'chatRetryPending':'chatSendFailed')
     } finally {
@@ -679,7 +682,10 @@ export function CourseChat({client, courseId, requested, t, locale, draftRef, ma
           </Action>
         </form>
         {assistant.active ? sending && <span role="status">{t('chatSending')}</span>
-          : upload && <Usage client={client} t={t} sending={sending}/>}
+          : <>
+            {upload && <Usage client={client} t={t} sending={sending}/>}
+            <GroqPrivacy client={client} locale={locale}/>
+          </>}
         </div>
       </>}
     </Card>

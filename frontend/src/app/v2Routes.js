@@ -1,4 +1,10 @@
 /** Route mapping from the accepted FINAL-01 and FINAL-02 contracts. */
+export const phase2GroqPreview = import.meta.env?.VITE_SMARTCAMPUS_PHASE2_GROQ_CANARY === '1' &&
+  import.meta.env?.VITE_SUPABASE_URL === 'https://tuzspnktaesibhpecrzo.supabase.co'
+
+export const phase2AxForgePreview = import.meta.env?.VITE_SMARTCAMPUS_PHASE2_AXFORGE_CANARY === '1' &&
+  import.meta.env?.VITE_SUPABASE_URL === 'https://tuzspnktaesibhpecrzo.supabase.co'
+
 export const v2Routes = Object.freeze({
   landing: {path: '/', access: 'public'},
   privacy: {path: '/privacy', access: 'public'},
@@ -13,6 +19,8 @@ export const v2Routes = Object.freeze({
   profile: {path: '/app/profile', access: 'verified-session'},
   settings: {path: '/app/settings', access: 'verified-session'},
   admin: {path: '/app/admin', access: 'verified-admin'},
+  ...(phase2GroqPreview ? {groqPreview: {path:'/app/ops/groq-preview',access:'verified-session'}} : {}),
+  ...(phase2AxForgePreview ? {axForgePreview: {path:'/app/ops/axforge-preview',access:'verified-admin'}} : {}),
 });
 
 const privateRoutes = Object.values(v2Routes).filter(route => route.access.startsWith('verified'))

@@ -1,0 +1,83 @@
+import React, {useEffect, useRef, useState} from 'react'
+import {Action} from '../../app/components.jsx'
+
+const labels = {
+  en: ['Groq privacy', 'Allow optional Groq chat', 'Withdraw Groq consent',
+    'Groq consent is active.', 'Local chat stays available.', 'Could not check Groq privacy.', 'Retry'],
+  ru: ['Конфиденциальность Groq', 'Разрешить необязательный чат Groq', 'Отозвать согласие Groq',
+    'Согласие на Groq действует.', 'Локальный чат остаётся доступен.', 'Не удалось проверить настройки Groq.', 'Повторить'],
+  kk: ['Groq құпиялығы', 'Қосымша Groq чатына рұқсат беру', 'Groq келісімін кері алу',
+    'Groq келісімі белсенді.', 'Жергілікті чат қолжетімді.', 'Groq құпиялығын тексеру сәтсіз.', 'Қайталау'],
+}
+
+export function GroqPrivacy({client,locale}) {
+  const text = labels[locale] || labels.en
+  const [opened, setOpened] = useState(false)
+  const [state, setState] = useState(undefined)
+  const [problem, setProblem] = useState(false)
+  const [pending, setPending] = useState(false)
+  const current = useRef(null)
+  const intent = useRef(null)
+  async function read() {
+    current.current?.abort()
+    const controller = new AbortController()
+    current.current = controller
+    setProblem(false)
+    try {
+      const value = await client.ordinaryGroqPrivacy({signal:controller.signal})
+      if (!controller.signal.aborted) setState(value)
+    } catch {
+      if (!controller.signal.aborted) setProblem(true)
+    }
+  }
+  useEffect(() => {
+    setState(undefined)
+    setPending(false)
+    setProblem(false)
+    intent.current = null
+    read()
+    return () => current.current?.abort()
+  }, [client])
+  async function change(accepted) {
+    if (pending || !state?.configured || (accepted ? !state.available : !state.withdrawable)) return
+    setPending(true)
+    setProblem(false)
+    current.current?.abort()
+    const controller = new AbortController()
+    current.current = controller
+    if (!intent.current || intent.current.accepted !== accepted || intent.current.digest !== state.notice_sha256)
+      intent.current = {accepted,digest:state.notice_sha256,key:crypto.randomUUID()}
+    try {
+      await client.ordinaryGroqConsent({
+        accepted,notice_version:state.notice_version,notice_sha256:state.notice_sha256,
+      }, {signal:controller.signal,idempotencyKey:intent.current.key})
+      if (!controller.signal.aborted) {
+        const next = await client.ordinaryGroqPrivacy({signal:controller.signal})
+        if (!controller.signal.aborted) {
+          intent.current = null
+          setState(next)
+        }
+      }
+    } catch {
+      if (!controller.signal.aborted) setProblem(true)
+    } finally {
+      if (current.current === controller && !controller.signal.aborted) setPending(false)
+    }
+  }
+  if (!state?.configured) return null
+  return <details onToggle={event => {
+    const open = event.currentTarget.open
+    setOpened(open)
+    if (open && !pending) read()
+  }}>
+    <summary>{text[0]}</summary>
+    {opened && problem && <div role="status">{text[5]} <Action disabled={pending} onClick={read}>{text[6]}</Action></div>}
+    {opened && state?.configured && <>
+      {state.available && <p lang={locale}>{state.disclosure[locale] || state.disclosure.en}</p>}
+      <p role="status">{state.accepted ? text[3] : text[4]}</p>
+      {state.withdrawable
+        ? <Action disabled={pending} onClick={() => change(false)}>{text[2]}</Action>
+        : state.available && <Action disabled={pending} onClick={() => change(true)}>{text[1]}</Action>}
+    </>}
+  </details>
+}

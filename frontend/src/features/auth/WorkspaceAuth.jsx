@@ -1,5 +1,5 @@
 import React, { useEffect, useRef, useState } from 'react'
-import { allowedReturn, v2Routes } from '../../app/v2Routes.js'
+import { allowedReturn, phase2AxForgePreview, phase2GroqPreview, v2Routes } from '../../app/v2Routes.js'
 import { Glyph } from '../../app/Glyph.jsx'
 import { Action, Card } from '../../app/components.jsx'
 import { authState, readAuthConfig } from './config.js'
@@ -288,7 +288,8 @@ export function ProtectedPage({ route, t, locale }) {
       </nav>
     </aside>
     <div className="sc-content">
-    {session.call && ['courses','course','deadlines','thread','admin','settings','profile'].includes(route.id)
+    {session.call && (['courses','course','deadlines','thread','admin','settings','profile'].includes(route.id) ||
+      (phase2GroqPreview && route.id==='groqPreview') || (phase2AxForgePreview && route.id==='axForgePreview'))
       ? <React.Suspense fallback={<p role="status">{t('authChecking')}</p>}>
         <ServicePage {...{session,authConfig,route,t,locale,signOut}} recheck={()=>setAttempt(n=>n+1)}/>
       </React.Suspense>

@@ -1,4 +1,5 @@
 import { authState, safeOrigin } from './config.js'
+import { phase2AxForgePreview, phase2GroqPreview } from '../../app/v2Routes.js'
 import { requestWorkspaceApi, verifySession } from './workspaceApi.js'
 
 const uuidSegment = '[0-9a-fA-F]{8}-(?:[0-9a-fA-F]{4}-){3}[0-9a-fA-F]{12}'
@@ -26,8 +27,11 @@ export function requireWorkspaceUuid(value) {
 // Each feature constructs its path from these resources. IDs and pagination
 // are validated by feature callers, and the transport owns the API prefix.
 const routes = [
+  ...(phase2GroqPreview ? [['/_ops/phase2/groq-canary',['GET','POST','DELETE']]] : []),
+  ...(phase2AxForgePreview ? [['/_ops/phase2/axforge-canary',['GET','POST']]] : []),
   ['/session/consent', ['POST']],
   ['/chat/usage', ['GET']],
+  ['/chat/privacy/groq', ['GET', 'POST']],
   ['/assistant/status', ['GET']],
   ['/assistant/consent', ['POST']],
   ['/threads/' + uuidSegment + '/assistant/messages', ['POST']],
@@ -56,7 +60,7 @@ function requireOwnedPath(method, path) {
     throw new WorkspaceApiError('invalid-input')
   }
   const [pathname] = path.split('?', 1)
-  if (pathname !== path && (pathname.startsWith('/assistant/') || pathname.endsWith('/assistant/messages'))) {
+  if (pathname !== path && (pathname.startsWith('/assistant/') || pathname.endsWith('/assistant/messages') || pathname==='/chat/privacy/groq' || pathname.startsWith('/_ops/phase2/'))) {
     throw new WorkspaceApiError('invalid-input')
   }
   if (!routes.some(([route, methods]) => methods.includes(method) && route.test(pathname))) {
@@ -100,10 +104,13 @@ export async function openWorkspaceSession(config, session, { signal: lifetime, 
   async function call(method, path, { body, idempotencyKey, signal, raw } = {}) {
     // Keep the original browser budget for idempotent writes. Document
     // recognition is asynchronous and polled via read-only requests.
-    const longWrite = method === 'POST' && /\/(?:messages|finalize|retry)$/.test(path)
+    const longWrite = method === 'POST' && (/\/(?:messages|finalize|retry)$/.test(path) ||
+      (phase2GroqPreview && path==='/_ops/phase2/groq-canary') ||
+      (phase2AxForgePreview && path==='/_ops/phase2/axforge-canary'))
     const requestSignal = AbortSignal.any([lifetime, signal, AbortSignal.timeout(longWrite ? 35000 : 15000)].filter(Boolean))
     requestSignal.throwIfAborted()
     requireOwnedPath(method, path)
+    if (path==='/_ops/phase2/axforge-canary' && eligibility.role!=='admin') throw new WorkspaceApiError('invalid-input')
     const checkingSend = method === 'GET' && path.startsWith('/threads/') && idempotencyKey !== undefined
     const key = method !== 'GET' || checkingSend ? requireWorkspaceUuid(idempotencyKey) : undefined
     let response

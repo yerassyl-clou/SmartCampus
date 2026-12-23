@@ -13,17 +13,19 @@ import re
 from typing import Literal
 from uuid import UUID
 
-Purpose = Literal["issue", "revoke"]
+Purpose = Literal["issue", "revoke", "groq-ordinary"]
 ISSUER = "smartcampus-release-authority-v1"
 AUDIENCES = {
     "issue": "https://smartcampus.live/assistant-authority/inference",
     "revoke": "https://smartcampus.live/assistant-authority/revocation",
+    "groq-ordinary": "https://smartcampus.live/chat-authority/groq-ordinary",
 }
 HEADER_TYPES = {
     "issue": "smartcampus-inference+jwt",
     "revoke": "smartcampus-revocation+jwt",
+    "groq-ordinary": "smartcampus-groq-ordinary+jwt",
 }
-_MAX_TTL = {"issue": 86_400, "revoke": 90 * 86_400}
+_MAX_TTL = {"issue": 86_400, "revoke": 90 * 86_400, "groq-ordinary": 86_400}
 _MAX_CLOCK_CLAIM = 4_102_444_800  # 2100-01-01 UTC
 _MAX_SEQUENCE = 2**63 - 1
 _MAX_TOKEN = 32_768
@@ -212,7 +214,7 @@ def verify_release_capsule(capsule: str, *, purpose: Purpose, expected: Deployme
                 or header["typ"] != HEADER_TYPES[purpose] or not _match(_SAFE_ID, header["kid"])):
             _reject()
         pin = _lookup_key(public_keys, header["kid"], purpose, Ed25519PublicKey)
-        required = _COMMON | ({"attestation_sha256"} if purpose == "issue" else set())
+        required = _COMMON | ({"attestation_sha256"} if purpose != "revoke" else set())
         parsed = _json_segment(body, base64url_decode, base64url_encode)
         if (not isinstance(parsed, dict) or set(parsed) != required or parsed["purpose"] != purpose
                 or parsed["iss"] != ISSUER or parsed["aud"] != AUDIENCES[purpose] or parsed["sub"] != expected.subject
@@ -222,7 +224,7 @@ def verify_release_capsule(capsule: str, *, purpose: Purpose, expected: Deployme
                 or not _uuid(parsed["jti"]) or not _match(_SAFE_ID, parsed["review_ref"])):
             _reject()
         proof = parsed.get("attestation_sha256")
-        if purpose == "issue" and not _match(_DIGEST, proof):
+        if purpose != "revoke" and not _match(_DIGEST, proof):
             _reject()
 
         issued, not_before, expires = (parsed[key] for key in ("iat", "nbf", "exp"))

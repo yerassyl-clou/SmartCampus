@@ -5,6 +5,7 @@ ProductionAuthorization after the exact deployment SHA is known. Never
 hard-code that SHA into its own tracked source or synthesize this authorization
 from request/env fields. Importing this module neither enables nor sends AI.
 """
+from contextvars import ContextVar
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field, replace
 from hashlib import sha256
@@ -272,16 +273,33 @@ def _exact_proof(raw, grant, bounds, now):
 
 
 class _ProductionService(SynchronousAssistant):
-    def __init__(self, *args, live_host, live_proofs, **kwargs):
+    def __init__(self, *args, live_host, live_proofs, shared_meter=False, shared_offer=None,
+                 shared_offer_in_tx=None, **kwargs):
         super().__init__(*args, **kwargs)
         self._live_host, self._live_proofs = live_host, live_proofs
+        self._shared_meter = shared_meter
+        self._shared_offer = shared_offer
+        self._shared_offer_in_tx = shared_offer_in_tx
+
+    def _can_issue(self, actor):
+        return (not self._shared_meter or callable(self._shared_offer) and self._shared_offer(actor) is True)
 
     def status(self, *, actor):
         if not self._live_host():
             return DisabledAssistant().status(actor=actor)
-        if not self._live_proofs():
+        if not self._live_proofs() or not self._can_issue(actor):
             return PostgresAssistant().status(actor=actor)
-        return super().status(actor=actor)
+        status = super().status(actor=actor)
+        if not self._shared_meter or not status.available:
+            return status
+        from ...data.workspace_pg import transaction
+        try:
+            with transaction(actor, consent=True) as db:
+                row = db.execute("SELECT * FROM smartcampus_private.personal_usage()").fetchone()
+        except Exception:
+            row = None
+        return (status.model_copy(update={"used":row["daily_used"], "resets_at":row["resets_at"]})
+                if row else status.model_copy(update={"available":False, "used":None}))
 
     def consent(self, *, actor, key, payload):
         if not self._live_host():
@@ -290,10 +308,20 @@ class _ProductionService(SynchronousAssistant):
             # The verified existing tenant may still record revocation. Never
             # renew acceptance or disclose stale provider approvals.
             return PostgresAssistant().consent(actor=actor, key=key, payload=payload)
+        if payload.accepted and self._shared_meter:
+            if not self._can_issue(actor) or not callable(self._shared_offer_in_tx):
+                raise AssistantFailure("assistant_disabled")
+            from ...data.assistant_pg import _write_consent
+            from ...data.workspace_pg import transaction
+            with transaction(actor, consent=False) as db:
+                return _write_consent(db, actor=actor, key=key, payload=payload,
+                    approved_notices=self._approved_notices, dispatch_ready=self._enabled,
+                    production_scope=self._production_scope, release_pin=self._release_pin,
+                    positive_guard=self._shared_offer_in_tx)
         return super().consent(actor=actor, key=key, payload=payload)
 
     def ask(self, *, actor, key, thread_id, payload):
-        if not self._live_proofs():
+        if not self._live_proofs() or not self._can_issue(actor):
             raise AssistantFailure("assistant_disabled")
         return super().ask(actor=actor, key=key, thread_id=thread_id, payload=payload)
 
@@ -381,6 +409,27 @@ def production_assistant(env: Mapping[str, str], *,
             return {}
         return catalog(**request)
 
+    shared_meter = env.get("SMARTCAMPUS_ASSISTANT_PERSONAL_METER_GATE") == "personal-canonical-v1"
+    canonical_handoff = ContextVar("smartcampus_canonical_handoff", default=None)
+    binding = (release_pin.deployment_id, authorization.deployment_sha, authorization.production_ref,
+               release_pin.issue_sequence, release_pin.revoke_sequence, release_pin.expires_at)
+
+    def shared_offer_in_tx(db):
+        row = db.execute("""
+            SELECT smartcampus_private.assistant_personal_offer(%s,%s,%s,%s,%s,%s) AS offer
+            """, binding).fetchone()
+        return bool(row and row["offer"] is True)
+
+    def shared_offer(actor):
+        from ...data.workspace_pg import transaction
+        if not shared_meter or not checked_host():
+            return False
+        try:
+            with transaction(actor, consent=True) as db:
+                return shared_offer_in_tx(db)
+        except Exception:
+            return False
+
     def authorized_send(request, *, timeout_seconds):
         # SynchronousAssistant invokes this only after the DB marks and
         # commits this exact candidate's dispatch. No alternate call target.
@@ -388,6 +437,15 @@ def production_assistant(env: Mapping[str, str], *,
         if (not isinstance(request, WireRequest) or type(timeout_seconds) not in (float, int)
                 or not math.isfinite(timeout_seconds) or not 0 < timeout_seconds <= 28 or not checked_host()):
             return WireReply(error_class="uncertain", delivery_uncertain=True)
+        body_admission = None
+        if shared_meter:
+            receipt = canonical_handoff.get()
+            canonical_handoff.set(None)
+            if receipt is None or receipt[0] is not request:
+                return WireReply(error_class="uncertain", delivery_uncertain=True)
+            def body_admission():
+                return (monotone() < receipt[1] and checked_host()
+                        and receipt[2]() and monotone() < receipt[1])
         approved = providers.get(request.provider)
         if approved is None or request.model != approved.cap.model:
             return WireReply(error_class="uncertain", delivery_uncertain=True)
@@ -411,6 +469,12 @@ def production_assistant(env: Mapping[str, str], *,
             remaining = timeout_seconds - (monotone() - started)
             if not 0 < remaining <= timeout_seconds:
                 return WireReply(error_class="uncertain", delivery_uncertain=True)
+            if body_admission is not None:
+                if not body_admission():
+                    return WireReply(error_class="uncertain", delivery_uncertain=True)
+                return send_once(replace(request, headers=headers), timeout_seconds=remaining,
+                                 body_admission=body_admission,
+                                 deadline_alive=lambda: monotone() < receipt[1])
             return send_once(replace(request, headers=headers), timeout_seconds=remaining)
         except (ValueError, TypeError, AttributeError):
             return WireReply(error_class="uncertain", delivery_uncertain=True)
@@ -428,10 +492,17 @@ def production_assistant(env: Mapping[str, str], *,
             def mark(self, attempt, request):
                 if not checked_host():
                     raise RoutingStop("assistant_disabled")
-                return super().mark(attempt, request)
+                if not shared_meter:
+                    return super().mark(attempt, request)
+                canonical_handoff.set(None)
+                lease = self._mark(attempt, request, personal_binding=binding)
+                if type(lease) not in (float, int) or not math.isfinite(lease):
+                    return False  # ambiguous commit acknowledgment; cannot authorize HTTP
+                canonical_handoff.set((request, lease, lambda: self._personal_launch_ok(attempt, request, binding)))
 
         hooks = _FreshApprovalRuntime
     return _ProductionService({k: v.notice for k, v in routes.items()}, verified_catalog,
                               hooks_factory=hooks, enabled=True, send=authorized_send, monotonic=monotone,
-                              live_host=verified_host, live_proofs=checked_host, production_scope=True,
+                              live_host=verified_host, live_proofs=checked_host, shared_meter=shared_meter, shared_offer=shared_offer, shared_offer_in_tx=shared_offer_in_tx,
+                              production_scope=True,
                               release_pin=release_pin)

@@ -15,8 +15,15 @@ const previewProject = env.SMARTCAMPUS_PREVIEW_SUPABASE_REF || ''
 const assistantPreviewBranch = 'feature/full-syllabus-assistant'
 const integrationBranch = 'integration/smartcampus-course-ai-v2'
 const multiProviderBranch = 'integration/smartcampus-assistant-multi-v1'
+const phase2Branch = 'integration/smartcampus-assistant-phase2'
+const phase2Preview = env.VERCEL_ENV === 'preview' && env.VERCEL_TARGET_ENV === 'preview' &&
+  env.VERCEL_GIT_COMMIT_REF === phase2Branch
+const phase2Canary = ['VITE_SMARTCAMPUS_PHASE2_GROQ_CANARY', 'VITE_SMARTCAMPUS_PHASE2_AXFORGE_CANARY'].some(k => env[k] === '1')
+if ((phase2Canary && !phase2Preview) || (phase2Preview && previewProject !== 'tuzspnktaesibhpecrzo')) {
+  throw new Error('Invalid Phase 2 canary Preview configuration')
+}
 const assistantPreview = env.VERCEL_ENV === 'preview' &&
-  [assistantPreviewBranch, integrationBranch, multiProviderBranch].includes(env.VERCEL_GIT_COMMIT_REF)
+  [assistantPreviewBranch, integrationBranch, multiProviderBranch, phase2Branch].includes(env.VERCEL_GIT_COMMIT_REF)
 const immutableBackend = /^https:\/\/smartcampus-backend-[a-z0-9]{9}-yerassyl-clous-projects\.vercel\.app$/
 if (assistantPreview && (
   env.VERCEL !== '1' || !workspace || env.VITE_SMARTCAMPUS_WORKSPACE_SERVICE !== '1' ||
@@ -54,7 +61,7 @@ const connect = workspace ? "connect-src 'self' " + auth : "connect-src 'self'"
 
 const host = production ? {has: [{type: 'host', value: 'smartcampus.live'}]} : {}
 const deploymentConfig = {
-  git: {deploymentEnabled: {main: false, [assistantPreviewBranch]: false, [integrationBranch]: false, [multiProviderBranch]: false}},
+  git: {deploymentEnabled: {main: false, [assistantPreviewBranch]: false, [integrationBranch]: false, [multiProviderBranch]: false, [phase2Branch]: false}},
   buildCommand: production
     ? [
         'test "$VERCEL_ENV" = production',

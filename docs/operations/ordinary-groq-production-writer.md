@@ -16,8 +16,19 @@ infer zero from an empty or sampled dashboard.
    Supabase tenants, Free organization/default project for the exact
    openai/gpt-oss-20b credential, as well as billing with no paid
    continuation/top-up and applicable ZDR/ordinary-purpose consent.
-   Provider sees the question, language and short verified excerpts with
-   request-local source aliases, never persisted chunk IDs or the full file.
+   Provider sees only the exact pre-reviewed nonpersonal question, locale
+   and one short verified quote with a per-request source alias, never
+   persisted chunk/user IDs, full files, history, attachments or tools.
+   Independently review the current institution policy, applicable age rules,
+   consent notice and Groq Personal Inference ZDR and Free account controls.
+   Groq documents GPT-OSS-20B automatic volatile prefix caching cannot be
+   manually disabled. Do not infer ZDR removes this operational cache, and
+   never send ordinary private/student data based only on ZDR or regexes.
+   Explicitly install ordinary_groq_public_eligibility.sql when authorized;
+   its empty operator-only registry means local. Qualify each exact selected
+   question + short quote against a reviewed synthetic/public-nonpersonal
+   source, its owned unaltered chunk, exact production build and consent.
+   Do not seed production automatically or read private records to qualify.
 2. Before issuing any live capability, verify all four provider quotas from
    the exact authenticated organization (and cap any split input/output
    limits independently or conservatively use their minimum as combined
@@ -59,7 +70,11 @@ infer zero from an empty or sampled dashboard.
    ordinary_settle_with_personal(uuid,text) exist. No legacy/unmetered
    route and no trial wrapper can unlock this build. Begin must atomically
    mark the Groq send and verified person under the stable ordinary operation
-   as attempt ordinal 1, with no fallback. It must return newly_marked and a
+   as attempt ordinal 1, with no fallback. Before the native mark the pinned
+   Production resolver supplies cryptographically verified latest issue and
+   revoke sequences and their minimum signed expiry for this exact host, SHA
+   and tenant. The same pair and expiry go into the canonical gate, and their
+   current watermarks and consent are rechecked at the dispatch boundary. It must return newly_marked and a
    current launch lease. Canonical terminal settlement is in the same
    transaction as vendor settlement; unknown delivery remains uncertain.
    The Groq ledger remains the sole authoritative writer for Groq quota units.
@@ -77,8 +92,11 @@ independent of the protected Full Syllabus Assistant. The frozen window is
 24h plus dispatch headroom; do not delete ledger rows or reset a breaker
 to force another send. The server anchors a five-second monotonic lease
 before marking and only arms it after commit. Recheck before entering HTTP
-and again before yielding the request body after connect/TLS. Tighten
-connect/write/pool timeouts to the lease remainder. Provider accounting uses
+and again immediately after TLS at the physical HTTPCore write boundary
+before *any* application bytes (including Authorization headers), as well as
+before each body write. Tighten connect/write/pool timeouts to the lease
+remainder. Production and CI pin HTTPX 0.28.1 and HTTPCore 1.0.9; an
+unrecognized implementation is held, not downgraded to a weaker transport. Provider accounting uses
 80 seconds and 24h+20s marker lookbacks, not a guarantee of its exact receipt
 time. A stale mark retains the conservative hold and is not retried.
 An unacknowledged database commit is a separate pending state: close the
@@ -99,3 +117,90 @@ deployments when approved. Check ordinary local answers, full assistant,
 history and metrics. Never down-migrate or restore the 110/90/6 external
 budget. No deployment, hosted DB change, provider request, key access or
 quota activation is made by this patch.
+
+
+### Separate recipient authorization and withdrawal
+
+The general Cloudflare issue/revoke pair proves the deployed host and common
+meter, not the Groq recipient. This route additionally requires a current
+production-only capsule of the distinct Groq-ordinary purpose, with its own
+reviewed public signing key (no key reused from another purpose), signed exact
+manifest and independently confirmed Personal Inference account. Neither
+the signing key nor an active approval or permit is shipped by default.
+The canonical manifest binds the exact recipient/operator, endpoint, 20B
+model, writer tag and fingerprint, Free/no paid continuation, verified ZDR,
+volatile automatic prefix-cache disclosure, notice content digest and
+approved data class. Do not enroll a real account unless those claims,
+age/contract terms and exact current quota proof are true.
+
+The separate ordinary Groq disclosure is displayed and affirmed only by
+explicit action. It never changes a Cloudflare/other Assistant consent.
+A new offer and acceptance require a currently active signed Groq writer,
+recipient and notice, the shared lane and a live individually approved
+source for this actor. If inactive/stale, show only withdrawal of an
+existing opt-in, no positive status; workspace privacy-v2 is not an external
+AI opt-in. Users can withdraw even during a send or after withdrawing workspace
+consent; old idempotency keys cannot reaccept. New acceptance rotates an
+epoch; a base-consent change invalidates the prior epoch. A fresh provider
+approval cannot take over an in-flight receipt. At mark, before TLS writes,
+and before publication, validate the same signed receipt, consent epoch,
+approved prompt+quote and full current owned source digest. Definite
+pre-mark denial is local; committed denial is not a fallback or retry.
+
+The scoped billing-only path may complete after revoke for the authenticated
+owner and exact marked native/canonical operation. Known authentic model usage
+is preserved for accounting; capacity still holds gross reserved tokens.
+Unknown usage remains gross/uncertain. Denied publication records only a
+content-free terminal receipt; no user/assistant messages or citation are
+saved. If billing cannot be authenticated, keep the original pending hold.
+
+Install ordinary_groq_recipient_scope.sql only as a reviewed owner operation
+after the exact common-meter and payload tables. Do not activate ahead of
+signed launch/withdrawal browser checks. Owner retention must remove expired
+or revoked permits and old settled dispatch scopes by the narrow pruning
+routine; actor and physical source deletion cascade, and soft source deletion
+erases its permits at mutation. No provider request, hosted installation,
+signing key generation, or hosted activation is done by this code.
+
+
+### Owner signer preflight
+
+The existing bundled owner keys pin only the issue and revoke audiences.
+They cannot sign the separate Groq-ordinary grant. Before making it live,
+confirm the owner-managed signer can hold a distinct purpose-restricted
+Ed25519 identity independent from both prior keys. Obtain the owner's
+approval for this new identity or their confirmation of a compatible
+existing separate identity and approve any local system prompt in person.
+Only publish the public key, unique key ID, reviewed purpose and validity
+interval in the repository, never a private key, Keychain item, login cookie,
+or API key. The exact runtime rejects duplicate key bytes across purposes.
+If the owner-managed signer cannot provide this without an unapproved export
+or broadening of permissions, leave Groq disabled. Both the current short
+Groq grant and the generic deployment issue/revoke then need independent
+exact target and evidence approval; do not repurpose the Cloudflare signature.
+
+### Protected Preview is a separate synthetic qualification
+
+Do not override VERCEL_ENV or move the Production database/credentials to a
+Preview deployment. Preview never enters the ordinary writer. Before a real
+Groq Preview, review and implement an independent synthetic-only purpose,
+exact official Vercel identity, deployment/branch/SHA, distinct Preview
+Supabase ref and allowlisted verified actor, one owned immutable pre-reviewed
+synthetic document/question/quote/full-chunk digest, current dedicated
+notice and actor epoch, and exact key/account/Free/Inference-ZDR proof with
+the disclosed volatile prefix-cache. Accept no files, user-selected arbitrary
+material, class claims, public ordinary traffic or another route after mark.
+
+The workspace databases are physically distinct. One Personal Free
+organization cannot have concurrent independent write budgets in those
+databases. Either design and independently review a single account control
+plane that meters both targets without exposing workspace data, or reserve
+an exclusive bounded Preview writer window: first disable *all* other
+Groq writers, drain and conservatively carry historical minute/day token and
+request bounds; issue one exact synthetic grant, atomically reserve the
+provider and synthetic person's physical attempt in one Preview transaction,
+fresh post-TLS check and at most one send; disable Preview and reconcile its
+gross receipt into Production's authority before re-enabling the latter.
+A manual Boolean, credentials copied across tenants or two uncorrelated
+tenant-local canonical rows do not prove account exclusivity. No synthetic
+Preview mount or hosted action is completed by this production consent patch.

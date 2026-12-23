@@ -147,3 +147,23 @@ def test_one_operation_timeout_caps_slow_stream():
         return httpx.Response(200, stream=Drip())
     reply = send_once(req(), timeout_seconds=.02, transport=httpx.MockTransport(handler))
     assert len(seen) == 1 and reply.delivery_uncertain
+
+
+def test_canonical_lease_denied_before_transport_reads_body():
+    checks = iter([True, False])
+    async def handler(_):
+        pytest.fail("HTTP handler must not see a body after its canonical lease expired")
+    got = send_once(req(), timeout_seconds=1, transport=httpx.MockTransport(handler),
+                    body_admission=lambda: next(checks))
+    assert got.delivery_uncertain and got.error_class == "uncertain"
+
+
+def test_canonical_lease_presents_exact_validated_body_once():
+    bodies = []
+    async def handler(request):
+        data = await request.aread()
+        assert int(request.headers["content-length"]) == len(data)
+        bodies.append(strict_json(data))
+        return httpx.Response(200, json={})
+    got = send_once(req(), timeout_seconds=1, transport=httpx.MockTransport(handler), body_admission=lambda: True)
+    assert got.status_code == 200 and bodies == [PAYLOAD]

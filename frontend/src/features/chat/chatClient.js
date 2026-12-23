@@ -190,6 +190,30 @@ export function createChatClient(call) {
       })
     },
 
+    async ordinaryGroqPrivacy({signal} = {}) {
+      const {data} = await call('GET','/chat/privacy/groq',{signal})
+      if (data?.configured === false) return {configured:false}
+      if (data?.configured !== true || typeof data.accepted !== 'boolean' ||
+          (data.available !== undefined && typeof data.available !== 'boolean') ||
+          (data.withdrawable !== undefined && typeof data.withdrawable !== 'boolean') ||
+          data.recipient !== 'groq-personal-inference-short-v1' || !notice(data.notice_version) ||
+          typeof data.notice_sha256 !== 'string' || !/^[a-f0-9]{64}$/.test(data.notice_sha256) ||
+          [...locales].some(lang => typeof data.disclosure?.[lang] !== 'string' ||
+            !data.disclosure[lang].trim() || data.disclosure[lang].length > 2000)) throw new ChatApiError()
+      const available = data.available === true
+      const withdrawable = data.withdrawable === true ||
+        (data.withdrawable === undefined && data.accepted === true)
+      if (!available && !withdrawable) return {configured:false}
+      return {...data,available,withdrawable,accepted:available && withdrawable && data.accepted}
+    },
+    async ordinaryGroqConsent(input,{idempotencyKey,signal} = {}) {
+      const {accepted,notice_version,notice_sha256} = input ?? {}
+      if (typeof accepted !== 'boolean' || (accepted && (!notice(notice_version) ||
+          typeof notice_sha256 !== 'string' || !/^[a-f0-9]{64}$/.test(notice_sha256)))) throw new ChatApiError()
+      return call('POST','/chat/privacy/groq',{idempotencyKey:requireUuid(idempotencyKey),signal,
+        body:accepted ? {accepted,notice_version,notice_sha256} : {accepted}})
+    },
+
     async assistantStatus({signal} = {}) {
       const {data} = await call('GET','/assistant/status',{signal})
       return assistantStatusRow(data)

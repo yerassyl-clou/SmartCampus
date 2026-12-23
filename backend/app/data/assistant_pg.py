@@ -262,7 +262,7 @@ def _assemble_locked_source(db, actor, document_id, records, source_sha256, *,
 
 
 def _write_consent(db, *, actor, key, payload, approved_notices, dispatch_ready,
-                   production_scope=False, release_pin=None):
+                   production_scope=False, release_pin=None, positive_guard=None):
     incoming = payload.model_dump(mode="json")
     fingerprint = _hash(["POST", "/api/v2/assistant/consent", incoming])
     receipt = _receipt(db, actor, key, fingerprint)
@@ -274,7 +274,9 @@ def _write_consent(db, *, actor, key, payload, approved_notices, dispatch_ready,
                 # Serialize acceptance against `off` and against superseding
                 # either authority. Read the notice only after locking config.
                 lock_release_pin(db, release_pin)
-            elif production_scope is not False or release_pin is not None:
+                if positive_guard is not None and positive_guard(db) is not True:
+                    raise AssistantFailure("assistant_disabled")
+            elif production_scope is not False or release_pin is not None or positive_guard is not None:
                 raise AssistantFailure("assistant_disabled")
             notice = _notice(db, actor, approved_notices)
             if notice.rollout == "off" or not notice.recipient_ids:

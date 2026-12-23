@@ -1140,7 +1140,7 @@ def _verify_claim(
     text: str, quotes: tuple[_LocatedQuote, ...], snapshot: FullSyllabusContext,
     *, locale: Locale, question: str, status: Status, requested_week: set[str], grading,
     explicit_translation: bool = False, translation_excerpt_only: bool = False,
-) -> tuple[str, str]:
+) -> tuple[str, str, bool]:
     notes = _NOTES[locale]
     if not all(_line_matches(question, quote, snapshot) for quote in quotes):
         raise _Unsupported(AnswerRejection.SEMANTIC)
@@ -1212,7 +1212,7 @@ def _verify_claim(
         raise ValidationError()
 
     _require_requested_fields(question, [text], "partial")
-    return text, render_text
+    return text, render_text, not quote_fallback and not different_script
 
 
 def _relevant_excerpt(
@@ -1325,6 +1325,7 @@ def _validate(
         raise ValidationError()  # Multi-week aggregation is not inferred.
     withheld = AnswerRejection.SCHEMA if dropped else None
     verified = False
+    verified_provider_assertion = False
     translation = explicit_translation_locale(question)
     for claim in result.claims:
         text = claim.text.strip()
@@ -1345,7 +1346,7 @@ def _validate(
         try:
             if wrong_translation and not excerpt_only:
                 raise _Unsupported(AnswerRejection.SEMANTIC)
-            text, render_text = _verify_claim(
+            text, render_text, assertion_verified = _verify_claim(
                 text, quotes, snapshot, locale=locale, question=question,
                 status=result.status, requested_week=requested_week, grading=grading,
                 explicit_translation=translation is not None, translation_excerpt_only=excerpt_only,
@@ -1368,6 +1369,7 @@ def _validate(
                 render_text = notes["quote"] + ": " + originals
             else:
                 verified = True
+                verified_provider_assertion = verified_provider_assertion or assertion_verified
 
         used: set[int] = set()
         for quote in quotes:
@@ -1408,7 +1410,14 @@ def _validate(
         status, withheld = "partial", AnswerRejection.SEMANTIC
     if status == "partial":
         supplemental = []
-        if delivery and verified and not dropped and locale=="en" and not requested_week:
+        # An exact source excerpt is not a repaired provider assertion. For
+        # an already accepted incomplete item, require proof of the entire
+        # selected PDF and at least one independently verified surviving
+        # claim before offering the same bounded source-only supplement.
+        # All other shape errors still leave before this branch.
+        recovered_pdf = (dropped is not None and verified_provider_assertion and snapshot.coverage == "manifest_verified"
+                         and snapshot.extraction_proof is not None)
+        if delivery and verified and (dropped is None or recovered_pdf) and locale=="en" and not requested_week:
             try:
                 excerpts = _verified_outline_excerpts(question,snapshot,texts)
                 _require_conflicts("partial", texts + list(excerpts), snapshot)
@@ -1418,7 +1427,7 @@ def _validate(
             for line in excerpts:
                 try:
                     quote = _locate(line,snapshot,starts)
-                    _, render = _verify_claim(line,(quote,),snapshot,locale=locale,question=question,
+                    _, render, _ = _verify_claim(line,(quote,),snapshot,locale=locale,question=question,
                                               status="partial",requested_week=requested_week,grading=grading)
                 except ValidationError:
                     supplemental = []

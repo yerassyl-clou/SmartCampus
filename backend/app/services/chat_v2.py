@@ -1,9 +1,33 @@
 """Extractive response boundary. A provider may select supplied source IDs only."""
+from contextlib import contextmanager
+from contextvars import ContextVar
 import logging
 import os
 from typing import Protocol
 
 GROQ_CHAT_URL = "https://api.groq.com/openai/v1/chat/completions"
+_PRIVATE_GROQ_TRANSPORT = ContextVar("private_ordinary_groq_transport", default=False)
+
+
+def _ordinary_groq_log_filter(_record):
+    return not _PRIVATE_GROQ_TRANSPORT.get()
+
+
+# These are the direct HTTPX + HTTP/1.1 HTTPCore loggers. Their handlers
+# must not receive even provider-controlled reason phrases/response headers
+# during this call. No global log levels change, and unrelated transports
+# keep their normal logs. No proxy, redirect, HTTP/2 or SDK is enabled.
+for _name in ("httpx", "httpcore", "httpcore.connection", "httpcore.connection_pool", "httpcore.http11"):
+    logging.getLogger(_name).addFilter(_ordinary_groq_log_filter)
+
+
+@contextmanager
+def _without_ordinary_groq_transport_logs():
+    token = _PRIVATE_GROQ_TRANSPORT.set(True)
+    try:
+        yield
+    finally:
+        _PRIVATE_GROQ_TRANSPORT.reset(token)
 
 LEAD = {"en":"The source says", "ru":"В источнике сказано", "kk":"Дереккөзде былай делінген"}
 EMPTY = {"en":"I could not verify that in the course materials.",
@@ -67,7 +91,8 @@ def groq_selector(client, report_usage=None, before_send=None, report_limits=Non
         if not groq_request_logging_safe():
             raise HTTPException(503,"provider_unavailable")
         try:
-            with client.stream("POST", GROQ_CHAT_URL, content=payload, follow_redirects=False,
+            with _without_ordinary_groq_transport_logs(), client.stream(
+                    "POST", GROQ_CHAT_URL, content=payload, follow_redirects=False,
                     headers={"Authorization": f"Bearer {secret}", "Content-Type":"application/json",
                              "Accept":"application/json", "Accept-Encoding":"identity"}) as result:
                 if report_limits:

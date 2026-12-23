@@ -1,0 +1,12 @@
+{
+  "schema": "phase2-preview-axforge-review-pins-v1",
+  "keys": [
+    {
+      "kid": "phase2-axforge-preview-c09cf805d36b",
+      "purpose": "phase2-axforge-preview",
+      "public_key": "igBTAU_0klSfMDvZX8hQA3sFBoK15NjIEHZd3dRvRSE",
+      "valid_from": 1798014268,
+      "valid_until": 1800606328
+    }
+  ]
+}

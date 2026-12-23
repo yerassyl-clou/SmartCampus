@@ -8,6 +8,7 @@ from dataclasses import dataclass, field
 from datetime import date
 import json
 from uuid import UUID
+from time import monotonic
 
 from .assistant_audience_pg import check_production_audience
 from .assistant_follow_up_pg import check_references
@@ -257,8 +258,13 @@ class ExternalRuntime:
             _stop("operation_conflict")
 
     def mark(self, attempt, request):
+        return self._mark(attempt, request, personal_binding=None)
+
+    def _mark(self, attempt, request, *, personal_binding):
         self._check_attempt(attempt, request)
         prompt_day = self._check_wire(request)
+        started = monotonic()
+        deadline = None
         try:
             with transaction(self.actor, consent=True) as db:
                 self._configure_timeout(db)
@@ -267,17 +273,49 @@ class ExternalRuntime:
                 self._check_current(db, provider=request.provider, model=request.model,
                                     operator=request.policy.operator)
                 lock_production_release(db, self.prepared)
-                result = db.execute("""
-                    SELECT smartcampus_private.assistant_mark_external_dispatch(%s,%s,%s,%s) AS outcome
-                    """, (self.operation, request.provider, self.prepared.notice_version,
-                            self.prepared.source.fingerprint)).fetchone()
-                code = result["outcome"] if result else None
-                if code == "hold_expired":
-                    _stop("operation_conflict")
-                if code != "ok":
-                    _stop(code)
+                fields = (self.operation, request.provider, self.prepared.notice_version,
+                          self.prepared.source.fingerprint)
+                if personal_binding is None:
+                    result = db.execute("""
+                        SELECT smartcampus_private.assistant_mark_external_dispatch(%s,%s,%s,%s) AS outcome
+                        """, fields).fetchone()
+                    code = result["outcome"] if result else None
+                    if code != "ok":
+                        _stop("operation_conflict" if code == "hold_expired" else code)
+                else:
+                    result = db.execute("""
+                        SELECT result AS outcome, floor(extract(epoch FROM
+                          (launch_not_after-clock_timestamp()))*1000)::integer AS remaining_ms
+                        FROM smartcampus_private.assistant_mark_with_personal(%s,%s,%s,%s,%s,%s,%s,%s,%s,%s)
+                        """, (*fields, *personal_binding)).fetchone()
+                    code = result["outcome"] if result else None
+                    if code != "newly_marked":
+                        _stop("assistant_rate_limit" if code == "personal_window_refresh" else
+                              "operation_conflict" if code == "hold_expired" else code)
+                    remaining = result["remaining_ms"]
+                    if type(remaining) is not int or not 0 < remaining <= 5000:
+                        _stop("operation_conflict")  # This transaction has not committed.
+                    deadline = started + remaining/1000
+            return deadline   # only after successful commit
         except (AssistantFailure, RoutingSkip) as exc:
             _stop(exc.code if isinstance(exc, AssistantFailure) else "operation_conflict")
+
+    def _personal_launch_ok(self, attempt, request, personal_binding):
+        self._check_attempt(attempt,request)
+        try:
+            with transaction(self.actor, consent=True) as db:
+                self._configure_timeout(db)
+                self._wire_day(db, self._check_wire(request))
+                self._check_current(db, provider=request.provider, model=request.model,
+                                    operator=request.policy.operator)
+                result = db.execute("""
+                    SELECT smartcampus_private.assistant_check_personal_launch(
+                      %s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s) AS permitted
+                    """, (self.operation,request.provider,request.model,self.prepared.notice_version,
+                            self.prepared.source.fingerprint,*personal_binding)).fetchone()
+                return bool(result and result["permitted"] is True)
+        except Exception:
+            return False
 
     def abandon_before_send(self, attempt):
         self._check_attempt(attempt)

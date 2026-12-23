@@ -1,6 +1,7 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import {assistantStatusRow,createChatClient,assistantFailure,messageRow} from '../src/features/chat/chatClient.js'
+import {assistantLabel} from '../src/features/chat/assistantCopy.js'
 import {openWorkspaceTransport} from '../src/features/auth/verifiedWorkspace.js'
 
 const id='11111111-1111-4111-8111-111111111111'
@@ -88,5 +89,16 @@ test('canonical history recognizes only matched outcome and model while preservi
   for (const metadata of [{...provider,outcome:'grounded'}, {...provider,outcome:'unsupported'},
     {...provider,model:'invalid',outcome:'clarify'}, {assistant:{...provider,outcome:'missing'}}]) {
     assert.deepEqual(messageRow({...ordinary,...metadata}),parsed)
+  }
+})
+
+
+test('terminal verification failure offers a specific example, not retry or substitute data',()=>{
+  const example = {en:'When is the project due?',ru:'Когда сдавать проект?',kk:'Жобаны қашан тапсыру керек?'}
+  const result = assistantFailure({status:502,code:'assistant_invalid_output'})
+  assert.deepEqual(result,{key:'unverified',retry:false})
+  for (const [locale,question] of Object.entries(example)) {
+    assert.ok(assistantLabel(locale,result.key).includes(question))
+    assert.notEqual(assistantLabel(locale,result.key),assistantLabel(locale,'pending'))
   }
 })
