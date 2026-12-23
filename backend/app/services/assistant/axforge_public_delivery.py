@@ -18,9 +18,10 @@ import math
 import re
 import time
 
-from .axforge_public_policy import (DIRECT, GATE, MODE, MODEL, MAX_ACCOUNT, NOTICE, RECIPIENT, PublicPolicy, _INTENTS,
+from .axforge_public_policy import (DIRECT, GATE, MODE, MODEL, MAX_ACCOUNT, NOTICE, RECIPIENT, ONE_SHOT, BOUNDED, BOUNDED_GATE, BOUNDED_GATE_VALUE, PublicPolicy, _INTENTS,
     _LANGUAGE, _SLOTS, _canonical, _digest, _pairs, encode_curated_edition)
 from .contracts import WireReply
+from .axforge_response_format import closed_response_object, has_side_content
 from .phase2_axforge_preview import WIRE_ALIAS
 from .production_axforge_lane import _post
 from .providers.axforge import _unexpected_cost
@@ -175,7 +176,8 @@ def compile_public_wire(grant,source,*,intent,language,long_budget_verified=Fals
 
 def certify_response(reply,wire):
     uncertain=VendorResult("uncertain")
-    if not isinstance(reply,WireReply) or reply.delivery_uncertain or reply.status_code!=200 or type(reply.body) is not dict:
+    if (not isinstance(reply,WireReply) or reply.delivery_uncertain or reply.error_class is not None
+            or type(reply.status_code) is not int or reply.status_code!=200 or type(reply.body) is not dict):
         return uncertain
     obj=reply.body
     if obj.get("model")!=WIRE_ALIAS or "error" in obj or _unexpected_cost(obj):
@@ -192,21 +194,19 @@ def certify_response(reply,wire):
         return uncertain
     invalid=VendorResult("invalid",i,o)
     try:
-        import json
         choices=obj["choices"]
         if type(choices) is not list or len(choices)!=1 or type(choices[0]) is not dict:
             return invalid
         choice,=choices
         message=choice["message"]
-        if (type(message) is not dict or "error" in choice or message.get("thinking") or message.get("reasoning_content")
-            or message.get("tool_calls") or message.get("function_call") or message.get("refusal")):
+        if "error" in choice or has_side_content(message):
             return uncertain
         if message.get("role")!="assistant" or choice.get("finish_reason")!="stop":
             return invalid
         raw=message["content"]
         if type(raw) is not str or len(raw)>4000:
             return invalid
-        payload=json.loads(raw,object_pairs_hook=_pairs)
+        payload=closed_response_object(raw,max_chars=4000)
         if type(payload) is not dict or payload.keys()!={"quotes"} or type(payload["quotes"]) is not list:
             return invalid
         items=payload["quotes"]
@@ -286,13 +286,15 @@ async def deliver_public(env,source,grant,*,intent,language,native,platform_curr
     The native writer owns the account hold, 15/day and final publication.
     """
     def active():
-        return (isinstance(env,Mapping) and type(grant) is PublicPolicy and
+        return (isinstance(env,Mapping) and type(grant) is PublicPolicy and grant.funding_mode in (ONE_SHOT,BOUNDED) and
                 env.get(GATE)==MODE and env.get("VERCEL")=="1" and
                 env.get("VERCEL_ENV")==env.get("VERCEL_TARGET_ENV")=="production"
                 and env.get("VERCEL_GIT_COMMIT_SHA")==grant.build_sha
                 and env.get("VERCEL_DEPLOYMENT_ID")==grant.deployment
                 and env.get("SMARTCAMPUS_PRODUCTION_SUPABASE_REF")==grant.tenant
                 and env.get("SMARTCAMPUS_ASSISTANT_PERSONAL_METER_GATE")=="personal-canonical-v1"
+                and (grant.funding_mode!=BOUNDED or env.get(BOUNDED_GATE)==BOUNDED_GATE_VALUE
+                     and _digest(grant.aggregate_policy_sha))
                 and grant.reviewed_at<=clock()<grant.expires_at and platform_current(source,grant) is True)
     async def freshly_current():
         return active() and (refresh_authority is None or await refresh_authority() is True) and active()

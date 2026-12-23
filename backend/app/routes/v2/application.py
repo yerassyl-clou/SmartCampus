@@ -62,6 +62,10 @@ if service:
             from .phase2_axforge import bind_phase2_axforge
             if bind_phase2_axforge(api, os.environ):
                 preview_needs_platform_identity = True
+        if os.getenv("SMARTCAMPUS_PHASE2_PREVIEW_NATIVE_PDF_GATE") == "phase2-preview-native-pdf-upload-v1":
+            from ...services.assistant.phase2_native_source_proof import bind_phase2_native_proof
+            if bind_phase2_native_proof(api,os.environ):
+                preview_needs_platform_identity = True
         if preview_needs_platform_identity:
             from ...services.assistant.production_bootstrap import FunctionIdentityBoundary
             api.add_middleware(FunctionIdentityBoundary)

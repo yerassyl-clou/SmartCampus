@@ -2,6 +2,7 @@ import React, {useEffect,useMemo,useRef,useState} from 'react'
 import {Action} from '../../app/components.jsx'
 import {assistantDocumentRow,assistantStatusRow} from './chatClient.js'
 import {assistantLabel,providerLabel} from './assistantCopy.js'
+import {assistantMode} from './assistantMode.js'
 
 const docState = status => status==='ready'?'ready':status==='failed'?'incomplete':'processing'
 
@@ -27,8 +28,9 @@ export function useAssistant({client,courseId,conversation,readRows,readyVersion
   const checking = statusView?.scope!==scope || statusView.checking
   const primaryOffered = statusView?.scope===scope && statusView.primaryOffered===true
   const prefs = preference?.scope===scope ? preference : {}
-  const {allowRecent=false,includeRecent=false}=prefs
-  const active = prefs.active ?? (pendingSourceId ? true : pendingOrdinary ? false : primaryOffered)
+  const {allowRecent=false,includeRecent=false,localSelected}=prefs
+  const {active,localOnly} = assistantMode({status,checking,preferred:prefs.active,primaryOffered,
+    pendingSourceId,pendingOrdinary})
   const resolvingDefault = prefs.active===undefined && !pendingSourceId && !pendingOrdinary && checking && !status
   const docs = docView?.scope===scope && docView.readyVersion===readyVersion ? docView : {}
   const write = writeView?.scope===scope ? writeView : {}
@@ -138,7 +140,7 @@ export function useAssistant({client,courseId,conversation,readRows,readyVersion
   }
 
   return {
-    status, checking, active, resolvingDefault, choose, docs, selectedDoc, selected, allowRecent, includeRecent,
+    status, checking, active, localOnly, localSelected, resolvingDefault, choose, docs, selectedDoc, selected, allowRecent, includeRecent,
     recheck, consent, write, consentEpoch,
     clearDocs:()=>{
       setDocuments({scope,readyVersion,loading:true})

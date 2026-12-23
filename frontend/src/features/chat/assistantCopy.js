@@ -3,6 +3,9 @@ export const providerLabel = {
 }
 
 const copy = {
+  localSource:['Local source','Локальный источник','Жергілікті дереккөз'],
+  localSourceChoose:['Choose a document or name its exact filename','Выберите документ или укажите точное имя файла','Құжатты таңдаңыз немесе файлдың нақты атауын көрсетіңіз'],
+  offlineLocalMode:['Syllabus AI is unavailable. Search course materials locally; no question or document is sent to external AI.','ИИ по силлабусу недоступен. Поиск по материалам курса выполняется локально: вопрос и документ не передаются внешнему ИИ.','Силлабус ЖИ қолжетімсіз. Курс материалдарынан жергілікті іздеу жүргізіледі: сұрақ пен құжат сыртқы ЖИ-ге жіберілмейді.'],
   checkingMode:['Checking whether syllabus AI is available…','Проверяем доступность ИИ по силлабусу…','Силлабусқа арналған ЖИ қолжетімділігін тексеріп жатырмыз…'],
   ordinaryMode:['Use ordinary chat','Использовать обычный чат','Кәдімгі чатты пайдалану'],
   title:['AI for syllabus','ИИ по силлабусу','Силлабусқа арналған ЖИ'],

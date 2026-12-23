@@ -183,3 +183,44 @@ def test_invalidated_latest_row_stops_actual_factory_before_credential(lab, monk
     lab.reader.rows["issue"] = {"sequence":8,"disabled":True,"capsule":None}
     blocked = issue._send(candidate,timeout_seconds=0.8)
     assert blocked.delivery_uncertain is True and not lab.env.protected_reads
+
+
+@pytest.mark.parametrize('primary,unrevoked,withdraw_reader,expected', [
+    (True,True,True,'assistant_unavailable'),
+    (False,True,True,'assistant_disabled'),
+    (True,False,True,'assistant_disabled'),
+    (True,True,False,'assistant_disabled'),
+])
+def test_expired_issue_is_known_pre_dispatch_only_with_current_revoke_and_prior_consent(
+        lab,monkeypatch,primary,unrevoked,withdraw_reader,expected):
+    from datetime import datetime,timezone
+    from backend.app.routes.v2.assistant import AssistantQuestion, AssistantStatus, ConsentState
+    now = datetime.now(timezone.utc)
+    lab.reader.rows['issue']['capsule'] = lab.tokens.sign('issue',changes={
+        'attestation_sha256':lab.digest, 'iat':lab.tokens.now-300, 'nbf':lab.tokens.now-250,
+        'exp':lab.tokens.now-10,
+    })
+    if not withdraw_reader:
+        lab.reader.rows['revoke'] = {'sequence':8,'disabled':True,'capsule':None}
+    reads = []
+    def status(self,*,actor):
+        reads.append(actor)
+        return AssistantStatus(available=False, used=0 if primary else None,
+            consent=ConsentState(has_unrevoked=unrevoked),resets_at=now,server_time=now)
+    monkeypatch.setattr(binding.PostgresAssistant,'status',status)
+    monkeypatch.setattr(rr,'production_assistant',lambda *_a,**_kw:pytest.fail('issue composition after expiry'))
+    question=AssistantQuestion(question='When is the project due?',locale='en',document_id=str(uuid4()))
+    error(expected, lambda:lab.svc.ask(actor=ACTOR,key=uuid4(),thread_id=uuid4(),payload=question))
+    assert reads==([ACTOR] if withdraw_reader else [])
+    assert not lab.env.protected_reads
+
+
+def test_disabled_from_already_composed_issue_is_not_reclassified(lab,monkeypatch):
+    from backend.app.routes.v2.assistant import AssistantQuestion
+    class Issue:
+        def ask(self,**kw):
+            raise AssistantFailure('assistant_disabled')
+    monkeypatch.setattr(lab.svc,'_issue',lambda actor:Issue())
+    monkeypatch.setattr(lab.svc,'_revoke',lambda actor:pytest.fail('not known pre-dispatch'))
+    question=AssistantQuestion(question='When is the project due?',locale='en',document_id=str(uuid4()))
+    error('assistant_disabled',lambda:lab.svc.ask(actor=ACTOR,key=uuid4(),thread_id=uuid4(),payload=question))

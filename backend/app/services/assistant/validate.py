@@ -1697,6 +1697,233 @@ def _focused_original_partial(
     )
 
 
+
+# Missing-output recovery is deliberately not the claim/quote recovery above.
+# Only a literal, single question about one named deadline can ask for a local
+# date line. No semantic answer, inferred date, translation, or broad lookup.
+_MISSING_DEADLINE_QUESTIONS = {
+    "en": {
+        "project": frozenset((
+            "what is the project deadline", "when is the project deadline",
+            "what is the deadline for the project", "when is the project due",
+            "what is the project submission deadline", "when is the project submission deadline",
+            "when must the project be submitted",
+        )),
+        "final_project": frozenset((
+            "what is the final project deadline", "when is the final project deadline",
+            "when is the final project due", "what is the final project submission deadline",
+        )),
+        "submission": frozenset((
+            "what is the submission deadline", "when is the submission deadline",
+            "what is the submission cutoff", "when is the submission cutoff",
+        )),
+    },
+    "ru": {
+        "project": frozenset((
+            "когда дедлайн проекта", "какой дедлайн проекта", "когда срок сдачи проекта",
+            "какой срок сдачи проекта", "когда нужно сдать проект", "когда сдавать проект",
+            "какого числа сдавать проект", "когда крайний срок сдачи проекта",
+        )),
+        "final_project": frozenset((
+            "когда дедлайн финального проекта", "когда сдавать финальный проект",
+            "когда срок сдачи финального проекта", "когда нужно сдать финальный проект",
+        )),
+        "submission": frozenset((
+            "когда дедлайн сдачи", "когда срок сдачи", "какой срок сдачи",
+            "когда крайний срок сдачи",
+        )),
+    },
+}
+_MISSING_DEADLINE_LABELS = {
+    "project": (
+        r"(?:the )?project (?:submission )?deadline|"
+        r"(?:дедлайн|(?:крайний )?срок сдачи) проекта"
+    ),
+    "final_project": (
+        r"(?:the )?final project (?:submission )?deadline|"
+        r"(?:дедлайн|(?:крайний )?срок сдачи) финального проекта"
+    ),
+    "submission": (
+        r"(?:the )?submission (?:deadline|cutoff)|"
+        r"(?:дедлайн сдачи|(?:крайний )?срок сдачи)"
+    ),
+}
+_MISSING_DEADLINE_FRAMES = {
+    name: re.compile(rf"(?:{label})(?: is|\s*[:|—–-])\s*@\.?")
+    for name, label in _MISSING_DEADLINE_LABELS.items()
+}
+_DEADLINE_SUBJECT = re.compile(r"\b(?:projects?|submission\w*|проект\w*|сдач\w*|жоба\w*|тапсыру\w*)\b", re.I)
+_DEADLINE_SIGNAL = re.compile(
+    r"\b(?:due|deadlines?|cutoffs?|extensions?|reschedul\w*|postpon\w*|defer\w*|delay\w*|"
+    r"дедлайн\w*|срок\w*|перенос\w*|перенес\w*|отлож\w*|продлен\w*|мерзім\w*)\b", re.I,
+)
+_DEADLINE_DATEISH = re.compile(
+    rf"(?<!\w)(?:\d{{1,2}}[./-]\d{{1,2}}(?!\d)|\d{{4}}-\d{{1,2}}|"
+    rf"{_MONTH}\s+\d{{1,2}}|\d{{1,2}}\s+{_MONTH})(?!\w)|"
+    r"\b(?:next|last|this) (?:week|monday|tuesday|wednesday|thursday|friday|saturday|sunday)\b|"
+    r"\b(?:следующ\w*|прошл\w*|эт\w*) (?:недел\w*|понедельник\w*|пятниц\w*)\b",
+    re.I,
+)
+# Whole-source headings are not reliably scoped by stored text. A different
+# draft/conditional schedule makes this special recovery unsafe even if the
+# date line itself is several extraction spans away. Do not broaden this
+# veto to normal verified answers.
+_DEADLINE_UNCERTAIN_HEADER = re.compile(
+    r"^(?:[#>*-]{1,6}\s*)?"
+    r"(?:(?:appendix|section|приложение|раздел)\s*[\w.-]{0,8}\s*[:.)—–-]\s*)?"
+    r"(?:(?:old|prior|previous|earlier|former|outdated|superseded|obsolete|archived|draft|"
+    r"conditional|alternative|tentative|provisional|sample|example)\s*"
+    r"(?:(?:grading|assessment|course|project(?: submission)?|submission) (?:schedule|policy|scheme)|"
+    r"schedule|deadlines?|dates?|assessment|project(?: submission)?|submission|syllabus|only)?"
+    r"(?:\s+version)?(?:\s*[:.;,()—–-]|$)|"
+    r"(?:if\s|only (?:if|for|when)\s|for .{1,65} only\b)|"
+    r"(?:условн\w*|альтернативн\w*|предварительн\w*|стар\w*|архивн\w*|чернов\w*)\s*"
+    r"(?:расписани\w*|срок\w*|дедлайн\w*|проект\w*|силлабус\w*)?(?:\s*[:.;,()—–-]|$)|"
+    r"(?:если\s|только (?:если|для|при)\s))",
+    re.I,
+)
+
+
+# Distant section qualifiers and unlabelled hand-in dates can apply to an
+# otherwise exact line. Their absence is checked across the selected source,
+# not by assuming a nearest-N-line section boundary.
+_DEADLINE_GROUP_HEADER = re.compile(
+    r"^(?:[#>*-]{1,6}\s*)?"
+    r"(?:(?:appendix|section|приложение|раздел)\s*[\w.-]{0,8}\s*[:.)—–-]\s*)?"
+    r"(?:(?:course )?(?:schedule|calendar|timetable|deadlines?|dates?|assessment(?: schedule)?|"
+    r"расписани\w*|график\w*|календар\w*|срок\w*)(?:\s+(?:for|of|для)\s+|\s*[(\[:—–-]\s*)"
+    r"(?:the )?(?:groups?|sections?|cohorts?|tracks?|streams?|групп\w*|поток\w*|подгрупп\w*)\s+[\w.-]+|"
+    r"(?:for |для )?(?:group|section|cohort|track|stream|группа|группы|поток|подгруппа)\s+[\w.-]+"
+    r"(?:\s*[:—–-]\s*(?:schedule|calendar|timetable|deadlines?|dates?|расписани\w*|график\w*|срок\w*).*)?|"
+    r"(?:group|section|cohort|track|stream|группа|поток)\s+[\w.-]+\s+(?:only|schedule|"
+    r"calendar|timetable|deadlines?|dates?|расписани\w*|график\w*|срок\w*))"
+    r"(?:\s*[:.;,()—–-]|\s*$)",
+    re.I,
+)
+_DEADLINE_HANDIN = re.compile(
+    r"\b(?:hand(?:ed|ing)?[ -]in|turn(?:ed|ing)?[ -]in|submit(?:ted|ting)?|upload(?:ed|ing)?|submission|"
+    r"сдать|сда[её]т\w*|предоставить|отправить)\b", re.I,
+)
+_DEADLINE_TIME_WORD = re.compile(
+    r"\b(?:by|before|on|until)\s+(?:monday|tuesday|wednesday|thursday|friday|saturday|sunday|midnight|noon)\b|"
+    r"\bдо\s+(?:понедельника|вторника|среды|четверга|пятницы|субботы|воскресенья|полуночи)\b", re.I,
+)
+_DEADLINE_SCHEDULE = re.compile(r"\b(?:schedule|calendar|timetable|расписани\w*|календар\w*|график\w*)\b", re.I)
+_DEADLINE_SCHEDULE_UNCERTAIN = re.compile(
+    r"\b(?:preliminary|tentative|provisional|subject to|may be revised|can be revised|may be amended|"
+    r"may change|can change|not final|approximate|"
+    r"предварительн\w*|ориентировочн\w*|может измениться|может быть изменен\w*)\b", re.I,
+)
+
+
+def _missing_deadline_scope_clear(snapshot: FullSyllabusContext, original: str, requested: str) -> bool:
+    if _focused_stale_section(snapshot.full_text):
+        return False
+    previous = ""
+    for raw in snapshot.full_text.splitlines():
+        if raw.strip() == original:
+            previous = _key(raw)
+            continue
+        # Normalization can only veto, never create a positive date fact.
+        line = _key(_FOCUSED_HEADING_FORMAT.sub("", normalize("NFKC", raw)))
+        if not line:
+            continue
+        adjacent = previous + " " + line
+        if (_DEADLINE_UNCERTAIN_HEADER.match(line) or _DEADLINE_GROUP_HEADER.match(line)
+                or (previous and _DEADLINE_GROUP_HEADER.match(adjacent))
+                or (_DEADLINE_SCHEDULE.search(adjacent) and _DEADLINE_SCHEDULE_UNCERTAIN.search(adjacent))):
+            return False
+        dateish = bool(_DATE.search(line) or _DEADLINE_DATEISH.search(line) or _weeks(line)
+                       or _DEADLINE_TIME_WORD.search(line))
+        signal, subject = bool(_DEADLINE_SIGNAL.search(line)), bool(_DEADLINE_SUBJECT.search(line))
+        handin = bool(_DEADLINE_HANDIN.search(line))
+        other_assessment = _labels(line) & (_ASSESSMENTS - {"project"})
+        if (dateish and (handin or _DEADLINE_HANDIN.search(previous))
+                and (requested == "submission" or subject or not other_assessment)):
+            return False  # unscoped or same-subject hand-in date, including a split line
+        if subject and (signal or dateish):
+            return False  # another statement (even the same date) is not a unique proof
+        if dateish and _DEADLINE_SUBJECT.search(previous):
+            return False  # another possible split deadline
+        if signal and not other_assessment:
+            return False  # unscoped second deadline is not assigned to this field
+        if (signal or subject or re.search(r"\b(?:dates?|дат\w*)\b", line)) and (
+                _FOCUSED_SCOPE_VETO.search(line)
+                or _flags(line) & {"exception", "negated", "optional"}
+                or re.search(r"\b(?:tentative|provisional|may change|can change|guidelines only|предварительн\w*|может измениться)\b", line)):
+            return False
+        previous = line
+    return True
+
+
+def _local_missing_deadline(
+    content: str, snapshot: FullSyllabusContext, *, locale: Locale, question: str,
+) -> ValidatedAnswer | None:
+    """Known explicit provider 'missing' plus one exact local date line, or unchanged missing.
+
+    Caller must enforce provider production, complete selected source, no
+    recent/task/follow-up context, exact current release and metered result.
+    Publication still uses the existing source/consent/release and offset
+    checks in the same settlement/message/receipt transaction.
+    """
+    if (locale not in _MISSING_DEADLINE_QUESTIONS or snapshot.coverage != "manifest_verified"
+            or not _safe_quote_for_text(question) or any(ord(c) < 32 for c in question)
+            or _FOCUSED_HEADING_FORMAT.search(question)):
+        return None
+    key = _key(question).removesuffix("?")
+    requested = [field for field, questions in _MISSING_DEADLINE_QUESTIONS[locale].items()
+                 if key in questions]
+    if len(requested) != 1:
+        return None
+    reply = _decode(content)
+    if (reply.status != "missing" or reply.claims
+            or (reply.note.strip() and not _safe_quote_for_text(reply.note))):
+        return None
+
+    frame = _MISSING_DEADLINE_FRAMES[requested[0]]
+    originals = []
+    for raw in snapshot.full_text.splitlines():
+        line = raw.strip()
+        if not line or len(line) > 180 or _FOCUSED_HEADING_FORMAT.search(line):
+            continue
+        normalized = _key(line)
+        dates = tuple(_DATE.finditer(normalized))
+        if len(dates) != 1 or not frame.fullmatch(_DATE.sub("@", normalized)):
+            continue
+        try:
+            # Full calendar date only; invalid, relative, ambiguous and
+            # yearless dates cannot prove a delivery deadline.
+            value = _date_key(dates[0])
+        except ValueError:
+            return None
+        if (len(value) != 10 or _values(line) != ((value, "date"),)
+                or _flags(line) or not _safe_quote_for_text(line)):
+            return None
+        originals.append(line)
+    if len(originals) != 1:
+        return None
+    original, = originals
+    if not _missing_deadline_scope_clear(snapshot, original, requested[0]):
+        return None
+    located = _locate(original, snapshot, [span.start for span in snapshot.spans])
+    if len(located.ranges) != 1 or original != located.surrounding.strip():
+        return None
+    index, start, end = located.ranges[0]
+    if not _focused_neighbors_clear(snapshot, index, start, end):
+        return None
+    _require_conflicts("partial", [original], snapshot)
+    span = snapshot.spans[index]
+    if span.excerpt[start:end] != original:
+        return None
+    digest = sha256((span.locator + "\x00" + original).encode()).hexdigest()
+    intro = {
+        "en": "The AI reply did not confirm the deadline. Local exact excerpt from the selected syllabus (not an AI-generated claim):",
+        "ru": "AI не подтвердил срок. Локальная точная выдержка из выбранного силлабуса (не утверждение AI):",
+    }[locale]
+    return ValidatedAnswer("partial", "grounded", intro + "\n«" + original + "» [1]",
+                           (Citation(span.chunk_id, span.locator, start, end, digest),))
+
+
 def validate_for_delivery(
     content: str, snapshot: FullSyllabusContext, *, locale: Locale, question: str,
     allow_focused_original_partial: bool = False,

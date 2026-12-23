@@ -15,9 +15,9 @@ from psycopg import Error as DatabaseError
 
 from ...data.assistant_release_pg import ReleaseSequencePin
 from ...data.workspace_pg import transaction
-from ...routes.v2.assistant import AssistantFailure, DisabledAssistant
+from ...routes.v2.assistant import AssistantFailure, AssistantQuestion, AssistantStatus, DisabledAssistant
 from .production_binding import (
-    ProductionAuthorization, ProductionRevocationAuthorization,
+    ProductionAuthorization, ProductionRevocationAuthorization, ProductionRevocationAssistant,
     _ready_host, production_assistant, production_revoke_only_assistant,
 )
 from .release_capsule import (
@@ -212,5 +212,21 @@ class ProductionApprovalResolver:
     def ask(self, *, actor, key, thread_id, payload):
         issue = self._issue(actor)
         if issue is None:
-            raise AssistantFailure("assistant_disabled")
+            # This is the only known pre-dispatch denial here: no issue was
+            # composed, and no provider or operation was touched. A valid
+            # revocation-only reader can confirm prior unrevoked consent and
+            # the primary workspace agreement. The existing local fallback
+            # route must independently verify the source and same-key receipt.
+            # Never translate a failure from issue.ask() after any dispatch.
+            known_local = False
+            if type(payload) is AssistantQuestion:
+                try:
+                    revoke = self._revoke(actor)
+                    if type(revoke) is ProductionRevocationAssistant:
+                        status = revoke.status(actor=actor)
+                        known_local = (type(status) is AssistantStatus and status.available is False
+                                       and status.used is not None and status.consent.has_unrevoked is True)
+                except (AssistantFailure, HTTPException, DatabaseError, TypeError, ValueError):
+                    pass
+            raise AssistantFailure("assistant_unavailable" if known_local else "assistant_disabled")
         return issue.ask(actor=actor, key=key, thread_id=thread_id, payload=payload)

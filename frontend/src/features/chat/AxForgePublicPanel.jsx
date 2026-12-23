@@ -1,28 +1,54 @@
 import React, {useEffect,useRef,useState} from 'react'
-import {publicAxIntents} from './chatClient.js'
+import {publicAxIntents,publicAxQuestions} from './chatClient.js'
 
 const copy = {
   en: {title:'Public syllabus excerpts',consent:'Allow AxForge for this public syllabus',revoke:'Withdraw AxForge consent',
     closed:'AxForge is not available for this material.',send:'Find excerpts',intent:'Syllabus topic',
     pending:'Availability or delivery could not be confirmed. No request will be resent automatically.',
     check:'Check saved answer',saved:'Answer verified in course chat history.',limited:'The shared limit was reached.',
-    summary:'Overview',objective:'Objectives',assessment:'Grading',submission:'Deadlines',deliverable:'Final deliverable'},
+    one:'One approved request for this public pilot.',repeated:'A new request is available only after the previous request is accounted for.',
+    invalid:'No verified answer was saved. A completed request may still count toward your limit.',
+    chooseSource:'Choose the reviewed public syllabus for AxForge before asking.',
+    selectedSource:'AxForge selected public source',useSource:'Use this reviewed public syllabus',
+    localLabel:'Temporary local excerpts (not an AI reply or saved history).',localInvalid:'AxForge did not return a verified answer; that completed request may count.',
+    localCancelled:'The external request was cancelled before dispatch.'},
   ru: {title:'Выдержки из открытого силлабуса',consent:'Разрешить AxForge для этого открытого силлабуса',
     revoke:'Отозвать согласие на AxForge',closed:'AxForge недоступен для этого материала.',send:'Найти выдержки',
     intent:'Раздел силлабуса',pending:'Не удалось подтвердить ответ. Запрос не будет отправлен повторно автоматически.',
     check:'Проверить сохранённый ответ',saved:'Ответ подтверждён в истории чата курса.',limited:'Общий лимит исчерпан.',
-    summary:'Обзор',objective:'Цели',assessment:'Оценивание',submission:'Сроки',deliverable:'Итоговая работа'},
+    one:'Для этого пилота разрешён один запрос.',repeated:'Новый запрос доступен только после учёта предыдущего.',
+    invalid:'Проверенный ответ не сохранён. Завершённый запрос всё равно может учитываться в лимите.',
+    chooseSource:'Сначала выберите проверенный открытый силлабус для AxForge.',
+    selectedSource:'Выбранный открытый источник AxForge',useSource:'Выбрать этот проверенный открытый силлабус',
+    localLabel:'Временные локальные выдержки (не ответ ИИ и не сохранённая история).',localInvalid:'AxForge не вернул проверенный ответ; завершённый запрос может учитываться.',
+    localCancelled:'Внешний запрос отменён до отправки.'},
   kk: {title:'Ашық силлабустан үзінділер',consent:'Осы ашық силлабус үшін AxForge-қа рұқсат беру',
     revoke:'AxForge келісімін қайтарып алу',closed:'AxForge бұл материал үшін қолжетімді емес.',send:'Үзінділерді табу',
     intent:'Силлабус бөлімі',pending:'Жауап расталмады. Сұрау автоматты түрде қайталанбайды.',check:'Сақталған жауапты тексеру',
     saved:'Жауап курс чатының тарихында расталды.',limited:'Ортақ лимитке жеттіңіз.',
-    summary:'Шолу',objective:'Мақсаттар',assessment:'Бағалау',submission:'Мерзімдер',deliverable:'Қорытынды жұмыс'},
+    one:'Осы сынаққа бір сұрауға рұқсат берілген.',repeated:'Алдыңғы сұрау есепке алынған соң ғана жаңа сұрау қолжетімді.',
+    invalid:'Расталған жауап сақталмады. Аяқталған сұрау лимитке есептелуі мүмкін.',
+    chooseSource:'Алдымен AxForge үшін тексерілген ашық силлабусты таңдаңыз.',
+    selectedSource:'AxForge үшін таңдалған ашық дереккөз',useSource:'Осы тексерілген ашық силлабусты таңдау',
+    localLabel:'Уақытша жергілікті үзінділер (AI жауабы немесе сақталған тарих емес).',localInvalid:'AxForge расталған жауап бермеді; аяқталған сұрау есепке алынуы мүмкін.',
+    localCancelled:'Сыртқы сұрау жіберілмей тоқтатылды.'},
 }
 
-export function AxForgePublicPanel({client,thread,locale,locked,onReceipt,onCheck}) {
+export function AxForgePublicPanel({client,thread,locale,locked,selectedDocumentId,readyDocuments=[],onReceipt,onCheck,renderSource}) {
   const lang=Object.hasOwn(copy,locale) ? locale : 'en'
   const t=copy[lang]
   const [scope,setScope]=useState(null)
+  const [explicitSource,setExplicitSource]=useState(null)
+  const [localExcerpt,setLocalExcerpt]=useState(null)
+  // Public Ax never depends on the primary provider being available. Its
+  // choices are limited to the one approved source also present in the
+  // currently verified Ready course inventory. An independent choice is
+  // explicit, tied to source version+thread, and stored only for this panel.
+  const reviewed=readyDocuments.find(row=>row.id===scope?.document_id && typeof row.title==='string' &&
+    Number.isSafeInteger(row.version) && row.version>=1)
+  const exactSelection=!!reviewed && (reviewed.id===selectedDocumentId ||
+    explicitSource?.thread===thread && explicitSource.document===reviewed.id &&
+    explicitSource.version===reviewed.version && explicitSource.notice===scope.notice.sha256)
   const [intent,setIntent]=useState('summary')
   const [status,setStatus]=useState('')
   const [busy,setBusy]=useState(false)
@@ -55,33 +81,62 @@ export function AxForgePublicPanel({client,thread,locale,locked,onReceipt,onChec
   }
 
   function consent(accepted) {
-    if (!scope || (accepted && (!scope.available || scope.accepted || locked))) return
+    if (!scope || (accepted && (!scope.available || !exactSelection || scope.accepted || locked))) return
+    if (!accepted) { setExplicitSource(null); setLocalExcerpt(null) }
     perform(async signal=>{
-      await client.publicAxConsent(thread,{accepted,notice_sha:scope.notice.sha256},{idempotencyKey:crypto.randomUUID(),signal})
+      await client.publicAxConsent(thread,{accepted,notice_sha:scope.notice.sha256,
+        ...(accepted?{document_id:scope.document_id}:{})},{idempotencyKey:crypto.randomUUID(),signal})
       signal.throwIfAborted()
       if (accepted) setScope(await client.publicAxStatus(thread,{signal}))
       else setScope(old=>old && {...old,accepted:false,withdrawable:false})
     })
   }
 
+  async function refreshAfterKnown(signal, clearCode) {
+    // Never reopen from a stale offer or after unknown usage. Only a fresh
+    // authenticated positive read can reopen a bounded recurring control.
+    setScope(old=>old && {...old,available:false})
+    setStatus(clearCode)
+    if (scope?.capacity_mode!=='bounded_nonrenewing') return
+    try {
+      const next=await client.publicAxStatus(thread,{signal})
+      if (!signal.aborted && next.capacity_mode==='bounded_nonrenewing') setScope(next)
+    } catch {
+      // Preserve the verified result/revoke option, keep the next send closed.
+    }
+  }
+
   function send() {
-    if (!scope?.available || !scope.accepted || locked || pending.current || inflight.current) return
+    if (!scope?.available || !scope.accepted || !exactSelection || locked || pending.current || inflight.current) return
     const key=crypto.randomUUID()
+    setLocalExcerpt(null)
     pending.current=key
     perform(async signal=>{
       try {
-        const message=await client.publicAxSend(thread,{intent,language:lang},{idempotencyKey:key,signal})
+        const message=await client.publicAxSend(thread,{intent,language:lang,document_id:scope.document_id},{idempotencyKey:key,signal})
+        signal.throwIfAborted()
+        if (message.kind==='local_public_excerpt') {
+          // This is not an AssistantMessage, never write history or report an
+          // AxForge success. Only the known native terminal reply clears pending.
+          pending.current=null
+          setLocalExcerpt({thread,document:reviewed.id,version:reviewed.version,notice:scope.notice.sha256,...message})
+          if (message.reason==='known_invalid') await refreshAfterKnown(signal,'')
+          else setScope(old=>old && {...old,available:false})
+          return
+        }
         await onReceipt(key,message.id,signal)
         signal.throwIfAborted()
         pending.current=null
-        setScope(old=>old && {...old,available:false}) // one dated nonrenewing public account slot
-        setStatus('saved')
+        await refreshAfterKnown(signal,'saved')
       } catch(error) {
         if (signal.aborted) return
         if (['assistant_daily_limit','assistant_rate_limit','unavailable_before_mark','route_unverified','capacity_unverified','personal_window_refresh'].includes(error?.code)) {
           pending.current=null
           if (error.code==='capacity_unverified') setScope(old=>old && {...old,available:false})
           setStatus(error?.code?.endsWith('_limit') || error.code==='capacity_unverified'?'limited':'closed')
+        } else if (error?.code==='invalid' || error?.code==='discarded') {
+          pending.current=null  // definite settled native result, never automatic resend
+          await refreshAfterKnown(signal,'invalid')
         } else setStatus('pending')
       }
     })
@@ -94,28 +149,48 @@ export function AxForgePublicPanel({client,thread,locale,locked,onReceipt,onChec
       if (await onCheck(key,signal)) {
         signal.throwIfAborted()
         pending.current=null
-        setScope(old=>old && {...old,available:false}) // readback cannot re-arm the consumed slot
-        setStatus('saved')
+        await refreshAfterKnown(signal,'saved')
       } else setStatus('pending')
     })
   }
 
   if (!scope || (!scope.available && !scope.withdrawable)) return null
+  const localVisible=localExcerpt && scope.accepted && exactSelection &&
+    localExcerpt.thread===thread && localExcerpt.document===reviewed?.id &&
+    localExcerpt.version===reviewed.version && localExcerpt.notice===scope.notice.sha256
   return <details className="sc-assistant-panel">
     <summary>{t.title} · AxForge</summary>
     <p lang={lang}>{scope.notice.disclosure[lang]}</p>
+    {scope.capacity_mode==='bounded_nonrenewing' && <small>{t.repeated}</small>}
+    {scope.capacity_mode==='single_use_no_rollover' && <small>{t.one}</small>}
     {scope.withdrawable && <button type="button" className="sc-action" disabled={busy} onClick={()=>consent(false)}>{t.revoke}</button>}
+    {scope.available && reviewed && <>
+      <p>{t.selectedSource}: <span dir="auto">{reviewed.title}</span></p>
+      {!exactSelection && <button type="button" className="sc-action" disabled={busy || locked || !!pending.current}
+        onClick={()=>setExplicitSource({thread,document:reviewed.id,version:reviewed.version,notice:scope.notice.sha256})}>
+        {t.useSource}</button>}
+    </>}
+    {scope.available && !exactSelection && <p role="status">{t.chooseSource}</p>}
     {scope.accepted ? <>
-      {scope.available && <>
+      {scope.available && exactSelection && <>
         <label>{t.intent}{' '}
           <select value={intent} onChange={e=>setIntent(e.target.value)} disabled={locked || busy || !!pending.current}>
-            {publicAxIntents.map(value=><option value={value} key={value}>{t[value]}</option>)}
+            {publicAxIntents.map(value=><option value={value} key={value}>{publicAxQuestions[lang][value]}</option>)}
           </select>
         </label>
         <button type="button" className="sc-action" disabled={locked || busy || !!pending.current} onClick={send}>{t.send}</button>
       </>}
-    </> : <button type="button" className="sc-action" disabled={locked || busy || !scope.available} onClick={()=>consent(true)}>{t.consent}</button>}
+    </> : <button type="button" className="sc-action" disabled={locked || busy || !scope.available || !exactSelection} onClick={()=>consent(true)}>{t.consent}</button>}
     {!!pending.current && <button type="button" className="sc-action" disabled={busy} onClick={check}>{t.check}</button>}
     {!!status && <p role="status">{t[status]}</p>}
+    {localVisible && <section aria-live="polite">
+      <p><strong>{t.localLabel}</strong></p>
+      <p>{localExcerpt.reason==='known_invalid'?t.localInvalid:t.localCancelled}</p>
+      {localExcerpt.citations.map((citation,index)=><div key={citation.chunk_id}>
+        <blockquote dir="auto">{citation.quote}</blockquote>
+        <small>{citation.page_or_section}</small>
+        {renderSource?.(citation,index)}
+      </div>)}
+    </section>}
   </details>
 }

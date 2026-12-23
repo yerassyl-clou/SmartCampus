@@ -199,10 +199,10 @@ def test_actual_authenticated_route_rejects_free_fields_and_accepts_revoke_only(
     env,source,proof=case()
     class Service:
         def __init__(self): self.calls=[]
-        async def scope_status(self,a,t): return (False,False,True)
-        async def save_consent(self,a,t,k,accepted): self.calls.append(("consent",accepted));return not accepted
-        async def public_message(self,a,t,k,intent,language):
-            self.calls.append(("msg",intent,language));return d.PublicOutcome("unavailable_before_mark")
+        async def scope_status(self,a,t): return (False,False,True,"closed",None)
+        async def save_consent(self,a,t,k,accepted,doc): self.calls.append(("consent",accepted,doc));return not accepted
+        async def public_message(self,a,t,k,intent,language,doc):
+            self.calls.append(("msg",intent,language,doc));return d.PublicOutcome("unavailable_before_mark")
     service=Service()
     api=FastAPI()
     assert not install_public_axforge_router(api,env|{"VERCEL_ENV":"preview"},service)
@@ -215,10 +215,10 @@ def test_actual_authenticated_route_rejects_free_fields_and_accepts_revoke_only(
     assert client.get(path).json()["data"]["available"] is False
     assert client.get(path).headers["Cache-Control"]=="no-store"
     assert client.get(path+"?url=x").status_code==422
-    assert client.post(path,headers=headers,json={"intent":"summary","language":"ru","question":"raw"}).status_code==422
-    assert client.post(path,headers=headers,json={"intent":"summary","language":"ru"}).status_code==409
+    assert client.post(path,headers=headers,json={"intent":"summary","language":"ru","document_id":str(source.document),"question":"raw"}).status_code==422
+    assert client.post(path,headers=headers,json={"intent":"summary","language":"ru","document_id":str(source.document)}).status_code==409
     assert client.post(path+"/consent",headers=headers,json={"notice":d.NOTICE,"accepted":False,"notice_sha":DIGEST}).status_code==200
-    assert service.calls==[("msg","summary","ru"),("consent",False)]
+    assert service.calls==[("msg","summary","ru",source.document),("consent",False,None)]
 
 
 def test_publish_citation_must_reopen_same_document_and_unique_original_offsets():
@@ -254,3 +254,23 @@ def test_determinate_native_pre_mark_refusal_only_releases_owned_unmarked_slot(m
     writer.mark_public=mark
     assert deploy(env,source,proof,writer).result==expected
     assert ("cancel" in writer.calls) is closed
+
+
+def test_recurring_runtime_will_not_arm_without_second_gate_or_anchor_proof():
+    env,source,first=case()
+    bounded=replace(first,funding_mode=d.BOUNDED,aggregate_policy_sha=sh("independent reviewed anchor"))
+    native=Native()
+    assert deploy(env,source,bounded,native).result=="disabled"
+    assert native.calls==["cancel"]  # exact pending closure, no prior admission or mark
+    native.calls.clear()
+    armed_env=env|{d.BOUNDED_GATE:d.BOUNDED_GATE_VALUE}
+    assert deploy(armed_env,source,replace(bounded,aggregate_policy_sha=None),native).result=="disabled"
+    assert native.calls==["cancel"]
+
+
+@pytest.mark.parametrize("mode",["exact_utc_30d","long_fallback"])
+def test_unapproved_runtime_funding_mode_never_arms_native(mode):
+    env,source,first=case()
+    native=Native()
+    assert deploy(env,source,replace(first,funding_mode=mode),native).result=="disabled"
+    assert native.calls==["cancel"]

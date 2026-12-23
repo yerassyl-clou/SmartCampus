@@ -16,7 +16,8 @@ from ..services.assistant.context import ContextError, MAX_CHUNKS
 from ..services.assistant.contracts import ProviderResult
 from ..services.assistant.diagnostics import diagnostic
 from ..services.assistant.providers.cloudflare import MODEL as CLOUDFLARE_MODEL
-from ..services.assistant.validate import ValidatedAnswer, validate_for_delivery
+from ..services.assistant.validate import (ValidatedAnswer, ValidationError, _local_missing_deadline,
+                                          validate_for_delivery)
 
 
 @dataclass(frozen=True)
@@ -60,6 +61,19 @@ def validate_delivery(source: PreparedRequest, payload, result: ProviderResult, 
     )
     body = validate_for_delivery(result.content, source.source, locale=payload.locale, question=payload.question,
                                  allow_focused_original_partial=focused_partial)
+    # This is not a second inference or a repair of an invalid provider
+    # answer. Only a metered, valid explicit missing result on the existing
+    # exact production lane may add one independently verified local line.
+    if (focused_partial and body.status == "missing" and body.withheld is None
+            and source.consent_epoch is not None and payload.include_recent_context is False
+            and source.source.document_id == payload.document_id):
+        try:
+            supplement = _local_missing_deadline(result.content, source.source,
+                                                 locale=payload.locale, question=payload.question)
+        except ValidationError:
+            supplement = None
+        if supplement is not None:
+            body = supplement
     if body.withheld:
         diagnostic(result.provider, "validation", body.withheld.value, usage_known=result.usage_known)
     return CheckedDelivery(

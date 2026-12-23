@@ -61,6 +61,42 @@ or active permit is included. Do not activate from an environment switch alone.
   ownership, consent, source and time before every header and body write.
   Known usage after consent/source/pause changes counts without publication.
 
+## Explicit selected academic FAQ
+
+The production-facing public edition lane serves real people only through the
+specific independently reviewed public document. This candidate does not
+activate a synthetic test as a production permission. It adds no second
+sender or budget writer. The code-owned UI offers finite academic FAQ topics,
+using the existing signed native scope and its consent, budget and canonical
+history. The published grading rules are informational; this is not the
+assessment of a student's performance, admission or examination monitoring.
+The user's typed question, identity, private course text, file and history
+never become vendor inputs.
+
+The verified status now identifies its one approved owned document; positive
+consent and each finite request carry that exact selected document ID. The
+server checks that ID against its current independent edition scope before
+any positive native write or mark; existing native source/digest and consent
+checks still apply atomically. A stale or different doc does not authorize
+another edition. The dedicated panel allows an explicit selection of this one
+Ready owned public document even if the ordinary Assistant is unavailable.
+A missing current source holds the offer, not the existing withdrawal.
+The browser rejects any result with a citation to a different source.
+The provider still receives only already-reviewed public excerpts and
+code-owned intent text, never the document ID.
+
+The separate three-question SmartCampus help catalog is a different public
+source kind and must not be installed or relabelled as an academic syllabus.
+It remains handled by its distinct first-party/Groq governance unless a
+future reviewed public-help admission independently pins its actual public
+edition, has genuine typed source provenance and extends the native source
+contract. The same restriction applies to arbitrary student uploads: the
+current native public scope requires independently witnessed native-text PDF
+proof; the protected synthetic intake is not a production public-intake
+authority. Real publication must use actually admitted lawful native source
+evidence or a separately reviewed production ingestion path, never direct
+source-proof fabrication or a weakened OCR or privacy gate.
+
 ## Independently reviewed native and app integration before mounting
 
 The typed application store now executes the agreed native private ABI for
@@ -186,3 +222,115 @@ runners check housekeeping (including ordinary CF and unmarked vs
 uncertain Ax) and independent account single-use after known publication.
 The joint signed-fixture run also explicitly checks deterministic release
 before the first mock call and unknown post-send expiry.
+
+## R6 bounded recurring option (new signed mode, not automatic promotion)
+
+The existing `single_use_no_rollover` proof and its consumed status never
+authorize recurrence. A separately reviewed exact production permit may
+name `funding_mode=bounded_nonrenewing`, `recurring_authorized=true`, and
+the nonzero `aggregate_policy_sha` pinned to the independently verified
+same-account capacity anchor. The positively verified runtime also requires
+`SMARTCAMPUS_ASSISTANT_AXFORGE_PUBLIC_BOUNDED_GATE=owner-reviewed-bounded-v1`.
+No installation or default build populates the anchor, permission or secrets.
+
+Use an independently checked conservative cutoff before the earliest
+plausible account refill (no exact UTC reset is fabricated from the
+displayed refill date), short fixed-intent transport, and 15-minute
+current signed evidence. The native account ledger owns reservations,
+2.7M gross cap of the 3M Free grant, outside charges/holds and unknowns.
+It must count historical gross across approvals, Vercel deployments and
+key rotation, keep one outstanding exact marker, and fail closed on a
+pending/unknown outcome or a cutoff. Nothing renews at local midnight, a
+new key/deployment, or a date-only vendor display. Existing independent
+public PDF/source/rights and exact named consent remain required; no
+private source opt-in path or automatic fallback is enabled.
+
+The authenticated scope response exposes the mode and availability, not
+account evidence, credential hints, remaining tokens or date estimates.
+For bounded recurring mode the user can deliberately choose a second fixed
+intent only after a prior known result and a fresh positive authenticated
+availability read. A lost ACK makes no second send; the UI can read saved
+history using the same request key, and consent remains revocable when
+availability closes. Both R5 and R6 browser fixtures are available via
+`node http-tests/axforge-public-panel.browser.mjs` with optional
+`--bounded` and `CHROMIUM_EXECUTABLE`. This documentation is not a
+real production entitlement or an approved substitution for existing QA.
+
+### R6 native overlay and evidence order
+
+After exact R5 native/witness/housekeeping, independently reviewed owner-only
+`axforge_public_bounded_nonrenewing_candidate.sql` installs an **empty**
+anchoring table. It does not authorize repeat dispatch for any account. Real
+adoption must pause and drain the original account/credential, use fresh
+independent wallet/sole-writer proof, and carry exact gross history plus
+explicit outside usage/holds floors. Signed external bounds must agree with
+the persistent monotone bounds, not outrank them or disappear when a manifest
+is withdrawn. If the historical synthetic Ax writer exists, the bounded
+route requires its exact enabled new-write veto; a quiet read alone is not
+exclusive-writer proof. Already-existing accounting may settle, but no
+fresh historical hold may start after adoption. Recheck the veto at mark,
+launch and publication. Separate Preview/manual writer exclusivity is still
+a reviewed operational prerequisite, not something one tenant's trigger can
+enforce. Keep the real account at zero paid/bonus balances, forbid
+paid continuation and automatic top-up, and conservatively stop at the
+verified earlier cutoff. The same preserved charge data is used for all
+approvals. Do not rotate or replace the key to obtain a new cap.
+
+Local numeric ledger and backwards-compatibility tests are
+`check_axforge_public_bounded_r6_single.py` and
+`check_axforge_public_r5_under_r6_single.py` (each on a separately initialized
+disposable PG16 data directory, taking PostgreSQL executable + data path).
+For repeat-user app and real PostgreSQL integration with synthetic scope:
+`python -I -B tools/full_syllabus/check_axforge_public_joint_single.py <PG16 bindir> --bounded`.
+Use `--one-shot-under-overlay` to verify both unchanged R5 app outcomes
+with the new schema present but no recurring anchor seeded.
+A separate two-backend native test uses
+`check_axforge_public_bounded_race_setup_single.py` and
+`check_axforge_public_bounded_race_loopback.py`: seed a fresh private local
+PG16 directory, start it password-protected on 127.0.0.1 with no Unix
+sockets and the explicit test fixture GUC, then pass its port and ephemeral
+test password via `AX_R6_TEST_PORT` and `AX_R6_TEST_PASSWORD`. It exercises
+two actual backend PIDs, not a sequential script labeled concurrent.
+None of these fixtures uses a real provider, fresh student data, or hosted DB.
+
+
+## Same-call known native failure: first-party excerpts, not an AI reply
+
+Only a newly claimed public-edition request whose trusted native writer has
+received a positive COMMIT result for a known, accounted invalid response
+(with known tokens) or a proven pre-dispatch cancellation may display this
+temporary separate local result. A raw HTTP 429/5xx, timeout, unknown send,
+generic invalid label, lost database ACK, prior replay, unproven no-claim
+capacity denial, changed/revoked source or policy does not qualify. The
+native operation/receipt, settlement, gross/provider and canonical personal
+meter remain as they were. No history, activity, new reservation, provider
+request, or extra quota is created. No new SQL or API role privilege.
+
+Within a fresh read-only owner transaction, the existing local search lane
+bounds source work, the common assistant lock and existing base authority
+watermark lock fence revocation, and the current native public scope must
+match the exact already-verified signed manifest/capsule identities, edition,
+owned document, fingerprint, current consent epoch and native PDF evidence.
+The current locked source must still have a complete verified manifest and
+match that exact fingerprint. The renderer chooses whole literal reviewed
+sections or whole lines/sentences (12–350 characters), only if each is a
+unique exact passage in the current source and its approved section. Quotes
+have exact document/chunk/page citations, at most four distinct chunks. No
+provider output, arbitrary question, translation, fabricated route or
+completion label is accepted. The distinct typed response has no canonical
+message ID or provider/model identity, and is shown as volatile first-party
+local excerpts, not AI output or saved history; the browser never calls
+the history publication handler for it. Revoke clears it. Ordinary history
+and unknown-delivery reconciliation remain unchanged. If required current
+checks, time or local lane are unavailable, keep the original truthful
+failure; never retry AxForge automatically. This initial same-response
+feature does not replay a temporary excerpt after a lost ACK or reload.
+
+Offline native joint fixture --local-invalid: exact synthetic actor+edition
+and fixture-signed OIDC, committed capacity cancellation leaves zero native
+marks/history, then one mocked successful HTTP transport with invalid
+content settles known 140+41 tokens on the exact operation; local excerpt
+is an exact approved citation, no saved messages, same-key replay cannot
+resend, and consent withdrawal denies. Existing successful, bounded,
+interrupted and overlay fixtures also preserve gross accounting and
+canonical history. No hosted call or public-provider activation evidence.

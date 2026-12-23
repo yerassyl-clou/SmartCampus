@@ -143,14 +143,25 @@ try {
   await student.locator('button[aria-controls="work-deadlines"]').click()
   await student.locator('#work-deadlines').getByText(/Orchid/).waitFor()
   await student.locator('button[aria-controls="work-chat"]').click()
+  const localSource=student.getByRole('combobox',{name:'Local source',exact:true})
+  await localSource.waitFor()
+  await localSource.selectOption(doc)
   const {answer,reply}=await send(student,'When is Orchid fieldwork due?','grounded')
+  assert.deepEqual(reply.request().postDataJSON(),{
+    question:'When is Orchid fieldwork due?',locale:'en',local_only:true,local_document_id:doc,
+  })
   assert.deepEqual(answer.citations,[excerpt])
   assert.equal(excerpt.quote,'Orchid fieldwork is due on 2027-02-18.')
   const threadPath=new URL(student.url()).pathname
   const headers=auth(reply)
   assert.deepEqual(await replayPost(student,reply),answer)
+  await localSource.selectOption(pdf)
   const second=await send(student,'When is the project proposal due?','grounded')
+  assert.deepEqual(second.reply.request().postDataJSON(),{
+    question:'When is the project proposal due?',locale:'en',local_only:true,local_document_id:pdf,
+  })
   assert.equal(second.answer.citations[0].document_id,pdf)
+  assert.equal(second.answer.citations[0].quote,'Project proposal is due on 2026-11-28.')
   const missing=await send(student,'When is the asteroid expedition due?','insufficient')
   assert.deepEqual(missing.answer.citations,[])
   assert.equal(missing.answer.text,'I could not verify that in the course materials.')

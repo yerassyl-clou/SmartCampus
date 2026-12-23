@@ -17,6 +17,10 @@ from .axforge_public_notice import DIGEST as NOTICE_SHA
 GATE = "SMARTCAMPUS_ASSISTANT_AXFORGE_PUBLIC_GATE"
 MODE = "signed-public-edition-v1"
 DIRECT = "explicit_public_direct_v1"
+ONE_SHOT = "single_use_no_rollover"
+BOUNDED = "bounded_nonrenewing"
+BOUNDED_GATE = "SMARTCAMPUS_ASSISTANT_AXFORGE_PUBLIC_BOUNDED_GATE"
+BOUNDED_GATE_VALUE = "owner-reviewed-bounded-v1"
 RECIPIENT = "axforge.qwen38.public-course.v1"
 MODEL = "qwen3.8-27b-nvfp4"  # documented current exact ID; no alias or deployment proof implied
 OPERATOR = "AxForge"
@@ -52,6 +56,7 @@ _FIELDS = frozenset((
 _LIVE_FIELDS = frozenset(("delivery_mode","notice_sha","wire_model","wire_binding_sha","catalog_sha","actual_vendor_used","funding_mode",
     "cycle_reset_date_only","nonrenewing_cutoff","no_rollover","long_budget","same_account_catalog_and_billing",
     "exclusive_current_writer","no_outstanding_unknown_meter"))
+_BOUNDED_FIELDS = frozenset(("recurring_authorized","aggregate_policy_sha"))
 _POSITIVE = (
     "public_and_nonpersonal", "public_processing_right", "controller_reviewed", "overnight_account_ram_accepted",
     "no_training_or_disk", "no_paid_or_bonus_balance", "no_auto_topup_or_paid_plan", "exclusive_or_fenced_account",
@@ -87,6 +92,7 @@ class PublicPolicy:
     long_budget: bool = False
     notice_sha: str | None = None
     delivery_mode: str | None = None
+    aggregate_policy_sha: str | None = field(default=None,repr=False)
 
 
 @dataclass(frozen=True, slots=True)
@@ -127,6 +133,8 @@ def ready(env, expected, grant, *, now=time.time):
         and grant.tenant == expected.production_supabase_ref
         and expected.production_supabase_ref != expected.preview_supabase_ref
         and grant.reviewed_at <= now() < grant.expires_at
+        and (grant.funding_mode!=BOUNDED or env.get(BOUNDED_GATE)==BOUNDED_GATE_VALUE
+             and _digest(grant.aggregate_policy_sha))
     )
 
 
@@ -154,7 +162,7 @@ def verify_public_policy(env, *, expected, capsule, sequence, revoke_capsule, re
         if not _digest(approval.attestation_sha256) or not compare_digest(digest, approval.attestation_sha256):
             return None
         d = json.loads(manifest, object_pairs_hook=_pairs)
-        if type(d) is not dict or d.keys() not in (_FIELDS,_FIELDS|_LIVE_FIELDS) or _canonical(d) != manifest:
+        if type(d) is not dict or d.keys() not in (_FIELDS,_FIELDS|_LIVE_FIELDS,_FIELDS|_LIVE_FIELDS|_BOUNDED_FIELDS) or _canonical(d) != manifest:
             return None
         if (d["schema"], d["model"], d["operator"], d["region"], d["notice"], d["recipient"]) != (
             MODE, MODEL, OPERATOR, REGION, NOTICE, RECIPIENT
@@ -167,6 +175,12 @@ def verify_public_policy(env, *, expected, capsule, sequence, revoke_capsule, re
             return None
         live="wire_model" in d
         mode=d["funding_mode"] if live else "exact_utc_30d"
+        if mode==BOUNDED:
+            if (d.keys()!=_FIELDS|_LIVE_FIELDS|_BOUNDED_FIELDS or d["recurring_authorized"] is not True
+                or not _digest(d["aggregate_policy_sha"]) or env.get(BOUNDED_GATE)!=BOUNDED_GATE_VALUE):
+                return None
+        elif d.keys() & _BOUNDED_FIELDS:
+            return None  # never reinterpret old policy as recurring
         integers=("reviewed_at","expires_at","grant_tokens","safe_cap","outside_used_upper","outside_holds_upper","max_input")
         if any(type(d[k]) is not int for k in integers):
             return None
@@ -188,10 +202,11 @@ def verify_public_policy(env, *, expected, capsule, sequence, revoke_capsule, re
                 or d["expires_at"]>=d["period_end"]-30 or live and (d["no_rollover"] is not False
                     or d["cycle_reset_date_only"] is not None or d["nonrenewing_cutoff"] is not None)):
                 return None
-        elif mode=="single_use_no_rollover":
+        elif mode in (ONE_SHOT,BOUNDED):
             if (not live or d["long_budget"] is not False or d["no_rollover"] is not True
                 or d["period_start"] is not None or d["period_end"] is not None
-                or type(d["nonrenewing_cutoff"]) is not int):
+                or type(d["nonrenewing_cutoff"]) is not int
+                or (mode==BOUNDED and d["max_input"]>7012)):
                 return None
             refill=date.fromisoformat(d["cycle_reset_date_only"])
             safe=((refill-timedelta(days=1))-date(1970,1,1)).days*86400
@@ -206,7 +221,7 @@ def verify_public_policy(env, *, expected, capsule, sequence, revoke_capsule, re
             approval.sequence, revocation_scope.sequence, edition, d["edition_sha"], d["edition_authority_sha"], digest, d["account_tag"], d["key_sha256"],
             d["period_start"], d["period_end"], d["outside_used_upper"], d["outside_holds_upper"],
             d["reviewed_at"], d["expires_at"], d["max_input"], d["token_bound_sha"],
-            d.get("wire_model"),d.get("wire_binding_sha"),mode,d.get("long_budget",False),d.get("notice_sha"),d.get("delivery_mode"))
+            d.get("wire_model"),d.get("wire_binding_sha"),mode,d.get("long_budget",False),d.get("notice_sha"),d.get("delivery_mode"),d.get("aggregate_policy_sha"))
         return grant if ready(env, expected, grant, now=now) else None
     except (CapsuleNotVerified, ValueError, AttributeError, TypeError, KeyError, UnicodeError, RecursionError):
         return None

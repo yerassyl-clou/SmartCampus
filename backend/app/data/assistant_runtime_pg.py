@@ -19,7 +19,7 @@ from .assistant_publish_pg import _fresh_source, _load_saved
 from .assistant_release_pg import lock_production_release
 from .workspace_pg import transaction
 from ..routes.v2.assistant import AssistantFailure, AssistantQuestion
-from ..services.assistant.contracts import ProviderResult, WireRequest, require_policy
+from ..services.assistant.contracts import PERSONAL_MARK_MIN_REMAINING_SECONDS, ProviderResult, WireRequest, require_policy
 from ..services.assistant.orchestrator import RoutingSkip, RoutingStop
 from ..services.assistant.prompt import SYSTEM, source_reference_payload
 from ..services.assistant.providers._http import _validate_binding
@@ -296,6 +296,10 @@ class ExternalRuntime:
                     if type(remaining) is not int or not 0 < remaining <= 5000:
                         _stop("operation_conflict")  # This transaction has not committed.
                     deadline = started + remaining/1000
+                    if deadline - monotonic() < PERSONAL_MARK_MIN_REMAINING_SECONDS:
+                        # Still inside the marker transaction, so a typed
+                        # stop rolls both native marks back before abandon.
+                        _stop("assistant_rate_limit")
             return deadline   # only after successful commit
         except (AssistantFailure, RoutingSkip) as exc:
             _stop(exc.code if isinstance(exc, AssistantFailure) else "operation_conflict")

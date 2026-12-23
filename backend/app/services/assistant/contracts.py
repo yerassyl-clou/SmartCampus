@@ -102,3 +102,8 @@ def require_policy(policy, prompt, *, provider, models, now=None):
             or prompt.max_output_tokens > min(2000, policy.max_output_tokens)
             or prompt.input_tokens + prompt.max_output_tokens > policy.context_tokens):
         raise AdmissionError("context_too_large")
+
+
+# Minimum conservative time before committing an external mark. Never
+# renew the duration or extend the physical transport authorization.
+PERSONAL_MARK_MIN_REMAINING_SECONDS = 3

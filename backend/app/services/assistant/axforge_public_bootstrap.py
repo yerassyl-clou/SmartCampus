@@ -21,7 +21,8 @@ from ...routes.v2.assistant import AssistantFailure, AssistantQuestion, Assistan
 from .axforge_public_delivery import (GATE, MODE, MODEL, Marked, PriorAdmission, PublicOutcome, ReviewedSource,
     compile_public_wire, deliver_public, prepare_public_history)
 from .axforge_public_notice import DIGEST, VERSION
-from .axforge_public_policy import DIRECT, RECIPIENT, _digest, verify_public_policy
+from .axforge_public_local_excerpt import KNOWN_CANCELLED, KNOWN_INVALID, select_public_local_excerpt
+from .axforge_public_policy import BOUNDED, ONE_SHOT, DIRECT, RECIPIENT, _digest, ready as public_policy_ready, verify_public_policy
 from .phase2_axforge_authority import load_public_review_pins as load_preview_pins
 from .production_bootstrap import _PINS, _TOKENS, _public_keys, resolve_production
 from .vercel_identity import verify_vercel_identity
@@ -39,12 +40,12 @@ _SAFE_CLAIMS={
 }
 _LABELS={
     "en":{"summary":"Find excerpts from the public syllabus","objective":"Find public syllabus objectives",
-          "assessment":"Find public syllabus grading","submission":"Find public syllabus deadlines","deliverable":"Find the public syllabus final deliverable"},
+          "assessment":"Find published grading rules, without evaluating a student","submission":"Find public syllabus deadlines","deliverable":"Find the public syllabus final deliverable"},
     "ru":{"summary":"Найти выдержки из открытого силлабуса","objective":"Найти цели курса в открытом силлабусе",
-          "assessment":"Найти правила оценивания в открытом силлабусе","submission":"Найти сроки в открытом силлабусе",
+          "assessment":"Найти опубликованные правила выставления оценок, без оценивания студента","submission":"Найти сроки в открытом силлабусе",
           "deliverable":"Найти итоговую работу в открытом силлабусе"},
     "kk":{"summary":"Ашық силлабус үзінділерін табу","objective":"Ашық силлабустан курс мақсаттарын табу",
-          "assessment":"Ашық силлабустан бағалау ережелерін табу","submission":"Ашық силлабустан мерзімдерді табу",
+          "assessment":"Студентті бағаламай, жарияланған бағалау ережелерін табу","submission":"Ашық силлабустан мерзімдерді табу",
           "deliverable":"Ашық силлабустан қорытынды жұмысты табу"},
 }
 
@@ -135,7 +136,8 @@ class ProductionPublicService:
             grant=verify_public_policy(self.env,expected=expected,public_policy_keys=self.pins,
                 manifest=_value(row,"manifest"),capsule=_value(row,"issue_capsule"),sequence=_value(row,"ax_issue"),
                 revoke_capsule=_value(row,"revoke_capsule"),revoke_sequence=_value(row,"ax_revoke"),now=self.now)
-            if (grant is None or grant.delivery_mode!=DIRECT or grant.notice_sha!=DIGEST or grant.wire_model!="qwen3.8-27b"
+            if (grant is None or grant.funding_mode not in (ONE_SHOT,BOUNDED) or grant.delivery_mode!=DIRECT
+                or grant.notice_sha!=DIGEST or grant.wire_model!="qwen3.8-27b"
                 or _value(row,"edition_id")!=grant.edition or not _digest(_value(row,"source_fingerprint"))):
                 return Bound(rev,None,row,None,expected)
             guard=dict(rev,base_issue=base.issue_sequence,base_expires=base.expires_at,ax_issue=grant.authority_sequence,
@@ -150,10 +152,12 @@ class ProductionPublicService:
         x=await run_in_threadpool(self.current,actor,thread)
         if x is None or x.row is None:
             return None
-        safe_scope=x.grant is not None
+        doc=_value(x.row,"document_id")
+        safe_scope=x.grant is not None and type(doc) is UUID and bool(doc.int)
         available=await self.positive_available(actor,thread,x.guard) if safe_scope else False
         accepted=safe_scope and type(_value(x.row,"consent_epoch")) is int
-        return available,accepted,_value(x.row,"withdrawable") is True
+        mode=x.grant.funding_mode if safe_scope and x.grant.funding_mode in (ONE_SHOT,BOUNDED) else "closed"
+        return available,accepted,_value(x.row,"withdrawable") is True,mode,doc if safe_scope else None
 
     async def positive_available(self,actor,thread,guard):
         try:
@@ -164,22 +168,29 @@ class ProductionPublicService:
         except Exception:
             return False
 
-    async def save_consent(self,actor,thread,key,accepted):
+    async def save_consent(self,actor,thread,key,accepted,document_id=None):
         x=await run_in_threadpool(self.current,actor,thread)
-        if (x is None or type(accepted) is not bool
-            or (accepted and (not x.guard or not await self.positive_available(actor,thread,x.guard)))):
+        # Positive votes bind the document the owner just selected. A changed
+        # public edition cannot inherit a stale UI vote. Withdrawal needs no
+        # currently selected or live source, even when issuance is closed.
+        if (x is None or type(accepted) is not bool or (not accepted and document_id is not None)
+            or (accepted and (not x.guard or type(document_id) is not UUID or not document_id.int
+                or _value(x.row,"document_id") != document_id
+                or not await self.positive_available(actor,thread,x.guard)))):
             return False
         guard=x.guard if accepted else x.revoke_guard
         r=await run_in_threadpool(self.one,actor,"SELECT smartcampus_private.write_axforge_public_consent(%s,%s,%s,%s) AS result",
                                  (thread,key,accepted,Jsonb(guard)),consent=accepted)
         return _value(r,"result")==("accepted" if accepted else "revoked")
 
-    async def public_message(self,actor,thread,key,intent,language):
-        if language not in _LABELS or intent not in _LABELS[language]:
+    async def public_message(self,actor,thread,key,intent,language,document_id=None):
+        if (language not in _LABELS or intent not in _LABELS[language]
+                or type(document_id) is not UUID or not document_id.int):
             return PublicOutcome("disabled")
         started=self.mono()
         x=await run_in_threadpool(self.current,actor,thread)
-        if x is None or x.guard is None or type(_value(x.row,"consent_epoch")) is not int:
+        if (x is None or x.guard is None or type(_value(x.row,"consent_epoch")) is not int
+                or _value(x.row,"document_id")!=document_id):
             return PublicOutcome("disabled")
         enable_long=(x.grant.long_budget and self.env.get("SMARTCAMPUS_ASSISTANT_AXFORGE_PUBLIC_LONG_GATE")=="reviewed-public-long-v1")
         deadline=started+(63 if enable_long else 26)
@@ -196,6 +207,8 @@ class ProductionPublicService:
             (thread,key,intent,language,Jsonb(x.guard)))
         label=_value(row,"result")
         if label=="saved":
+            if _value(row,"document_id")!=document_id:
+                return PublicOutcome("send_pending")
             return await run_in_threadpool(self.replay,actor,thread,key,_value(row,"operation_id"),x.guard)
         if label!="newly_claimed":
             return PublicOutcome(_SAFE_CLAIMS.get(label,"send_pending"))
@@ -215,9 +228,87 @@ class ProductionPublicService:
         # The signed grant is immutable; the native live check locks the real
         # latest epoch/source/account immediately before each write. Separately
         # reverify the Vercel OIDC token in-process, not four PG connections.
-        return await deliver_public(self.env,source,x.grant,intent=intent,language=language,native=writer,
+        outcome = await deliver_public(self.env,source,x.grant,intent=intent,language=language,native=writer,
             platform_current=platform_check,request_deadline=deadline,long_budget_verified=enable_long,
             clock=self.now,mono=self.mono)
+        # Native ACK is held only on this private, newly claimed writer
+        # instance; a string from HTTP, old replay or unknown receipt alone
+        # cannot produce a local excerpt or declare "not sent".
+        if type(outcome) is PublicOutcome and (
+                writer.local_terminal==KNOWN_INVALID and outcome.result=="invalid"
+                or writer.local_terminal==KNOWN_CANCELLED and outcome.result in (
+                    "assistant_daily_limit","assistant_rate_limit","personal_window_refresh",
+                    "capacity_unverified","route_unverified","unavailable_before_mark")):
+            try:
+                local=await run_in_threadpool(self._temporary_local_excerpt,writer)
+                if local is not None:
+                    return local
+            except Exception:
+                pass
+        return outcome
+
+    def _temporary_local_excerpt(self, writer):
+        # Read-only, same request, no second claim/quota/mark/ledger/history.
+        if type(writer) is not PGPublicWriter or writer.s is not self or writer.local_terminal not in (KNOWN_INVALID,KNOWN_CANCELLED):
+            return None
+        x,source=writer.x,writer.source
+        if (writer.actor!=str(source.actor) or type(writer.key) is not UUID or not writer.key.int
+                or any(type(_value(x.row,k)) is not str or not _value(x.row,k)
+                       for k in ("manifest","issue_capsule","revoke_capsule"))
+                or any(type(_value(x.row,k)) is not int or _value(x.row,k)<=0 for k in ("ax_issue","ax_revoke"))):
+            return None
+        def still_current():
+            return (self.mono()<writer.deadline and self.now()<x.guard["base_expires"]
+                and public_policy_ready(self.env,x.identity,x.grant,now=self.now)
+                and self.platform(x.identity) is True)
+        if not x.guard or not still_current() or writer.deadline-self.mono()<0.25:
+            return None
+        with self.tx(writer.actor,consent=True) as db:
+            limit=min(1400,int((writer.deadline-self.mono())*1000))
+            if limit<=0:
+                return None
+            db.execute("SELECT set_config('statement_timeout',%s,true)",(str(limit)+"ms",))
+            # Reuse existing local search lane namespace; no new counter.
+            lane=db.execute("SELECT pg_try_advisory_xact_lock(73120,%s) AS ok",(source.thread.int%2,)).fetchone()
+            if _value(lane,"ok") is not True:
+                return None
+            db.execute("SELECT pg_advisory_xact_lock(11706031,1)")
+            base=db.execute("SELECT smartcampus_private.assistant_lock_release_approvals(%s,%s,%s) AS ok",
+                (x.guard["dpl"],x.guard["base_issue"],x.guard["base_revoke"])).fetchone()
+            if _value(base,"ok") is not True or not still_current():
+                return None
+            row=db.execute("SELECT * FROM smartcampus_private.read_axforge_public_scope(%s,%s,%s,%s)",
+                (source.thread,x.guard["dpl"],x.guard["sha"],x.guard["ref"])).fetchone()
+            # Existing native read locks current owned edition, consent,
+            # native extraction proof and exact authority heads. Compare the
+            # exact signed manifest/capsules previously verified, not a prefix.
+            fields=("document_id","source_fingerprint","edition_id","canonical_sections","manifest",
+                    "issue_capsule","revoke_capsule","ax_issue","ax_revoke","consent_epoch")
+            def matching(current):
+                return (bool(current) and all(_value(current,k)==_value(x.row,k) for k in fields)
+                    and (_value(current,"document_id"),_value(current,"source_fingerprint"),_value(current,"edition_id"),
+                         _value(current,"canonical_sections"),_value(current,"consent_epoch"))==
+                        (source.document,source.source_fingerprint,source.edition,source.canonical_sections,source.accept_epoch))
+            if not matching(row) or not still_current():
+                return None
+            live=_fresh_source(db,writer.actor,source.thread,source.document)
+            local=select_public_local_excerpt(source,x.grant,live,writer.intent,writer.local_terminal)
+            if local is None or not still_current() or writer.deadline-self.mono()<0.25:
+                return None
+            # Row locks fence explicit revocation, but expiry can advance
+            # while source text is assembled. Re-read the existing native
+            # scope and base guard under the same locks before local output.
+            remaining=min(1400,int((writer.deadline-self.mono())*1000))
+            if remaining<=0:
+                return None
+            db.execute("SELECT set_config('statement_timeout',%s,true)",(str(remaining)+"ms",))
+            final_base=db.execute("SELECT smartcampus_private.assistant_lock_release_approvals(%s,%s,%s) AS ok",
+                (x.guard["dpl"],x.guard["base_issue"],x.guard["base_revoke"])).fetchone()
+            if _value(final_base,"ok") is not True or not still_current():
+                return None
+            final_scope=db.execute("SELECT * FROM smartcampus_private.read_axforge_public_scope(%s,%s,%s,%s)",
+                (source.thread,x.guard["dpl"],x.guard["sha"],x.guard["ref"])).fetchone()
+            return local if matching(final_scope) and still_current() else None
 
     async def cancel_before_mark(self,actor,operation,guard):
         row=await run_in_threadpool(self.one,actor,
@@ -255,11 +346,15 @@ class PGPublicWriter:
         self.s,self.actor,self.key,self.source,self.x,self.wire,self.intent,self.language,self.deadline=(
             service,actor,key,source,bound,wire,intent,language,deadline)
         self.params=Jsonb(bound.guard)
+        self.local_terminal=None
 
     async def cancel_before_mark(self,source):
         if source is not self.source:
             return "route_unverified"
-        return await self.s.cancel_before_mark(self.actor,source.operation,self.x.guard)
+        state=await self.s.cancel_before_mark(self.actor,source.operation,self.x.guard)
+        if state=="cancelled":
+            self.local_terminal=KNOWN_CANCELLED
+        return state
 
     async def prior_admission(self,source):
         row=await run_in_threadpool(self.s.one,self.actor,
@@ -288,6 +383,11 @@ class PGPublicWriter:
         row=self.s.one(self.actor,"SELECT smartcampus_private.settle_axforge_public(%s,%s,%s,%s,%s,%s) AS state",
                        (source.operation,mark.receipt,kind,i,o,latency),consent=False)
         state=_value(row,"state")
+        # self.s.one has returned only after the native ledger/operation/
+        # workspace receipt settlement transaction committed successfully.
+        if (source is self.source and mark.operation==source.operation and kind=="invalid" and state=="invalid"
+                and type(i) is int and type(o) is int and i>0 and o>0):
+            self.local_terminal=KNOWN_INVALID
         return PublicOutcome(state if state in ("invalid","uncertain","discarded") else "send_pending")
 
     async def finish_public(self,source,grant,mark,result,latency):

@@ -146,7 +146,7 @@ def _validate_docx_archive(data: bytes) -> None:
         raise IngestionError("malformed_document") from error
 
 
-def _extract_pdf(data: bytes, *, include_source_proof=False) -> Tuple[int, list[tuple[str, str]], list | None]:
+def _extract_pdf(data: bytes, *, include_source_proof=False, bounded_source_proof=False) -> Tuple[int, list[tuple[str, str]], list | None]:
     if not data.startswith(b"%PDF-"):
         raise IngestionError("malformed_document")
     worker = Path(__file__).resolve().with_name("pdf_worker.py")
@@ -161,7 +161,7 @@ def _extract_pdf(data: bytes, *, include_source_proof=False) -> Tuple[int, list[
     try:
         args = [sys.executable, "-B", str(worker)]
         if include_source_proof is True:
-            args.append("--source-proof-v1")
+            args.append("--source-proof-v1-bounded" if bounded_source_proof is True else "--source-proof-v1")
         child = subprocess.run(
             args, env=env, input=data,
             stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, timeout=PDF_TIMEOUT,
@@ -242,7 +242,7 @@ def _extract_docx(data: bytes) -> list[tuple[str, str]]:
     return chunks
 
 
-def ingest_document(data: bytes, filename: str, media_type: str, *, include_source_proof=False) -> IngestedDocument:
+def ingest_document(data: bytes, filename: str, media_type: str, *, include_source_proof=False, bounded_source_proof=False) -> IngestedDocument:
     try:
         normalized_type = validate_upload_request(filename, media_type, len(data))
     except RepositoryError as error:
@@ -250,7 +250,7 @@ def ingest_document(data: bytes, filename: str, media_type: str, *, include_sour
     file_format = SUPPORTED_MEDIA_TYPES[normalized_type][0]
     page_modes = None
     if file_format == "pdf":
-        page_count, chunks, page_modes = _extract_pdf(data, include_source_proof=include_source_proof)
+        page_count, chunks, page_modes = _extract_pdf(data, include_source_proof=include_source_proof, bounded_source_proof=bounded_source_proof)
     else:
         page_count = None
         chunks = _extract_docx(data)

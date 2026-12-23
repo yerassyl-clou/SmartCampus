@@ -6,11 +6,12 @@ import json
 import os
 import re
 from time import monotonic, time
+from typing import Literal
 from uuid import UUID, NAMESPACE_URL, uuid5
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from httpx import Client as HttpClient, SyncByteStream
-from pydantic import Field, StrictBool
+from pydantic import Field, StrictBool, model_validator
 from psycopg import Error as DatabaseError
 
 from .chat import Question
@@ -18,11 +19,12 @@ from .workspace import Key, Payload, page, require_actor, response
 from ...data.activity import record
 from ...data.assistant_release_pg import ReleaseSequencePin, lock_release_pin
 from ...data.workspace_pg import mutate, owned_deadline, transaction
+from ...services.assistant.contracts import PERSONAL_MARK_MIN_REMAINING_SECONDS
 from ...services.chat_v2 import answer, groq_request_logging_safe, groq_selector, GROQ_CHAT_URL, LEAD
 from ...services.deadline_candidates import extract_candidates
 from ...services.ordinary_groq_authority import (
     DISCLOSURE as GROQ_DISCLOSURE, NOTICE as GROQ_NOTICE, NOTICE_SHA256 as GROQ_NOTICE_SHA256,
-    OrdinaryGroqGrant, RECIPIENT as GROQ_RECIPIENT,
+    OrdinaryGroqGrant, RECIPIENT as GROQ_RECIPIENT, PUBLIC_HELP_GATE, PUBLIC_HELP_MODE,
 )
 from ...services.ordinary_groq_public_help import PUBLIC_HELP
 from ...services.ordinary_groq_limits import log_groq_limits
@@ -30,6 +32,18 @@ from ...services.ordinary_groq_transport import GroqWireRejected, OrdinaryGroqTL
 from ...services.syllabus_answers import plan, state_answer, structured_answer
 
 router = APIRouter()
+
+
+class OrdinaryQuestion(Question):
+    # Explicit, first-party only; never authorizes more access or provider IO.
+    local_only: StrictBool = False
+    local_document_id: UUID | None = None
+
+    @model_validator(mode="after")
+    def local_selection(self):
+        if "local_document_id" in self.model_fields_set and (self.local_document_id is None or self.local_only is not True):
+            raise ValueError("local document requires local-only mode and exact UUID")
+        return self
 
 
 def required(row):
@@ -304,6 +318,117 @@ def _ordinary_context(db, course_id, question):
         FROM public.read_context(%s,%s,4)""", (course_id,search_query(question))).fetchall()
 
 
+# A filename is a source selector, not a content-search term. Do not let a
+# structured answer silently ignore a named document. Accept exact visible
+# single-token filenames, or an explicitly quoted name including spaces.
+_FILE_SUFFIX = re.compile(r"\.(?:pdf|docx)(?!\w|\.[\w])", re.I)
+_TITLE_REFERENCE = re.compile(r'(?<![\w])(?:document|file|документ\w*|файл\w*|құжат\w*)\s*:?\s*(?:"([^"\r\n]+)"|«([^»\r\n]+)»)', re.I)
+_FILE_REFERENCE = re.compile(r'"([^"\r\n]+\.(?:pdf|docx))"|«([^»\r\n]+\.(?:pdf|docx))»|(?<![\w./\\-])([\w.-]+\.(?:pdf|docx))(?!\w|\.[\w])', re.I)
+# Unquoted filenames require a syntactic source boundary, not simply a
+# suffix of arbitrary preceding words in the question. Unknown multiword
+# names must be quoted or chosen explicitly.
+_SOURCE_CUE = re.compile(r"(?<![\w])(?:in|from|of|for|file|document|в|из|по|файл(?:е|а|у|ом)?|документ(?:е|а|у|ом)?|құжат(?:та|тан|тың|қа|ты)?)$", re.I)
+_LOCAL_SCOPE_TEXT = {
+    "en": "Choose one ready course document, or name its exact filename in quotes. I cannot verify a single source for this question.",
+    "ru": "Выберите один готовый документ курса или укажите его точное имя файла в кавычках. Не удалось однозначно определить источник для этого вопроса.",
+    "kk": "Курстың бір дайын құжатын таңдаңыз немесе файлдың нақты атауын тырнақшаға алыңыз. Бұл сұрақ үшін бір дереккөзді нақты анықтай алмадым.",
+}
+
+
+def _reference_spans(question):
+    # A quoted filename can also be introduced by a document label. Count
+    # only its enclosing source designation, not two separate requests.
+    titles = list(_TITLE_REFERENCE.finditer(question))
+    refs = list(_FILE_REFERENCE.finditer(question))
+    suffixes = list(_FILE_SUFFIX.finditer(question))
+    if len(refs) != len(suffixes):
+        return None
+    return sorted(titles + [r for r in refs if not any(t.start() <= r.start() and r.end() <= t.end() for t in titles)],
+                  key=lambda r:r.start())
+
+
+def _file_references(question, known_labels=None):
+    # For unquoted tokens consider the longest exact existing filename
+    # ending at that suffix. Never silently pick QA12.docx when the actual
+    # question identifies New QA12.docx. If the full alias boundary is
+    # malformed or overlapping, clarify instead. No fuzzy name matching.
+    spans = _reference_spans(question)
+    if spans is None:
+        return None, question
+    names, parts = [], []
+    previous = 0
+    for ref in spans:
+        label = next(g for g in ref.groups() if g is not None).casefold()
+        start, end = ref.span()
+        if ref.re is _FILE_REFERENCE and ref.lastindex==3:
+            prefix = question[:end].casefold()
+            longer = {name for name in (known_labels or ()) if len(name)>len(label)
+                      and name.endswith(label) and prefix.endswith(name)}
+            if longer:
+                # Exact case-folded name matches only at a real preceding
+                # boundary, with no path/token prefix. Duplicate aliases
+                # are rejected later across all current documents.
+                longest = max(longer,key=len)
+                candidates = [i for i in range(start) if question[i:end].casefold()==longest]
+                if len(candidates)!=1:
+                    return None, question
+                start = candidates[0]
+                if start and (question[start-1].isalnum() or question[start-1] in '_.-/\\'):
+                    return None, question
+                label = longest
+            # The preliminary plan is extracted before ownership is loaded;
+            # the actual source chooser alone accepts exact known labels.
+            # After longest-name resolution, require a reliable left cue.
+            if known_labels is not None:
+                before = question[:start].rstrip()
+                if before and before[-1] not in '(:,;[' and not _SOURCE_CUE.search(before):
+                    return None, question
+        if start < previous:
+            return None, question
+        parts.append(question[previous:start]); parts.append(' ')
+        names.append(label); previous=end
+    parts.append(question[previous:])
+    return names, ''.join(parts).strip() or question
+
+
+def _local_source(db, actor, course_id, question, selected):
+    """Resolve one current owned ready source; no cross-course answer fallback."""
+    refs, clean = _file_references(question)
+    if refs is None:
+        return None, question
+    docs = db.execute("""
+        SELECT d.id::text AS document_id,d.title,d.ingestion_status
+        FROM documents d JOIN courses c ON c.owner_key=d.owner_key AND c.id=d.course_id
+        WHERE d.owner_key=%s AND d.course_id=%s AND d.deleted_at IS NULL AND c.deleted_at IS NULL
+        ORDER BY d.id FOR SHARE OF c,d""", (actor, course_id)).fetchall()
+    ready = {row['document_id'] for row in docs if row['ingestion_status']=='ready'}
+    if selected is not None and str(selected) not in ready:
+        return None, question
+    if refs:
+        names = {row['document_id']:{row['title'].casefold()} for row in docs}
+        uploads = db.execute("""
+            SELECT i.document_id::text,i.original_filename FROM public.upload_intents i
+            JOIN documents d ON d.owner_key=i.owner_key AND d.id=i.document_id AND d.course_id=i.course_id
+            WHERE i.owner_key=%s AND i.course_id=%s AND i.status='ready' AND d.deleted_at IS NULL
+            FOR SHARE OF i,d""", (actor, course_id)).fetchall()
+        for row in uploads:
+            if row['document_id'] in names:
+                names[row['document_id']].add(row['original_filename'].casefold())
+        refs, clean = _file_references(question, {label for aliases in names.values() for label in aliases})
+        if not refs:
+            return None, question
+        matches = [{ident for ident, labels in names.items() if ref in labels} for ref in refs]
+        if any(len(found)!=1 for found in matches):
+            return None, question
+        exact = set().union(*matches)
+        if len(exact)!=1 or not exact <= ready or (selected is not None and str(selected) not in exact):
+            return None, question
+        return next(iter(exact)), clean
+    if selected is not None:
+        return str(selected), question
+    return (next(iter(ready)), question) if len(ready)==1 else (None, question)
+
+
 def search_slot(db, thread_id, *, local):
     if not local:
         return db.execute("""SELECT pg_try_advisory_xact_lock(73119,1)
@@ -437,7 +562,8 @@ def _ordinary_recipient_grant(actor,writer):
 def _ordinary_recipient_matches(writer,grant):
     return (writer is not None and type(grant) is OrdinaryGroqGrant
             and grant.deployment_id==writer.deployment_id and grant.account_tag==writer.tag
-            and grant.key_sha256==writer.key_digest and time()<grant.expires_at)
+            and grant.key_sha256==writer.key_digest and time()<grant.expires_at
+            and (grant.public_catalog_sha256 is None or os.getenv(PUBLIC_HELP_GATE)==PUBLIC_HELP_MODE))
 
 
 def _bind_recipient_credentials(db,grant):
@@ -445,25 +571,52 @@ def _bind_recipient_credentials(db,grant):
        set_config('smartcampus.groq_capsule_sha256',%s,true),set_config('smartcampus.groq_manifest_sha256',%s,true),
        set_config('smartcampus.groq_recipient_expires',%s,true),set_config('smartcampus.groq_notice_version',%s,true),
        set_config('smartcampus.groq_notice_sha256',%s,true),set_config('smartcampus.groq_proof_class',%s,true),
-       set_config('smartcampus.groq_evidence_sha256',%s,true)""",
+       set_config('smartcampus.groq_evidence_sha256',%s,true),
+       set_config('smartcampus.groq_public_catalog_sha256',%s,true)""",
        (str(grant.sequence),grant.capsule_sha256,grant.manifest_sha256,str(grant.expires_at),
-        grant.notice,grant.notice_sha256,grant.proof_class,grant.evidence_sha256))
+        grant.notice,grant.notice_sha256,grant.proof_class,grant.evidence_sha256,grant.public_catalog_sha256 or ""))
+    if grant.public_catalog_sha256 is not None:
+        # An old/partial deployment cannot interpret the catalog-only grant.
+        # Never let R5's manual permit authorize it after setting a new GUC.
+        installed=db.execute("""SELECT to_regprocedure(
+          'smartcampus_private.ordinary_groq_public_help_grant(text)') IS NOT NULL AS ok""").fetchone()
+        if not installed or installed["ok"] is not True:
+            raise HTTPException(503,"provider_unavailable")
+        ready=db.execute("""SELECT smartcampus_private.ordinary_groq_public_help_grant(%s) AS ok""",
+                         (grant.public_catalog_sha256,)).fetchone()
+        if not ready or ready["ok"] is not True:
+            raise HTTPException(503,"provider_unavailable")
+
+
+def _is_catalog_help_pair(grant,payload):
+    if grant.public_catalog_sha256 is None:
+        return True
+    item=next((row for row in PUBLIC_HELP if row[0]=="withdraw-groq-consent"),None)
+    return (type(payload) is _GroqPayloadPin and item is not None and payload.locale=="en"
+            and payload.question_sha256==sha256(item[1].encode("ascii")).hexdigest()
+            and payload.quote_sha256==sha256(item[2].encode("ascii")).hexdigest())
 
 
 def _find_recipient_epoch(db,writer,pin,grant,payload):
-    if type(payload) is not _GroqPayloadPin or not _ordinary_recipient_matches(writer,grant):
+    if (type(payload) is not _GroqPayloadPin or not _ordinary_recipient_matches(writer,grant)
+            or not _is_catalog_help_pair(grant,payload)):
         return None
     if not db.execute("""SELECT to_regprocedure(
       'smartcampus_private.ordinary_groq_find_consent(uuid,uuid,text,text,text)') IS NOT NULL AS ok""").fetchone()["ok"]:
         return None
     _bind_ordinary_marker_context(db,writer,pin)
-    _bind_recipient_credentials(db,grant)
+    try:
+        _bind_recipient_credentials(db,grant)
+    except HTTPException:
+        return None
     row=db.execute("""SELECT smartcampus_private.ordinary_groq_find_consent(%s,%s,%s,%s,%s) AS epoch""",
        (payload.document_id,payload.chunk_id,payload.locale,payload.question_sha256,payload.quote_sha256)).fetchone()
     return row["epoch"] if row and type(row["epoch"]) is UUID else None
 
 
 def _bind_recipient_receipt(db,operation,grant,epoch,payload):
+    if not _is_catalog_help_pair(grant,payload):
+        raise HTTPException(503,"provider_unavailable")
     _bind_recipient_credentials(db,grant)
     row=db.execute("""SELECT smartcampus_private.ordinary_groq_bind_recipient(%s,%s,%s,%s,%s,%s,%s) AS ok""",
        (operation,epoch,payload.document_id,payload.chunk_id,payload.locale,
@@ -476,7 +629,10 @@ def _recipient_live(db,operation,writer,pin,grant):
     if not _ordinary_recipient_matches(writer,grant):
         return False
     _bind_ordinary_marker_context(db,writer,pin)
-    _bind_recipient_credentials(db,grant)
+    try:
+        _bind_recipient_credentials(db,grant)
+    except HTTPException:
+        return False
     row=db.execute("""SELECT smartcampus_private.ordinary_groq_recipient_live(%s) AS ok""",(operation,)).fetchone()
     return bool(row and row["ok"] is True)
 
@@ -554,12 +710,37 @@ def admit(db, actor, operation, budget, writer, pin):
             raise HTTPException(409, "operation_conflict")
         if result != "newly_marked" or type(mark["remaining_ms"]) is not int or not 0 < mark["remaining_ms"] <= 5000:
             raise HTTPException(503, "provider_unavailable")
-        return started + mark["remaining_ms"] / 1000
+        deadline = started + mark["remaining_ms"] / 1000
+        if deadline - monotonic() < PERSONAL_MARK_MIN_REMAINING_SECONDS:
+            raise HTTPException(429, "chat_limit")
+        return deadline
     except RaiseException as exc:
         if exc.diag.message_primary in ("ai_quota_reached", "ai_in_flight_limit_reached"):
             raise HTTPException(429, "chat_limit") from None
         if exc.diag.message_primary == "groq_capacity_unverified":
             raise HTTPException(503, "provider_unavailable") from None
+        raise
+
+
+def _prepare_ordinary_mark(db, actor, operation, writer, pin, grant, epoch, approved, fence_deadline):
+    # Keep the marker savepoint open through the caller's immediate COMMIT.
+    # Releasing it here adds a SQL round trip after the last deadline check.
+    db.execute("SAVEPOINT ordinary_groq_precommit")
+    try:
+        if grant.public_catalog_sha256 is not None:
+            if not _is_catalog_help_pair(grant,approved):
+                raise HTTPException(503,"provider_unavailable")
+            _bind_recipient_credentials(db,grant)
+        canonical_deadline = admit(db, actor, operation, 1500, writer, pin)
+        _bind_recipient_receipt(db,operation,grant,epoch,approved)
+        recipient_deadline = monotonic() + (grant.expires_at - time())
+        deadline = min(fence_deadline, canonical_deadline, recipient_deadline)
+        if deadline - monotonic() < PERSONAL_MARK_MIN_REMAINING_SECONDS:
+            raise HTTPException(429, "chat_limit")
+        return deadline
+    except Exception:
+        db.execute("ROLLBACK TO SAVEPOINT ordinary_groq_precommit")
+        db.execute("RELEASE SAVEPOINT ordinary_groq_precommit")
         raise
 
 
@@ -682,6 +863,40 @@ def ordinary_groq_public_questions(request:Request,ident:UUID,actor=Depends(requ
     return response(request,{"locale":"en","questions":questions})
 
 
+class PublicGroqHelpInstall(Payload):
+    edition: Literal["smartcampus-public-groq-help-v1"]
+
+
+@router.post("/courses/{ident}/chat/groq-public-help")
+def install_ordinary_groq_public_help(request:Request,ident:UUID,body:PublicGroqHelpInstall,key:Key,
+                                      actor=Depends(require_actor)):
+    """Explicit link of a normal Ready upload, not an inference or consent action."""
+    if request.url.query:
+        raise HTTPException(422,"invalid_request")
+    if os.getenv(PUBLIC_HELP_GATE)!=PUBLIC_HELP_MODE:
+        raise HTTPException(404,"resource_missing")
+    writer,pin,grant=_groq_consent_authority(actor)
+    if (not _ordinary_release_pin_matches(writer,pin) or not _ordinary_recipient_matches(writer,grant)
+            or grant.public_catalog_sha256 is None):
+        raise HTTPException(404,"resource_missing")
+    with transaction(actor) as db:
+        course(db,actor,ident)
+        if not db.execute("""SELECT to_regprocedure(
+          'smartcampus_private.ordinary_groq_attach_public_help(uuid)') IS NOT NULL AS ok""").fetchone()["ok"]:
+            raise HTTPException(404,"resource_missing")
+        def attach():
+            _bind_ordinary_marker_context(db,writer,pin)
+            _bind_recipient_credentials(db,grant)
+            row=db.execute("SELECT smartcampus_private.ordinary_groq_attach_public_help(%s) AS result",
+                           (ident,)).fetchone()
+            if not row or row["result"] not in ("linked","already_linked"):
+                raise HTTPException(404,"resource_missing")
+            return {"attachment_recorded":True}
+        # This receipt records an attachment only; it never claims live permit,
+        # current Groq consent or availability, including on idempotent replay.
+        return response(request,mutate(db,request,actor,key,body.model_dump(),attach))
+
+
 @router.get("/chat/privacy/groq")
 def ordinary_groq_privacy(request:Request,actor=Depends(require_actor)):
     authority=_groq_consent_authority(actor)
@@ -737,9 +952,10 @@ class _GroqBodyFence(SyncByteStream):
 
 
 class _GroqWireFence:
-    def __init__(self, commit_mark, release_live=None):
+    def __init__(self, commit_mark, release_live=None, *, canonical_precommit=False):
         self._commit_mark = commit_mark
         self._release_live = release_live
+        self._canonical_precommit = canonical_precommit
         self._deadline = None
         self._committed = False
         self._used = False
@@ -751,7 +967,8 @@ class _GroqWireFence:
         # Anchor before reserving/marking, never grant a fresh five seconds
         # to a receipt whose transaction was delayed.
         self._deadline = monotonic() + _GROQ_MARK_LEASE_SECONDS
-        canonical_deadline = self._commit_mark()
+        canonical_deadline = (self._commit_mark(self._deadline) if self._canonical_precommit
+                              else self._commit_mark())
         self._committed = True
         if canonical_deadline is not None:
             self._deadline = min(self._deadline, canonical_deadline)
@@ -787,11 +1004,12 @@ class _GroqWireFence:
         request.stream = _GroqBodyFence(request.stream, self._remaining)
 
 
-def select_answer(body, rows, secret, before_send, observe_usage=None, *, release_live=None, eligible=None):
+def select_answer(body, rows, secret, before_send, observe_usage=None, *,
+                  release_live=None, eligible=None, canonical_precommit=False):
     if not secret or before_send is None or not groq_request_logging_safe():
         raise HTTPException(503, "provider_unavailable")
     tokens = 0  # Zero if no eligible excerpt or the prompt is too large.
-    fence = _GroqWireFence(before_send, release_live)
+    fence = _GroqWireFence(before_send, release_live, canonical_precommit=canonical_precommit)
 
     def usage(count):
         nonlocal tokens
@@ -861,13 +1079,25 @@ def finish(db, request, actor, ident, key, body, result, rows, error=None):
 
 
 @router.post("/threads/{ident}/messages")
-def send(request: Request, ident: UUID, body: Question, key: Key, actor=Depends(require_actor)):
+def send(request: Request, ident: UUID, body: OrdinaryQuestion, key: Key, actor=Depends(require_actor)):
     if not body.question.strip() or "\x00" in body.question:
         raise HTTPException(422, "invalid_request")
     operation = uuid5(NAMESPACE_URL, f"smartcampus/chat/{actor}/{key}")
-    # Only the server's structured plan can bypass the provider-search guard.
-    # Reuse the same plan for execution so this path can never dispatch Groq.
-    request_plan = plan(body.question, body.locale)
+    # The same server-side predicate selects both the bounded first-party
+    # workload lane and the hard exclusion of every external writer.
+    local_only = getattr(body, "local_only", False) is True
+    selected = getattr(body, "local_document_id", None)
+    # Even legacy ordinary messages naming a document must not silently
+    # select a different source or send the filename to a provider.
+    source_bound = local_only or bool(_FILE_SUFFIX.search(body.question) or _TITLE_REFERENCE.search(body.question))
+    _, plan_question = _file_references(body.question) if source_bound else ([],body.question)
+    request_plan = plan(plan_question, body.locale)
+    guaranteed_local = source_bound or bool(request_plan.fields)
+    # Legacy ordinary request keys must retain their exact fingerprints.
+    omit = set() if local_only else {"local_only"}
+    if selected is None:
+        omit.add("local_document_id")
+    fingerprint_body = body.model_dump(mode="json", exclude=omit)
     started = False
     with transaction(actor) as db:
         thread(db, actor, ident)
@@ -875,13 +1105,13 @@ def send(request: Request, ident: UUID, body: Question, key: Key, actor=Depends(
         def start():
             nonlocal started
             admission = ("SELECT smartcampus_private.start_syllabus_chat() AS ok"
-                         if request_plan.fields else "SELECT smartcampus_private.start_chat() AS ok")
+                         if guaranteed_local else "SELECT smartcampus_private.start_chat() AS ok")
             started = db.execute(admission).fetchone()["ok"]
             if not started:
                 raise HTTPException(429, "chat_rate_limit")
             return {"pending": True}
 
-        receipt = mutate(db, request, actor, key, body.model_dump(), start)
+        receipt = mutate(db, request, actor, key, fingerprint_body, start)
         if not started:
             if "id" not in receipt:
                 raise HTTPException(receipt.get("status", 409), receipt.get("error", "send_pending"))
@@ -891,7 +1121,7 @@ def send(request: Request, ident: UUID, body: Question, key: Key, actor=Depends(
     # Resolve only the exact production identity/capsules; Preview never
     # loads a key or asks the production resolver. Do not nest approval
     # reads inside the exclusively locked source/business transaction.
-    writer = _ordinary_groq_writer() if not request_plan.fields else None
+    writer = None if guaranteed_local else _ordinary_groq_writer()
     pin = _ordinary_release_pin(actor, writer) if writer is not None else None
     grant = _ordinary_recipient_grant(actor,writer) if pin is not None else None
     if pin is None or grant is None:
@@ -904,19 +1134,39 @@ def send(request: Request, ident: UUID, body: Question, key: Key, actor=Depends(
     with transaction(actor) as db:
         active = thread(db, actor, ident)
         course_id = active["course_id"]
-        if not search_slot(db, ident, local=bool(request_plan.fields)):
+        if not search_slot(db, ident, local=guaranteed_local):
             error = HTTPException(429, "chat_rate_limit")
             finish(db, request, actor, ident, key, body, None, [], error)
             db.commit()
             raise error
         db.execute("SELECT smartcampus_private.api_sweep()")
-        states = {r["ingestion_status"] for r in db.execute("""
-            SELECT ingestion_status FROM documents
-            WHERE owner_key=%s AND course_id=%s AND deleted_at IS NULL""", (actor, course_id))}
-        result = state_answer(states, request_plan.locale)
         rows, tokens = [], 0
         syllabus_ids = set()
-        if not result and request_plan.fields:
+        extraction_body = body
+        if source_bound:
+            exact_doc, clean_question = _local_source(db, actor, course_id, body.question, selected)
+            states = {"ready"} if exact_doc else set()
+            if exact_doc is None or plan(clean_question, body.locale) != request_plan:
+                # A resolved multiword filename may alter the preliminary
+                # plan. Never run another intent under an already-claimed
+                # rate lane; ask for a quoted name or explicit selector.
+                result = {"kind":"insufficient", "text":_LOCAL_SCOPE_TEXT[body.locale],
+                          "citations":[], "locale":body.locale}
+            else:
+                extraction_body = body.model_copy(update={"question":clean_question})
+                # Both structured facts and verbatim extractive answers read
+                # exclusively the same locked document, never course-wide.
+                rows = db.execute(STRUCTURED_SOURCES + """
+                    AND d.course_id=%s AND d.id=%s ORDER BY x.chunk_index
+                    LIMIT 500 FOR SHARE OF c,d,x""", (actor, course_id, exact_doc)).fetchall()
+                syllabus_ids = {r["document_id"] for r in rows if r.pop("is_syllabus")}
+                result = None
+        else:
+            states = {r["ingestion_status"] for r in db.execute("""
+                SELECT ingestion_status FROM documents
+                WHERE owner_key=%s AND course_id=%s AND deleted_at IS NULL""", (actor, course_id))}
+            result = state_answer(states, request_plan.locale)
+        if not source_bound and not result and request_plan.fields:
             # At most five live documents, 500 bounded chunks each. Preserve
             # adjacency for legacy cells. Do not use a whole-question AND
             # search, which discards independent sections and translations.
@@ -925,17 +1175,13 @@ def send(request: Request, ident: UUID, body: Question, key: Key, actor=Depends(
                 LIMIT 2500 FOR SHARE OF c,d,x""", (actor, course_id)).fetchall()
             # Do not misinterpret supplemental worksheets as course metadata.
             syllabus_ids = {r["document_id"] for r in rows if r.pop("is_syllabus")}
-        elif not result:
+        elif not source_bound and not result:
             rows = _ordinary_context(db,course_id,body.question)
 
-        def before_send():
+        def before_send(fence_deadline):
             nonlocal commit_attempted, dispatched
-            # Roll back a denied reservation without losing the request receipt.
-            with db.transaction():
-                canonical_deadline = admit(db, actor, operation, 1500, writer, pin)
-                _bind_recipient_receipt(db,operation,grant,epoch,approved)
-                if monotonic() >= canonical_deadline:
-                    raise HTTPException(503, "provider_unavailable")
+            canonical_deadline = _prepare_ordinary_mark(db, actor, operation, writer, pin, grant,
+                                                        epoch, approved, fence_deadline)
             # No I/O until both marks are durable and both leases still hold.
             # Mark intent *before* the driver call: a lost ACK can mean either
             # durable marks or rollback. It never licenses a fallback/retry.
@@ -965,13 +1211,13 @@ def send(request: Request, ident: UUID, body: Question, key: Key, actor=Depends(
                                            syllabus_ids=syllabus_ids)
             elif not result:
                 if writer is None:
-                    result = extract_answer(body, rows)
+                    result = extract_answer(extraction_body, rows)
                 else:
                     try:
                         result, tokens = select_answer(
                             body, rows, writer.secret, before_send, remember_usage,
                             release_live=lambda:_ordinary_release_still_live(actor,operation,writer,pin,grant),
-                            eligible=qualify)
+                            eligible=qualify, canonical_precommit=True)
                     except HTTPException as denied:
                         # Local fallback only follows a definite pre-commit
                         # denial. An unresolved commit is not a local turn.
