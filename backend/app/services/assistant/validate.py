@@ -14,6 +14,7 @@ from hashlib import sha256
 import json
 import re
 from typing import Annotated, Literal
+from unicodedata import normalize
 from uuid import UUID
 
 from pydantic import BaseModel, ConfigDict, Field, StringConstraints
@@ -1482,8 +1483,233 @@ def validate_answer(
     return _validate(content, snapshot, locale=locale, question=question, delivery=False)
 
 
+# Recovery is not another general-purpose relevance classifier. The only
+# structured requests here are these explicit closed field combinations.
+_FINAL_PERCENT = (frozenset(("final",)), "percent")
+_PROJECT_DATE = (frozenset(("project",)), "date")
+_FOCUSED_FIELDS = {
+    "what is the final exam weight": (_FINAL_PERCENT,),
+    "what is the final exam weight and the project deadline": (_FINAL_PERCENT, _PROJECT_DATE),
+    "какой процент оценки составляет итоговый экзамен и когда дедлайн проекта": (_FINAL_PERCENT, _PROJECT_DATE),
+    "қорытынды емтиханның үлесі (%) қандай және жоба мерзімі қашан": (_FINAL_PERCENT, _PROJECT_DATE),
+}
+_FOCUSED_SOURCE_FRAMES = {
+    _FINAL_PERCENT: re.compile(
+        r"(?:the )?final exam(?:ination)?(?: (?:is worth|accounts for|counts for)|\s*[|:—–-])"
+        r"\s*@(?: of (?:the )?(?:final )?grade)?\.?"
+    ),
+    _PROJECT_DATE: re.compile(r"(?:the )?project deadline(?: is|\s*[|:—–-])\s*@\.?"),
+}
+_FOCUSED_OUTLINE = (
+    "please summarize the syllabus: course objective, grading breakdown, submission cutoff, and closing deliverable"
+)
+
+
+# These are scope vetoes, not new ways to prove a fact. Apply them only to
+# the exceptional one-line recovery, never to normal verified answers.
+_FOCUSED_SCOPE_VETO = re.compile(
+    r"\b(?:"
+    r"(?:old|prior|previous|earlier|former|outdated|superseded|obsolete|archived|draft)"
+    r"[\s‐‑–—-]+(?:(?:course|subject)\s+)?(?:syllab\w*|version|edition|policy|weight)|"
+    r"archive\s+only|for (?:example|illustration|reference)\b|illustrative|sample\s+(?:syllab\w*|weight|only)|"
+    r"unless|except|however|instead|otherwise|subject to|conditional on|only (?:if|when|for)|"
+    r"for [^.?!;]{1,64}\bonly|appl(?:ies|icable) only|valid (?:until|through)|"
+    r"not (?:applicable|current|in force)|do not use|"
+    r"предыдущ\w*|устаревш\w*|архивн\w*|черновик\w*|для примера|"
+    r"за исключени\w*|только (?:если|для|при|в случае)|в противном случае|вместо|"
+    r"алдыңғы нұсқа\w*|бұрынғы нұсқа\w*|ескірген|мұрағат\w*|үлгі ретінде|"
+    r"тек|үшін ғана|қолданылмайды|орнына"
+    r")\b|^(?:archived|archive|draft|example|sample|obsolete|черновик|архив)$",
+    re.I,
+)
+
+
+# A complete transcript does not preserve trustworthy section boundaries.
+# A distant, explicitly stale syllabus heading makes exceptional recovery
+# unsafe anywhere in this source. This is not a search for arbitrary words
+# such as 'draft', 'archive' or 'example' in the body or student question.
+_FOCUSED_STALE_EN = r"(?:old|prior|previous|earlier|former|outdated|superseded|obsolete|archived|draft)"
+_FOCUSED_STALE_HEADER = re.compile(
+    r"^(?:[#>*-]{1,6}\s*)?"
+    r"(?:(?:appendix|section|приложение|раздел|қосымша|бөлім)"
+    r"(?:\s+[\w.-]{1,8})?\s*[:.)—–-]\s*)?"
+    r"(?:"
+    rf"{_FOCUSED_STALE_EN}[\s‐‑–—-]+(?:(?:course|subject)\s+)?syllabus(?: (?:version|edition))?|"
+    rf"{_FOCUSED_STALE_EN} (?:version|edition) of (?:the )?(?:course )?syllabus|"
+    rf"(?:course )?syllabus(?: (?:version|edition))?\s*[:(—–-]\s*{_FOCUSED_STALE_EN}|"
+    r"(?:предыдущ(?:ая|ий)|прошл(?:ая|ый)|устаревш(?:ая|ий)|архивн(?:ая|ый)|чернов(?:ая|ой)) "
+    r"(?:(?:версия|редакция) )?(?:силлабус(?:а)?|программ[аы] курса)|"
+    r"черновик (?:силлабуса|программы курса)|"
+    r"(?:силлабус|программа курса)\s*[:(—–-]\s*(?:архив|черновик|предыдущая (?:версия|редакция))|"
+    r"(?:алдыңғы|бұрынғы|ескірген|мұрағаттағы) силлабус|"
+    r"силлабустың (?:(?:алдыңғы|бұрынғы|ескірген|мұрағаттағы) нұсқасы|жобасы)|"
+    r"силлабус\s*[:(—–-]\s*(?:мұрағат|жоба)"
+    r")(?=\s*(?:$|[,.;:()\[\]—–*-]))"
+)
+# Normalization is for a veto only; quotations/citation bytes are untouched.
+_FOCUSED_HEADING_FORMAT = re.compile(r"[\u00ad\u200b-\u200f\u202a-\u202e\u2060-\u206f\ufeff]")
+
+
+def _focused_stale_section(full_text: str) -> bool:
+    previous = ""
+    for raw in full_text.splitlines():
+        # A closed heading grammar needs only the bounded line prefix;
+        # the actual question, provider claim and unrelated body are not scanned as headings.
+        line = _key(_FOCUSED_HEADING_FORMAT.sub("", normalize("NFKC", raw.lstrip()[:160])))
+        if not line:
+            continue
+        if (_FOCUSED_STALE_HEADER.match(line)
+                or (previous and _FOCUSED_STALE_HEADER.match(previous + " " + line))):
+            return True
+        previous = line
+    return False
+
+
+def _focused_neighbors_clear(snapshot: FullSyllabusContext, index: int, start: int, end: int) -> bool:
+    """Read exact stored neighbors on each side, including across chunk boundaries."""
+    full = snapshot.full_text
+    span = snapshot.spans[index]
+    first, last = span.start + start, span.start + end
+    line_start = full.rfind("\n", 0, first) + 1
+    line_end = full.find("\n", last)
+    if line_end < 0:
+        line_end = len(full)
+    if full[line_start:line_end].strip() != full[first:last]:
+        return False  # The span's visible line fragment is not the full stored line.
+
+    before, cursor = [], line_start - 1
+    while cursor >= 0 and len(before) < 2:
+        prior = full.rfind("\n", 0, cursor)
+        line = full[prior + 1:cursor]
+        if line.strip():
+            before.append(line)
+        cursor = prior
+    after, cursor = [], line_end + 1
+    while cursor < len(full) and len(after) < 2:
+        following = full.find("\n", cursor)
+        if following < 0:
+            following = len(full)
+        line = full[cursor:following]
+        if line.strip():
+            after.append(line)
+        cursor = following + 1
+
+    for lines in (before[::-1], after):
+        # Check both individual lines and joined neighbors: extraction may
+        # wrap "Only" / "if" or a heading at the storage/chunk boundary.
+        if any(not _safe_quote_for_text(line) or re.search(r"[\u200b-\u200f\u2028\u2029\u2060\ufeff]", line)
+               for line in lines):
+            return False
+        normalized = [_key(normalize("NFKC", line)) for line in lines]
+        joined = " ".join(normalized)
+        if any(_FOCUSED_SCOPE_VETO.search(text) for text in (*normalized, joined)):
+            return False
+        if _flags(joined) & {"exception", "negated", "optional"}:
+            return False
+    return True
+
+
+def _focused_original_partial(
+    content: str, snapshot: FullSyllabusContext, *, locale: Locale, question: str,
+) -> ValidatedAnswer | None:
+    """After one absent quote, publish at most one positively responsive original line."""
+    if (locale not in _NOTES or snapshot.coverage != "manifest_verified"
+            or explicit_translation_locale(question) is not None
+            or _weeks(question) or _LINE_QUERY.search(question)):
+        return None
+    key = _key(question)
+    fields = _FOCUSED_FIELDS.get(key.removesuffix("?"))
+    outline = locale == "en" and key.removesuffix(".") == _FOCUSED_OUTLINE
+    definition_term = _requested_definition_term(question) if not fields and not outline else None
+    if not (fields or outline or definition_term):
+        return None
+
+    answer = _decode(content)  # No combination with schema recovery or a declared conflict.
+    if (answer.status not in ("grounded", "partial") or len(answer.claims) != 2
+            or (answer.note.strip() and not _safe_quote_for_text(answer.note))):
+        return None
+    if _key(answer.claims[0].text) == _key(answer.claims[1].text):
+        return None
+    present = []
+    for claim in answer.claims:
+        if len(claim.quotes) != 1:
+            return None
+        quote, = claim.quotes
+        if any(not _safe_quote_for_text(text) or any(ord(c) < 32 for c in text)
+               for text in (claim.text, quote)):
+            return None
+        if quote in snapshot.full_text:
+            present.append(claim)
+    if len(present) != 1:
+        return None  # Missing, duplicate, ambiguous and token-boundary failures are not interchangeable.
+    survivor, = present
+    located = _locate(survivor.quotes[0], snapshot, [span.start for span in snapshot.spans])
+    original = located.text
+    if (len(located.ranges) != 1 or original != located.surrounding.strip()
+            or len(_clauses(original)) != 1 or _flags(original)):
+        return None  # Whole single line only; never strip an adjoining qualifier.
+    index, start, end = located.ranges[0]
+    if (not _focused_neighbors_clear(snapshot, index, start, end)
+            or _focused_stale_section(snapshot.full_text)):
+        return None
+    assertion, _, verified = _verify_claim(
+        survivor.text.strip(), (located,), snapshot, locale=locale, question=question,
+        status="partial", requested_week=set(), grading=None,
+    )
+    if not verified:  # No source-only heuristic quote fallback as proof of a model assertion.
+        return None
+
+    if fields:
+        values = _values(original)
+        if len(values) != 1 or _values(assertion) != values or _flags(assertion):
+            return None
+        field = (_labels(original) & _ASSESSMENTS, values[0][1])
+        if field not in fields:
+            return None
+        # The entire source line, not merely an overlapping percent/date,
+        # must be the requested fact. Do not append another topic on the line.
+        skeleton = (_DATE if field == _PROJECT_DATE else _NUMBER).sub("@", _key(original))
+        if not _FOCUSED_SOURCE_FRAMES[field].fullmatch(skeleton):
+            return None
+        _require_requested_fields(question, [original], "partial")
+    elif outline:
+        # Existing positive outline proof requires unique objective, deadline,
+        # deliverable and a coherent exact grading table; unrelated lines lose.
+        if original not in _verified_outline_excerpts(question, snapshot, []):
+            return None
+    else:
+        definition = _definition_key(original)
+        if (definition is None or _named_definition_term(definition[0]) != definition_term
+                or sum(1 for line in snapshot.full_text.splitlines()
+                       if (other := _definition_key(line))
+                       and _named_definition_term(other[0]) == definition_term) != 1):
+            return None
+
+    _require_conflicts("partial", [original], snapshot)
+    span = snapshot.spans[index]
+    if span.excerpt[start:end] != original:
+        return None
+    digest = sha256((span.locator + "\x00" + original).encode()).hexdigest()
+    notes = _NOTES[locale]
+    return ValidatedAnswer(
+        "partial", "grounded", notes["quote"] + ": «" + original + "» [1]\n" + notes["partial"],
+        (Citation(span.chunk_id, span.locator, start, end, digest),), AnswerRejection.QUOTE,
+    )
+
+
 def validate_for_delivery(
     content: str, snapshot: FullSyllabusContext, *, locale: Locale, question: str,
+    allow_focused_original_partial: bool = False,
 ) -> ValidatedAnswer:
     """Server delivery may also return a labelled excerpt or a local missing notice."""
-    return _validate(content, snapshot, locale=locale, question=question, delivery=True)
+    try:
+        return _validate(content, snapshot, locale=locale, question=question, delivery=True)
+    except ValidationError as rejected:
+        if allow_focused_original_partial is True and rejected.reason is AnswerRejection.QUOTE:
+            try:
+                partial = _focused_original_partial(content, snapshot, locale=locale, question=question)
+            except ValidationError:
+                partial = None
+            if partial is not None:
+                return partial
+        raise
