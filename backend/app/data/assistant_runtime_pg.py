@@ -74,6 +74,13 @@ class ExternalAttempt:
 
 
 class ExternalRuntime:
+    def _accept_provider(self, provider):
+        return provider in _EXTERNAL
+
+    @staticmethod
+    def _validate_wire_binding(request):
+        _validate_binding(request)
+
     def __init__(self, *, actor, key, operation, thread, payload,
                  prepared: PreparedRequest, approved_notices: Mapping,
                  countdown_timeout_ms: Callable[[], int] | None = None):
@@ -170,11 +177,11 @@ class ExternalRuntime:
     def _check_wire(self, request):
         if self.prepared is None or self.operation is None:
             _stop("operation_conflict")
-        if not isinstance(request, WireRequest) or request.provider not in _EXTERNAL:
+        if not isinstance(request, WireRequest) or not self._accept_provider(request.provider):
             raise RoutingSkip("skipped_policy")
         try:
             require_policy(request.policy, request.prompt, provider=request.provider, models=(request.model,))
-            _validate_binding(request)
+            self._validate_wire_binding(request)
             obj = json.loads(request.prompt.user, object_pairs_hook=_explicit_pairs)
             refs = self.prepared.follow_up_refs
             keys = {"locale", "today_almaty", "syllabus_text", "question"}
@@ -244,7 +251,7 @@ class ExternalRuntime:
 
     def _check_attempt(self, attempt, request=None):
         if (not isinstance(attempt, ExternalAttempt) or attempt.operation != self.operation
-                or attempt.provider not in _EXTERNAL
+                or not self._accept_provider(attempt.provider)
                 or request is not None and (attempt._request is not request or
                     (attempt.provider, attempt.model) != (request.provider, request.model))):
             _stop("operation_conflict")

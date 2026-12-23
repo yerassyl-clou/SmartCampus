@@ -52,7 +52,6 @@ def test_unmatched_source_yields_localized_fallback():
 
 def test_groq_protocol_uses_one_bounded_request_and_validates_selection():
     import httpx
-    from openai import OpenAI
     import json
     from backend.app.services.chat_v2 import groq_selector
     calls=[]
@@ -60,12 +59,12 @@ def test_groq_protocol_uses_one_bounded_request_and_validates_selection():
         payload=json.loads(request.content)
         calls.append(payload)
         return httpx.Response(200,json={"id":"fixture","object":"chat.completion","created":0,
-            "model":payload["model"],"choices":[{"index":0,"finish_reason":"stop","message":{
-            "role":"assistant","content":'{"chunk_id":"chunk-1"}'}}]})
-    with OpenAI(api_key="synthetic",base_url="https://provider.invalid/v1",
-                http_client=httpx.Client(transport=httpx.MockTransport(transport))) as client:
+            "model":payload["model"],"usage":{"prompt_tokens":80,"completion_tokens":11,"total_tokens":91},
+            "choices":[{"index":0,"finish_reason":"stop","message":{
+            "role":"assistant","content":'{"chunk_id":"source_1"}'}}]})
+    with httpx.Client(transport=httpx.MockTransport(transport),trust_env=False) as client:
         source={"chunk_id":"chunk-1","quote":"Submit on 2026-11-30."}
-        select=groq_selector(client)
+        select=groq_selector(client,before_send=lambda:None,secret='synthetic')
         assert answer("When?","ru",[source],select)["citations"]==[source]
         assert select("x"*1400,"en",[source]) is None
     assert len(calls)==1 and calls[0]["max_completion_tokens"]==300

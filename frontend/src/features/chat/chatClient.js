@@ -46,6 +46,7 @@ export function messageRow(row) {
 
 
 const assistantProviders = Object.freeze({
+  axforge: new Set(['qwen3.8-27b']),
   openrouter: new Set(['z-ai/glm-5.3:free', 'nvidia/nemotron-3.5-super-vl:free']),
   gemini: new Set(['gemini-3.1-flash-lite']),
   cloudflare: new Set(['@cf/zai-org/glm-4.7-flash']),

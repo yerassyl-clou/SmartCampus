@@ -1,5 +1,5 @@
 export const providerLabel = {
-  openrouter:'OpenRouter', gemini:'Google Gemini', cloudflare:'Cloudflare Workers AI', groq:'Groq',
+  openrouter:'OpenRouter', gemini:'Google Gemini', cloudflare:'Cloudflare Workers AI', groq:'Groq', axforge:'AxForge',
 }
 
 const copy = {

@@ -19,6 +19,11 @@ from .routing_v2 import MAX_V2_DISPATCHES, SyntheticRoutingPlan
 
 
 PROVIDER_ORDER = ("openrouter", "gemini", "cloudflare", "groq")
+# Full-document production ranking applies only after the authenticated
+# catalogue has admitted that exact recipient and document. Groq short-query
+# routing is separate and cannot receive a full syllabus from this loop.
+PRODUCTION_PROVIDER_ORDER = ("gemini", "cloudflare", "axforge", "openrouter")
+MAX_PRODUCTION_DISPATCHES = 2
 REQUEST_SECONDS = 28.0
 FINALIZE_RESERVE_SECONDS = 4.0
 _MIN_V2_ATTEMPT_SECONDS = 5.0
@@ -139,6 +144,49 @@ def _reply_is_pre_generation(reply, result):
     return False
 
 
+def _production_quota_rejection(reply, result):
+    """Recognized terminal quota denial, not merely HTTP 429 or 5xx.
+
+    Existing adapter normalization remains required. This additional boundary
+    refuses mixed generation/usage envelopes, unknown status, and unsupported
+    shapes: no second recipient after an ambiguous first dispatch.
+    """
+    if (result.error_class != "rate_limit" or type(reply.status_code) is not int or reply.status_code != 429
+            or reply.delivery_uncertain is not False or result.delivery_uncertain is not False
+            or result.usage_known is not False or reply.error_class is not None or not _reply_is_pre_generation(reply, result)
+            or type(reply.body) is not dict
+            or any(value is not None for value in (result.input_tokens, result.output_tokens, result.reasoning_tokens))):
+        return False
+    body = reply.body
+    def bounded(value):
+        return type(value) is str and len(value) <= 4096
+    if result.provider == "cloudflare":
+        if set(body) - {"success", "errors", "messages", "result"} or body.get("success") is not False or body.get("result") is not None or body.get("messages", []) != []:
+            return False
+        errors = body.get("errors")
+        return (type(errors) is list and 0 < len(errors) <= 16 and all(
+            type(row) is dict and set(row) <= {"code", "message"} and type(row.get("code")) is int
+            and row["code"] in (3036, 3040)
+            and ("message" not in row or bounded(row["message"])) for row in errors))
+    if result.provider == "gemini":
+        error = body.get("error")
+        return (set(body) == {"error"} and type(error) is dict
+                and set(error) <= {"code", "message", "status", "details"}
+                and type(error.get("code")) is int and error["code"] == 429
+                and error.get("status") == "RESOURCE_EXHAUSTED"
+                and ("message" not in error or bounded(error["message"]))
+                and error.get("details", []) == [])
+    if result.provider == "axforge":
+        error = body.get("error")
+        return (set(body) == {"error"} and type(error) is dict
+                and set(error) <= {"code", "type", "message", "param"}
+                and error.get("code") == "rate_limit_error"
+                and all(k not in error or bounded(error[k]) for k in ("type", "message"))
+                and (error.get("param") is None or bounded(error["param"])))
+    # No reviewed terminal rejection contract for the other recipients here.
+    return False
+
+
 def _unknown(request):
     return ProviderResult(
         provider=request.provider, model=request.model,
@@ -169,6 +217,7 @@ def run_assistant(
     send: Callable[..., WireReply] = send_once,
     monotonic: Callable[[], float] = time.monotonic,
     started_at: float | None = None,
+    production: bool = False,
 ) -> RoutingOutcome:
     """Run strictly ordered, nonparallel attempts for one durable operation.
 
@@ -178,6 +227,9 @@ def run_assistant(
     a timed out transaction or interrupt a user-provided hook safely.
     """
     v2 = routes if type(routes) is SyntheticRoutingPlan else None
+    if type(production) is not bool or production and (v2 is not None or not isinstance(routes, Mapping)
+            or set(routes) - set(PRODUCTION_PROVIDER_ORDER)):
+        return RoutingOutcome("adapter_invalid")
     if v2 is not None:
         routes = v2.routes
     now = monotonic()
@@ -198,7 +250,9 @@ def run_assistant(
 
     def settle_result(attempt, result, definite=False):
         if hooks.settle_classified is not None:
-            hooks.settle_classified(attempt, result, definite)
+            acknowledged = hooks.settle_classified(attempt, result, definite)
+            if production and acknowledged is not None:
+                raise RoutingStop("operation_pending")
         else:
             hooks.settle(attempt, result)
 
@@ -210,9 +264,12 @@ def run_assistant(
 
     try:
         checked_revalidate(None)
-        if v2 is not None and (hooks.mark is None or hooks.settle_classified is None):
+        if (v2 is not None or production) and (hooks.mark is None or hooks.settle_classified is None):
             return outcome("operation_pending")  # No v2 dispatch without both durable phases.
-        for provider in (tuple(routes) if v2 is not None else PROVIDER_ORDER):
+        order = tuple(routes) if v2 is not None else PRODUCTION_PROVIDER_ORDER if production else PROVIDER_ORDER
+        for provider in order:
+            if production and len(attempted) >= MAX_PRODUCTION_DISPATCHES:
+                break
             if v2 is not None and len(attempted) >= (MAX_V2_DISPATCHES if v2.allow_fallback else 1):
                 break
             if monotonic() >= dispatch_deadline or (
@@ -297,6 +354,8 @@ def run_assistant(
                 reply, result = None, _unknown(request)
             error = result.error_class
             pre_generation = isinstance(reply, WireReply) and _reply_is_pre_generation(reply, result)
+            if production:
+                pre_generation = isinstance(reply, WireReply) and _production_quota_rejection(reply, result)
             if v2 is not None and error == "rate_limit" and not isinstance(reply.body, Mapping):
                 # A status-only transport return is not a v2 fallback certificate.
                 pre_generation = False

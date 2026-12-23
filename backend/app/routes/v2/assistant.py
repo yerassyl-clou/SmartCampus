@@ -23,7 +23,7 @@ router = APIRouter()
 request_start_monotonic: ContextVar[float | None] = ContextVar("assistant_request_start_monotonic", default=None)
 ALMATY = ZoneInfo("Asia/Almaty")
 Locale = Literal["ru", "en", "kk"]
-Provider = Literal["openrouter", "gemini", "cloudflare", "groq"]
+Provider = Literal["openrouter", "gemini", "cloudflare", "groq", "axforge"]
 Notice = Annotated[str, Field(strict=True, min_length=1, max_length=64, pattern=r"^[a-zA-Z0-9_.-]+$")]
 Identifier = Annotated[str, Field(strict=True, min_length=1, max_length=120)]
 ERRORS = {

@@ -109,6 +109,10 @@ test('assistant Preview requires an immutable API pin without changing existing 
   const integration = {...candidate, VERCEL_GIT_COMMIT_REF: 'integration/smartcampus-course-ai-v2'}
   assert.equal(config(integration).git.deploymentEnabled[integration.VERCEL_GIT_COMMIT_REF], false)
   assert.throws(() => config({...integration, WORKSPACE_API_ORIGIN: api}), /Invalid assistant Preview/)
+  const combined = {...candidate, VERCEL_GIT_COMMIT_REF: 'integration/smartcampus-assistant-multi-v1'}
+  assert.equal(config(combined).git.deploymentEnabled[combined.VERCEL_GIT_COMMIT_REF], false)
+  assert.throws(() => config({...combined, WORKSPACE_API_ORIGIN: api}), /Invalid assistant Preview/)
+  assert.throws(() => config({...combined, VITE_SUPABASE_PUBLISHABLE_KEY: undefined}), /Invalid assistant Preview/)
   const verified = config(candidate)
   assert.equal(verified.git.deploymentEnabled[candidate.VERCEL_GIT_COMMIT_REF], false)
   assert.equal(verified.rewrites[0].destination, candidate.WORKSPACE_API_ORIGIN + '/api/v2/:path*')

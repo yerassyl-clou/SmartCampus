@@ -43,6 +43,11 @@ class RoutePolicy:
 
 
 @dataclass(frozen=True)
+class AxForgeProductionSyntheticPolicy(RoutePolicy):
+    """Exact server-owned staged grammar; it is not dispatch authority."""
+
+
+@dataclass(frozen=True)
 class WireRequest:
     provider: str
     model: str
@@ -81,7 +86,8 @@ def require_policy(policy, prompt, *, provider, models, now=None):
     """Validate model/operator proof age, entire prompt, and combined output ceiling."""
     if not isinstance(policy, RoutePolicy) or not isinstance(prompt, PromptEnvelope):
         raise AdmissionError("route_unverified")
-    if (provider not in ROUTES or policy.provider != provider or policy.model not in ROUTES[provider]
+    registry = {"axforge": frozenset({"qwen3.8-27b"})} if type(policy) is AxForgeProductionSyntheticPolicy else ROUTES
+    if (provider not in registry or policy.provider != provider or policy.model not in registry[provider]
             or policy.model not in models or not isinstance(policy.operator, str) or not policy.operator.strip()
             or any(v is not True for v in (policy.verified_free, policy.privacy_verified, policy.account_verified))
             or type(policy.valid_until) is not int or policy.valid_until <= (time.time() if now is None else now)):

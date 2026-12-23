@@ -9,3 +9,7 @@ SYNTHETIC_CANARY_QUESTIONS = frozenset((
     "О чём этот курс?", "Какой вес у финального экзамена?",
     "Пәннің мақсаты қандай?", "Қорытынды емтиханның үлесі қанша?",
 ))
+
+GEMINI_SYNTHETIC_RECIPIENT = 'gemini.flash-lite.v1qa'
+GEMINI_SYNTHETIC_QUESTION = ('Please summarize the syllabus: course objective, grading breakdown, '
+                             'submission cutoff, and closing deliverable.')

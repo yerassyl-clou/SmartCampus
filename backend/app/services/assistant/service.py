@@ -323,7 +323,8 @@ class SynchronousAssistant:
             validate_and_commit=publish,
         )
         dispatch_plan = (SyntheticRoutingPlan(routes, allow_fallback=chosen.allow_fallback) if self._v2 else routes)
-        outcome = run_assistant(dispatch_plan, callbacks, send=send, monotonic=self._monotonic, started_at=started)
+        outcome = run_assistant(dispatch_plan, callbacks, send=send, monotonic=self._monotonic,
+                                started_at=started, production=self._production_scope)
         observed.clear()
         if outcome.code == "completed":
             if isinstance(outcome.value, AssistantMessage):

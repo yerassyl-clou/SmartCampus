@@ -131,7 +131,12 @@ def resolve_production(env, actor):
         resolver = adapter.resolve(env, read_attestation=_attestation)
         # The resolver compares the signed target with live platform, Git,
         # tenant and metrics pins. Both approvals are read again for issuance.
-        return resolver if resolver and resolver._verified_host() else None
+        if not resolver or not resolver._verified_host():
+            return None
+        if env.get("SMARTCAMPUS_ASSISTANT_PRODUCTION_AXFORGE_GATE") == "signed-synthetic-v1":
+            from .production_axforge_lane import select_production_axforge
+            return select_production_axforge(env,actor,resolver)
+        return resolver
     except Exception:
         # Configuration, dependency and DB errors cannot expose tokens, unlock
         # inference, or take the independent ordinary chat service down.
