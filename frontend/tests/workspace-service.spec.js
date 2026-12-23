@@ -913,3 +913,67 @@ for (const fault of ['saved','not saved','ack on wrong page']) {
     expect(new Set(reads)).toEqual(new Set([sends[0].key]))
   })
 }
+
+test('private route code loads during the session check without prefetching private data', async ({page}) => {
+  let releaseSession
+  const pending = new Promise(resolve => { releaseSession = resolve })
+  const seen = []
+  await page.route('**/api/v2/**', async route => {
+    const path = new URL(route.request().url()).pathname
+    seen.push(path)
+    if (path === '/api/v2/session') {
+      await pending
+      return route.fulfill({status:403, json:{error:{code:'workspace_access_denied'}}})
+    }
+    return route.fulfill({json:{request_id:'performance-test',data:{items:[],next_cursor:null}}})
+  })
+  const session = page.waitForRequest(r => new URL(r.url()).pathname === '/api/v2/session')
+  const staticBundle = page.waitForResponse(r => /\/ServicePage(?:\.jsx|-[-\w]+\.js)$/.test(new URL(r.url()).pathname))
+  try {
+    await page.goto('/app/courses', {waitUntil:'domcontentloaded'})
+    await Promise.all([session, staticBundle])
+    expect(seen.length).toBeGreaterThan(0)
+    expect(seen.every(path => path === '/api/v2/session')).toBe(true)
+    await expect(page.getByRole('navigation',{name:'Workspace'})).toHaveCount(0)
+  } finally {
+    releaseSession()
+  }
+  await expect(page.getByText('Access denied')).toBeVisible()
+  expect(seen.every(path => path === '/api/v2/session')).toBe(true)
+})
+
+test('global deadlines reads the course labels and deadline page in parallel', async ({page}) => {
+  let releaseCourses
+  const heldCourses = new Promise(resolve => { releaseCourses = resolve })
+  const seen = []
+  await page.route('**/api/v2/**', async route => {
+    const path = new URL(route.request().url()).pathname
+    seen.push(path)
+    const reply = data => route.fulfill({json:{request_id:'performance-test',data}})
+    if (path === '/api/v2/session') return reply({
+      verified:true, allowed_mode:'workspace', role:'student', current_notice_version:'v1',
+      notice_version:'v1', consent_state:'accepted',
+    })
+    if (path === '/api/v2/courses') {
+      await heldCourses
+      return reply({items:[{id:course,name:'Parallel test course'}],next_cursor:null})
+    }
+    if (path === '/api/v2/deadlines') return reply({items:[{
+      id:thread,course_id:course,title:'Parallel test deadline',date:'2027-01-31',
+      completed:false,state:'upcoming',origin:'manual',
+    }],next_cursor:null})
+    throw new Error('Unexpected workspace request')
+  })
+  const courseRead = page.waitForRequest(r => new URL(r.url()).pathname === '/api/v2/courses')
+  const deadlineRead = page.waitForRequest(r => new URL(r.url()).pathname === '/api/v2/deadlines')
+  try {
+    await page.goto('/app/deadlines', {waitUntil:'domcontentloaded'})
+    await Promise.all([courseRead, deadlineRead])
+    expect(seen[0]).toBe('/api/v2/session')
+  } finally {
+    releaseCourses()
+  }
+  await expect(page.getByText('Parallel test deadline',{exact:true})).toBeVisible()
+  await expect(page.getByRole('link',{name:'Parallel test course',exact:true})).toBeVisible()
+  expect(seen.filter(path => path !== '/api/v2/session').sort()).toEqual(['/api/v2/courses','/api/v2/deadlines'])
+})

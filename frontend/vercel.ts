@@ -67,6 +67,9 @@ if (workspace && (!/^https:\/\/smartcampus-backend-[a-z0-9-]+-yerassyl-clous-pro
 }
 const connect = workspace ? "connect-src 'self' " + auth : "connect-src 'self'"
 
+// This matches only Vite's content-hashed public output. HTML, callback,
+// browser API, unhashed public files and external rewrites stay no-store.
+const immutableAsset = '[A-Za-z0-9_-]+-[A-Za-z0-9_-]{8}\\.(?:js|css|webp)'
 const host = production ? {has: [{type: 'host', value: 'smartcampus.live'}]} : {}
 const deploymentConfig = {
   git: {deploymentEnabled: {main: false, [assistantPreviewBranch]: false, [integrationBranch]: false, [multiProviderBranch]: false, [phase2Branch]: false, [reliabilityBranch]: false, [localRecoveryCiBranch]: false}},
@@ -91,11 +94,16 @@ const deploymentConfig = {
     headers: [
       {key: 'X-Robots-Tag', value: 'noindex, nofollow'},
       {key: 'X-Content-Type-Options', value: 'nosniff'},
-      {key: 'Cache-Control', value: 'private, no-store'},
       {key: 'Referrer-Policy', value: 'no-referrer'},
       {key: 'Content-Security-Policy', value: "default-src 'self'; " + connect +
         "; object-src 'none'; frame-ancestors 'none'; base-uri 'self'; form-action 'none'"},
     ],
+  }, {
+    source: '/((?!assets/' + immutableAsset + '$).*)',
+    headers: [{key: 'Cache-Control', value: 'private, no-store'}],
+  }, {
+    source: '/assets/(' + immutableAsset + ')',
+    headers: [{key: 'Cache-Control', value: 'public, max-age=31536000, immutable'}],
   }],
 }
 

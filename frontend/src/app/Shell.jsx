@@ -1,4 +1,5 @@
 import React, { useEffect, useLayoutEffect, useRef, useState } from 'react'
+import campusImage from '../assets/campus.webp'
 import { locales, readPreference, translator, writePreference } from '../i18n/locale.js'
 import { Glyph } from './Glyph.jsx'
 import { Action, Card, ExampleAnswer, SourceDialog } from './components.jsx'
@@ -20,7 +21,7 @@ function Landing({ t, locale }) {
       <Action primary href="/demo"><Glyph n="book"/>{t('tryGuest')}</Action>
     </section>
     <section className="sc-scene" aria-label={t('exampleQuestion')}>
-      <img className="sc-panorama" src="/campus.png" alt={t('panorama')} fetchpriority="high"/>
+      <img className="sc-panorama" src={campusImage} alt={t('panorama')} fetchpriority="high"/>
       <div className="sc-example">
         <small><Glyph n="chat"/>{t('exampleQuestion')}</small>
         <h2>{t('question')}</h2>

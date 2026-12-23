@@ -1,4 +1,5 @@
 import React, { useState } from 'react'
+import campusImage from '../../assets/campus.webp'
 import { Glyph } from '../../app/Glyph.jsx'
 import { Action, Card, CourseTabs, ExampleAnswer, SourceDialog } from '../../app/components.jsx'
 import {
@@ -24,7 +25,7 @@ export function DemoHome({ locale, t }) {
     <p className="sc-muted">{t('synthetic')}</p>
     <h1>{t('courses')}</h1>
     <p>{t('guestIntro')}</p>
-    <img className="sc-echo" src="/campus.png" alt=""/>
+    <img className="sc-echo" src={campusImage} width="2172" height="724" loading="lazy" decoding="async" alt=""/>
     <div className="sc-index">
       <section>
         <h2><Glyph n="book"/> {course.title[locale]}</h2>

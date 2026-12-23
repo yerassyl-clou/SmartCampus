@@ -415,9 +415,8 @@ def course_count(db, actor):
 def pg_courses(request: Request, cursor: UUID | None = None, limit: int = Query(20, ge=1, le=50),
                actor=Depends(require_actor)):
     with pg.transaction(actor) as db:
-        rows = db.execute(pg.COURSES + " AND c.id>%s ORDER BY c.id LIMIT %s",
-                          (actor, cursor or UUID(int=0), limit + 1)).fetchall()
-        return response(request, {**page(rows, limit), "owned_count": course_count(db, actor),
+        rows, owned_count = pg.course_page(db, actor, cursor or UUID(int=0), limit)
+        return response(request, {**page(rows, limit), "owned_count": owned_count,
                                   "course_limit": 10})
 
 

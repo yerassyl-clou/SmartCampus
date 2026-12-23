@@ -74,7 +74,7 @@ body { margin:0; background:var(--sc-surface); color:var(--sc-ink); font:var(--s
 .sc-card { min-width:0 }
 .sc-narrow,.sc-demo-home,.sc-demo { margin:clamp(12px,5vh,66px) auto; max-width:650px }
 #sc-main > .sc-narrow:not(.sc-privacy) { max-width:520px; margin-block:9vh }
-#sc-main > .sc-narrow:not(.sc-privacy)::before { content:""; display:block; height:clamp(90px,19vh,190px); background:url('/campus.png') 74% 60%/cover; margin-bottom:32px; border-radius:16px }
+#sc-main > .sc-narrow:not(.sc-privacy)::before { content:""; display:block; height:clamp(90px,19vh,190px); background:url('../assets/campus.webp') 74% 60%/cover; margin-bottom:32px; border-radius:16px }
 .sc-narrow h2 { margin-top:32px }
 .sc-narrow .sc-actions { margin-top:22px }
 .sc-list { padding:0; list-style:none }
