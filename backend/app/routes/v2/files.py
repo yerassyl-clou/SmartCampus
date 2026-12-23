@@ -13,7 +13,7 @@ from pydantic import Field, StrictBool
 from starlette.concurrency import run_in_threadpool
 from ...data import workspace_pg as pg
 from ...data.activity import record
-from ...data.document_source_proof_pg import complete_ingested_document
+from ...data.document_source_proof_pg import SourceProofUnavailable, complete_ingested_document
 from ...data.repository import RepositoryError
 from ...data.upload_repository import validate_upload_request
 from ...services.assistant.preview_source_proof_runtime import PreviewSourceProofRuntime
@@ -193,10 +193,40 @@ def processing_ms(start, pdf):
     return math.ceil(1000 * (parent + children))
 
 
-def _proof_allowed(runtime, *, actor, course, digest, mime):
+def _phase2_proof_intent(runtime):
+    # A configured phase2 intent must not silently downgrade the exact
+    # fixture if its binder failed (missing keyring, target or conflicting
+    # adapter). Default, other Preview branches and production stay legacy.
+    wants_phase2 = (os.getenv("SMARTCAMPUS_PHASE2_PREVIEW_NATIVE_PDF_GATE")=="phase2-preview-native-pdf-upload-v1"
+        and os.getenv("VERCEL")=="1" and os.getenv("VERCEL_ENV")=="preview" and os.getenv("VERCEL_TARGET_ENV")=="preview"
+        and os.getenv("VERCEL_GIT_COMMIT_REF")=="integration/smartcampus-assistant-phase2")
+    if not wants_phase2 and (runtime is None or type(runtime) is PreviewSourceProofRuntime):
+        return False
+    from ...services.assistant.phase2_native_source_proof import Phase2NativeSourceProofRuntime
+    return wants_phase2 or type(runtime) is Phase2NativeSourceProofRuntime
+
+
+def _phase2_exact_fixture(runtime, digest, mime):
+    if mime!="application/pdf" or not _phase2_proof_intent(runtime):
+        return False
+    from ...services.assistant.phase2_native_source_proof import ORIGINAL
+    return digest==ORIGINAL
+
+
+def _phase2_exact_bytes(runtime, data, mime):
+    if mime!="application/pdf" or not _phase2_proof_intent(runtime):
+        return False
+    from ...services.assistant.phase2_native_source_proof import ORIGINAL, SOURCE_BYTES
+    return len(data)==SOURCE_BYTES and sha256(data).hexdigest()==ORIGINAL
+
+
+def _proof_allowed(runtime, *, actor, course, digest, mime, document=None, db=None):
+    if _phase2_exact_fixture(runtime,digest,mime):
+        from ...services.assistant.phase2_native_source_proof import Phase2NativeSourceProofRuntime
+        return type(runtime) is Phase2NativeSourceProofRuntime and runtime.allows(
+            actor=actor,course=course,document=document,original_sha256=digest,mime=mime,env=os.environ,db=db)
     return type(runtime) is PreviewSourceProofRuntime and runtime.allows(
-        actor=actor, course=course, original_sha256=digest, mime=mime, env=os.environ,
-    )
+        actor=actor,course=course,original_sha256=digest,mime=mime,env=os.environ)
 
 
 def process_upload(actor, ident, upload, lease, filename, mime, data, expected, *,
@@ -204,8 +234,12 @@ def process_upload(actor, ident, upload, lease, filename, mime, data, expected, 
     # FastAPI runs this in a worker thread after the response. ContextVars
     # carry the verified actor. No DB connection is held while parsing.
     start = cpu_sample()
-    proof_eligible = _proof_allowed(proof_runtime, actor=actor, course=proof_course, digest=expected, mime=mime)
+    strict_proof = (_phase2_exact_fixture(proof_runtime,expected,mime)
+                    or _phase2_exact_bytes(proof_runtime,data,mime))
+    proof_eligible = _proof_allowed(proof_runtime,actor=actor,course=proof_course,digest=expected,mime=mime,document=ident)
     try:
+        if strict_proof and not proof_eligible:
+            raise IngestionError("document_source_proof_unavailable")
         if expected and sha256(data).hexdigest() != expected:
             raise IngestionError("upload_hash_mismatch")
         result = (ingest_document(data, filename, mime, include_source_proof=True)
@@ -228,9 +262,32 @@ def process_upload(actor, ident, upload, lease, filename, mime, data, expected, 
                 db.execute("SELECT smartcampus_private.fail_document_upload(%s,%s,%s)",
                            (upload, lease, code))
                 return
-            if proof_eligible and proof_course == current["course_id"] and expected == result.sha256 and _proof_allowed(
-                proof_runtime, actor=actor, course=current["course_id"], digest=result.sha256, mime=mime,
-            ):
+            if strict_proof:
+                # Keep the remaining signed and native 5-second floor larger
+                # than bounded lookup, support check and current proof write.
+                db.execute("SET LOCAL statement_timeout='1500ms'")
+            rechecked = (proof_eligible and proof_course==current["course_id"] and expected==result.sha256
+                and _proof_allowed(proof_runtime,actor=actor,course=current["course_id"],
+                                   digest=result.sha256,mime=mime,document=ident,db=db))
+            if strict_proof:
+                from ...services.assistant.phase2_native_source_proof import TEXT, SOURCE_BYTES
+                # The approved fixture must reproduce the locked source exactly
+                # even if hosted parser versions differ. Refuse, never backfill.
+                if (not rechecked or not current["is_syllabus"] or result.page_count!=1 or result.actual_bytes!=SOURCE_BYTES
+                    or len(result.chunks)!=1 or result.chunks[0][0]!="page:1"
+                    or sha256(result.chunks[0][1].encode("utf-8")).hexdigest()!=TEXT
+                    or result.source_proof!={"version":1,"format":"pdf","source_sha256":expected,"pages":["native_text"]}):
+                    db.execute("SELECT smartcampus_private.fail_document_upload(%s,%s,%s)",
+                               (upload,lease,"document_source_proof_unavailable"))
+                    return
+                try:
+                    complete_ingested_document(db,upload=upload,lease=lease,result=result,
+                                               allow_source_proof=True,require_source_proof=True)
+                except SourceProofUnavailable:
+                    db.execute("SELECT smartcampus_private.fail_document_upload(%s,%s,%s)",
+                               (upload,lease,"document_source_proof_unavailable"))
+                    return
+            elif rechecked:
                 complete_ingested_document(db, upload=upload, lease=lease, result=result, allow_source_proof=True)
             else:
                 chunks = [{"locator": loc, "excerpt": text} for loc, text in result.chunks]
@@ -248,6 +305,9 @@ def process_upload(actor, ident, upload, lease, filename, mime, data, expected, 
 def finalize(ident: UUID, body: Version, request: Request, key: Key,
              background: BackgroundTasks, actor=Depends(require_actor)):
     work = None
+    scope = getattr(request, "scope", {})
+    app = scope.get("app") if isinstance(scope, dict) else None
+    runtime = getattr(getattr(app, "state", None), "preview_source_proof_runtime", None)
     with pg.transaction(actor) as db:
         row = intent(db, actor, ident, "document_id")
         if row["status"] not in ("ready", "failed", "processing") and (
@@ -260,6 +320,10 @@ def finalize(ident: UUID, body: Version, request: Request, key: Key,
                 return {"id": str(ident)}
             if received(db, row["id"]) != row["reserved_bytes"]:
                 raise HTTPException(409, "upload_incomplete")
+            if _phase2_exact_fixture(runtime,row["expected_sha256"],row["media_type"]) and (
+                not row["is_syllabus"] or not _proof_allowed(runtime,actor=actor,course=row["course_id"],
+                    digest=row["expected_sha256"],mime=row["media_type"],document=ident,db=db)):
+                raise HTTPException(409, "document_source_proof_unavailable")
             lease = uuid4()
             db.execute("SELECT smartcampus_private.claim_document_upload(%s,%s,%s,120)",
                        (row["id"], actor, lease))
@@ -268,6 +332,12 @@ def finalize(ident: UUID, body: Version, request: Request, key: Key,
                 """, (row["id"], lease), binary=True).fetchone()["payload"]
             if not data or len(data) != row["reserved_bytes"]:
                 raise HTTPException(409, "upload_size_reservation_mismatch")
+            if (_phase2_exact_bytes(runtime,data,row["media_type"])
+                and not _phase2_exact_fixture(runtime,row["expected_sha256"],row["media_type"])):
+                # The client-supplied reservation digest is optional on the
+                # ordinary path. For these exact bytes it must have been
+                # declared before upload; abort the lease/consume transaction.
+                raise HTTPException(409, "document_source_proof_unavailable")
             work = (actor, ident, row["id"], lease, row["original_filename"], row["media_type"],
                     data, row["expected_sha256"])
             return {"id": str(ident)}
@@ -278,11 +348,9 @@ def finalize(ident: UUID, body: Version, request: Request, key: Key,
         if receipt["status"] == "failed":
             receipt["error_code"] = row["error_code"]
     if work:
-        scope = getattr(request, "scope", {})
-        app = scope.get("app") if isinstance(scope, dict) else None
-        runtime = getattr(getattr(app, "state", None), "preview_source_proof_runtime", None)
-        if _proof_allowed(runtime, actor=actor, course=row["course_id"],
-                          digest=row["expected_sha256"], mime=row["media_type"]):
+        if (_phase2_exact_fixture(runtime,row["expected_sha256"],row["media_type"])
+            or _proof_allowed(runtime,actor=actor,course=row["course_id"],
+                              digest=row["expected_sha256"],mime=row["media_type"])):
             background.add_task(process_upload, *work, proof_runtime=runtime, proof_course=row["course_id"])
         else:
             background.add_task(process_upload, *work)
