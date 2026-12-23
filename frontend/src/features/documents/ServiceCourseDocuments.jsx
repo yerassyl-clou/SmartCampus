@@ -46,6 +46,55 @@ function parseCandidate(row, courseId, documentIds) {
   return { ...row, id: requireWorkspaceUuid(row.id), source }
 }
 
+// Candidates scan document chunks on the server. They are not used by the
+// chat readiness check. Mount this reader only while Materials is open.
+function CandidateSuggestions({client, courseId, documents, decided, locale, t, denied, pending, showSource, decide}) {
+  const [attempt,setAttempt] = useState(0)
+  const [result,setResult] = useState(null)
+  useEffect(()=>{
+    const controller = new AbortController()
+    const {signal} = controller
+    const documentIds = new Set(documents.map(row=>row.id))
+    pages(options=>client.listCandidates(courseId,options),
+      row=>parseCandidate(row,courseId,documentIds),signal).then(items=>{
+        if (!signal.aborted) setResult({documents,attempt,items})
+      }).catch(error=>{
+        if (!signal.aborted && !denied(error)) setResult({documents,attempt,error:true})
+      })
+    return ()=>controller.abort()
+  },[client,courseId,documents,attempt,denied])
+  const current = result?.documents===documents && result.attempt===attempt ? result : null
+  if (!current) return <Loading>{t('loading')}</Loading>
+  if (current.error) return <div>
+    <p role="alert" className="sc-error">{t('serviceCandidatesError')}</p>
+    <Action onClick={()=>setAttempt(value=>value+1)}>{t('retry')}</Action>
+  </div>
+  // Only durable confirm/reject receipts remove a candidate. A read started
+  // before the receipt cannot put the decided candidate back on screen.
+  const items = current.items.filter(row=>!decided.has(row.id))
+  return items.length > 0 && <section className="sc-work-result">
+  <h3>{t('suggestions')}</h3>
+  <ul className="sc-work-list">
+    {items.map(row => <li key={row.id}>
+      <strong>{row.title}</strong>
+      <p className="sc-muted">
+        {row.date ? <time dateTime={row.date}>{formatDemoDate(row.date, locale)}</time>
+          : t('relative')}
+      </p>
+      <div className="sc-actions">
+        <Action disabled={pending} onClick={event => showSource(event, row.source.document_id, row.source)}>
+          {t('source')}
+        </Action>
+        <Action disabled={pending || !row.date} onClick={event => decide(event, row, true)}>
+          {t('confirm')}
+        </Action>
+        <Action disabled={pending} onClick={event => decide(event, row, false)}>{t('reject')}</Action>
+      </div>
+    </li>)}
+  </ul>
+</section>
+}
+
 export default function ServiceCourseDocuments({
   active, client, courseId, locale, t, upload, ask, hasHistory, revision, denied, perform, openSource, openMutation, updateDeadline, documentRemoved, pending, onMaterials,
 }) {
@@ -53,6 +102,8 @@ export default function ServiceCourseDocuments({
   const [snapshot, setSnapshot] = useState(null)
   const [attempt, setAttempt] = useState(0)
   const [problem, setProblem] = useState('')
+  const [decided,setDecided] = useState(()=>new Set())
+  const generation = revision + ':' + attempt
 
   useEffect(() => {
     const controller = new AbortController()
@@ -84,23 +135,19 @@ export default function ServiceCourseDocuments({
       const processing = documents.some(row => row.status === 'processing')
       const paused = processing && remaining-- <= 0
       onMaterials({documents,paused})
-      setSnapshot({documents, candidates:[],paused})
+      setSnapshot({documents,paused,generation})
       if (processing && !paused) {
         timer = setTimeout(() => load().catch(failed), interval)
         interval = Math.min(interval + 600, 4500)
         return
       }
-      const documentIds = new Set(documents.map(row => row.id))
-      const candidates = await pages(options=>client.listCandidates(courseId,options),
-        row => parseCandidate(row, courseId, documentIds), signal)
-      if (!signal.aborted) setSnapshot({ documents, candidates, paused })
     }
     load().catch(failed)
     return () => {
       clearTimeout(timer)
       controller.abort()
     }
-  }, [client, courseId, attempt, denied, onMaterials, revision])
+  }, [client, courseId, denied, onMaterials, generation])
 
   // Leave uploads and polling mounted, but cancel a reader opened from a pane we left.
   const reader = useRef(null)
@@ -147,13 +194,15 @@ export default function ServiceCourseDocuments({
       : client.rejectCandidate(row.id, options), data => {
       if (confirm) updateDeadline(data)
       else if (data?.status !== 'rejected') throw new Error('Invalid decision')
-      setSnapshot(previous => ({ ...previous, candidates: previous.candidates.filter(item => item.id !== row.id) }))
+      setDecided(previous => new Set(previous).add(row.id))
     }, 'serviceSaveError', confirm ? 'saved' : 'rejected')
   }
 
   const count = snapshot?.documents.length
   const ready = snapshot?.documents.some(row=>row.status==='ready')
   const adding = draft.expanded || draft.file || draft.problem || count === 0
+  const candidatesReady = active && snapshot?.generation===generation && ready &&
+    (snapshot.paused || !snapshot.documents.some(row=>row.status==='processing'))
   return <Card className="sc-work-pane" id="documents">
     <div className="sc-heading">
       <h2>{t('documents')}{snapshot && ' (' + count + ')'}</h2>
@@ -185,27 +234,8 @@ export default function ServiceCourseDocuments({
           </div>
         </li>)}
       </ul>
-      {snapshot.candidates.length > 0 && <section className="sc-work-result">
-        <h3>{t('suggestions')}</h3>
-        <ul className="sc-work-list">
-          {snapshot.candidates.map(row => <li key={row.id}>
-            <strong>{row.title}</strong>
-            <p className="sc-muted">
-              {row.date ? <time dateTime={row.date}>{formatDemoDate(row.date, locale)}</time>
-                : t('relative')}
-            </p>
-            <div className="sc-actions">
-              <Action disabled={pending} onClick={event => showSource(event, row.source.document_id, row.source)}>
-                {t('source')}
-              </Action>
-              <Action disabled={pending || !row.date} onClick={event => decide(event, row, true)}>
-                {t('confirm')}
-              </Action>
-              <Action disabled={pending} onClick={event => decide(event, row, false)}>{t('reject')}</Action>
-            </div>
-          </li>)}
-        </ul>
-      </section>}
+      {candidatesReady && <CandidateSuggestions documents={snapshot.documents}
+        {...{client,courseId,decided,locale,t,denied,pending,showSource,decide}}/>}
     </>}
   </Card>
 }

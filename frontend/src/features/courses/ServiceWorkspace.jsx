@@ -74,6 +74,7 @@ function ServiceWorkspaceView({ client, route, paneRef, locale, translate, inspe
     ? paneRef.current.pane : 'chat')
   function setPane(value) {
     if (paneRef && courseId) paneRef.current = {courseId, pane:value}
+    if (courseId && value==='deadlines' && pane!=='deadlines') setDatesState('loading')
     selectPane(value)
     if (value==='chat' && materials?.documents?.length===0 && !hasHistory) {
       requestAnimationFrame(()=>document.querySelector('#work-chat [data-document-picker]')?.focus())
@@ -144,10 +145,12 @@ function ServiceWorkspaceView({ client, route, paneRef, locale, translate, inspe
   }, [client, courseId, listCourses, attempt, deny])
 
   const pendingDates = useRef(null)
+  const datesView = useRef(null)
   const loadedCourseId = courseId && snapshot?.courses?.[0]?.id
   useEffect(()=>{
-    if (!loadedCourseId) return
+    if (!loadedCourseId || pane!=='deadlines') return
     const scope = new AbortController()
+    datesView.current = scope
     const signal = AbortSignal.any([controller.current.signal,scope.signal])
     const changes = new Map()
     pendingDates.current = changes
@@ -167,9 +170,10 @@ function ServiceWorkspaceView({ client, route, paneRef, locale, translate, inspe
     })
     return ()=>{
       scope.abort()
+      if (datesView.current === scope) datesView.current = null
       if (pendingDates.current === changes) pendingDates.current = null
     }
-  },[client, loadedCourseId, datesAttempt, attempt, deny])
+  },[client, loadedCourseId, pane, datesAttempt, attempt, deny])
 
   async function perform(operation, onError) {
     if (running.current || revoked.current) return 'serviceSaveError'
@@ -192,14 +196,18 @@ function ServiceWorkspaceView({ client, route, paneRef, locale, translate, inspe
   }
 
   async function more() {
+    const dateScope = courseId ? datesView.current : null
+    if (courseId && (pane!=='deadlines' || datesState!=='ready' || !dateScope || dateScope.signal.aborted)) return
     await perform(async signal => {
-      const options = { cursor: snapshot.next, signal }
+      const viewSignal = dateScope ? AbortSignal.any([signal,dateScope.signal]) : signal
+      const options = { cursor: snapshot.next, signal:viewSignal }
       const response = listCourses ? await client.listCourses(options) : await client.listDeadlines(options)
       const next = pageData(response.data, listCourses ? courseRow : deadlineRow)
       if (next.next === snapshot.next) throw new Error('Unchanged cursor')
-      signal.throwIfAborted()
-      setSnapshot(previous => ({ ...previous, next: next.next, items: next.items.reduce(replaceRow, previous.items) }))
-    }, () => setProblem('serviceLoadError'))
+      viewSignal.throwIfAborted()
+      setSnapshot(previous => viewSignal.aborted ? previous :
+        ({ ...previous, next: next.next, items: next.items.reduce(replaceRow, previous.items) }))
+    }, () => { if (!dateScope?.signal.aborted) setProblem('serviceLoadError') })
   }
 
   function openMutation(event, scopeKey, modal, values, mutate, update, validationKey, message = 'saved') {
@@ -434,7 +442,8 @@ function ServiceWorkspaceView({ client, route, paneRef, locale, translate, inspe
           </section>
         })}
       </Card>}
-      {snapshot.next && <Action disabled={pending} onClick={more}>{t('serviceLoadMore')}</Action>}
+      {snapshot.next && (!courseId || datesState==='ready') &&
+        <Action disabled={pending} onClick={more}>{t('serviceLoadMore')}</Action>}
     </div>}
     </div>
     {listCourses && snapshot?.next && <Action disabled={pending} onClick={more}>{t('serviceLoadMore')}</Action>}

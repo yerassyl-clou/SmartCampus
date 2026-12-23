@@ -977,3 +977,173 @@ test('global deadlines reads the course labels and deadline page in parallel', a
   await expect(page.getByRole('link',{name:'Parallel test course',exact:true})).toBeVisible()
   expect(seen.filter(path => path !== '/api/v2/session').sort()).toEqual(['/api/v2/courses','/api/v2/deadlines'])
 })
+
+test('chat reads required document status but lazily opens deadline and candidate tabs', async ({page})=>{
+  const doc=crypto.randomUUID()
+  const suggestion={
+    id:crypto.randomUUID(),course_id:course,literal:'January 30',title:'Review this suggested date',
+    date:'2027-01-30',source:{document_id:doc,chunk_id:crypto.randomUUID(),page_or_section:'paragraph:1',quote:'Due on January 30'},
+  }
+  const durable={id:crypto.randomUUID(),course_id:course,title:'Confirmed by receipt',date:suggestion.date,
+    completed:false,state:'upcoming',origin:'document'}
+  const calls={docs:0,candidates:0,dates:0,writes:[]}
+  let materialsOpen=false, datesOpen=false
+  const earlyReads=[]
+  await page.route('**/api/v2/**',async route=>{
+    const req=route.request()
+    const path=new URL(req.url()).pathname
+    const reply=data=>route.fulfill({json:{request_id:'lazy-fixture',data}})
+    const rows=(...items)=>reply({items,next_cursor:null})
+    if (path.endsWith('/session')) return reply(acceptedSession)
+    if (path.endsWith('/courses/'+course)) return reply({id:course,name:'Lazy tab course'})
+    if (path.endsWith('/documents')) {
+      calls.docs++
+      return rows({id:doc,title:'Local fixture.docx',status:'ready',version:1})
+    }
+    if (path.endsWith('/candidates')) {
+      calls.candidates++
+      if (!materialsOpen) earlyReads.push('candidates')
+      // The mock deliberately repeats the just-reviewed candidate on revisit.
+      return rows(suggestion)
+    }
+    if (path.endsWith('/deadlines')) {
+      calls.dates++
+      if (!datesOpen) earlyReads.push('deadlines')
+      return rows(durable)
+    }
+    if (path.endsWith('/candidates/'+suggestion.id+'/confirm')) {
+      expect(req.method()).toBe('POST')
+      calls.writes.push(req.headers()['idempotency-key'])
+      return reply(durable)
+    }
+    return rows()
+  })
+  await page.goto('/app/courses/'+course)
+  const editor=page.locator('#sc-chat-question')
+  await editor.fill('Keep the same unsent question')
+  await expect(page.locator('#work-chat').getByText('Local fixture.docx',{exact:true})).toBeVisible()
+  expect(calls.docs).toBeGreaterThan(0)
+  expect(calls.dates).toBe(0)
+  expect(calls.candidates).toBe(0)
+
+  materialsOpen=true
+  await page.getByRole('button',{name:'Materials',exact:true}).click()
+  const row=page.locator('#work-documents').getByText(suggestion.title,{exact:true})
+  await expect(row).toBeVisible()
+  expect(calls.candidates).toBe(1)
+  expect(calls.dates).toBe(0)
+
+  await page.locator('#work-documents').getByRole('button',{name:'Confirm',exact:true}).click()
+  await page.getByRole('dialog').getByRole('button',{name:'Confirm',exact:true}).click()
+  await expect(row).toHaveCount(0)
+  expect(calls.writes).toHaveLength(1)
+  expect(calls.writes[0]).toMatch(/^[a-f0-9-]{36}$/)
+  materialsOpen=false
+  await page.getByRole('button',{name:'Chat',exact:true}).click()
+  await expect(editor).toHaveValue('Keep the same unsent question')
+
+  datesOpen=true
+  await page.getByRole('button',{name:'Course deadlines',exact:true}).click()
+  await expect(page.locator('#work-deadlines').getByText(durable.title,{exact:true})).toBeVisible()
+  expect(calls.dates).toBe(1)
+  datesOpen=false
+
+  const refreshed=page.waitForResponse(r=>new URL(r.url()).pathname.endsWith('/candidates'))
+  materialsOpen=true
+  await page.getByRole('button',{name:'Materials',exact:true}).click()
+  await refreshed
+  await expect(page.locator('#work-documents .sc-work-result')).toHaveCount(0)
+  expect(calls.candidates).toBe(2)
+  expect(earlyReads).toEqual([])
+  expect(calls.writes).toHaveLength(1)
+})
+
+test('candidate errors are deferred, retry only that read and never wipe the chat draft', async({page})=>{
+  const doc=crypto.randomUUID()
+  let docs=0,candidates=0,deadlineReads=0
+  await page.route('**/api/v2/**',route=>{
+    const path=new URL(route.request().url()).pathname
+    const reply=data=>route.fulfill({json:{request_id:'lazy-fixture',data}})
+    const rows=(...items)=>reply({items,next_cursor:null})
+    if (path.endsWith('/session')) return reply(acceptedSession)
+    if (path.endsWith('/courses/'+course)) return reply({id:course,name:'Lazy retry course'})
+    if (path.endsWith('/documents')) {
+      docs++
+      return rows({id:doc,title:'Ready.docx',status:'ready',version:1})
+    }
+    if (path.endsWith('/candidates') && ++candidates===1) return route.fulfill({status:503,json:{error:{code:'unavailable'}}})
+    if (path.endsWith('/deadlines')) deadlineReads++
+    return rows()
+  })
+  await page.goto('/app/courses/'+course)
+  const editor=page.locator('#sc-chat-question')
+  await editor.fill('Keep me after retry')
+  expect(candidates).toBe(0)
+  expect(deadlineReads).toBe(0)
+  await page.getByRole('button',{name:'Materials',exact:true}).click()
+  const materials=page.locator('#work-documents')
+  await expect(materials.getByText('Deadline suggestions could not be loaded.')).toBeVisible()
+  const before=docs
+  const retry=page.waitForResponse(r=>new URL(r.url()).pathname.endsWith('/candidates'))
+  await materials.getByRole('button',{name:'Retry',exact:true}).click()
+  await retry
+  await expect(materials.getByRole('alert')).toHaveCount(0)
+  expect(candidates).toBe(2)
+  expect(docs).toBe(before)
+  await page.getByRole('button',{name:'Chat',exact:true}).click()
+  await expect(editor).toHaveValue('Keep me after retry')
+  expect(deadlineReads).toBe(0)
+})
+
+test('switching away aborts old deadline pagination before new tab readback', async({page})=>{
+  const doc=crypto.randomUUID()
+  const date='2027-01-31'
+  const row=title=>({id:crypto.randomUUID(),course_id:course,title,date,completed:false,state:'upcoming',origin:'manual'})
+  const first=row('First deadline page'),current=row('Current first deadline'),old=row('Stale second page')
+  let listReads=0,moreReads=0,release,lateSettled
+  const held=new Promise(resolve=>{release=resolve})
+  const late=new Promise(resolve=>{lateSettled=resolve})
+  await page.route('**/api/v2/**',async route=>{
+    const url=new URL(route.request().url())
+    const path=url.pathname
+    const reply=data=>route.fulfill({json:{request_id:'lazy-fixture',data}})
+    const rows=(...items)=>reply({items,next_cursor:null})
+    if (path.endsWith('/session')) return reply(acceptedSession)
+    if (path.endsWith('/courses/'+course)) return reply({id:course,name:'Deadline pagination'})
+    if (path.endsWith('/documents')) return rows({id:doc,title:'Ready.docx',status:'ready',version:1})
+    if (path.endsWith('/deadlines')) {
+      if (url.searchParams.has('cursor')){
+        moreReads++
+        await held
+        try { await rows(old).catch(()=>{}) } // The tab-scoped fetch may already be cancelled.
+        finally { lateSettled() }
+        return
+      }
+      return ++listReads===1 ? reply({items:[first],next_cursor:first.id}) : rows(current)
+    }
+    return rows()
+  })
+  try {
+    await page.goto('/app/courses/'+course)
+    const editor=page.locator('#sc-chat-question')
+    await editor.fill('Unchanged draft')
+    expect(listReads).toBe(0)
+    await page.getByRole('button',{name:'Course deadlines',exact:true}).click()
+    await expect(page.getByText(first.title,{exact:true})).toBeVisible()
+    const more=page.waitForRequest(r=>new URL(r.url()).pathname.endsWith('/deadlines') && new URL(r.url()).searchParams.has('cursor'))
+    await page.locator('#work-deadlines').getByRole('button',{name:'Load more'}).click()
+    await more
+    await page.getByRole('button',{name:'Chat',exact:true}).click()
+    await expect(editor).toHaveValue('Unchanged draft')
+    await page.getByRole('button',{name:'Course deadlines',exact:true}).click()
+    await expect(page.getByText(current.title,{exact:true})).toBeVisible()
+    release()
+    await late
+    await expect(page.getByText(old.title,{exact:true})).toHaveCount(0)
+    await expect(page.locator('#work-deadlines').getByRole('button',{name:'Load more'})).toHaveCount(0)
+    expect(listReads).toBe(2)
+    expect(moreReads).toBe(1)
+  } finally {
+    release()
+  }
+})
