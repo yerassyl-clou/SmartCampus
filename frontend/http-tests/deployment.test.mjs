@@ -129,6 +129,17 @@ test('assistant Preview requires an immutable API pin without changing existing 
     /Invalid Preview tenant/)
   assert.throws(() => config({...reliability, VITE_SMARTCAMPUS_PHASE2_AXFORGE_CANARY: '1'}),
     /Invalid Phase 2 canary/)
+  const recovery = {...reliability, VERCEL_GIT_COMMIT_REF: 'integration/smartcampus-assistant-local-recovery',
+    SMARTCAMPUS_PREVIEW_SUPABASE_REF:'tuzspnktaesibhpecrzo',
+    VITE_SUPABASE_URL:'https://tuzspnktaesibhpecrzo.supabase.co'}
+  const recovered = config(recovery)
+  assert.equal(recovered.git.deploymentEnabled[recovery.VERCEL_GIT_COMMIT_REF], false)
+  assert.equal(backend.git.deploymentEnabled[recovery.VERCEL_GIT_COMMIT_REF], false)
+  assert.equal(recovered.rewrites[0].destination, recovery.WORKSPACE_API_ORIGIN + '/api/v2/:path*')
+  assert.throws(() => config({...recovery, VERCEL_TARGET_ENV:'staging'}), /Invalid assistant Preview/)
+  assert.throws(() => config({...recovery, WORKSPACE_API_ORIGIN:api}), /Invalid assistant Preview/)
+  assert.throws(() => config({...recovery, SMARTCAMPUS_PREVIEW_SUPABASE_REF:'a'.repeat(20),
+    VITE_SUPABASE_URL:'https://'+'a'.repeat(20)+'.supabase.co'}), /Invalid assistant Preview/)
   const verified = config(candidate)
   assert.equal(verified.git.deploymentEnabled[candidate.VERCEL_GIT_COMMIT_REF], false)
   assert.equal(verified.rewrites[0].destination, candidate.WORKSPACE_API_ORIGIN + '/api/v2/:path*')
@@ -140,4 +151,18 @@ test('assistant Preview requires an immutable API pin without changing existing 
   ]) assert.throws(() => config({...candidate, ...override}), /Invalid assistant Preview/)
   assert.equal(config({ VERCEL_GIT_COMMIT_REF: 'integration/smartcampus-release-candidate' })
     .rewrites[0].destination, api + '/api/v2/:path*')
+})
+
+
+test('local recovery CI-only branch has no automatic deployment in either project', () => {
+  const branch = 'integration/smartcampus-assistant-local-recovery'
+  const localRecovery = {VERCEL_GIT_COMMIT_REF: branch, VITE_RELEASE_MODE:'synthetic'}
+  const preview = config(localRecovery)
+  const backend = JSON.parse(readFileSync(new URL('../../backend/vercel.json', import.meta.url)))
+  assert.equal(preview.git.deploymentEnabled[branch], false)
+  assert.equal(backend.git.deploymentEnabled[branch], false)
+  assert.ok(preview.rewrites.every(r => r.destination === '/index.html'))
+  for (const flag of ['VITE_SMARTCAMPUS_PHASE2_GROQ_CANARY','VITE_SMARTCAMPUS_PHASE2_AXFORGE_CANARY']) {
+    assert.throws(() => config({...localRecovery, [flag]:'1'}), /Invalid Phase 2 canary/)
+  }
 })

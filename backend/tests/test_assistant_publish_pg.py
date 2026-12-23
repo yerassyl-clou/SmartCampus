@@ -163,8 +163,17 @@ def test_real_pg_success_atomic_rollback_and_duplicate(monkeypatch, synthetic_ch
         iss="https://staging.supabase.co/auth/v1",is_anonymous=False,amr=[{"method":"oauth","timestamp":now}],
     ))
     try:
-        payload = AssistantQuestion(question="Please summarize this syllabus.",
-                                    locale="en", document_id=str(doc))
+        terminal_case = expected_outcome in ("uncertain", "invalid_output")
+        payload = AssistantQuestion(question="What is the final exam weight?" if terminal_case else
+                                    "Please summarize this syllabus.", locale="en", document_id=str(doc))
+        from backend.app.data.assistant_local_fallback import close_before_dispatch, local_after_terminal, recovery_status
+        from backend.app.data.assistant_provisional import provisional_excerpt
+        from backend.app.routes.v2.assistant import ProvisionalQuestion
+
+        path = f"/api/v2/threads/{thread}/assistant/local-answer"
+        local_request = Request({"type":"http", "method":"POST", "path":path, "headers":[],
+                                 "scheme":"http", "server":("fixture.invalid", 80), "query_string":b""})
+        assert local_request.url.path == path
         with pub.transaction(actor, consent=False) as db:
             notice = _notice(db, actor, model_policy)
             result = _write_consent(db, actor=actor, key=uuid4(),
@@ -176,6 +185,19 @@ def test_real_pg_success_atomic_rollback_and_duplicate(monkeypatch, synthetic_ch
         assert prepared.source.full_text == "\n".join(source_rows)
         assert prepared.source.coverage == "manifest_verified" and prepared.follow_up_refs is None
         assert not prepared.synthetic_approved
+
+        if terminal_case:
+            temp=ProvisionalQuestion.model_validate({**payload.model_dump(mode="json"),
+                                                     "notice_version":prepared.notice_version})
+            temp_key=uuid4()
+            initial=provisional_excerpt(actor,thread,temp_key,temp,approved_notices=model_policy)
+            assert initial["status"]=="provisional_excerpt"
+            assert set(initial)=={"status","citations"}
+            assert all(c["document_id"]==str(doc) and c["quote"] in source_rows[1] for c in initial["citations"])
+            with psycopg.connect(dsn) as db:
+                assert db.execute("SELECT count(*) FROM public.messages WHERE thread_id=%s",(thread,)).fetchone()==(0,)
+                assert db.execute("SELECT count(*) FROM smartcampus_private.workspace_requests WHERE operation_id=%s",
+                                  (temp_key,)).fetchone()==(0,)
 
         def remove_manifest():
             with psycopg.connect(dsn) as db:
@@ -202,6 +224,11 @@ def test_real_pg_success_atomic_rollback_and_duplicate(monkeypatch, synthetic_ch
         operation, state, first = pub.claim_prepared(actor=actor,key=key,thread=thread,
             payload=payload,prepared=prepared,approved_notices=model_policy)
         assert (state, first) == ("pending", True)
+        if terminal_case:
+            assert provisional_excerpt(actor,thread,key,temp,approved_notices=model_policy)==initial
+        with pytest.raises(AssistantFailure) as pending:
+            local_after_terminal(local_request, actor, thread, key, payload)
+        assert pending.value.code == "assistant_operation_closed"
         assert pub.claim_prepared(actor=actor,key=key,thread=thread,payload=payload,
             prepared=prepared,approved_notices=model_policy) == (operation,"pending",False)
         runtime = ExternalRuntime(actor=actor,key=key,operation=operation,thread=thread,
@@ -245,6 +272,9 @@ def test_real_pg_success_atomic_rollback_and_duplicate(monkeypatch, synthetic_ch
             expected = "assistant_delivery_uncertain" if uncertain else "assistant_invalid_output"
             assert closed.value.code == expected and closed.value.retry_after_seconds is None
             assert page(thread) == {"items":[], "next_cursor":None}
+            with pytest.raises(AssistantFailure) as terminal_provisional:
+                provisional_excerpt(actor,thread,key,temp,approved_notices=model_policy)
+            assert terminal_provisional.value.code=="assistant_operation_closed"
             with psycopg.connect(dsn) as db:
                 attempts = db.execute("""SELECT status,input_tokens,output_tokens
                     FROM smartcampus_private.assistant_attempts WHERE operation_id=%s""", (operation,)).fetchall()
@@ -252,6 +282,72 @@ def test_real_pg_success_atomic_rollback_and_duplicate(monkeypatch, synthetic_ch
                 result = db.execute("""SELECT result FROM smartcampus_private.workspace_requests
                     WHERE owner_key=%s AND operation_id=%s""", (actor, key)).fetchone()[0]
                 assert result == {"assistant":True, "pending":False, "state":existing.state, "error":expected_outcome}
+                external_budget = db.execute("""
+                    SELECT * FROM smartcampus_private.assistant_usage_daily ORDER BY 1,2,3
+                    """).fetchall()
+            for bad_key, bad_input in ((uuid4(), payload),
+                (key, payload.model_copy(update={"question": "What is the midterm exam weight?"})),
+                (key, payload.model_copy(update={"document_id": uuid4()}))):
+                with pytest.raises(AssistantFailure) as wrong:
+                    local_after_terminal(local_request, actor, thread, bad_key, bad_input)
+                assert wrong.value.code == "assistant_operation_closed"
+            remove_manifest()
+            try:
+                with pytest.raises(AssistantFailure) as missing_manifest:
+                    local_after_terminal(local_request, actor, thread, key, payload)
+                assert missing_manifest.value.code == "text_incomplete"
+            finally:
+                restore_manifest()
+            # A changed source cannot inherit the old operation even after settlement.
+            with psycopg.connect(dsn) as db:
+                db.execute("UPDATE public.documents SET source_sha256=%s WHERE id=%s", ("a"*64,doc))
+            with pytest.raises(AssistantFailure) as changed:
+                local_after_terminal(local_request, actor, thread, key, payload)
+            assert changed.value.code == "text_incomplete"
+            with psycopg.connect(dsn) as db:
+                db.execute("UPDATE public.documents SET source_sha256=NULL WHERE id=%s", (doc,))
+            first_local = local_after_terminal(local_request, actor, thread, key, payload)
+            assert "local search, no new AI request" in first_local["text"]
+            assert "40%" in first_local["text"] and first_local["citations"] and "provider" not in first_local
+            assert first_local == local_after_terminal(local_request, actor, thread, key, payload)
+            assert all(c["document_id"] == str(doc) and c["quote"] in source_rows[1] for c in first_local["citations"])
+            with psycopg.connect(dsn) as db:
+                turns = db.execute("""SELECT role,content FROM public.messages WHERE thread_id=%s ORDER BY chat_seq""",
+                                   (thread,)).fetchall()
+                assert turns == [("user",payload.question),("assistant",first_local["text"])]
+                assert db.execute("SELECT state,error_class FROM smartcampus_private.assistant_operations WHERE id=%s",
+                                  (operation,)).fetchone() == (existing.state, expected_outcome)
+                assert db.execute("""SELECT result FROM smartcampus_private.workspace_requests
+                    WHERE owner_key=%s AND operation_id=%s""", (actor,key)).fetchone()[0] == result
+                assert db.execute("""SELECT status,input_tokens,output_tokens FROM smartcampus_private.assistant_attempts
+                    WHERE operation_id=%s""", (operation,)).fetchall() == attempts
+                assert db.execute("SELECT * FROM smartcampus_private.assistant_usage_daily ORDER BY 1,2,3").fetchall() == external_budget
+            # Exact native pre-claim 429/504/unavailable seals the original
+            # idempotency key without ever claiming an external operation.
+            pre_key=uuid4()
+            pre_code="assistant_provider_limit" if uncertain else "assistant_timeout"
+            assert recovery_status(actor, thread, pre_key) == {"state":"waiting"}
+            close_before_dispatch(actor,thread,pre_key,payload,pre_code)
+            assert recovery_status(actor, thread, pre_key) == {"state":"ready"}
+            with pytest.raises(AssistantFailure) as rejected_external:
+                pub.claim_prepared(actor=actor,key=pre_key,thread=thread,payload=payload,
+                                   prepared=prepared,approved_notices=model_policy)
+            assert rejected_external.value.code == "operation_conflict"
+            local_pre=local_after_terminal(local_request,actor,thread,pre_key,payload)
+            assert local_pre["citations"] == first_local["citations"] and local_pre["id"] != first_local["id"]
+            assert recovery_status(actor,thread,pre_key) == {"state":"saved","id":local_pre["id"]}
+            assert local_after_terminal(local_request,actor,thread,pre_key,payload) == local_pre
+            with psycopg.connect(dsn) as db:
+                assert db.execute("SELECT count(*) FROM smartcampus_private.assistant_operations WHERE operation_key=%s",
+                                  (pre_key,)).fetchone() == (0,)
+                assert db.execute("SELECT * FROM smartcampus_private.assistant_usage_daily ORDER BY 1,2,3").fetchall() == external_budget
+            with pub.transaction(actor, consent=False) as db:
+                _write_consent(db,actor=actor,key=uuid4(),
+                               payload=ConsentWrite(accepted=False,notice_version=prepared.notice_version),
+                               approved_notices=model_policy,dispatch_ready=True)
+            with pytest.raises(AssistantFailure) as revoked_provisional:
+                provisional_excerpt(actor,thread,temp_key,temp,approved_notices=model_policy)
+            assert revoked_provisional.value.code=="assistant_consent_required"
             return
 
         claims = [{"text":row, "quotes":[row]} for row in source_rows]

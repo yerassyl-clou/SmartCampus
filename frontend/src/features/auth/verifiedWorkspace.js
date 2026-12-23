@@ -7,6 +7,8 @@ const uuidSegment = '[0-9a-fA-F]{8}-(?:[0-9a-fA-F]{4}-){3}[0-9a-fA-F]{12}'
 const uuidPattern = new RegExp('^' + uuidSegment + '$')
 const assistantMessagePath = '/threads/' + uuidSegment + '/assistant/messages'
 const assistantMessagePattern = new RegExp('^' + assistantMessagePath + '$')
+const assistantLocalAnswerPath = '/threads/' + uuidSegment + '/assistant/local-answer'
+const assistantLocalExcerptPath = '/threads/' + uuidSegment + '/assistant/local-excerpt'
 
 export class WorkspaceApiError extends Error {
   constructor(code, { status, messageKey, requestId, retryAfterSeconds } = {}) {
@@ -42,6 +44,8 @@ const routes = [
   ['/assistant/status', ['GET']],
   ['/assistant/consent', ['POST']],
   [assistantMessagePath, ['POST']],
+  [assistantLocalAnswerPath, ['GET','POST']],
+  [assistantLocalExcerptPath, ['POST']],
   ['/profile', ['PATCH']],
   ['/account', ['DELETE']],
   ['/admin/metrics', ['GET', 'POST']],
@@ -69,6 +73,7 @@ function requireOwnedPath(method, path) {
   }
   const [pathname] = path.split('?', 1)
   if (pathname !== path && (pathname.startsWith('/assistant/') || pathname.endsWith('/assistant/messages') ||
+      pathname.endsWith('/assistant/local-answer') || pathname.endsWith('/assistant/local-excerpt') ||
       pathname.includes('/assistant/public-material') || pathname==='/chat/privacy/groq' || pathname.startsWith('/_ops/phase2/') ||
       pathname.endsWith('/chat/groq-questions'))) {
     throw new WorkspaceApiError('invalid-input')
