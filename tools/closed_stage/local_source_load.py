@@ -39,7 +39,8 @@ def workload(client, tokens, db):
                       VALUES (%s,%s,%s,'QA12.docx','ready',true)""",(doc,user,course))
         db.execute("""INSERT INTO document_chunks(id,owner_key,document_id,chunk_index,locator,excerpt)
             SELECT gen_random_uuid(),%s,%s,n,'paragraph:'||n,
-              CASE WHEN n<=3 THEN (ARRAY['Quizzes | 25%%','Final exam | 75%%','Total | 100%%'])[n]
+              CASE WHEN n<=5 THEN (ARRAY['Assessment Breakdown','Labs | 20%%',
+                'Project | 35%%','Final exam | 45%%','Total | 100%%'])[n]
                    WHEN n=500 THEN %s ELSE 'Course background '||n END
             FROM generate_series(1,500) n""",(user,doc,quote))
         return f"/threads/{thread}/messages", str(doc), quote
@@ -140,6 +141,35 @@ def workload(client, tokens, db):
         assert ordinary(users[10]).status_code==200
         assert resolutions == 4
         assert db.execute("SELECT count(*) FROM smartcampus_private.syllabus_window").fetchone()[0] == 1
+
+        # Exercise both incident shapes through the real production-capable
+        # local route, in one course. The two distinct grade sets must never
+        # be drawn from a sibling or appear as a blended source.
+        owner = users[10]
+        endpoint, selected_docx, _ = fixtures[owner]
+        course_id, = db.execute("SELECT course_id FROM documents WHERE owner_key=%s AND id=%s",
+                                (owner,selected_docx)).fetchone()
+        selected_pdf = str(uuid4())
+        inline = "Map exercise 25%; field notebook 35%; final review 40%"
+        db.execute("""INSERT INTO documents(id,owner_key,course_id,title,ingestion_status,is_syllabus)
+                      VALUES (%s,%s,%s,'River.pdf','ready',true)""", (selected_pdf,owner,course_id))
+        db.execute("""INSERT INTO document_chunks(id,owner_key,document_id,chunk_index,locator,excerpt)
+                      VALUES (gen_random_uuid(),%s,%s,1,'page:1',%s)""",
+                   (owner,selected_pdf,f"Course objective: Read fictional maps.\nAssessment: {inline}."))
+        for selected,expected,locators in (
+                (selected_docx, ["Labs | 20%", "Project | 35%", "Final exam | 45%"],
+                 ["paragraph:2", "paragraph:3", "paragraph:4"]),
+                (selected_pdf, [inline], ["page:1"])):
+            result = post(owner,endpoint,dict(question="Какая разбалловка по дисциплине?", locale="ru",
+                                              local_only=True, local_document_id=selected))
+            assert result.status_code == 200
+            answer = result.json()["data"]
+            assert answer["kind"] == "grounded", answer
+            assert [cite["quote"] for cite in answer["citations"]] == expected, answer
+            assert [cite["page_or_section"] for cite in answer["citations"]] == locators, answer
+            assert {cite["document_id"] for cite in answer["citations"]} == {selected}, answer
+        assert resolutions == 4
+        assert db.execute("SELECT count(*) FROM smartcampus_private.syllabus_window").fetchone()[0] == 3
         assert db.execute("SELECT count(*) FROM public.ai_usage_ledger").fetchone()[0] == 0
         assert db.execute("SELECT count(*) FROM smartcampus_private.assistant_attempts").fetchone()[0] == 0
         if db.execute("SELECT to_regclass('smartcampus_personal.mark_binding')").fetchone()[0]:
