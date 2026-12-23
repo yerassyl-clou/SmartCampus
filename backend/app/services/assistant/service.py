@@ -32,6 +32,7 @@ from .routing_v2 import V2, SyntheticRoutingPlan
 from .validate import ValidationError
 
 _SUPPORTED = frozenset({"openrouter", "gemini", "cloudflare"})  # no parallel Groq ledger
+_OPTIONAL_PREVIEW_PROVIDERS = frozenset({"zai", "axforge"})
 _PREPARE_ERRORS = {"context_too_large", "text_incomplete"}
 _PUBLIC = {
     "send_pending": "send_pending",
@@ -91,8 +92,9 @@ def _utc_now():
     return datetime.now(timezone.utc)
 
 
-def _checked_catalog(routes, *, system, user):
-    if not isinstance(routes, Mapping) or set(routes) - _SUPPORTED:
+def _checked_catalog(routes, *, system, user, optional_preview=False):
+    eligible = _OPTIONAL_PREVIEW_PROVIDERS if optional_preview is True else _SUPPORTED
+    if not isinstance(routes, Mapping) or set(routes) - eligible:
         raise AssistantFailure("assistant_unavailable")
     if any(not isinstance(route, ProviderRoute) or not isinstance(route.policy, RoutePolicy)
            or not isinstance(route.prompt, PromptEnvelope) or route.policy.provider != key
@@ -126,7 +128,7 @@ class SynchronousAssistant:
                  send: Callable[..., WireReply] = send_once, monotonic: Callable[[], float] = time.monotonic,
                  utc_now: Callable[[], datetime] = _utc_now, production_scope: bool = False,
                  release_pin: ReleaseSequencePin | None = None, synthetic_routing_v2: bool = False,
-                 preview_fixture_guard=None):
+                 preview_fixture_guard=None, optional_preview=False, preview_consent_guard=None):
         self._approved_notices = dict(approved_notices)
         self._routes_factory = routes_factory
         self._hooks_factory = hooks_factory
@@ -138,6 +140,13 @@ class SynchronousAssistant:
         self._release_pin = release_pin if self._production_scope else None
         self._v2 = synthetic_routing_v2 is True
         self._fixture_guard = preview_fixture_guard
+        self._optional_preview = optional_preview is True
+        self._preview_consent_guard = preview_consent_guard
+        if preview_consent_guard is not None and (not callable(preview_consent_guard) or not self._v2
+                                                  or self._production_scope or self._fixture_guard is None):
+            self._enabled = False
+        if self._optional_preview and (not self._v2 or self._production_scope or self._fixture_guard is None):
+            self._enabled = False
         if self._production_scope and (self._v2 or type(self._release_pin) is not ReleaseSequencePin):
             self._enabled = False
         if self._fixture_guard is not None:
@@ -152,6 +161,8 @@ class SynchronousAssistant:
 
     def consent(self, *, actor: str, key, payload):
         with transaction(actor, consent=False) as db:
+            if payload.accepted and self._preview_consent_guard is not None:
+                self._preview_consent_guard(db, actor, payload.notice_version)
             return _write_consent(db, actor=actor, key=key, payload=payload,
                                   approved_notices=self._approved_notices, dispatch_ready=self._enabled,
                                   production_scope=self._production_scope, release_pin=self._release_pin)
@@ -221,7 +232,10 @@ class SynchronousAssistant:
             if self._v2:
                 if type(chosen) is not SyntheticRoutingPlan:
                     raise AssistantFailure("assistant_unavailable")
-                routes = _checked_catalog(chosen.routes, system=system, user=user)
+                if self._optional_preview and (chosen.allow_fallback or len(chosen.routes) > 1):
+                    raise AssistantFailure("assistant_unavailable")
+                routes = _checked_catalog(chosen.routes, system=system, user=user,
+                                          optional_preview=self._optional_preview)
                 if chosen.has_oversize_only:
                     raise AssistantFailure("context_too_large")
             else:
@@ -305,10 +319,12 @@ class SynchronousAssistant:
                 diagnostic(result.provider, "validation", "delivery_contract_rejected", usage_known=result.usage_known)
                 raise RoutingInvalidOutput() from None
             try:
+                scope = ({"preview_scope_guard": self._preview_consent_guard}
+                         if self._preview_consent_guard is not None else {})
                 return publish_external(actor=actor, key=key, operation=operation, thread=thread_id,
                                         payload=payload, prepared=prepared, checked=checked,
                                         approved_notices=self._approved_notices, latency_ms=entry,
-                                        countdown_timeout_ms=remaining_ms())
+                                        countdown_timeout_ms=remaining_ms(), **scope)
             except AssistantFailure as exc:
                 raise RoutingStop(exc.code) from None
             except HTTPException as exc:

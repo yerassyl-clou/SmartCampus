@@ -13,7 +13,7 @@ import json
 import re
 import time
 
-from ...data.assistant_pg import RecipientNotice
+from ...data.assistant_pg import RecipientNotice, _notice
 from ...data.assistant_runtime_pg import ExternalRuntime
 from .catalog import ServerRouteCatalog, VerifiedCapacity
 from .diagnostics import capture_preview_diagnostics
@@ -130,7 +130,7 @@ def _profile(raw, now, fixture_deadline):
     return evidence, notice, capacity
 
 
-def preview_assistant_v2(env: Mapping[str, str], *, clock=time.time):
+def preview_assistant_v2(env: Mapping[str, str], *, clock=time.time, combined_guard=None):
     """Compose only the held, single-fixture-cohort Cloudflare Preview.
 
     The fixture guard follows the original/extracted hashes and live owner,
@@ -190,9 +190,33 @@ def preview_assistant_v2(env: Mapping[str, str], *, clock=time.time):
             return SyntheticRoutingPlan({})
         return plan
 
+    runtime_factory = ExternalRuntime
+    consent_guard = None
+    if combined_guard is not None:
+        # The isolated multiple-provider QA composition alone installs this
+        # exclusion hook. The Cloudflare-only and ordinary flow stay unchanged.
+        class _CombinedCloudflareRuntime(ExternalRuntime):
+            def _check_current(self, db, *, provider=None, model=None, operator=None, replay=False):
+                if not replay:
+                    combined_guard(db, self.actor)
+                return super()._check_current(db, provider=provider, model=model, operator=operator, replay=replay)
+
+            def _replay_notice(self, db, operation_notice):
+                from ...data.assistant_runtime_pg import _stop
+                combined_guard(db, self.actor)
+                if _notice(db, self.actor, self.approved_notices).version != operation_notice:
+                    _stop("assistant_notice_changed")
+
+        runtime_factory = _CombinedCloudflareRuntime
+
+        def consent_guard(db, actor, _notice):
+            combined_guard(db, actor)
+
+    extra = {"preview_consent_guard": consent_guard} if consent_guard is not None else {}
     service = SynchronousAssistant(
         {recipient: notice}, gate.wrap_catalog(single_cloudflare),
-        hooks_factory=gate.wrap_runtime(ExternalRuntime), enabled=True,
+        hooks_factory=gate.wrap_runtime(runtime_factory), enabled=True,
         send=_preview_send, production_scope=False, synthetic_routing_v2=True, preview_fixture_guard=gate,
+        **extra,
     )
     return _DiagnosedFixtureAssistant(gate, service, revoke)

@@ -17,7 +17,9 @@ def _bind_hosted_preview_assistant(env):
     if "SMARTCAMPUS_ASSISTANT_PREVIEW_V2_GATE" in env:
         from ...services.assistant.preview_binding import preview_revocation_assistant
         from ...services.assistant.preview_binding_v2 import preview_assistant_v2
-        return preview_assistant_v2(env) or preview_revocation_assistant(env)
+        from ...services.assistant.optional_preview import optional_preview_assistant
+        return (optional_preview_assistant(env) or preview_assistant_v2(env)
+                or preview_revocation_assistant(env))
     if (env.get("SMARTCAMPUS_ASSISTANT_PREVIEW_GATE")
             or env.get("SMARTCAMPUS_ASSISTANT_PREVIEW_REVOKE_GATE")):
         from ...services.assistant.preview_binding import preview_assistant, preview_revocation_assistant

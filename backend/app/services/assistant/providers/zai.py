@@ -8,7 +8,8 @@ are required before enabling the transport in protected Preview.
 from decimal import Decimal, InvalidOperation
 
 from ..contracts import (
-    AdmissionError, PromptEnvelope, ProviderResult, RoutePolicy, WireReply, WireRequest, require_policy,
+    AdmissionError, OptionalPreviewRoutePolicy, PromptEnvelope, ProviderResult, RoutePolicy, WireReply,
+    WireRequest, require_policy,
 )
 from ..diagnostics import diagnostic
 from ._http import bind_staged_v2_request, strict_json
@@ -42,7 +43,7 @@ def _payload(prompt: PromptEnvelope) -> dict:
 
 def validate_payload(payload, policy: RoutePolicy, prompt: PromptEnvelope) -> None:
     """Exact provider grammar, also applied by the staged shared boundary."""
-    if (type(policy) is not RoutePolicy or type(prompt) is not PromptEnvelope
+    if (type(policy) not in (RoutePolicy, OptionalPreviewRoutePolicy) or type(prompt) is not PromptEnvelope
             or (policy.provider, policy.model, policy.operator) != (PROVIDER, MODEL, OPERATOR)):
         raise AdmissionError("route_unverified")
     if (type(prompt.input_tokens) is not int or type(prompt.max_output_tokens) is not int

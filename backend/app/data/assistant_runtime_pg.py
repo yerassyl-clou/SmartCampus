@@ -74,6 +74,16 @@ class ExternalAttempt:
 
 
 class ExternalRuntime:
+    _settle_sql = "SELECT smartcampus_private.assistant_settle_external(%s,%s,%s,%s,%s,%s,%s) AS outcome"
+    _abandon_sql = "SELECT smartcampus_private.assistant_abandon_external(%s,%s) AS outcome"
+
+    def _accept_provider(self, provider):
+        return provider in _EXTERNAL
+
+    @staticmethod
+    def _validate_wire_binding(request):
+        _validate_binding(request)
+
     def __init__(self, *, actor, key, operation, thread, payload,
                  prepared: PreparedRequest, approved_notices: Mapping,
                  countdown_timeout_ms: Callable[[], int] | None = None):
@@ -170,11 +180,11 @@ class ExternalRuntime:
     def _check_wire(self, request):
         if self.prepared is None or self.operation is None:
             _stop("operation_conflict")
-        if not isinstance(request, WireRequest) or request.provider not in _EXTERNAL:
+        if not isinstance(request, WireRequest) or not self._accept_provider(request.provider):
             raise RoutingSkip("skipped_policy")
         try:
             require_policy(request.policy, request.prompt, provider=request.provider, models=(request.model,))
-            _validate_binding(request)
+            self._validate_wire_binding(request)
             obj = json.loads(request.prompt.user, object_pairs_hook=_explicit_pairs)
             refs = self.prepared.follow_up_refs
             keys = {"locale", "today_almaty", "syllabus_text", "question"}
@@ -244,7 +254,7 @@ class ExternalRuntime:
 
     def _check_attempt(self, attempt, request=None):
         if (not isinstance(attempt, ExternalAttempt) or attempt.operation != self.operation
-                or attempt.provider not in _EXTERNAL
+                or not self._accept_provider(attempt.provider)
                 or request is not None and (attempt._request is not request or
                     (attempt.provider, attempt.model) != (request.provider, request.model))):
             _stop("operation_conflict")
@@ -276,9 +286,7 @@ class ExternalRuntime:
         self._check_attempt(attempt)
         with transaction(self.actor, consent=False) as db:
             self._configure_timeout(db)
-            result = db.execute("""
-                SELECT smartcampus_private.assistant_abandon_external(%s,%s) AS outcome
-                """, (self.operation, attempt.provider)).fetchone()
+            result = db.execute(self._abandon_sql, (self.operation, attempt.provider)).fetchone()
             if not result or result["outcome"] != "abandoned":
                 # A marked dispatch may already have reached the provider.
                 _stop("operation_pending")
@@ -307,9 +315,8 @@ class ExternalRuntime:
         ms = latency_ms if type(latency_ms) is int and 0 <= latency_ms <= 600_000 else None
         with transaction(self.actor, consent=False) as db:
             self._configure_timeout(db)
-            settled = db.execute("""
-                SELECT smartcampus_private.assistant_settle_external(%s,%s,%s,%s,%s,%s,%s) AS outcome
-                """, (self.operation, attempt.provider, state, usage[0], usage[1], code, ms)).fetchone()
+            settled = db.execute(self._settle_sql, (self.operation, attempt.provider, state, usage[0], usage[1],
+                                                     code, ms)).fetchone()
             if not settled or settled["outcome"] != state or settled["outcome"] not in _SETTLED:
                 _stop("operation_pending")
 
@@ -381,6 +388,10 @@ class ExternalRuntime:
 
     finish_failure = terminal
 
+    def _replay_notice(self, db, operation_notice):
+        """Only a separately opted-in Preview composition constrains replay."""
+        return None
+
     def replay(self, existing: ExistingOperation):
         if not isinstance(existing, ExistingOperation):
             _stop("operation_conflict")
@@ -397,13 +408,15 @@ class ExternalRuntime:
             with transaction(self.actor, consent=True) as db:
                 self._configure_timeout(db)
                 op = db.execute("""
-                    SELECT state,message_id,source_fingerprint,error_class FROM smartcampus_private.assistant_operations
+                    SELECT state,message_id,source_fingerprint,error_class,notice_version
+                    FROM smartcampus_private.assistant_operations
                     WHERE owner_key=%s AND operation_key=%s AND thread_id=%s AND document_id=%s
                       AND request_fingerprint=%s AND (%s::uuid IS NULL OR id=%s::uuid)
                     """, (self.actor, self.key, self.thread, self.payload.document_id,
                             self._fingerprint, self.operation, self.operation)).fetchone()
                 if not op or op["state"] != existing.state:
                     _stop("operation_conflict")
+                self._replay_notice(db, op.get("notice_version"))
                 saved = _receipt(db, self.actor, self.key, self._fingerprint)
                 receipt = saved["result"] if saved else None
                 if existing.state == "failed":

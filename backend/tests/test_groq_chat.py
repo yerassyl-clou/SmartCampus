@@ -25,6 +25,80 @@ def test_no_implicit_provider(monkeypatch):
         assert error.value.status_code == 503
 
 
+def _mock_http_client(monkeypatch, transport):
+    clients = []
+
+    def create(**options):
+        # Inject only an offline transport. The production builder still
+        # supplies every redirect/trust/timeout policy option.
+        client = httpx.Client(transport=httpx.MockTransport(transport), **options)
+        clients.append(client)
+        return client
+
+    monkeypatch.setattr(pg_chat, "HttpClient", create)
+    return clients
+
+
+@pytest.mark.parametrize(("failure", "detail"), [
+    (302, "provider_unavailable"),
+    (307, "provider_unavailable"),
+    (503, "provider_unavailable"),
+    ("read_timeout", "provider_timeout"),
+])
+def test_groq_transport_never_redispatches_or_forwards_prompt(monkeypatch, failure, detail):
+    monkeypatch.setenv("HTTPS_PROXY", "https://ambient-proxy.invalid")
+    monkeypatch.setenv("SSL_CERT_FILE", "/not-a-valid-ca-fixture.pem")
+    events = []
+    calls = []
+
+    def transport(request):
+        calls.append(request)
+        events.append("wire")
+        # Only the approved authority may receive the synthetic body, even
+        # with a method-preserving redirect or a retryable upstream error.
+        assert request.url == "https://api.groq.com/openai/v1/chat/completions"
+        assert request.method == "POST"
+        assert request.extensions["timeout"] == {
+            "connect": 8, "read": 8, "write": 8, "pool": 8,
+        }
+        message = json.loads(json.loads(request.content)["messages"][1]["content"])
+        assert message["passages"] == [{"chunk_id": "synthetic", "quote": "Quiz due Monday."}]
+        if failure == "read_timeout":
+            raise httpx.ReadTimeout("synthetic")
+        return httpx.Response(failure, headers={
+            "location": "https://redirected.invalid/receive",
+            "retry-after": "0",
+        }, json={"error": {"message": "synthetic"}})
+
+    clients = _mock_http_client(monkeypatch, transport)
+    with pytest.raises(HTTPException) as caught:
+        pg_chat.select_answer(pg_chat.Question(question="When is the quiz?"),
+                              [{"chunk_id": "synthetic", "quote": "Quiz due Monday."}],
+                              "synthetic-key", lambda: events.append("marked"))
+    assert caught.value.status_code == 503 and caught.value.detail == detail
+    assert events == ["marked", "wire"] and len(calls) == 1
+    client, = clients
+    assert not client.follow_redirects and not client.trust_env and client.is_closed
+
+
+def test_groq_transport_closes_when_sdk_construction_fails(monkeypatch):
+    def unexpected(*args, **kwargs):
+        pytest.fail("initialization failure must not send a request")
+
+    def failed_sdk(**options):
+        assert options["max_retries"] == 0 and options["timeout"] == 8
+        raise RuntimeError("synthetic SDK initialization error")
+
+    clients = _mock_http_client(monkeypatch, unexpected)
+    monkeypatch.setattr(openai, "OpenAI", failed_sdk)
+    with pytest.raises(RuntimeError, match="synthetic SDK initialization error"):
+        pg_chat.select_answer(pg_chat.Question(question="When is the quiz?"),
+                              [{"chunk_id": "synthetic", "quote": "Quiz due Monday."}],
+                              "synthetic-key", unexpected)
+    client, = clients
+    assert client.is_closed
+
+
 def _seed_chat(monkeypatch, dsn):
     import psycopg
     monkeypatch.setenv("SMARTCAMPUS_DATABASE_URL", dsn)
@@ -73,9 +147,7 @@ def test_groq_dispatch(monkeypatch, synthetic_chat_cluster):
             "choices":[{"index":0,"finish_reason":"stop","message":{
                 "role":"assistant","content":json.dumps({"chunk_id": str(chunk)})}}]})
 
-    sdk = openai.OpenAI
-    monkeypatch.setattr(openai, "OpenAI", lambda **opts: sdk(
-        **opts, http_client=httpx.Client(transport=httpx.MockTransport(transport))))
+    _mock_http_client(monkeypatch, transport)
     try:
         key = uuid4()
         for _ in range(2):
@@ -221,9 +293,7 @@ def test_hosted_groq_strict_policy(monkeypatch, synthetic_chat_cluster, caplog):
             "choices": [{"index": 0, "finish_reason": "stop", "message": {
                 "role": "assistant", "content": json.dumps({"chunk_id": str(chunk)})}}]})
 
-    sdk = openai.OpenAI
-    monkeypatch.setattr(openai, "OpenAI", lambda **opts: sdk(
-        **opts, http_client=httpx.Client(transport=httpx.MockTransport(transport))))
+    _mock_http_client(monkeypatch, transport)
     report = (Path(__file__).resolve().parents[2] / "database/supabase/operations/"
               "ordinary_groq_metrics_readonly.sql").read_text()
 

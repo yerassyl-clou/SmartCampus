@@ -42,6 +42,15 @@ class RoutePolicy:
     valid_until: int
 
 
+_OPTIONAL_PREVIEW_ROUTES = {"zai": frozenset({"glm-4.7-flash"}),
+                            "axforge": frozenset({"qwen3.8-27b"})}
+
+
+@dataclass(frozen=True)
+class OptionalPreviewRoutePolicy(RoutePolicy):
+    """Synthetic wire grammar only; does not carry dispatch authority."""
+
+
 @dataclass(frozen=True)
 class WireRequest:
     provider: str
@@ -81,7 +90,8 @@ def require_policy(policy, prompt, *, provider, models, now=None):
     """Validate model/operator proof age, entire prompt, and combined output ceiling."""
     if not isinstance(policy, RoutePolicy) or not isinstance(prompt, PromptEnvelope):
         raise AdmissionError("route_unverified")
-    if (provider not in ROUTES or policy.provider != provider or policy.model not in ROUTES[provider]
+    registry = _OPTIONAL_PREVIEW_ROUTES if type(policy) is OptionalPreviewRoutePolicy else ROUTES
+    if (provider not in registry or policy.provider != provider or policy.model not in registry[provider]
             or policy.model not in models or not isinstance(policy.operator, str) or not policy.operator.strip()
             or any(v is not True for v in (policy.verified_free, policy.privacy_verified, policy.account_verified))
             or type(policy.valid_until) is not int or policy.valid_until <= (time.time() if now is None else now)):

@@ -23,7 +23,7 @@ if TYPE_CHECKING:
     from ..services.assistant.preview_fixture_v2 import PreviewV2FixtureGuard
 
 
-ORDER = ("openrouter", "gemini", "cloudflare", "groq")
+ORDER = ("openrouter", "gemini", "cloudflare", "groq", "zai", "axforge")
 ACCOUNT_DATA_VERSION = "whole-text-question-v2 optional-canonical-syllabus-line-references"
 
 
