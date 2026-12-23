@@ -32,10 +32,19 @@ _NOTICE = RecipientNotice("cloudflare", "@cf/zai-org/glm-4.7-flash", "Cloudflare
 _TEXT = "1129a5d1d552291d65ad304658aa2544602ae0e270e6335c8b9cdba98cc35ec2"
 _FAULTS = ("rate", "unavailable", "opaque")
 _CODES = {"rate": "assistant_provider_minute_limit", "unavailable": "assistant_unavailable"}
+_OWN_ENV = frozenset((FLAG, PROFILE, PROFILE + "_SHA256"))
+# Vercel inherits these exact project entries. Only their names participate in
+# this predicate. No credential or model value is read, copied, or passed on
+# by the Preview-only lane. GROQ_MODEL is an inert legacy model setting here.
+_INHERITED_NAMES = frozenset((
+    "CLOUDFLARE_API_TOKEN", "CLOUDFLARE_ACCOUNT_ID", "AXFORGE_API_KEY",
+    "ZAI_API_KEY", "OPENROUTER_API_KEY", "GEMINI_API_KEY", "GROQ_MODEL",
+))
 _BLOCKED = re.compile(
     r"^(?:(?:SMARTCAMPUS_)?(?:OPENAI|AZURE_OPENAI|OPENROUTER|CLOUDFLARE|GROQ|GEMINI|GOOGLE_AI|"
-    r"GOOGLE_GENERATIVE_AI|ZAI|Z_AI|ZHIPU|AXFORGE|AI_GATEWAY|ORDINARY_GROQ)_|"
-    r"SMARTCAMPUS_(?:ASSISTANT_(?:GEMINI|PREVIEW|PRODUCTION|AXFORGE)_|PHASE2_))", re.ASCII)
+    r"GOOGLE_GENERATIVE_AI|ZAI|Z_AI|ZHIPU|AXFORGE|AI_GATEWAY|ORDINARY_GROQ|ANTHROPIC|"
+    r"DEEPSEEK|MISTRAL|COHERE|BEDROCK|TOGETHER)_|SMARTCAMPUS_(?:ASSISTANT_|PHASE2_)|"
+    r".*_(?:API_KEY|API_TOKEN)$|SMARTCAMPUS_.*_(?:GATE|PROOF|CANARY|GO)$)", re.ASCII)
 _JSON = {"actor", "course", "thread", "document", "operations", "issued_at", "expires_at",
          "team", "project", "repo", "sha"}
 
@@ -79,10 +88,12 @@ def _pin(env, now):
             or env.get("SMARTCAMPUS_WORKSPACE_AUTH") != "1"
             or env.get("SMARTCAMPUS_PREVIEW_SUPABASE_REF") != TENANT
             or env.get("SMARTCAMPUS_SUPABASE_URL") != f"https://{TENANT}.supabase.co"
-            or env.get("SMARTCAMPUS_AI_MODE", "") not in ("", "extractive")
+            or env.get("SMARTCAMPUS_AI_MODE") != "extractive"
             or any(env.get(key) for key in ("SMARTCAMPUS_PRODUCTION_REF",
                    "SMARTCAMPUS_PRODUCTION_SUPABASE_REF", "SMARTCAMPUS_PRODUCTION_WORKSPACE"))
-            or any(_BLOCKED.match(name) for name in env)
+            or any(type(name) is not str or (
+                name not in _INHERITED_NAMES and name not in _OWN_ENV and _BLOCKED.match(name)
+            ) for name in env)
             or type(now) not in (int, float) or not math.isfinite(now)):
         return None
     raw, digest = env.get(PROFILE), env.get(PROFILE + "_SHA256")
@@ -201,6 +212,19 @@ class PreviewLocalRecovery:
             FOR SHARE OF c,t,d
             """, (pin.actor, pin.course, pin.thread, pin.document, _FIXTURES[_TEXT].original_sha256)).fetchone()
         if not row or not _synthetic_allowed(db, UUID(pin.document)):
+            raise AssistantFailure("assistant_disabled")
+        # The live notice needs this existing synthetic policy, but no
+        # Preview sender may reserve the Cloudflare lane without a daily cap.
+        if not db.execute("""
+            SELECT 1 FROM smartcampus_private.assistant_provider_policy p
+            WHERE p.provider='cloudflare' AND p.quota_scope='preview-cloudflare'
+              AND p.recipient_id=%s AND p.model=%s AND p.operator=%s
+              AND p.synthetic_only AND p.approved AND p.units_day IS NULL
+              AND p.verified_free AND p.privacy_verified AND p.account_verified
+              AND p.valid_until>statement_timestamp()
+              AND NOT EXISTS (SELECT 1 FROM smartcampus_private.assistant_provider_policy other
+                  WHERE other.provider<>p.provider AND other.approved AND other.valid_until>statement_timestamp())
+            """, (_NOTICE_RECIPIENT, _NOTICE.model, _NOTICE.operator)).fetchone():
             raise AssistantFailure("assistant_disabled")
         if source is None:
             source = _fresh_source(db, pin.actor, pin.thread, pin.document)

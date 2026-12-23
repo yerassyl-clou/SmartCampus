@@ -1,4 +1,5 @@
 """Signed ASGI no-wire scope and real local handlers; no sockets or account data."""
+from collections.abc import Mapping
 from contextlib import contextmanager
 from datetime import datetime, timezone
 from hashlib import sha256
@@ -39,7 +40,8 @@ def env_for(profile=None):
             "VERCEL_GIT_REPO_ID":TARGET["repo"], "VERCEL_GIT_COMMIT_SHA":TARGET["sha"],
             "VERCEL_GIT_COMMIT_REF":qa.BRANCH, "VERCEL_GIT_PROVIDER":"github",
             "VERCEL_GIT_REPO_OWNER":"yerassyl-clou", "VERCEL_GIT_REPO_SLUG":"SmartCampus",
-            "SMARTCAMPUS_RELEASE_MODE":"workspace", "SMARTCAMPUS_WORKSPACE_SERVICE":"1",
+            "SMARTCAMPUS_RELEASE_MODE":"workspace", "SMARTCAMPUS_AI_MODE":"extractive",
+            "SMARTCAMPUS_WORKSPACE_SERVICE":"1",
             "SMARTCAMPUS_WORKSPACE_AUTH":"1", "SMARTCAMPUS_SUPABASE_URL":f"https://{qa.TENANT}.supabase.co",
             "SMARTCAMPUS_PREVIEW_SUPABASE_REF":qa.TENANT, qa.FLAG:"protected-no-transport-v1",
             qa.PROFILE:raw, qa.PROFILE+"_SHA256":sha256(raw.encode()).hexdigest()}
@@ -50,13 +52,49 @@ def env_for(profile=None):
     {"VERCEL_URL":"alias.vercel.app"}, {"VERCEL_DEPLOYMENT_ID":"wrong"}, {"VERCEL_GIT_COMMIT_SHA":"b"*40},
     {"VERCEL_GIT_REPO_ID":"12345"}, {"VERCEL_PROJECT_ID":"prj_other1234"}, {"VERCEL_GIT_REPO_OWNER":"unknown"},
     {"SMARTCAMPUS_PREVIEW_SUPABASE_REF":"a"*20}, {"SMARTCAMPUS_SUPABASE_URL":"https://example.invalid"},
-    {"SMARTCAMPUS_PRODUCTION_REF":"main"}, {"GROQ_API_KEY":""}, {"CLOUDFLARE_API_TOKEN":""},
+    {"SMARTCAMPUS_PRODUCTION_REF":"main"}, {"GROQ_API_KEY":""}, {"CLOUDFLARE_OTHER_TOKEN":""},
     {"SMARTCAMPUS_GROQ_PREVIEW_GATE":"present"}, {"SMARTCAMPUS_ASSISTANT_PREVIEW_V2_GATE":"present"},
-    {"SMARTCAMPUS_AI_MODE":"groq"}, {qa.FLAG:""}, {qa.PROFILE+"_SHA256":"b"*64},
+    {"SMARTCAMPUS_AI_MODE":"groq"}, {"SMARTCAMPUS_AI_MODE":""}, {qa.FLAG:""}, {qa.PROFILE+"_SHA256":"b"*64},
+    {"GROQ_THIRD_KEY":""}, {"FUTURE_LLM_API_KEY":""}, {"SMARTCAMPUS_ASSISTANT_PERSONAL_METER_GATE":""},
+    {"SMARTCAMPUS_HIDDEN_GO":"1"}, {"SMARTCAMPUS_ORDINARY_GROQ_FREE_GATE":""},
+    {"SMARTCAMPUS_PHASE2_PREVIEW_AXFORGE_TOKEN":""}, {"SMARTCAMPUS_GEMINI_PROVIDER_KEY":""},
 ])
 def test_competing_or_wrong_binding_rejected(override):
     env = env_for() | override
     assert qa.preview_local_recovery(env,clock=lambda:NOW) is None
+
+
+def test_known_inherited_env_names_are_never_read_and_unknown_provider_gate_denies(monkeypatch):
+    class NamesOnlyFixture(Mapping):
+        def __init__(self):
+            self.data = env_for() | dict.fromkeys(qa._INHERITED_NAMES)
+
+        def __getitem__(self, name):
+            if name in qa._INHERITED_NAMES:
+                pytest.fail("Inherited provider value was read")
+            return self.data[name]
+
+        def __iter__(self):
+            return iter(self.data)
+
+        def __len__(self):
+            return len(self.data)
+
+    assert qa._INHERITED_NAMES == {
+        "CLOUDFLARE_API_TOKEN", "CLOUDFLARE_ACCOUNT_ID", "AXFORGE_API_KEY",
+        "ZAI_API_KEY", "OPENROUTER_API_KEY", "GEMINI_API_KEY", "GROQ_MODEL",
+    }
+    env = NamesOnlyFixture()
+    monkeypatch.setattr("backend.app.services.assistant.catalog.ServerRouteCatalog",
+                        lambda *a, **k: pytest.fail("A provider catalog was instantiated"))
+    assert type(application._bind_hosted_preview_assistant(env)) is qa.PreviewLocalRecovery
+    del env.data["SMARTCAMPUS_AI_MODE"]
+    assert application._bind_hosted_preview_assistant(env) is None
+    env.data["SMARTCAMPUS_AI_MODE"] = "extractive"
+    env.data["SMARTCAMPUS_ASSISTANT_PREVIEW_V2_CLOUDFLARE_PROOF"] = ""
+    assert application._bind_hosted_preview_assistant(env) is None
+    env.data["VERCEL_ENV"] = "production"
+    assert application._bind_hosted_preview_assistant(env) is None
 
 
 def test_valid_boot_expires_and_never_falls_through_to_provider(monkeypatch):
@@ -100,6 +138,7 @@ class ModelStore:
         self.enrolled=True; self.course=True; self.revoked=False; self.primary=True
         self.now=NOW; self.reads=[]; self.writes=[]; self.policy_valid=True; self.stale_source=False
         self.tx_count=0
+        self.cap_disabled=True
         fixture_hash=sha256(LINE.encode()).hexdigest()
         self.fixture=FixturePin("b"*64,fixture_hash,1)
         self.source=assemble_context(UUID(DOC), [
@@ -112,6 +151,9 @@ class ModelStore:
         if "SELECT 1 FROM public.threads" in sql:
             assert args==(ACTOR,COURSE,THREAD,DOC,self.fixture.original_sha256)
             return Row({"ok":True} if self.course else None)
+        if "FROM smartcampus_private.assistant_provider_policy p" in sql:
+            assert "p.units_day IS NULL" in sql and "p.quota_scope='preview-cloudflare'" in sql
+            return Row({"ok": True} if self.cap_disabled else None)
         if "operation_id=ANY" in sql:
             assert args[0]==ACTOR
             return Row([{"key":str(key)} for key in args[1] if key in self.originals])
@@ -293,7 +335,7 @@ def test_denies_wrong_actor_host_thread_key_document_scope_policy_expiry_and_sig
     assert call("POST","/messages?fault=opaque").json()["error"]["code"]=="assistant_disabled"
     assert call("GET","/local-answer",key=OTHER).json()["error"]["code"]=="assistant_disabled"
     assert call("POST","/local-excerpt",key=RATE,body=BODY|{"notice_version":"qa-notice"}).status_code==409
-    for flag in ("course","enrolled","policy_valid"):
+    for flag in ("course","enrolled","policy_valid","cap_disabled"):
         setattr(store,flag,False)
         assert call("POST","/messages").json()["error"]["code"]=="assistant_disabled"
         setattr(store,flag,True)
@@ -361,7 +403,7 @@ def test_native_signed_preview_faults(synthetic_chat_cluster, monkeypatch, signe
              account_verified,valid_until,quota_scope,max_input_tokens,context_tokens,max_output_tokens,
              requests_minute,requests_day)
             VALUES ('cloudflare',%s,%s,%s,true,true,true,true,true,now()+interval '1 hour',
-                    'local-recovery-fixture',24000,32000,2000,20,50)""",
+                    'preview-cloudflare',24000,32000,2000,20,50)""",
             (qa._NOTICE.model,qa._NOTICE.operator,qa._NOTICE_RECIPIENT))
         db.execute("UPDATE smartcampus_private.assistant_config SET rollout='allowlist'")
         before=db.execute("SELECT count(*) FROM smartcampus_private.assistant_attempts").fetchone()
@@ -391,6 +433,12 @@ def test_native_signed_preview_faults(synthetic_chat_cluster, monkeypatch, signe
     assert state["qa_no_transport"] and state["qa_recovery"] is None
     assert "No external AI" in state["recipients"][0]["privacy_summary"]
     assert client.post(path+"/messages",json=action,headers=key(RATE)).json()["error"]["code"]=="assistant_consent_required"
+    with psycopg.connect(dsn) as db:
+        db.execute("UPDATE smartcampus_private.assistant_provider_policy SET units_day=2700 WHERE provider='cloudflare'")
+    assert client.get("/assistant/status").json()["error"]["code"]=="assistant_disabled"
+    assert client.post(path+"/messages",json=action,headers=key(RATE)).json()["error"]["code"]=="assistant_disabled"
+    with psycopg.connect(dsn) as db:
+        db.execute("UPDATE smartcampus_private.assistant_provider_policy SET units_day=NULL WHERE provider='cloudflare'")
     vote={"notice_version":state["notice_version"],"accepted":True}
     accepted=client.post("/assistant/consent",json=vote,headers=key(str(uuid4())))
     assert accepted.status_code==200 and accepted.json()["data"]["consent"]["accepted"],accepted.text

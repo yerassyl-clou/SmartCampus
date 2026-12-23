@@ -48,7 +48,8 @@ if service:
         if os.getenv("SMARTCAMPUS_ASSISTANT_AXFORGE_PUBLIC_GATE") == "signed-public-edition-v1":
             from ...services.assistant.axforge_public_bootstrap import bind_public_axforge
             bind_public_axforge(api,os.environ)
-    elif os.getenv("VERCEL_ENV") == "preview" and os.getenv("VERCEL_TARGET_ENV") == "preview":
+    elif (os.getenv("VERCEL_ENV") == "preview" and os.getenv("VERCEL_TARGET_ENV") == "preview"
+          and os.getenv("VERCEL_GIT_COMMIT_REF") != "integration/smartcampus-assistant-local-recovery"):
         # All dedicated canary routers must share this single trusted request
         # identity boundary. No inference adapter is added to ordinary chat.
         preview_needs_platform_identity = False
