@@ -490,3 +490,39 @@ test('late Groq withdrawal keeps the workspace and draft, with no automatic retr
   expect(sends).toBe(1)
   await expect(page.getByText('Ordinary response')).toHaveCount(0)
 })
+
+test('approved public Groq questions are course scoped and only fill an empty ordinary draft',async({page})=>{
+  const calls=await setup(page,{accepted:true})
+  const requests=[]
+  const question='Where can I change language?'
+  await page.route('**/api/v2/chat/privacy/groq',async route=>{
+    expect(route.request().method()).toBe('GET')
+    return route.fulfill({json:{request_id:'public-hint-fixture',data:{configured:true,
+      accepted:true,available:true,withdrawable:true,notice_version:'ordinary-groq-nonpersonal-v1',
+      notice_sha256:'d'.repeat(64),recipient:'groq-personal-inference-short-v1',
+      disclosure:{en:'Only approved public questions.',ru:'Только публичные вопросы.',kk:'Тек жария сұрақтар.'}}}})
+  })
+  await page.route('**/api/v2/courses/*/chat/groq-questions',async route=>{
+    const {pathname,search}=new URL(route.request().url())
+    expect(pathname).toBe('/api/v2/courses/'+course+'/chat/groq-questions')
+    expect(search).toBe('')
+    expect(route.request().method()).toBe('GET')
+    requests.push(1)
+    return route.fulfill({json:{request_id:'public-hint-fixture',data:{
+      locale:'en',questions:[{id:'change-language',question}]}}})
+  })
+  await page.getByRole('button',{name:'Use ordinary chat',exact:true}).click()
+  await page.getByText('Groq privacy',{exact:true}).click()
+  const chip=page.getByRole('button',{name:question,exact:true})
+  const box=page.getByRole('textbox')
+  await expect(chip).toBeVisible()
+  await box.fill('Keep my own unsent draft')
+  await expect(chip).toBeDisabled()
+  await expect(box).toHaveValue('Keep my own unsent draft')
+  await box.fill('')
+  await chip.click()
+  await expect(box).toHaveValue(question)
+  expect(requests).toHaveLength(1)
+  expect(calls.legacy).toHaveLength(0)
+  expect(calls.assistant).toHaveLength(0)
+})

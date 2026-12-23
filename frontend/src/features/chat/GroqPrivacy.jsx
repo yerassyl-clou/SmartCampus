@@ -10,7 +10,28 @@ const labels = {
     'Groq келісімі белсенді.', 'Жергілікті чат қолжетімді.', 'Groq құпиялығын тексеру сәтсіз.', 'Қайталау'],
 }
 
-export function GroqPrivacy({client,locale}) {
+function ApprovedPublicQuestions({client,courseId,locked,onChoose}) {
+  const [items,setItems] = useState([])
+  useEffect(() => {
+    const controller = new AbortController()
+    setItems([])
+    client.ordinaryGroqQuestions(courseId,{signal:controller.signal}).then(value => {
+      if (!controller.signal.aborted) setItems(value)
+    }).catch(() => {})  // A hint outage never disables local chat.
+    return () => controller.abort()
+  },[client,courseId])
+  if (!items.length) return null
+  return <div>
+    <p>Approved public questions. Select one to fill your draft. Nothing is sent until you choose Send.</p>
+    <ul aria-label="Approved public questions">
+      {items.map(({id,question}) => <li key={id}>
+        <Action type="button" disabled={locked} onClick={() => onChoose(question)}>{question}</Action>
+      </li>)}
+    </ul>
+  </div>
+}
+
+export function GroqPrivacy({client,locale,courseId,readyVersion,draftLocked,onChooseQuestion}) {
   const text = labels[locale] || labels.en
   const [opened, setOpened] = useState(false)
   const [state, setState] = useState(undefined)
@@ -78,6 +99,9 @@ export function GroqPrivacy({client,locale}) {
       {state.withdrawable
         ? <Action disabled={pending} onClick={() => change(false)}>{text[2]}</Action>
         : state.available && <Action disabled={pending} onClick={() => change(true)}>{text[1]}</Action>}
+      {!problem && !pending && state.available && state.accepted && locale==='en' && courseId && onChooseQuestion &&
+        <ApprovedPublicQuestions key={courseId+'/'+readyVersion} client={client} courseId={courseId}
+          locked={draftLocked} onChoose={onChooseQuestion}/>}
     </>}
   </details>
 }

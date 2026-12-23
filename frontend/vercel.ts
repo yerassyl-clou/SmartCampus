@@ -22,6 +22,9 @@ const phase2Canary = ['VITE_SMARTCAMPUS_PHASE2_GROQ_CANARY', 'VITE_SMARTCAMPUS_P
 if ((phase2Canary && !phase2Preview) || (phase2Preview && previewProject !== 'tuzspnktaesibhpecrzo')) {
   throw new Error('Invalid Phase 2 canary Preview configuration')
 }
+if (env.VITE_SMARTCAMPUS_PUBLIC_AXFORGE === '1' && (!production || env.VERCEL_TARGET_ENV !== 'production')) {
+  throw new Error('Invalid public-material production feature configuration')
+}
 const assistantPreview = env.VERCEL_ENV === 'preview' &&
   [assistantPreviewBranch, integrationBranch, multiProviderBranch, phase2Branch].includes(env.VERCEL_GIT_COMMIT_REF)
 const immutableBackend = /^https:\/\/smartcampus-backend-[a-z0-9]{9}-yerassyl-clous-projects\.vercel\.app$/

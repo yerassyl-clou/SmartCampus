@@ -5,6 +5,9 @@ export const phase2GroqPreview = import.meta.env?.VITE_SMARTCAMPUS_PHASE2_GROQ_C
 export const phase2AxForgePreview = import.meta.env?.VITE_SMARTCAMPUS_PHASE2_AXFORGE_CANARY === '1' &&
   import.meta.env?.VITE_SUPABASE_URL === 'https://tuzspnktaesibhpecrzo.supabase.co'
 
+export const publicAxForgeEnabled = import.meta.env?.VITE_SMARTCAMPUS_PUBLIC_AXFORGE === '1' &&
+  import.meta.env?.VITE_WORKSPACE_ORIGIN === 'https://smartcampus.live'
+
 export const v2Routes = Object.freeze({
   landing: {path: '/', access: 'public'},
   privacy: {path: '/privacy', access: 'public'},

@@ -1,5 +1,15 @@
 const uuidPattern = /^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/i
 const locales = new Set(['en', 'ru', 'kk'])
+const publicGroqHelp = new Map([
+  ['withdraw-groq-consent','How do I withdraw Groq consent?'],
+  ['change-language','Where can I change language?'],
+  ['switch-theme','Where can I switch the theme?'],
+])
+export const publicAxNotice = 'axforge-public-eea-overnight-ram-v1'
+export const publicAxIntents = Object.freeze(['summary','objective','assessment','submission','deliverable'])
+const publicAxModel = 'qwen3.8-27b-nvfp4'
+const publicPath = thread => '/threads/' + requireUuid(thread) + '/assistant/public-material'
+const sha = value => typeof value==='string' && /^[0-9a-f]{64}$/.test(value)
 
 export class ChatApiError extends Error {
   constructor() {
@@ -46,7 +56,7 @@ export function messageRow(row) {
 
 
 const assistantProviders = Object.freeze({
-  axforge: new Set(['qwen3.8-27b']),
+  axforge: new Set(['qwen3.8-27b','qwen3.8-27b-nvfp4']),
   openrouter: new Set(['z-ai/glm-5.3:free', 'nvidia/nemotron-3.5-super-vl:free']),
   gemini: new Set(['gemini-3.1-flash-lite']),
   cloudflare: new Set(['@cf/zai-org/glm-4.7-flash']),
@@ -190,6 +200,19 @@ export function createChatClient(call) {
       })
     },
 
+    async ordinaryGroqQuestions(courseId,{signal} = {}) {
+      const {data} = await call('GET','/courses/'+requireUuid(courseId)+'/chat/groq-questions',{signal})
+      if (data?.locale!=='en' || !Array.isArray(data.questions) || data.questions.length>publicGroqHelp.size)
+        throw new ChatApiError()
+      const seen = new Set()
+      return data.questions.map(item => {
+        if (!publicGroqHelp.has(item?.id) || seen.has(item.id) || item.question!==publicGroqHelp.get(item.id))
+          throw new ChatApiError()
+        seen.add(item.id)
+        return {id:item.id,question:item.question}
+      })
+    },
+
     async ordinaryGroqPrivacy({signal} = {}) {
       const {data} = await call('GET','/chat/privacy/groq',{signal})
       if (data?.configured === false) return {configured:false}
@@ -212,6 +235,34 @@ export function createChatClient(call) {
           typeof notice_sha256 !== 'string' || !/^[a-f0-9]{64}$/.test(notice_sha256)))) throw new ChatApiError()
       return call('POST','/chat/privacy/groq',{idempotencyKey:requireUuid(idempotencyKey),signal,
         body:accepted ? {accepted,notice_version,notice_sha256} : {accepted}})
+    },
+
+    async publicAxStatus(thread,{signal}={}) {
+      const {data} = await call('GET',publicPath(thread),{signal})
+      const n = data?.notice
+      if (typeof data?.available!=='boolean' || typeof data?.accepted!=='boolean' || typeof data?.withdrawable!=='boolean' ||
+          n?.version!==publicAxNotice || n?.provider!=='axforge' || n?.model!==publicAxModel ||
+          n?.operator!=='AxForge' || !sha(n.sha256) ||
+          [...locales].some(lang=>!textValue(n.disclosure?.[lang],1400))) throw new ChatApiError()
+      return data
+    },
+    async publicAxConsent(thread,{accepted,notice_sha},{idempotencyKey,signal}={}) {
+      if (typeof accepted!=='boolean' || !sha(notice_sha)) throw new ChatApiError()
+      const {data} = await call('POST', publicPath(thread) + '/consent', {
+        body:{accepted,notice:publicAxNotice,notice_sha},idempotencyKey:requireUuid(idempotencyKey),signal,
+      })
+      if (data?.accepted!==accepted) throw new ChatApiError()
+      return data
+    },
+    async publicAxSend(thread,{intent,language},{idempotencyKey,signal}={}) {
+      if (!publicAxIntents.includes(intent) || !locales.has(language)) throw new ChatApiError()
+      const {data} = await call('POST',publicPath(thread),{
+        body:{intent,language},idempotencyKey:requireUuid(idempotencyKey),signal,
+      })
+      const result=messageRow(data)
+      if (result.assistant?.provider!=='axforge' || result.assistant?.model!==publicAxModel ||
+          !['grounded','partial'].includes(result.assistant?.outcome)) throw new ChatApiError()
+      return result
     },
 
     async assistantStatus({signal} = {}) {

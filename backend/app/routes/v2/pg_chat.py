@@ -11,6 +11,7 @@ from uuid import UUID, NAMESPACE_URL, uuid5
 from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from httpx import Client as HttpClient, SyncByteStream
 from pydantic import Field, StrictBool
+from psycopg import Error as DatabaseError
 
 from .chat import Question
 from .workspace import Key, Payload, page, require_actor, response
@@ -23,6 +24,7 @@ from ...services.ordinary_groq_authority import (
     DISCLOSURE as GROQ_DISCLOSURE, NOTICE as GROQ_NOTICE, NOTICE_SHA256 as GROQ_NOTICE_SHA256,
     OrdinaryGroqGrant, RECIPIENT as GROQ_RECIPIENT,
 )
+from ...services.ordinary_groq_public_help import PUBLIC_HELP
 from ...services.ordinary_groq_limits import log_groq_limits
 from ...services.ordinary_groq_transport import GroqWireRejected, OrdinaryGroqTLSTransport
 from ...services.syllabus_answers import plan, state_answer, structured_answer
@@ -294,6 +296,12 @@ def extract_answer(body, rows, selector=None):
                 break
     return answer(body.question, body.locale, [best] if best else [],
                   selector or (lambda q, locale, sources: sources[0]["chunk_id"]))
+
+
+def _ordinary_context(db, course_id, question):
+    return db.execute("""
+        SELECT chunk_id::text, document_id::text, locator AS page_or_section, excerpt AS quote
+        FROM public.read_context(%s,%s,4)""", (course_id,search_query(question))).fetchall()
 
 
 def search_slot(db, thread_id, *, local):
@@ -628,6 +636,52 @@ def _ordinary_groq_privacy(db,authority):
             "notice_sha256":GROQ_NOTICE_SHA256,"disclosure":GROQ_DISCLOSURE}
 
 
+@router.get("/courses/{ident}/chat/groq-questions")
+def ordinary_groq_public_questions(request:Request,ident:UUID,actor=Depends(require_actor)):
+    """Public draft hints only, never an admission or an external request."""
+    if request.url.query:
+        raise HTTPException(422,"invalid_request")
+    authority = _groq_consent_authority(actor)
+    writer,pin,grant = authority
+    questions = []
+    with transaction(actor) as db:
+        course(db,actor,ident)
+        if grant is None or grant.proof_class!="approved_public_nonpersonal":
+            return response(request,{"locale":"en","questions":questions})
+        try:
+            with db.transaction():
+                db.execute("SELECT set_config('statement_timeout','1500ms',true)")
+                # The first check includes the active combined Groq lane;
+                # each candidate separately requires current recipient consent
+                # and the native exact actor/source/question permit.
+                if not _groq_consent_available(db,authority):
+                    return response(request,{"locale":"en","questions":questions})
+                for key,question,quote in PUBLIC_HELP:
+                    if plan(question,"en").fields:
+                        continue
+                    rows = _ordinary_context(db,ident,question)
+                    chosen = extract_answer(Question(question=question,locale="en"),rows)
+                    citations = chosen["citations"]
+                    if chosen["kind"]!="grounded" or len(citations)!=1 or citations[0]["quote"]!=quote:
+                        continue
+                    approved = _ordinary_payload_pin(question,"en",citations)
+                    if approved is None:
+                        continue
+                    # A sub-quote within a private upload is never a hint.
+                    # Only its exact full public help paragraph in this
+                    # course, as selected by the normal route, is eligible.
+                    source = db.execute(SOURCES + """
+                       AND d.course_id=%s AND d.id=%s AND x.id=%s
+                       AND NOT d.is_syllabus AND x.excerpt=%s
+                       FOR SHARE OF c,d,x""",
+                       (actor,ident,approved.document_id,approved.chunk_id,quote)).fetchone()
+                    if source is not None and _find_recipient_epoch(db,writer,pin,grant,approved) is not None:
+                        questions.append({"id":key,"question":question})
+        except DatabaseError:
+            questions = []  # Mixed schema/timeout: leave the local composer usable.
+    return response(request,{"locale":"en","questions":questions})
+
+
 @router.get("/chat/privacy/groq")
 def ordinary_groq_privacy(request:Request,actor=Depends(require_actor)):
     authority=_groq_consent_authority(actor)
@@ -872,9 +926,7 @@ def send(request: Request, ident: UUID, body: Question, key: Key, actor=Depends(
             # Do not misinterpret supplemental worksheets as course metadata.
             syllabus_ids = {r["document_id"] for r in rows if r.pop("is_syllabus")}
         elif not result:
-            rows = db.execute("""
-                SELECT chunk_id::text, document_id::text, locator AS page_or_section, excerpt AS quote
-                FROM public.read_context(%s,%s,4)""", (course_id, search_query(body.question))).fetchall()
+            rows = _ordinary_context(db,course_id,body.question)
 
         def before_send():
             nonlocal commit_attempted, dispatched

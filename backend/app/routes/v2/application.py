@@ -41,6 +41,9 @@ if service:
     if os.getenv("VERCEL_ENV") == "production" and os.getenv("VERCEL_TARGET_ENV") == "production":
         from ...services.assistant.production_bootstrap import FunctionIdentityBoundary
         api.add_middleware(FunctionIdentityBoundary)
+        if os.getenv("SMARTCAMPUS_ASSISTANT_AXFORGE_PUBLIC_GATE") == "signed-public-edition-v1":
+            from ...services.assistant.axforge_public_bootstrap import bind_public_axforge
+            bind_public_axforge(api,os.environ)
     elif os.getenv("VERCEL_ENV") == "preview" and os.getenv("VERCEL_TARGET_ENV") == "preview":
         # All dedicated canary routers must share this single trusted request
         # identity boundary. No inference adapter is added to ordinary chat.

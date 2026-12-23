@@ -118,3 +118,29 @@ def test_false_settlement_ack_never_authorizes_second_recipient():
 ])
 def test_exact_transport_and_normalized_types(wire,result):
     assert not _production_quota_rejection(wire,result)
+
+
+@pytest.mark.parametrize("primary_marked", [True, False])
+def test_production_ax_is_only_a_first_physical_route(monkeypatch, primary_marked):
+    monkeypatch.setitem(ROUTES,'axforge',frozenset({'qwen3.8-27b'}))
+    def configure(base,clock,logs):
+        def begin(w):
+            if w.provider=="cloudflare" and not primary_marked:
+                raise RoutingSkip("skipped_daily_limit")
+            return base.begin(w)
+        return replace(base,begin=begin,mark=lambda *_:None,settle_classified=lambda *_:None)
+    trial=harness({'cloudflare':{'status':429,'error':'rate_limit','body':
+        {'success':False,'result':None,'errors':[{'code':3036}]} }},set_hooks=configure)
+    other=trial.routes["openrouter"]
+    policy=replace(other.policy,provider="axforge",model="qwen3.8-27b")
+    ax=ProviderRoute(policy,other.prompt,lambda:WireRequest("axforge",policy.model,"https://local.invalid/",
+           {},{},policy,other.prompt),
+           lambda wire,p:ProviderResult("axforge",p.model,error_class="rate_limit"))
+    def sender(w,**kw):
+        return WireReply(429,{"error":{"code":"rate_limit_error"}}) if w.provider=="axforge" else trial.sender(w,**kw)
+    routes={"cloudflare":trial.routes["cloudflare"],"axforge":ax,"openrouter":other}
+    out=run_assistant(routes,trial.hooks,send=sender,monotonic=lambda:0,production=True)
+    if primary_marked:
+        assert "axforge" not in out.attempted and ("axforge","skipped_policy") in out.skipped
+    else:
+        assert out.attempted==("axforge",) and out.code=="rate_limit"

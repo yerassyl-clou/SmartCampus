@@ -204,3 +204,24 @@ gross receipt into Production's authority before re-enabling the latter.
 A manual Boolean, credentials copied across tenants or two uncorrelated
 tenant-local canonical rows do not prove account exclusivity. No synthetic
 Preview mount or hosted action is completed by this production consent patch.
+
+### Course-scoped approved public draft hints
+
+The optional English Groq privacy panel can show a fixed public FAQ registry
+after recipient consent, only in an actor-owned ordinary-chat course. The
+read-only GET reuses the exact current production/canonical lane, normal
+course source selector, publicly approved proof class and exact live native
+permit. A matching excerpt inside a longer or syllabus file is not advertised.
+The browser selects only a draft; existing Send/consent/dispatch rules and
+shared budget are unchanged. A lane may become unavailable or exhausted
+before Send; unchanged local behavior takes over on a pre-dispatch denial.
+
+Register only institution-approved public content, not student uploads or
+arbitrary questions, using the existing owner-only permit operation. The
+three checked-in English question/quote pairs are in
+`backend/app/services/ordinary_groq_public_help.py`; the registry itself
+enrolls nobody. Publish/review the relevant source, ingest the exact approved
+non-syllabus help text into the explicitly enrolled course, and verify the
+actual full chunk and actor/course/target before recording a permit. Other
+languages, edited prompts, expired permits and courses without one do not show
+an approved card. Do not add a migration or make a live inference for this UI.

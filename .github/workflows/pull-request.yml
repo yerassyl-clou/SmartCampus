@@ -63,6 +63,9 @@ jobs:
         run: |
           npx playwright test -c playwright.protected-groq.config.js
           npx playwright test -c playwright.protected-axforge.config.js
+      - name: Verify dormant public AxForge panel (local fixtures only)
+        if: github.ref == 'refs/heads/main' || github.ref == 'refs/heads/integration/smartcampus-assistant-phase2' || github.head_ref == 'integration/smartcampus-assistant-phase2'
+        run: node http-tests/axforge-public-panel.browser.mjs
       - run: npx playwright test -c http-tests/playwright.documents.config.js
       - name: Check native file chooser across session revalidation
         run: npx playwright test -c http-tests/playwright.mobile-upload.config.js --project='Android Chromium (emulated)' --project='Desktop Chromium'
@@ -104,6 +107,18 @@ jobs:
           export PATH="$(pg_config --bindir):$PATH"
           SMARTCAMPUS_CHAT_TEST=1 .venv/bin/python -m pytest -q backend/tests/test_groq_phase2_signed_native.py
           bash tools/full_syllabus/ci_phase2_preview.sh
+      - name: Verify public AxForge native controls and cited history without provider traffic
+        if: github.ref == 'refs/heads/main' || github.ref == 'refs/heads/integration/smartcampus-assistant-phase2' || github.head_ref == 'integration/smartcampus-assistant-phase2'
+        run: |
+          PG_BIN="$(pg_config --bindir)"
+          AX_CI_DIR="$(mktemp -d /tmp/sc-ax-ci.XXXXXX)"
+          trap 'rm -rf "$AX_CI_DIR"' EXIT
+          for suite in native publication housekeeping_r5 singleuse_r5; do
+            mkdir "$AX_CI_DIR/$suite"
+            "$PG_BIN/initdb" -D "$AX_CI_DIR/$suite/data" -U postgres --locale=C --encoding=UTF8 --auth-local=trust --auth-host=reject --no-sync
+            .venv/bin/python -B "tools/full_syllabus/check_axforge_public_${suite}_single.py" "$PG_BIN/postgres" "$AX_CI_DIR/$suite/data"
+          done
+          .venv/bin/python -B tools/full_syllabus/check_axforge_public_joint_single.py "$PG_BIN"
       - working-directory: frontend
         run: |
           npm ci

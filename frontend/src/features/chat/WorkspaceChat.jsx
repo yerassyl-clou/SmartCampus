@@ -1,10 +1,11 @@
 import React, { useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { Glyph } from '../../app/Glyph.jsx'
 import { Action, Card, Loading, Reader } from '../../app/components.jsx'
-import { v2Routes } from '../../app/v2Routes.js'
+import { publicAxForgeEnabled, v2Routes } from '../../app/v2Routes.js'
 import { assistantFailure, messageRow, sourceRow, threadRow } from './chatClient.js'
 import {AssistantPanel, useAssistant} from './AssistantPanel.jsx'
 import {GroqPrivacy} from './GroqPrivacy.jsx'
+import {AxForgePublicPanel} from './AxForgePublicPanel.jsx'
 import {assistantLabel,providerLabel} from './assistantCopy.js'
 import {useUploadDraft} from '../documents/UploadDraft.jsx'
 import './workspace-chat.css'
@@ -633,6 +634,21 @@ export function CourseChat({client, courseId, requested, t, locale, draftRef, ma
         </div>}
         <div className="sc-dock" data-sending={sending}>
         <AssistantPanel value={assistant} locale={locale} locked={composerLocked || retrying}/>
+        {publicAxForgeEnabled && active && <AxForgePublicPanel key={active} client={client} thread={active}
+          locale={locale} locked={composerLocked || retrying}
+          onReceipt={async (operation, receipt, signal)=>{
+            const verified = await loadMessages(active, signal, {key:operation,receipt})
+            signal.throwIfAborted()
+            if (!verified.confirmed) throw new Error('Missing public assistant history receipt')
+            remember(verified.rows,active)
+          }}
+          onCheck={async (operation,signal)=>{
+            const verified=await loadMessages(active,signal,{key:operation})
+            signal.throwIfAborted()
+            if (!verified.confirmed) return false
+            remember(verified.rows,active)
+            return true
+          }} />}
         {assistant.active && assistant.selectedDoc?.status==='ready' && assistant.status?.recipients.length>0 &&
           <p className="sc-assistant-dispatch" dir="auto">
             {a('dispatch')}{' '}
@@ -684,7 +700,14 @@ export function CourseChat({client, courseId, requested, t, locale, draftRef, ma
         {assistant.active ? sending && <span role="status">{t('chatSending')}</span>
           : <>
             {upload && <Usage client={client} t={t} sending={sending}/>}
-            <GroqPrivacy client={client} locale={locale}/>
+            <GroqPrivacy client={client} locale={locale} courseId={courseId} readyVersion={readyVersion}
+              draftLocked={submitBlocked || retrying || !!pending || !!question.trim()}
+              onChooseQuestion={value => {
+                if (!slot.current || slot.current.intent || slot.current.text?.trim() ||
+                    assistant.active || submitBlocked || retrying) return
+                editQuestion(value)
+                questionField.current?.focus()
+              }}/>
           </>}
         </div>
       </>}
