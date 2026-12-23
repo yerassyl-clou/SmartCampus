@@ -15,12 +15,15 @@ from .assistant_pg import (ExistingOperation, PreparedRequest, _consent_state, _
                            _hash, _notice, _receipt, _synthetic_allowed, matches_prepared_source,
                            require_pinned_preview_fixture)
 from .assistant_publish_pg import _fresh_source, _load_saved
-from .assistant_release_pg import lock_production_release
+from .assistant_release_pg import ReleaseSequencePin, lock_production_release
 from .workspace_pg import transaction
 from ..routes.v2.assistant import AssistantFailure, AssistantQuestion
 from ..services.assistant.contracts import ProviderResult, WireRequest, require_policy
 from ..services.assistant.orchestrator import RoutingSkip, RoutingStop
-from ..services.assistant.prompt import SYSTEM, source_reference_payload
+from ..services.assistant.prompt import source_reference_payload, system_for_outline
+from ..services.assistant.outline_hints import (
+    OUTLINE_FIELD, cloudflare_only_recipient, outline_field_matches, outline_lines,
+)
 from ..services.assistant.providers._http import _validate_binding
 
 _EXTERNAL = frozenset(("openrouter", "cloudflare"))
@@ -74,6 +77,16 @@ class ExternalAttempt:
 
 
 class ExternalRuntime:
+    _settle_sql = "SELECT smartcampus_private.assistant_settle_external(%s,%s,%s,%s,%s,%s,%s) AS outcome"
+    _abandon_sql = "SELECT smartcampus_private.assistant_abandon_external(%s,%s) AS outcome"
+
+    def _accept_provider(self, provider):
+        return provider in _EXTERNAL
+
+    @staticmethod
+    def _validate_wire_binding(request):
+        _validate_binding(request)
+
     def __init__(self, *, actor, key, operation, thread, payload,
                  prepared: PreparedRequest, approved_notices: Mapping,
                  countdown_timeout_ms: Callable[[], int] | None = None):
@@ -170,11 +183,11 @@ class ExternalRuntime:
     def _check_wire(self, request):
         if self.prepared is None or self.operation is None:
             _stop("operation_conflict")
-        if not isinstance(request, WireRequest) or request.provider not in _EXTERNAL:
+        if not isinstance(request, WireRequest) or not self._accept_provider(request.provider):
             raise RoutingSkip("skipped_policy")
         try:
             require_policy(request.policy, request.prompt, provider=request.provider, models=(request.model,))
-            _validate_binding(request)
+            self._validate_wire_binding(request)
             obj = json.loads(request.prompt.user, object_pairs_hook=_explicit_pairs)
             refs = self.prepared.follow_up_refs
             keys = {"locale", "today_almaty", "syllabus_text", "question"}
@@ -187,7 +200,24 @@ class ExternalRuntime:
                 if not expected or not isinstance(got, list) or any(not isinstance(pair, list)
                         or any(type(n) is not int for n in pair) for pair in got) or got != expected:
                     _stop("assistant_follow_up_changed")
-            if (request.prompt.system != SYSTEM or not isinstance(obj, dict)
+            outline = None
+            preview_outline = False
+            if self.prepared.preview_fixture_guard is not None:
+                from ..services.assistant.preview_fixture_v2 import PreviewV2FixtureGuard
+
+                preview_outline = (type(self.prepared.preview_fixture_guard) is PreviewV2FixtureGuard
+                                   and self.prepared.production_scope is False)
+            if ((preview_outline or (self.prepared.production_scope is True
+                                     and type(self.prepared.release_pin) is ReleaseSequencePin))
+                    and cloudflare_only_recipient(self.prepared, self.approved_notices)):
+                outline = outline_lines(self.prepared.source, question=self.payload.question,
+                                        locale=self.payload.locale)
+            if outline is not None:
+                keys.add(OUTLINE_FIELD)
+                if request.provider != "cloudflare":
+                    _stop("text_incomplete")
+            if (request.prompt.system != system_for_outline(outline) or not isinstance(obj, dict)
+                    or not outline_field_matches(obj, outline)
                     or set(obj) != keys
                     or obj["locale"] != self.payload.locale
                     or obj["syllabus_text"] != self.prepared.source.full_text
@@ -244,7 +274,7 @@ class ExternalRuntime:
 
     def _check_attempt(self, attempt, request=None):
         if (not isinstance(attempt, ExternalAttempt) or attempt.operation != self.operation
-                or attempt.provider not in _EXTERNAL
+                or not self._accept_provider(attempt.provider)
                 or request is not None and (attempt._request is not request or
                     (attempt.provider, attempt.model) != (request.provider, request.model))):
             _stop("operation_conflict")
@@ -276,9 +306,7 @@ class ExternalRuntime:
         self._check_attempt(attempt)
         with transaction(self.actor, consent=False) as db:
             self._configure_timeout(db)
-            result = db.execute("""
-                SELECT smartcampus_private.assistant_abandon_external(%s,%s) AS outcome
-                """, (self.operation, attempt.provider)).fetchone()
+            result = db.execute(self._abandon_sql, (self.operation, attempt.provider)).fetchone()
             if not result or result["outcome"] != "abandoned":
                 # A marked dispatch may already have reached the provider.
                 _stop("operation_pending")
@@ -307,9 +335,8 @@ class ExternalRuntime:
         ms = latency_ms if type(latency_ms) is int and 0 <= latency_ms <= 600_000 else None
         with transaction(self.actor, consent=False) as db:
             self._configure_timeout(db)
-            settled = db.execute("""
-                SELECT smartcampus_private.assistant_settle_external(%s,%s,%s,%s,%s,%s,%s) AS outcome
-                """, (self.operation, attempt.provider, state, usage[0], usage[1], code, ms)).fetchone()
+            settled = db.execute(self._settle_sql, (self.operation, attempt.provider, state, usage[0], usage[1],
+                                                     code, ms)).fetchone()
             if not settled or settled["outcome"] != state or settled["outcome"] not in _SETTLED:
                 _stop("operation_pending")
 
@@ -381,6 +408,10 @@ class ExternalRuntime:
 
     finish_failure = terminal
 
+    def _replay_notice(self, db, operation_notice):
+        """Only a separately opted-in Preview composition constrains replay."""
+        return None
+
     def replay(self, existing: ExistingOperation):
         if not isinstance(existing, ExistingOperation):
             _stop("operation_conflict")
@@ -397,13 +428,15 @@ class ExternalRuntime:
             with transaction(self.actor, consent=True) as db:
                 self._configure_timeout(db)
                 op = db.execute("""
-                    SELECT state,message_id,source_fingerprint,error_class FROM smartcampus_private.assistant_operations
+                    SELECT state,message_id,source_fingerprint,error_class,notice_version
+                    FROM smartcampus_private.assistant_operations
                     WHERE owner_key=%s AND operation_key=%s AND thread_id=%s AND document_id=%s
                       AND request_fingerprint=%s AND (%s::uuid IS NULL OR id=%s::uuid)
                     """, (self.actor, self.key, self.thread, self.payload.document_id,
                             self._fingerprint, self.operation, self.operation)).fetchone()
                 if not op or op["state"] != existing.state:
                     _stop("operation_conflict")
+                self._replay_notice(db, op.get("notice_version"))
                 saved = _receipt(db, self.actor, self.key, self._fingerprint)
                 receipt = saved["result"] if saved else None
                 if existing.state == "failed":

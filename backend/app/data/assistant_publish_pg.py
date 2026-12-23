@@ -29,10 +29,23 @@ class CheckedDelivery:
     body: ValidatedAnswer = field(repr=False)
 
 
+_STANDARD_PROVIDERS = ("openrouter", "gemini", "cloudflare")
+_OPTIONAL_RECIPIENTS = {"zai": ("zai.glm47.flash.v2qa", "glm-4.7-flash"),
+                        "axforge": ("axforge.qwen38.27b.v2qa", "qwen3.8-27b")}
+
+
+def _optional_source(prepared, provider, model):
+    return (type(provider) is str and provider in _OPTIONAL_RECIPIENTS and prepared.production_scope is False
+            and prepared.synthetic_approved is True and prepared.preview_fixture_guard is not None
+            and (_OPTIONAL_RECIPIENTS[provider][0],) == prepared.recipient_ids
+            and _OPTIONAL_RECIPIENTS[provider][1] == model)
+
+
 def validate_delivery(source: PreparedRequest, payload, result: ProviderResult) -> CheckedDelivery:
-    if (result.provider not in ("openrouter", "gemini", "cloudflare")
+    optional = _optional_source(source, result.provider, result.model)
+    if ((result.provider not in _STANDARD_PROVIDERS and not optional)
             or result.finish_reason not in ("stop", "STOP") or not result.content
-            or result.error_class or result.delivery_uncertain):
+            or result.error_class or result.delivery_uncertain or optional and result.usage_known is not True):
         raise AssistantFailure("assistant_unavailable")
     if result.usage_known and (
         type(result.input_tokens) is not int or not 1 <= result.input_tokens <= 4_000_000
@@ -96,7 +109,7 @@ def _load_saved(db, actor, thread, message_id):
     return AssistantMessage.model_validate(items[0])
 
 
-def _persist_verified(db, *, actor, key, thread, payload, source, checked):
+def _persist_verified(db, *, actor, key, thread, payload, source, checked, optional_history=False):
     _check_offsets(checked, source)
     db.execute("""
         INSERT INTO public.messages(owner_key,thread_id,role,content,locale)
@@ -114,11 +127,12 @@ def _persist_verified(db, *, actor, key, thread, payload, source, checked):
             VALUES (%s,%s,%s,%s,%s,%s,%s,%s)
             """, (actor, msg, payload.document_id, citation.chunk_id, ordinal, citation.quote_start,
                     citation.quote_end, citation.digest))
-    db.execute("""
-        INSERT INTO smartcampus_private.assistant_message_metadata
-            (message_id,owner_key,thread_id,document_id,provider,model,outcome)
-        VALUES (%s,%s,%s,%s,%s,%s,%s)
-        """, (msg, actor, thread, payload.document_id, checked.provider, checked.model, checked.body.status))
+    if not optional_history:
+        db.execute("""
+            INSERT INTO smartcampus_private.assistant_message_metadata
+                (message_id,owner_key,thread_id,document_id,provider,model,outcome)
+            VALUES (%s,%s,%s,%s,%s,%s,%s)
+            """, (msg, actor, thread, payload.document_id, checked.provider, checked.model, checked.body.status))
     # Preserve registered-user/release-scope metrics. Neither retry nor
     # ungrounded answers create a new grounded-chat activity.
     record(db, actor, key, "user_messages")
@@ -130,15 +144,22 @@ def _persist_verified(db, *, actor, key, thread, payload, source, checked):
 
 
 def publish_external(*, actor, key, operation, thread, payload, prepared, checked,
-                     approved_notices, latency_ms, countdown_timeout_ms):
+                     approved_notices, latency_ms, countdown_timeout_ms, preview_scope_guard=None):
     """Atomic settlement, validated pair, canonical metrics, and id-only receipt.
 
     Unbound until the future controller handles all failed/uncertain settlements.
     The legacy Groq ledger has different rules and is intentionally not used here.
     """
+    optional = _optional_source(prepared, checked.provider, checked.model)
+    if preview_scope_guard is not None and (
+            not callable(preview_scope_guard) or prepared.production_scope is not False
+            or prepared.preview_fixture_guard is None):
+        raise AssistantFailure("assistant_disabled")
+    if optional and preview_scope_guard is None:
+        raise AssistantFailure("assistant_disabled")
     if (type(latency_ms) is not int or not 0 <= latency_ms <= 600_000
             or type(countdown_timeout_ms) is not int or not 0 < countdown_timeout_ms <= 4_000
-            or checked.provider not in ("openrouter", "gemini", "cloudflare")):
+            or (checked.provider not in _STANDARD_PROVIDERS and not optional)):
         raise AssistantFailure("assistant_unavailable")
     fingerprint = _hash(["POST", "/api/v2/threads/" + str(thread) + "/assistant/messages",
                          payload.model_dump(mode="json")])
@@ -149,6 +170,10 @@ def publish_external(*, actor, key, operation, thread, payload, prepared, checke
     with transaction(actor, consent=True) as db:
         db.execute("SELECT set_config('statement_timeout', %s, true)", (str(countdown_timeout_ms) + "ms",))
         db.execute("SELECT pg_advisory_xact_lock(11706031,1)")
+        if preview_scope_guard is not None:
+            # Same transaction as publishing metadata and settling the send.
+            # Never hand an old lane's result back under a newly selected notice.
+            preview_scope_guard(db, actor, prepared.notice_version)
         op = db.execute("""
             SELECT o.state,o.message_id,o.consent_epoch,o.lease_until>clock_timestamp() AS leased,a.status AS attempt_status
             FROM smartcampus_private.assistant_operations o
@@ -195,19 +220,33 @@ def publish_external(*, actor, key, operation, thread, payload, prepared, checke
 
         lock_production_release(db, prepared)
         require_pinned_preview_fixture(actor, payload, prepared, live=live)
-        settlement = db.execute("""
-            SELECT smartcampus_private.assistant_settle_external(%s,%s,'succeeded',%s,%s,NULL,%s) AS state
-            """, (operation, checked.provider, checked.input_tokens, checked.output_tokens, latency_ms)).fetchone()
+        settle_sql = (
+            "SELECT smartcampus_private.assistant_optional_preview_settle(%s,%s,'succeeded',%s,%s,NULL,%s) AS state"
+            if optional else
+            "SELECT smartcampus_private.assistant_settle_external(%s,%s,'succeeded',%s,%s,NULL,%s) AS state"
+        )
+        settlement = db.execute(settle_sql, (operation, checked.provider, checked.input_tokens, checked.output_tokens,
+                                            latency_ms)).fetchone()
         if not settlement or settlement["state"] != "succeeded":
             raise AssistantFailure("operation_conflict")
 
+        history_mode = {"optional_history": True} if optional else {}
         metadata = _persist_verified(db, actor=actor, key=key, thread=thread, payload=payload,
-                                     source=live, checked=checked)
+                                     source=live, checked=checked, **history_mode)
         if db.execute("""
             UPDATE smartcampus_private.assistant_operations SET state='succeeded',message_id=%s
             WHERE owner_key=%s AND id=%s AND state='sending' AND lease_until>clock_timestamp()
             """, (metadata["id"], actor, operation)).rowcount != 1:
             raise AssistantFailure("operation_conflict")
+        if optional:
+            # The narrow definer derives owner/thread/document from the
+            # successful marked operation and the new exact message_id.
+            # Failure rolls back settlement, turns, history and receipt.
+            witness = db.execute("""
+                SELECT smartcampus_private.assistant_record_optional_message(%s,%s,%s,%s,%s) AS outcome
+                """, (operation, metadata["id"], checked.provider, checked.model, checked.body.status)).fetchone()
+            if not witness or witness["outcome"] != "ok":
+                raise AssistantFailure("operation_conflict")
         if db.execute("""
             UPDATE smartcampus_private.workspace_requests SET result=%s::jsonb
             WHERE owner_key=%s AND operation_id=%s AND fingerprint=%s

@@ -22,6 +22,7 @@ from pydantic import ValidationError as PydanticValidationError
 from ..grading import grades
 from ..syllabus_evidence import passages
 from .context import FullSyllabusContext
+from .prompt import explicit_translation_locale, question_transform
 
 Status = Literal["grounded", "partial", "conflict", "missing", "clarify", "social"]
 Locale = Literal["en", "ru", "kk"]
@@ -64,6 +65,14 @@ class AnswerSchemaDetail(Enum):
     QUOTES = "schema_quotes_shape"
     NOTE = "schema_note_shape"
     EXTRA = "schema_extra_field"
+    CLAIMS_LONG = "schema_claims_too_many"
+    TEXT_EMPTY = "schema_claim_text_empty"
+    TEXT_LONG = "schema_claim_text_too_long"
+    QUOTES_EMPTY = "schema_quotes_empty"
+    QUOTES_LONG = "schema_quotes_too_many"
+    QUOTE_EMPTY = "schema_quote_empty"
+    QUOTE_LONG = "schema_quote_too_long"
+    NOTE_LONG = "schema_note_too_long"
     LIMIT = "schema_field_limit"
     OTHER = "schema_other"
 
@@ -255,6 +264,27 @@ def _schema_detail(error: PydanticValidationError) -> AnswerSchemaDetail:
     if kind == "extra_forbidden":
         return AnswerSchemaDetail.EXTRA
     if kind in ("too_short", "too_long", "string_too_short", "string_too_long"):
+        # Match only known fields and list indices. Keep unknown limits generic.
+        if path == ("claims",) and kind == "too_long":
+            return AnswerSchemaDetail.CLAIMS_LONG
+        if path == ("note",) and kind == "string_too_long":
+            return AnswerSchemaDetail.NOTE_LONG
+        if len(path) >= 3 and path[0] == "claims" and type(path[1]) is int:
+            if path[2:] == ("text",):
+                if kind == "string_too_short":
+                    return AnswerSchemaDetail.TEXT_EMPTY
+                if kind == "string_too_long":
+                    return AnswerSchemaDetail.TEXT_LONG
+            if path[2:] == ("quotes",):
+                if kind == "too_short":
+                    return AnswerSchemaDetail.QUOTES_EMPTY
+                if kind == "too_long":
+                    return AnswerSchemaDetail.QUOTES_LONG
+            if len(path) == 4 and path[2] == "quotes" and type(path[3]) is int:
+                if kind == "string_too_short":
+                    return AnswerSchemaDetail.QUOTE_EMPTY
+                if kind == "string_too_long":
+                    return AnswerSchemaDetail.QUOTE_LONG
         return AnswerSchemaDetail.LIMIT
     if not path and kind == "model_type":
         return AnswerSchemaDetail.ROOT_TYPE
@@ -271,7 +301,7 @@ def _schema_detail(error: PydanticValidationError) -> AnswerSchemaDetail:
     return AnswerSchemaDetail.OTHER
 
 
-def _decode(content: str) -> _Answer:
+def _decode_json(content: str) -> object:
     try:
         if not isinstance(content, str) or len(content.encode()) > MAX_RESPONSE_BYTES:
             raise ValidationError()
@@ -283,15 +313,22 @@ def _decode(content: str) -> _Answer:
             if len(lines) < 3 or lines[0].casefold() not in ("```", "```json") or lines[-1] != "```":
                 raise ValueError()
             clean = "\n".join(lines[1:-1])
-        data = json.loads(clean, object_pairs_hook=_pairs, parse_constant=_bad_constant)
+        return json.loads(clean, object_pairs_hook=_pairs, parse_constant=_bad_constant)
     except (ValueError, RecursionError):
         raise ValidationError(AnswerRejection.JSON) from None
+
+
+def _strict_answer(data: object) -> _Answer:
     try:
         return _Answer.model_validate(data)
     except PydanticValidationError as exc:
         raise ValidationError(AnswerRejection.SCHEMA, schema_detail=_schema_detail(exc)) from None
     except (ValueError, RecursionError):
         raise ValidationError(AnswerRejection.SCHEMA) from None
+
+
+def _decode(content: str) -> _Answer:
+    return _strict_answer(_decode_json(content))
 
 
 def _key(text: str) -> str:
@@ -489,7 +526,7 @@ def _matched_values(
 # Controlled paraphrases preserve the order of the topic and its modifiers.
 # Outside these forms, quote original text rather than guessing entailment.
 _TOPIC_LEAD = re.compile(
-    r"^(?:(?:the |this )?course (?:introduces|covers|explores|teaches|focuses on)|"
+    r"^(?:(?:the |this )?course (?:introduces|covers|explores|teaches|focuses on|gives an introduction to)|"
     r"(?:этот )?курс (?:знакомит с|охватывает|посвящён|посвящен|изучает)|"
     r"(?:осы )?пән(?:нің мақсаты)?|(?:main )?topics?|тем[аы]|тақырыбы)\b[\s:—-]*", re.I)
 _TOPIC_TERMS = [
@@ -519,14 +556,51 @@ def _topic_matches(clause: str, source: str) -> bool:
     return bool(subject and subject == _topic_key(clause))
 
 
-def _supported(clause: str, quotes: tuple[_LocatedQuote, ...]) -> bool:
+# Let short explanations rephrase an explicit definition without accepting
+# evidence merely because it contains the same words. Both the defined term
+# and its full defined meaning must still match, in the same order.
+_DEFINITION = re.compile(
+    r"^(.+?) (?:is defined as|определяется как) (.+)$", re.I,
+)
+_DEFINITION_EXPLANATION = re.compile(r"^(.+?) (?:means|означает) (.+)$", re.I)
+_PLAIN_LANGUAGE_LEAD = re.compile(
+    r"^(?:in (?:simple|plain) (?:terms|language)|проще говоря|қарапайым тілмен айтқанда),\s+", re.I,
+)
+_REQUESTED_DEFINITION = re.compile(
+    r"^(?:please )?(?:explain(?: the term)?|summari[sz]e the definition of) "
+    r"(?P<term>[^.!?;:,]{1,100}?)(?: in (?:simple|plain) (?:terms|language|words))?[.!?]?$"
+    r"|^(?:пожалуйста,? )?объясни(?:те)? (?:термин )?"
+    r"(?P<ru_term>[^.!?;:,]{1,100}?)(?: простыми словами)?[.!?]?$", re.I,
+)
+
+
+def _named_definition_term(term: str) -> str:
+    return re.sub(r"^(?:a|an|the) ", "", _key(term))
+
+
+def _requested_definition_term(question: str) -> str | None:
+    request = _REQUESTED_DEFINITION.fullmatch(_key(question))
+    return _named_definition_term(request["term"] or request["ru_term"]) if request else None
+
+
+def _definition_key(clause: str, pattern: re.Pattern = _DEFINITION) -> tuple[str, str] | None:
+    match = pattern.fullmatch(_key(clause).rstrip("."))
+    return match.groups() if match else None
+
+
+def _supported(clause: str, quotes: tuple[_LocatedQuote, ...], *, definition_term: str | None = None) -> bool:
     facts = _values(clause)
     flags = _flags(clause)
+    definition = _definition_key(clause, _DEFINITION_EXPLANATION) if definition_term and not facts and not flags else None
+    if definition and _named_definition_term(definition[0]) != definition_term:
+        definition = None
     for quote in quotes:
         for source in _candidate_sources(quote):
             if not flags == _flags(source) or flags != _flags(quote.surrounding):
                 continue
             if _key(clause) == _key(source) or not facts and _topic_matches(clause, source):
+                return True
+            if definition is not None and not _values(source) and definition == _definition_key(source):
                 return True
             if facts and _matched_values(facts, _values(source)) and _related(clause, source, numeric=True):
                 return True
@@ -679,11 +753,34 @@ def _requested_fields(question: str) -> tuple[frozenset[str], frozenset[str]]:
     return (labels & _ASSESSMENTS, frozenset(kinds)) if kinds else (frozenset(), frozenset())
 
 
+# Narrow exception: a generic request to reword one policy, not arbitrary
+# extra words that may name a different assignment or explicitly ask a date.
+_QUALITATIVE_POLICY_QUESTION = re.compile(
+    r"(?:please\s+)?(?:explain|summari[sz]e|translate) (?:the )?"
+    r"(?:(?:course|project|lab|assignment|exam|homework) )?"
+    r"(?:deadline|duration|credits?)(?: policy| rules| instructions)"
+    r"(?: in (?:plain|simple) (?:terms|language|words)| (?:in|into|to) (?:english|russian|kazakh))?"
+    r"[.!?]?", re.I,
+)
+
+
+def _qualitative_policy_requested(question: str, allowed_units: frozenset[str]) -> frozenset[str]:
+    if not _QUALITATIVE_POLICY_QUESTION.fullmatch(question.strip()):
+        return frozenset()
+    fields = {
+        "deadline": {"date"}, "credits": {"ects", "credits"}, "duration": {"hour", "minute"},
+    }
+    matching = frozenset(field for field, units in fields.items()
+                         if allowed_units <= units and _ALIASES[field].search(question))
+    return matching if len(matching) == 1 else frozenset()
+
+
 def _require_requested_fields(question: str, texts: list[str], status: Status) -> None:
     roles, allowed_units = _requested_fields(question)
     if not allowed_units:
         return
     found = set()
+    qualitative = _qualitative_policy_requested(question, allowed_units)
     requested_overview = bool(re.search(
         r"\b(?:what is covered|what (?:does|will) (?:the |this )?course cover|course overview|"
         r"о ч[её]м (?:этот|данный) курс|что изучают|что охватывает курс|курс не туралы)\b",
@@ -701,6 +798,12 @@ def _require_requested_fields(question: str, texts: list[str], status: Status) -
             # The claim has already passed same-source, exact-quote validation.
             # An explicitly requested course overview need not contain a grade.
             overview_found = True
+            continue
+        if (not measures and qualitative & _labels(text) and not _values(text)
+                and (not roles or roles & labels)):
+            # The claim already passed exact source, qualifier and scope
+            # checks. It still has to refer to the policy the student asked for.
+            found.update(labels)
             continue
         if not measures or not measures & allowed_units or measures - allowed_units:
             raise _Unsupported(AnswerRejection.SEMANTIC)
@@ -760,6 +863,34 @@ def _require_conflicts(status: Status, texts: list[str], snapshot: FullSyllabusC
     for key, values in possible.items():
         if len(values) > 1 and (status != "conflict" or values - selected[key]):
             raise ValidationError()
+
+
+_KAZAKH_LETTER = re.compile(r"[ӘәІіҢңҒғҮүҰұҚқӨөҺһ]")
+_KAZAKH_WORDS = frozenset(("бойынша", "немесе", "емтихан", "мамыр", "жоба", "және", "тапсыру"))
+
+
+def _has_translation_language(text: str, locale: Locale) -> bool:
+    # A good sentence cannot certify a different-language sentence in the
+    # same claim. Numbers alone do not select a language.
+    clauses = [clause for clause in _clauses(text) if _WORD.search(clause)]
+    return bool(clauses) and all(_translation_clause_language(clause, locale) for clause in clauses)
+
+
+def _translation_clause_language(clause: str, locale: Locale) -> bool:
+    # Conservative script evidence, not a language detector or an entailment
+    # check. One borrowed word in the requested script is never sufficient.
+    words = _WORD.findall(clause)
+    cyrillic = sum(bool(_CYRILLIC.search(word)) for word in words)
+    latin = sum(bool(_LATIN.search(word)) for word in words)
+    if locale == "en":
+        return latin > cyrillic and (not cyrillic or latin >= 2)
+    if cyrillic <= latin or (latin and cyrillic < 2):
+        return False
+    kazakh_words = {word.casefold() for word in words if _KAZAKH_LETTER.search(word)}
+    if locale == "kk":
+        return bool(kazakh_words and (len(kazakh_words) > 1 or
+                                    _KAZAKH_WORDS.intersection(word.casefold() for word in words)))
+    return not kazakh_words
 
 
 def _wrong_script(text: str, locale: Locale) -> bool:
@@ -846,6 +977,135 @@ def _require_complete_breakdown(question: str, texts: list[str], grading) -> Non
             raise ValidationError()
 
 
+_EXPLICIT_OVERVIEW_FIELDS = {
+    "objective": re.compile(r"\b(?:course objectives?|learning objectives?|learning outcomes?|course aims?)\b", re.I),
+    "deadline": re.compile(r"\b(?:deadlines?|submission cutoff|due date)\b", re.I),
+    "deliverable": re.compile(r"\b(?:closing deliverable|final deliverable|capstone deliverable)\b", re.I),
+}
+_OVERVIEW_OBJECTIVE_CLAIM = re.compile(
+    r"^(?:course objectives?|learning objectives?|learning outcomes?|course aims?)\s*(?::|\||[—–-])\s*\S+"
+    r"|\b(?:this|the) course (?:teaches|introduces|covers|explores)\s+\S+", re.I,
+)
+_OVERVIEW_DELIVERABLE_CLAIM = re.compile(
+    r"^(?:final line:\s*)?(?:(?:closing|final|capstone) deliverable\s*(?::|\||[—–-])\s*"
+    r"|(?:the )?capstone (?:project )?(?:is|consists of)\s+)"
+    r"(?!due\b|worth\b|required\b|optional\b|graded\b|submitted\b)\S+", re.I,
+)
+
+
+def _concrete_overview_deliverable(text: str) -> bool:
+    match = _OVERVIEW_DELIVERABLE_CLAIM.search(text)
+    if not match or _flags(text) & {"negated", "pass", "penalty", "bonus", "exception"}:
+        return False
+    if re.search(r"\b(?:not yet|not specified|to be (?:announced|determined|set|communicated|confirmed)|will be (?:announced|determined|set|communicated|confirmed)|pending|tba|tbd)\b", text, re.I):
+        return False
+    if {unit for _,unit in _values(text)} & {"percent","points"}:
+        return False
+    remainder = text[match.end()-1:]
+    stripped = _NUMBER.sub(" ", _WEEK_IDENT.sub(" ", _DATE.sub(" ", remainder)))
+    return bool(_words(stripped) - {"a","an","the","week","on","in","by","at","and","due"})
+
+
+def _require_complete_explicit_overview(question: str, texts: list[str], snapshot: FullSyllabusContext) -> None:
+    """A grounded compound overview is not complete merely because its facts are true."""
+    if not (_OVERVIEW_QUERY.search(question) and _BREAKDOWN.search(question)):
+        return
+    requested = {name for name, pattern in _EXPLICIT_OVERVIEW_FIELDS.items() if pattern.search(question)}
+    if not requested:
+        return  # Do not change implicit/general summaries or single-field questions.
+    clauses = [part for text in texts for part in _clauses(text)]
+    missing = requested.copy()
+    for clause in clauses:
+        statements = clause.strip("«» ")
+        if _OVERVIEW_OBJECTIVE_CLAIM.search(statements):
+            missing.discard("objective")
+        if (_ALIASES["deadline"].search(statements)
+                or re.search(r"\b(?:submitted|submit|deliver) (?:by|on|in)\b", statements, re.I)):
+            if any(unit == "date" for _, unit in _values(statements)) or _weeks(statements):
+                missing.discard("deadline")
+        if _concrete_overview_deliverable(statements):
+            missing.discard("deliverable")
+    has_grading = any((_labels(clause) & _ASSESSMENTS)
+                      and any(unit in ("percent", "points") for _, unit in _values(clause))
+                      for clause in clauses)
+    weights = _coherent_overview_weights([line.strip() for line in snapshot.full_text.split("\n") if line.strip()],
+                                         require_declared_total=False)
+    all_known_weights = all(any(_overview_weight_asserted(line,clause) for clause in clauses) for line in weights)
+    if missing or not has_grading or not all_known_weights:
+        raise _Unsupported(AnswerRejection.SEMANTIC)
+
+
+_OVERVIEW_ASSESSMENT_HEADER = re.compile(r"^(?:assessment|grading) breakdown\s*:?$", re.I)
+_OVERVIEW_ASSESSMENT_ROW = re.compile(r"^([A-Za-z][A-Za-z .-]{0,49})\s*\|\s*([0-9]{1,3})\s*%$")
+_OVERVIEW_EXACT_DEADLINE = re.compile(r"^(?:project deadline|submission deadline|submission cutoff)\s*:", re.I)
+
+
+def _overview_weight_asserted(line: str, claim: str) -> bool:
+    # Broad role aliases collapse different projects/labs. Match the actual
+    # contiguous row label and value in one already verified assertion.
+    name = _key(line.split("|",1)[0].strip())
+    return bool(name and re.search(r"(?<!\w)" + re.escape(name) + r"(?!\w)", _key(claim))
+                and _values(line)==_values(claim) and _labels(line)==_labels(claim))
+
+
+def _coherent_overview_weights(lines: list[str], *, require_declared_total: bool = True) -> tuple[str,...]:
+    headers = [i for i,line in enumerate(lines) if _OVERVIEW_ASSESSMENT_HEADER.fullmatch(line)]
+    if len(headers)!=1:
+        return ()
+    weights: list[tuple[str,int]] = []
+    unique_labels: set[str] = set()
+    total = None
+    for line in lines[headers[0]+1:headers[0]+8]:
+        row = _OVERVIEW_ASSESSMENT_ROW.fullmatch(line)
+        if not row:
+            break
+        label, number = row[1].strip(), int(row[2])
+        if label.casefold()=="total":
+            total=number
+            break
+        if label.casefold() in unique_labels or not 1<=number<=100 or not (_labels(label) & _ASSESSMENTS):
+            return ()
+        unique_labels.add(label.casefold())
+        weights.append((line,number))
+    if (not (total==100 or total is None and not require_declared_total)
+            or not 2<=len(weights)<=6 or sum(number for _,number in weights)!=100):
+        return ()
+    return tuple(line for line,_ in weights)
+
+
+def _verified_outline_excerpts(question: str, snapshot: FullSyllabusContext, texts: list[str]) -> tuple[str, ...]:
+    """Offer only bounded original lines from one unambiguous, explicitly requested outline."""
+    if (not _OVERVIEW_QUERY.search(question) or not _BREAKDOWN.search(question)
+            or not all(p.search(question) for p in _EXPLICIT_OVERVIEW_FIELDS.values())):
+        return ()
+    lines = [line.strip() for line in snapshot.full_text.split("\n") if line.strip()]
+    objectives = [line for line in lines if _OVERVIEW_OBJECTIVE_CLAIM.search(line)]
+    deadlines = [line for line in lines if _OVERVIEW_EXACT_DEADLINE.search(line)
+                 and len(_values(line))==1 and _values(line)[0][1]=="date" and not _flags(line)]
+    deliverables = [line for line in lines if _concrete_overview_deliverable(line) and not _flags(line)]
+    if any(len(found)!=1 for found in (objectives,deadlines,deliverables)):
+        return ()
+    weights = _coherent_overview_weights(lines)
+    if not weights:
+        return ()
+    verified = [part.strip("«» ") for text in texts for part in _clauses(text)]
+    chosen = []
+    if not any(_OVERVIEW_OBJECTIVE_CLAIM.search(text) for text in verified):
+        chosen.extend(objectives)
+    for line in weights:
+        if not any(_overview_weight_asserted(line,text) for text in verified):
+            chosen.append(line)
+    if not any(any(unit=="date" for _,unit in _values(text))
+               and (_ALIASES["deadline"].search(text) or re.search(r"\bsubmitted (?:by|on|in)\b",text,re.I))
+               for text in verified):
+        chosen.extend(deadlines)
+    if not any(_concrete_overview_deliverable(text) for text in verified):
+        chosen.extend(deliverables)
+    if any(not _safe_quote_for_text(line) or len(line)>300 or lines.count(line)!=1 for line in chosen):
+        return ()
+    return tuple(chosen)
+
+
 def _conflicts(texts: list[str]) -> bool:
     for index, a in enumerate(texts):
         for b in texts[index + 1:]:
@@ -879,11 +1139,14 @@ def _line_matches(question: str, quote: _LocatedQuote, snapshot: FullSyllabusCon
 def _verify_claim(
     text: str, quotes: tuple[_LocatedQuote, ...], snapshot: FullSyllabusContext,
     *, locale: Locale, question: str, status: Status, requested_week: set[str], grading,
+    explicit_translation: bool = False, translation_excerpt_only: bool = False,
 ) -> tuple[str, str]:
     notes = _NOTES[locale]
     if not all(_line_matches(question, quote, snapshot) for quote in quotes):
         raise _Unsupported(AnswerRejection.SEMANTIC)
-    clauses = _clauses(text)
+    explain = question_transform(question) in ("explain", "summarize") and not _LINE_QUERY.search(question)
+    definition_term = _requested_definition_term(question) if explain else None
+    clauses = _clauses(_PLAIN_LANGUAGE_LEAD.sub("", text, count=1) if explain else text)
     if not clauses:
         raise ValidationError()
     render_text = text
@@ -893,7 +1156,7 @@ def _verify_claim(
     week_heading_only = requested_week and exact_original and all(
         unit in ("week", "number") and number in requested_week for number, unit in numeric_values
     )
-    if different_script and numeric_values and not week_heading_only:
+    if different_script and numeric_values and not week_heading_only and not translation_excerpt_only:
         # Exact foreign-language grading rows remain visible in their
         # citations, but are not accepted as the answer assertion.
         raise _Unsupported(AnswerRejection.SEMANTIC)
@@ -905,7 +1168,7 @@ def _verify_claim(
 
     quote_fallback = False
     if (
-        status in ("grounded", "partial")
+        status in ("grounded", "partial") and not explicit_translation
         and not requested_week and not _values(text) and not exact_original and _OVERVIEW_QUERY.search(question)
         and not (len(quotes) == 1 and _topic_matches(text, quotes[0].text))
         and all(_OVERVIEW_SOURCE.search(quote.surrounding) and _safe_quote_for_text(quote.text)
@@ -934,7 +1197,7 @@ def _verify_claim(
                 )
             }
         else:
-            local = {i for i, quote in enumerate(quotes) if _supported(clause, (quote,))}
+            local = {i for i, quote in enumerate(quotes) if _supported(clause, (quote,), definition_term=definition_term)}
         if not local and not requested_week and _values(clause) and len(quotes) > 1:
             if grading is None:
                 grading = _grading_facts(snapshot)
@@ -985,6 +1248,49 @@ def _relevant_excerpt(
     return source
 
 
+def _delivery_claims(content: str, snapshot: FullSyllabusContext) -> tuple[_Answer, AnswerSchemaDetail | None]:
+    """Discard only an entire incomplete item, never repair its evidence.
+
+    Upper bounds, keys, types and source boundaries remain hard errors.
+    Validate the original JSON strictly first. Only the three lower bounds
+    inside a grounded/partial claims list can trigger a second local check.
+    """
+    data = _decode_json(content)
+    try:
+        return _strict_answer(data), None
+    except ValidationError as exc:
+        detail = exc.schema_detail
+        if (detail not in (AnswerSchemaDetail.TEXT_EMPTY, AnswerSchemaDetail.QUOTES_EMPTY,
+                           AnswerSchemaDetail.QUOTE_EMPTY)
+                or type(data) is not dict or data.get("status") not in ("grounded", "partial")
+                or type(data.get("claims")) is not list or not 2 <= len(data["claims"]) <= 12):
+            raise
+        keep = []
+        starts = [span.start for span in snapshot.spans]
+        for item in data["claims"]:
+            # Pydantic may have found more errors after the first. Validate
+            # each discarded row independently, including all nonempty quotes.
+            if type(item) is not dict or item.keys() != {"text", "quotes"}:
+                raise
+            text, quotes = item["text"], item["quotes"]
+            if (type(text) is not str or len(text) > 650 or type(quotes) is not list
+                    or len(quotes) > 3 or any(type(q) is not str or len(q) > 450 for q in quotes)):
+                raise
+            if text and quotes and all(quotes):
+                keep.append(item)
+                continue
+            if (text and (not _safe_quote_for_text(text) or any(ord(c) < 32 for c in text))
+                    or len(set(quotes)) != len(quotes)):
+                raise
+            for quote in quotes:
+                if quote:
+                    _locate(quote, snapshot, starts)
+        if not keep:
+            raise
+        # The original status, note and unknown keys are still checked.
+        return _strict_answer({**data, "claims": keep}), detail
+
+
 def _validate(
     content: str,
     snapshot: FullSyllabusContext,
@@ -996,7 +1302,7 @@ def _validate(
     """Return only verified text and stable citation offsets; ignore all model notes."""
     if locale not in _NOTES:
         raise ValidationError()
-    result = _decode(content)
+    result, dropped = _delivery_claims(content, snapshot) if delivery else (_decode(content), None)
     if result.note.strip() and not _safe_quote_for_text(result.note):
         raise ValidationError()
     notes = _NOTES[locale]
@@ -1017,7 +1323,9 @@ def _validate(
     requested_week = _weeks(question)
     if len(requested_week) > 1:
         raise ValidationError()  # Multi-week aggregation is not inferred.
-    withheld = None
+    withheld = AnswerRejection.SCHEMA if dropped else None
+    verified = False
+    translation = explicit_translation_locale(question)
     for claim in result.claims:
         text = claim.text.strip()
         if not _safe_quote_for_text(text) or any(ord(char) < 32 for char in text):
@@ -1032,10 +1340,15 @@ def _validate(
             raise ValidationError(AnswerRejection.QUOTE) from None
         # Check provenance and safety for every claim, even those dropped
         # later. Do not allocate citation ordinals until the fact survives.
+        wrong_translation = translation is not None and not _has_translation_language(text, translation)
+        excerpt_only = wrong_translation and delivery and result.status != "conflict"
         try:
+            if wrong_translation and not excerpt_only:
+                raise _Unsupported(AnswerRejection.SEMANTIC)
             text, render_text = _verify_claim(
                 text, quotes, snapshot, locale=locale, question=question,
                 status=result.status, requested_week=requested_week, grading=grading,
+                explicit_translation=translation is not None, translation_excerpt_only=excerpt_only,
             )
         except _Unsupported as exc:
             if result.status == "conflict":
@@ -1046,6 +1359,15 @@ def _validate(
                 continue
             text = excerpt
             render_text = notes["quote"] + ": «" + excerpt + "»"
+        else:
+            if excerpt_only:
+                # The claim and citations passed the same-source proof, but
+                # the requested language did not. Publish only cited originals.
+                withheld = AnswerRejection.SEMANTIC
+                originals = " ".join("«" + quote.text + "»" for quote in quotes)
+                render_text = notes["quote"] + ": " + originals
+            else:
+                verified = True
 
         used: set[int] = set()
         for quote in quotes:
@@ -1062,6 +1384,8 @@ def _validate(
         texts.append(text)
         rendered.append(render_text + " " + "".join(f"[{index}]" for index in sorted(used)))
 
+    if dropped and not verified:
+        raise ValidationError(AnswerRejection.SCHEMA, schema_detail=dropped)
     if not texts:
         if delivery:
             return ValidatedAnswer("missing", "insufficient", notes["missing"], (), withheld)
@@ -1075,13 +1399,56 @@ def _validate(
         _require_requested_fields(question, texts, status)
         if grading and status != "partial":
             _require_complete_breakdown(question, texts, grading)
+        if status == "grounded" and locale=="en":
+            _require_complete_explicit_overview(question, texts, snapshot)
     except ValidationError:
         # A known incomplete table must not be presented as complete.
         if not delivery or status == "conflict":
             raise
         status, withheld = "partial", AnswerRejection.SEMANTIC
     if status == "partial":
-        rendered.append(notes["partial"])
+        supplemental = []
+        if delivery and verified and not dropped and locale=="en" and not requested_week:
+            try:
+                excerpts = _verified_outline_excerpts(question,snapshot,texts)
+                _require_conflicts("partial", texts + list(excerpts), snapshot)
+            except ValidationError:
+                # A questionable source hint must not discard already verified claims.
+                excerpts = ()
+            for line in excerpts:
+                try:
+                    quote = _locate(line,snapshot,starts)
+                    _, render = _verify_claim(line,(quote,),snapshot,locale=locale,question=question,
+                                              status="partial",requested_week=requested_week,grading=grading)
+                except ValidationError:
+                    supplemental = []
+                    break
+                supplemental.append((line,render,quote))
+        added = False
+        if supplemental:
+            # Stage the excerpts atomically. Widening a same-chunk citation
+            # can include unsafe intervening text; that must not discard
+            # an already verified answer or change its original citations.
+            merged_candidate, ordinals_candidate = merged.copy(), ordinals.copy()
+            rendered_candidate = rendered + ["The AI reply was incomplete. Additional exact excerpts from the syllabus:"]
+            for line,_,quote in supplemental:
+                used: set[int] = set()
+                for span_index,start,end in quote.ranges:
+                    if span_index not in merged_candidate:
+                        ordinals_candidate[span_index] = len(ordinals_candidate)+1
+                        merged_candidate[span_index]=(start,end)
+                    else:
+                        a,b=merged_candidate[span_index]
+                        merged_candidate[span_index]=(min(a,start),max(b,end))
+                    used.add(ordinals_candidate[span_index])
+                rendered_candidate.append("«"+line+"» "+"".join(f"[{i}]" for i in sorted(used)))
+            if (len(merged_candidate)<=MAX_CITATIONS and len("\n".join(rendered_candidate))<=12_000
+                    and all(_safe_quote_for_text(snapshot.spans[i].excerpt[start:end])
+                            for i,(start,end) in merged_candidate.items())):
+                merged, ordinals, rendered = merged_candidate, ordinals_candidate, rendered_candidate
+                added = True
+        if not added:
+            rendered.append(notes["partial"])
     if status == "conflict":
         rendered.insert(0, notes["conflict"])
 

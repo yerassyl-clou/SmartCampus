@@ -1,19 +1,20 @@
 """Server-only routing policy for synthetic Preview; no credentials or I/O.
 
-A candidate definition is not a registered route. In particular, Z.AI and
-AxForge have no live binding in this layer; presence of keys is irrelevant.
+A candidate definition is not a deployment authorisation. Z.AI and AxForge
+require the separate exact synthetic Preview authorisation and transport.
 """
 from collections.abc import Mapping
 from dataclasses import dataclass, field
 import re
 from types import MappingProxyType
 
-from .contracts import RoutePolicy
+from .contracts import OptionalPreviewRoutePolicy, RoutePolicy
 
 V2 = 2
 MAX_V2_DISPATCHES = 2
 V2_PROVIDER_ORDER = ("cloudflare", "zai", "axforge", "openrouter")
 V2_REGISTERED = frozenset({"cloudflare", "openrouter"})
+_OPTIONAL_PREVIEW = frozenset({"zai", "axforge"})
 V2_DEFAULT_ORDER = tuple(p for p in V2_PROVIDER_ORDER if p in V2_REGISTERED)
 _TAG = re.compile(r"[a-z0-9][a-z0-9._/-]{0,95}\Z", re.ASCII)
 _EVIDENCE_DIGEST = re.compile(r"[a-f0-9]{64}\Z", re.ASCII)
@@ -77,14 +78,18 @@ class SyntheticRoutingPlan:
     allow_fallback: bool = False
 
     def __post_init__(self):
-        if (not isinstance(self.routes, Mapping) or set(self.routes) - V2_REGISTERED
+        if (not isinstance(self.routes, Mapping) or set(self.routes) - (V2_REGISTERED | _OPTIONAL_PREVIEW)
                 or type(self.has_oversize_only) is not bool or type(self.allow_fallback) is not bool
                 or self.routes and self.has_oversize_only):
             raise ValueError("route_unverified")
-        ordered = {provider: self.routes[provider] for provider in V2_DEFAULT_ORDER if provider in self.routes}
+        optional = bool(set(self.routes) & _OPTIONAL_PREVIEW)
+        if optional and (self.allow_fallback or len(self.routes) != 1):
+            raise ValueError("route_unverified")
+        ordered = {provider: self.routes[provider] for provider in V2_PROVIDER_ORDER if provider in self.routes}
         for provider, route in ordered.items():
             policy = getattr(route, "policy", None)
-            if (type(policy) is not RoutePolicy or CANDIDATES[provider] !=
+            expected = OptionalPreviewRoutePolicy if optional else RoutePolicy
+            if (type(policy) is not expected or CANDIDATES[provider] !=
                     SyntheticRouteIdentity(policy.provider, policy.model, policy.operator)):
                 raise ValueError("route_unverified")
         object.__setattr__(self, "routes", MappingProxyType(ordered))

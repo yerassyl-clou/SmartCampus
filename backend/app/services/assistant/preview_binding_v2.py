@@ -6,12 +6,14 @@ review, mismatched/expired configuration or two enabled gates means
 revoke-only through the existing independent Preview revoke binding.
 """
 from collections.abc import Mapping
+from contextvars import ContextVar
+from hashlib import sha256
 from inspect import Parameter, signature
 import json
 import re
 import time
 
-from ...data.assistant_pg import RecipientNotice
+from ...data.assistant_pg import RecipientNotice, _notice
 from ...data.assistant_runtime_pg import ExternalRuntime
 from .catalog import ServerRouteCatalog, VerifiedCapacity
 from .diagnostics import capture_preview_diagnostics
@@ -44,6 +46,18 @@ _FIELDS = frozenset((
 _ACCOUNT = re.compile(r"[0-9a-f]{32}\Z", re.ASCII)
 
 
+_sent_fingerprint = ContextVar("preview_route_receipt", default=None)
+
+
+def _preview_send(request, *, timeout_seconds):
+    reply = send_once(request, timeout_seconds=timeout_seconds)
+    if request.provider == "cloudflare" and reply.status_code == 200:
+        auth = request.headers.get("Authorization", "")
+        if auth.startswith("Bearer ") and len(auth) >= 23 and auth.isascii():
+            _sent_fingerprint.set(sha256(auth[7:].encode("ascii")).hexdigest())
+    return reply
+
+
 class _DiagnosedFixtureAssistant(HeldPreviewV2Assistant):
     # The synthetic gate accepts neither task context nor follow-up hints.
     def status(self, *, actor):
@@ -56,8 +70,25 @@ class _DiagnosedFixtureAssistant(HeldPreviewV2Assistant):
         return result.model_copy(update={"follow_up_references": False}) if payload.accepted else result
 
     def ask(self, *, actor, key, thread_id, payload):
-        with capture_preview_diagnostics():
-            return super().ask(actor=actor, key=key, thread_id=thread_id, payload=payload)
+        import os
+        token = _sent_fingerprint.set(None)
+        try:
+            with capture_preview_diagnostics():
+                result = super().ask(actor=actor, key=key, thread_id=thread_id, payload=payload)
+            # Bind the exact successful synthetic transport to a private deployment
+            # receipt. Never expose credentials or alter generation/replay semantics.
+            digest = _sent_fingerprint.get()
+            if digest and os.getenv("VERCEL_ENV") == "preview":
+                try:
+                    from ...data.workspace_pg import transaction
+                    with transaction(actor, consent=True) as db:
+                        db.execute("select smartcampus_private.record_preview_route(%s,%s)",
+                                   (os.environ["VERCEL_DEPLOYMENT_ID"], digest))
+                except Exception:
+                    pass  # Missing evidence prevents signing, never repeat a send.
+            return result
+        finally:
+            _sent_fingerprint.reset(token)
 
 
 def _profile(raw, now, fixture_deadline):
@@ -99,7 +130,7 @@ def _profile(raw, now, fixture_deadline):
     return evidence, notice, capacity
 
 
-def preview_assistant_v2(env: Mapping[str, str], *, clock=time.time):
+def preview_assistant_v2(env: Mapping[str, str], *, clock=time.time, combined_guard=None):
     """Compose only the held, single-fixture-cohort Cloudflare Preview.
 
     The fixture guard follows the original/extracted hashes and live owner,
@@ -159,9 +190,33 @@ def preview_assistant_v2(env: Mapping[str, str], *, clock=time.time):
             return SyntheticRoutingPlan({})
         return plan
 
+    runtime_factory = ExternalRuntime
+    consent_guard = None
+    if combined_guard is not None:
+        # The isolated multiple-provider QA composition alone installs this
+        # exclusion hook. The Cloudflare-only and ordinary flow stay unchanged.
+        class _CombinedCloudflareRuntime(ExternalRuntime):
+            def _check_current(self, db, *, provider=None, model=None, operator=None, replay=False):
+                if not replay:
+                    combined_guard(db, self.actor)
+                return super()._check_current(db, provider=provider, model=model, operator=operator, replay=replay)
+
+            def _replay_notice(self, db, operation_notice):
+                from ...data.assistant_runtime_pg import _stop
+                combined_guard(db, self.actor)
+                if _notice(db, self.actor, self.approved_notices).version != operation_notice:
+                    _stop("assistant_notice_changed")
+
+        runtime_factory = _CombinedCloudflareRuntime
+
+        def consent_guard(db, actor, _notice):
+            combined_guard(db, actor)
+
+    extra = {"preview_consent_guard": consent_guard} if consent_guard is not None else {}
     service = SynchronousAssistant(
-        {recipient: notice}, gate.wrap_catalog(single_cloudflare),
-        hooks_factory=gate.wrap_runtime(ExternalRuntime), enabled=True,
-        send=send_once, production_scope=False, synthetic_routing_v2=True, preview_fixture_guard=gate,
+        {recipient: notice}, gate.wrap_catalog(single_cloudflare, outline_cloudflare=True),
+        hooks_factory=gate.wrap_runtime(runtime_factory), enabled=True,
+        send=_preview_send, production_scope=False, synthetic_routing_v2=True, preview_fixture_guard=gate,
+        **extra,
     )
     return _DiagnosedFixtureAssistant(gate, service, revoke)

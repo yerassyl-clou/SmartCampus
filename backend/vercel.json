@@ -2,5 +2,5 @@
   "$schema": "https://openapi.vercel.sh/vercel.json",
   "git": { "deploymentEnabled": { "main": false, "feature/full-syllabus-assistant": false, "integration/smartcampus-course-ai-v2": false } },
   "regions": ["fra1"],
-  "functions": { "app/main.py": { "maxDuration": 120, "includeFiles": "app/{data/supabase-root-2021.crt,services/pdf_worker.py,services/scan_ocr.py,services/tessdata/*}" } }
+  "functions": { "app/main.py": { "maxDuration": 120, "includeFiles": "app/{data/supabase-root-2021.crt,services/pdf_worker.py,services/assistant/authority_pins.json,services/scan_ocr.py,services/tessdata/*}" } }
 }

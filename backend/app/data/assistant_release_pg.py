@@ -49,3 +49,15 @@ def lock_release_pin(db, pin):
         """, (pin.deployment_id, pin.issue_sequence, pin.revoke_sequence, pin.expires_at)).fetchone()
     if not row or row.get("admitted") is not True:
         raise AssistantFailure("assistant_disabled")
+
+
+def read_attestation(*, actor, deployment_id):
+    """Retrieve only the active issue record. Its signed digest is checked separately."""
+    from .workspace_pg import transaction
+    if not isinstance(deployment_id, str) or not _DEPLOYMENT_ID.fullmatch(deployment_id):
+        return None
+    with transaction(actor, consent=True, repeatable=False) as db:
+        row = db.execute("""
+            select smartcampus_private.assistant_read_attestation(%s) as proof
+        """, (deployment_id,)).fetchone()
+    return row["proof"] if row else None

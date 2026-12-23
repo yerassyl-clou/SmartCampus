@@ -1,6 +1,6 @@
 import React, {useEffect,useMemo,useRef,useState} from 'react'
 import {Action} from '../../app/components.jsx'
-import {assistantDocumentRow} from './chatClient.js'
+import {assistantDocumentRow,assistantStatusRow} from './chatClient.js'
 import {assistantLabel,providerLabel} from './assistantCopy.js'
 
 const docState = status => status==='ready'?'ready':status==='failed'?'incomplete':'processing'
@@ -11,7 +11,7 @@ function localReset(value, locale) {
 }
 
 /** State belongs to this verified client, course and thread; no browser persistence. */
-export function useAssistant({client,courseId,conversation,readRows,pendingSourceId}) {
+export function useAssistant({client,courseId,conversation,readRows,readyVersion,pendingSourceId,pendingOrdinary}) {
   const scope = useMemo(()=>({client,courseId,conversation}),[client,courseId,conversation])
   const [statusView,setStatus] = useState(null)
   const [docView,setDocuments] = useState(null)
@@ -25,10 +25,12 @@ export function useAssistant({client,courseId,conversation,readRows,pendingSourc
   const consentEpoch = useRef(0)
   const status = statusView?.scope===scope ? statusView.data : null
   const checking = statusView?.scope!==scope || statusView.checking
-  const prefs = preference?.scope===scope ? preference :
-    pendingSourceId ? {active:true,selected:pendingSourceId} : {}
-  const {active=false,selected='',allowRecent=false,includeRecent=false}=prefs
-  const docs = docView?.scope===scope ? docView : {}
+  const primaryOffered = statusView?.scope===scope && statusView.primaryOffered===true
+  const prefs = preference?.scope===scope ? preference : {}
+  const {allowRecent=false,includeRecent=false}=prefs
+  const active = prefs.active ?? (pendingSourceId ? true : pendingOrdinary ? false : primaryOffered)
+  const resolvingDefault = prefs.active===undefined && !pendingSourceId && !pendingOrdinary && checking && !status
+  const docs = docView?.scope===scope && docView.readyVersion===readyVersion ? docView : {}
   const write = writeView?.scope===scope ? writeView : {}
 
   function choose(patch) {
@@ -46,9 +48,11 @@ export function useAssistant({client,courseId,conversation,readRows,pendingSourc
     const controller = new AbortController()
     statusController.current = controller
     client.assistantStatus({signal:controller.signal}).then(data=>{
-      if (!controller.signal.aborted) setStatus({scope,data,checking:false})
+      if (!controller.signal.aborted) setStatus(previous=>({scope,data,checking:false,
+        primaryOffered:data?.available===true || (previous?.scope===scope && previous.primaryOffered===true)}))
     }).catch(()=>{
-      if (!controller.signal.aborted) setStatus({scope,data:null,checking:false})
+      if (!controller.signal.aborted) setStatus(previous=>({scope,data:null,checking:false,
+        primaryOffered:previous?.scope===scope && previous.primaryOffered===true}))
     })
     return ()=>controller.abort()
   },[client,scope,statusCycle])
@@ -75,21 +79,23 @@ export function useAssistant({client,courseId,conversation,readRows,pendingSourc
   useEffect(()=>{
     if (!active || !status?.available) return
     const controller = new AbortController()
-    setDocuments({scope,loading:true})
+    setDocuments({scope,readyVersion,loading:true})
     readRows(options=>client.listAssistantDocuments(courseId,options),assistantDocumentRow,controller.signal)
       .then(items=>{
-        if (!controller.signal.aborted) setDocuments({scope,items:items.filter(row=>row.syllabus)})
+        if (!controller.signal.aborted) setDocuments({scope,readyVersion,items:items.filter(row=>row.syllabus)})
       }).catch(()=>{
-        if (!controller.signal.aborted) setDocuments({scope,error:true})
+        if (!controller.signal.aborted) setDocuments({scope,readyVersion,error:true})
       })
     return ()=>controller.abort()
-  },[client,courseId,scope,active,status?.available,docsCycle,readRows])
+  },[client,courseId,scope,active,status?.available,docsCycle,readRows,readyVersion])
 
+  const readySyllabuses = docs.items?.filter(row=>row.status==='ready') ?? []
+  const selected = prefs.selected ?? pendingSourceId ?? (readySyllabuses.length===1 ? readySyllabuses[0].id : '')
   const selectedDoc = docs.items?.find(row=>row.id===selected) ?? null
 
   async function consent(accepted) {
     if (!status?.noticeVersion || checking || consentIntent.current?.running ||
-        (accepted && (!status.available || !active))) return
+        (accepted && (!status.available || !active || selectedDoc?.status!=='ready'))) return
     const body = {
       notice_version:status.noticeVersion,accepted,
       ...(accepted ? {include_recent_context:status.followUp && allowRecent,include_tasks:false} : {}),
@@ -109,12 +115,13 @@ export function useAssistant({client,courseId,conversation,readRows,pendingSourc
       choose({active:false,selected:'',allowRecent:false,includeRecent:false})
     }
     try {
-      await client.assistantConsent(body,{idempotencyKey:operation.key,signal:controller.signal})
+      const reply = await client.assistantConsent(body,{idempotencyKey:operation.key,signal:controller.signal})
+      if (!accepted && assistantStatusRow(reply?.data).consent.hasUnrevoked) throw new Error('Revocation not confirmed')
       if (!controller.signal.aborted) {
         consentIntent.current=null
         choose({includeRecent:false,allowRecent:false})
         recheck()
-        setWrite({scope})
+        setWrite({scope,revoked:!accepted})
       }
     } catch (error) {
       if (!controller.signal.aborted) {
@@ -131,10 +138,10 @@ export function useAssistant({client,courseId,conversation,readRows,pendingSourc
   }
 
   return {
-    status, checking, active, choose, docs, selectedDoc, selected, allowRecent, includeRecent,
+    status, checking, active, resolvingDefault, choose, docs, selectedDoc, selected, allowRecent, includeRecent,
     recheck, consent, write, consentEpoch,
     clearDocs:()=>{
-      setDocuments({scope,loading:true})
+      setDocuments({scope,readyVersion,loading:true})
       refreshDocs(value=>value+1)
     },
     canSend:active && !checking && !write.pending && !write.revokedRequested && status?.available &&
@@ -157,10 +164,23 @@ function ReceiverList({recipients,a}) {
 
 export function AssistantPanel({value,locale,locked}) {
   const a = key=>assistantLabel(locale,key)
-  const {status,checking,active,choose,docs,selectedDoc,selected,clearDocs,
+  const {status,checking,active,resolvingDefault,choose,docs,selectedDoc,selected,clearDocs,
     allowRecent,includeRecent,consent,write}=value
+  if (resolvingDefault) return <section className="sc-assistant-panel" aria-label={a('title')}>
+    <p role="status">{a('checkingMode')}</p>
+    <Action disabled={locked} onClick={()=>choose({active:false})}>{a('ordinaryMode')}</Action>
+  </section>
   const canManage = !!status?.consent.hasUnrevoked
-  if (!active && !status?.available && !canManage) return null
+  if (!active && !status?.available && !canManage) {
+    if (!status?.noticeVersion || status.used===null) return null
+    return <details className="sc-assistant-panel">
+      <summary>{a('privacyControl')}</summary>
+      <p>{a('privacyControlHelp')}</p>
+      <Action disabled={locked || checking || write.pending || write.revoked===true} onClick={()=>consent(false)}>{a('confirmRevoke')}</Action>
+      {write.error && <p role="alert">{a('consentError')}</p>}
+      {write.revoked && !checking && <p role="status">{a('revokeConfirmed')}</p>}
+    </details>
+  }
 
   const compact = active && status?.available && status.consent.current && selectedDoc?.status==='ready'
   const notice = active && status?.available && <>
@@ -182,6 +202,7 @@ export function AssistantPanel({value,locale,locked}) {
         onChange={event=>choose({active:event.target.checked,includeRecent:false})} />
       <strong>{a('title')}</strong>
     </label>
+    {active && <Action disabled={locked} onClick={()=>choose({active:false,includeRecent:false})}>{a('ordinaryMode')}</Action>}
     {canManage && <Action disabled={checking || write.pending} onClick={()=>consent(false)}>{a('revoke')}</Action>}
     </div>
     {!!write.error && <p role="alert" className="sc-error">{a('consentError')}</p>}

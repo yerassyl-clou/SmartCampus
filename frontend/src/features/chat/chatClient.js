@@ -50,8 +50,10 @@ const assistantProviders = Object.freeze({
   gemini: new Set(['gemini-3.1-flash-lite']),
   cloudflare: new Set(['@cf/zai-org/glm-4.7-flash']),
   groq: new Set(['openai/gpt-oss-120b']),
+  zai: new Set(['glm-4.7-flash']),
+  axforge: new Set(['qwen3.8-27b']),
 })
-const assistantProviderOrder = ['openrouter', 'gemini', 'cloudflare', 'groq']
+const assistantProviderOrder = ['openrouter', 'gemini', 'cloudflare', 'groq', 'zai', 'axforge']
 const notice = value => typeof value === 'string' && /^[0-9A-Za-z._-]{1,64}$/.test(value)
 const textValue = (value, max) => typeof value === 'string' && value.trim() && [...value].length <= max
 

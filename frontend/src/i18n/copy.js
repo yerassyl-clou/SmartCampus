@@ -100,6 +100,11 @@ export const copy = {
   chatUsagePending:['Checking AI usage…','Проверяем лимит ИИ…','ЖИ сұрауларын тексерудеміз…'],
   chatUsageRetry:['Check usage again','Проверить лимит ещё раз','Шекті қайта тексеру'],
   chatUsageUnknown:['AI usage unavailable','Счётчик ИИ недоступен','ЖИ есептегіші қолжетімсіз'],
+  chatRemaining:[
+    'Your remaining allowance is {remaining}. The shared quota may run out sooner.',
+    'Остаток личного лимита — {remaining}. Общая квота может закончиться раньше.',
+    'Жеке шегіңізден қалғаны — {remaining}. Ортақ квота ертерек таусылуы мүмкін.',
+  ],
   chatReset:['Resets at midnight in Almaty. Local answers do not count.','Сброс в 00:00 по Алматы. Локальные ответы не учитываются.','Алматы уақытымен 00:00-де жаңарады. Жергілікті жауаптар есептелмейді.'],
   chatExhausted:['AI limit reached until midnight in Almaty. Local answers still work.','Лимит ИИ исчерпан до 00:00 по Алматы. Локальные ответы доступны.','ЖИ шегі Алматы уақытымен 00:00-ге дейін таусылды. Жергілікті жауаптар қолжетімді.'],
   chatSlow:['Too many questions. Try again in a minute.','Слишком много вопросов. Повторите через минуту.','Сұрақ тым көп. Бір минуттан кейін қайталаңыз.'],

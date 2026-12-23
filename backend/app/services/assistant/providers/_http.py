@@ -12,7 +12,8 @@ from urllib.parse import urlsplit
 import httpx
 
 from ..contracts import (
-    AdmissionError, PromptEnvelope, ProviderResult, RoutePolicy, WireReply, WireRequest, require_policy,
+    AdmissionError, OptionalPreviewRoutePolicy, PromptEnvelope, ProviderResult, RoutePolicy, WireReply,
+    WireRequest, require_policy,
 )
 from ..diagnostics import diagnostic
 
@@ -66,7 +67,8 @@ def bind_staged_v2_request(*, provider, model, url, headers, payload, policy, pr
     reject this type and these provider IDs even if a catalogue adds them.
     """
     pin = _STAGED_V2_PINS.get(provider) if type(provider) is str else None
-    if (pin is None or type(policy) is not RoutePolicy or type(prompt) is not PromptEnvelope
+    if (pin is None or type(policy) not in (RoutePolicy, OptionalPreviewRoutePolicy)
+            or type(prompt) is not PromptEnvelope
             or type(model) is not str or model != pin[0] or policy.operator != pin[1]):
         raise AdmissionError("route_unverified")
     require_policy(policy, prompt, provider=provider, models=(pin[0],), now=now)

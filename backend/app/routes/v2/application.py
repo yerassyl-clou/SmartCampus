@@ -17,7 +17,9 @@ def _bind_hosted_preview_assistant(env):
     if "SMARTCAMPUS_ASSISTANT_PREVIEW_V2_GATE" in env:
         from ...services.assistant.preview_binding import preview_revocation_assistant
         from ...services.assistant.preview_binding_v2 import preview_assistant_v2
-        return preview_assistant_v2(env) or preview_revocation_assistant(env)
+        from ...services.assistant.optional_preview import optional_preview_assistant
+        return (optional_preview_assistant(env) or preview_assistant_v2(env)
+                or preview_revocation_assistant(env))
     if (env.get("SMARTCAMPUS_ASSISTANT_PREVIEW_GATE")
             or env.get("SMARTCAMPUS_ASSISTANT_PREVIEW_REVOKE_GATE")):
         from ...services.assistant.preview_binding import preview_assistant, preview_revocation_assistant
@@ -38,6 +40,9 @@ if service:
     api.include_router(pg_router)
     api.include_router(pg_chat_router)
     api.include_router(assistant_router)
+    if os.getenv("VERCEL_ENV") == "production" and os.getenv("VERCEL_TARGET_ENV") == "production":
+        from ...services.assistant.production_bootstrap import FunctionIdentityBoundary
+        api.add_middleware(FunctionIdentityBoundary)
     bound = _bind_hosted_preview_assistant(os.environ)
     if bound is not None:
         api.state.bound_syllabus_assistant = bound

@@ -7,6 +7,7 @@ import re
 from uuid import UUID, NAMESPACE_URL, uuid5
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request
+from httpx import Client as HttpClient
 
 from .chat import Question
 from .workspace import Key, page, require_actor, response
@@ -364,8 +365,11 @@ def select_answer(body, rows, secret, before_send):
         nonlocal tokens
         tokens = count if type(count) is int and 0 < count <= 100000 else None
 
-    with OpenAI(api_key=secret, base_url="https://api.groq.com/openai/v1",
-                max_retries=0, timeout=8) as client:
+    # Own the underlying client even if SDK setup or the call raises. SDK
+    # defaults otherwise follow redirects and honor ambient proxy settings.
+    with HttpClient(follow_redirects=False, trust_env=False, timeout=8) as http_client:
+        client = OpenAI(api_key=secret, base_url="https://api.groq.com/openai/v1",
+                        http_client=http_client, max_retries=0, timeout=8)
         report_limits = (log_groq_limits if os.getenv("SMARTCAMPUS_GROQ_RATE_LIMIT_OBSERVATIONS") == "1"
                          else None)
         pin_tier = re.fullmatch(r"[a-z0-9][a-z0-9_-]{7,63}",
@@ -476,13 +480,21 @@ def send(request: Request, ident: UUID, body: Question, key: Key, actor=Depends(
                                            syllabus_ids=syllabus_ids)
             elif not result:
                 groq = os.getenv("SMARTCAMPUS_AI_MODE") == "groq"
-                if _hosted() and (not groq or not _strict_chat_budget(db)):
-                    # Only ordinary chat can answer from a local excerpt. Never
-                    # send or charge for it when hosted capacity is unverified.
+                secret = os.getenv("GROQ_API_KEY", "").strip() if groq else ""
+                hosted = _hosted()
+                if hosted and (not secret or not _strict_chat_budget(db)):
                     result = extract_answer(body, rows)
                 else:
-                    secret = os.getenv("GROQ_API_KEY", "").strip() if groq else ""
-                    result, tokens = select_answer(body, rows, secret, before_send)
+                    try:
+                        result, tokens = select_answer(body, rows, secret, before_send)
+                    except HTTPException as denied:
+                        # An expired proof or exhausted pool rolls back the
+                        # reservation savepoint. A send, even an ambiguous one,
+                        # must still settle and keep its original error.
+                        if (not hosted or dispatched or
+                                denied.detail not in ("provider_unavailable", "chat_limit")):
+                            raise
+                        result = extract_answer(body, rows)
         except Exception as exc:
             error = exc if isinstance(exc, HTTPException) else HTTPException(503, "provider_unavailable")
         if not dispatched:

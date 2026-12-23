@@ -1,0 +1,14 @@
+# Optional AI providers in protected Preview
+
+Z.AI Standard `glm-4.7-flash` and AxForge `qwen3.8-27b` are supported only for prequalified synthetic Preview requests. Gemini and OpenRouter identities are reserved for later qualification; this switch never dispatches to them. It does not change production routing or ordinary chat.
+
+## Prepare the same protected pair
+
+1. Verify the exact frontend and API revision and tenant; both deployments must require authentication. Apply `database/supabase/operations/assistant_optional_synthetic_preview.sql` **only** in the independently verified isolated Preview tenant with issuance off. It has no seed and is not a production migration.
+2. Bind the existing Preview fixture/owner policy. The optional gate is `SMARTCAMPUS_ASSISTANT_OPTIONAL_PREVIEW_GATE=protected-reviewed-optional-v2`; its two server-only, distinct deployment permits are named `SMARTCAMPUS_ASSISTANT_OPTIONAL_PREVIEW_ZAI_PERMIT` and `SMARTCAMPUS_ASSISTANT_OPTIONAL_PREVIEW_AXFORGE_PERMIT`. Use opaque values with the existing secure provisioning procedure. Never place a raw key or permit in SQL, Git, logs or test data. Store only reviewed digests in the private review records.
+3. Begin from the known Cloudflare path with no optional selection. Verify the pinned DOCX/OCR facts and history there before selecting an optional route for that QA actor. A revoked, expired or invalid optional selection intentionally becomes revoke-only, never a different recipient. Do not delete that selection to force a fallback.
+4. For each optional recipient, review the exact chargeable account, exact model, restricted key binding, non-billable entitlement and current compatible quota windows. Bound all outside use and unknown holds across any other writer. One immutable approval binds deployment and SHA, owner, exact document/source text, provider and notice, key/permit fingerprints, and conservative input+output metering. The row neither supplies a credential nor establishes a provider's refund guarantees.
+5. Use only the pinned synthetic question and source, with a fresh recipient-specific opt-in. Verify one committed mark, known exact-model zero-cost settlement, cited answer, canonical history after a reload and exposed disclosure. Do not repeat an ambiguous send; preserve its charged upper bound. Changing recipient requires a new explicit approval and consent rather than an automatic fallback.
+6. Turn off optional issuance and verify the revoke path before downgrading a backend that shares this Preview tenant; old builds do not understand the new optional policy rows. Preserve existing history and quota records.
+
+Local SQL regression (disposable database, private Unix socket, TCP disabled): `python3 tools/full_syllabus/check_optional_synthetic_preview_postgres.py /path/to/postgresql@16/bin`. This proves RLS, metering and history behavior with synthetic fixtures, not live billing, model quality or authorization.
