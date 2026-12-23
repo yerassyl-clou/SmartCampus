@@ -5,6 +5,8 @@ import { requestWorkspaceApi, verifySession } from './workspaceApi.js'
 
 const uuidSegment = '[0-9a-fA-F]{8}-(?:[0-9a-fA-F]{4}-){3}[0-9a-fA-F]{12}'
 const uuidPattern = new RegExp('^' + uuidSegment + '$')
+const assistantMessagePath = '/threads/' + uuidSegment + '/assistant/messages'
+const assistantMessagePattern = new RegExp('^' + assistantMessagePath + '$')
 
 export class WorkspaceApiError extends Error {
   constructor(code, { status, messageKey, requestId, retryAfterSeconds } = {}) {
@@ -39,7 +41,7 @@ const routes = [
   ] : []),
   ['/assistant/status', ['GET']],
   ['/assistant/consent', ['POST']],
-  ['/threads/' + uuidSegment + '/assistant/messages', ['POST']],
+  [assistantMessagePath, ['POST']],
   ['/profile', ['PATCH']],
   ['/account', ['DELETE']],
   ['/admin/metrics', ['GET', 'POST']],
@@ -116,7 +118,12 @@ export async function openWorkspaceSession(config, session, { signal: lifetime, 
       (phase2GroqPreview && path==='/_ops/phase2/groq-canary') ||
       (phase2AxForgePreview && path==='/_ops/phase2/axforge-canary'))
     const publicWrite = publicAxForgeEnabled && method === 'POST' && path.endsWith('/assistant/public-material')
-    const requestSignal = AbortSignal.any([lifetime, signal, AbortSignal.timeout(publicWrite ? 67000 : longWrite ? 35000 : 15000)].filter(Boolean))
+    // Production alone has an opt-in server-side long read for the sole
+    // canonical Cloudflare lane. Give its 55s budget room to return.
+    const canonicalAssistantWrite = method === 'POST' && assistantMessagePattern.test(path) &&
+      globalThis.location?.origin === 'https://smartcampus.live'
+    const budget = canonicalAssistantWrite ? 70000 : publicWrite ? 67000 : longWrite ? 35000 : 15000
+    const requestSignal = AbortSignal.any([lifetime, signal, AbortSignal.timeout(budget)].filter(Boolean))
     requestSignal.throwIfAborted()
     requireOwnedPath(method, path)
     const checkingSend = method === 'GET' && path.startsWith('/threads/') && idempotencyKey !== undefined

@@ -113,6 +113,22 @@ test('assistant Preview requires an immutable API pin without changing existing 
   assert.equal(config(combined).git.deploymentEnabled[combined.VERCEL_GIT_COMMIT_REF], false)
   assert.throws(() => config({...combined, WORKSPACE_API_ORIGIN: api}), /Invalid assistant Preview/)
   assert.throws(() => config({...combined, VITE_SUPABASE_PUBLISHABLE_KEY: undefined}), /Invalid assistant Preview/)
+  const reliability = {...candidate, VERCEL_GIT_COMMIT_REF: 'integration/smartcampus-assistant-reliability',
+    VERCEL_TARGET_ENV: 'preview'}
+  const reviewed = config(reliability)
+  for (const targetEnv of [undefined, 'custom', 'production']) {
+    assert.throws(() => config({...reliability, VERCEL_TARGET_ENV: targetEnv}), /Invalid assistant Preview/)
+  }
+  const backend = JSON.parse(readFileSync(new URL('../../backend/vercel.json', import.meta.url)))
+  assert.equal(reviewed.git.deploymentEnabled[reliability.VERCEL_GIT_COMMIT_REF], false)
+  assert.equal(backend.git.deploymentEnabled[reliability.VERCEL_GIT_COMMIT_REF], false)
+  assert.equal(reviewed.rewrites[0].destination, reliability.WORKSPACE_API_ORIGIN + '/api/v2/:path*')
+  assert.throws(() => config({...reliability, WORKSPACE_API_ORIGIN: api.replace('example', 'git-main')}),
+    /Invalid assistant Preview/)
+  assert.throws(() => config({...reliability, VITE_SUPABASE_URL: production.VITE_SUPABASE_URL}),
+    /Invalid Preview tenant/)
+  assert.throws(() => config({...reliability, VITE_SMARTCAMPUS_PHASE2_AXFORGE_CANARY: '1'}),
+    /Invalid Phase 2 canary/)
   const verified = config(candidate)
   assert.equal(verified.git.deploymentEnabled[candidate.VERCEL_GIT_COMMIT_REF], false)
   assert.equal(verified.rewrites[0].destination, candidate.WORKSPACE_API_ORIGIN + '/api/v2/:path*')
