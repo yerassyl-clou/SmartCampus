@@ -25,7 +25,7 @@ const finished={...accepted,state:'completed',error_code:null,next_action:null,
   question:null,user_message_id:user,assistant_message_id:assistant}
 
 async function fixture(page,{outcome='success',off=false,unsupported=false,first=false,consent=true,gate,
-  allowFull=false,probeFailure=false}={}) {
+  allowFull=false,probeFailure=false,statusGate,fullOutcome,documentTitle='One syllabus'}={}) {
   let created=!first, receipt, rows=[], currentConsent=consent, probeFailed=probeFailure, fullKey
   const calls={auto:[],local:[],get:[],threads:[],external:[],consent:[],source:0}
   calls.allowProbe=()=>{probeFailed=false}
@@ -58,7 +58,10 @@ async function fixture(page,{outcome='success',off=false,unsupported=false,first
     const error=(status,code)=>route.fulfill({status,json:{request_id:'local-fixture',error:{code}}})
     if (url.pathname.endsWith('/session')) return reply({verified:true,allowed_mode:'workspace',role:'student',
       current_notice_version:'base-v1',notice_version:'base-v1',consent_state:'accepted'})
-    if (url.pathname.endsWith('/assistant/status')) return reply(assistantStatus())
+    if (url.pathname.endsWith('/assistant/status')) {
+      if (statusGate) await statusGate
+      return reply(assistantStatus())
+    }
     if (url.pathname.endsWith('/assistant/consent')) {
       calls.consent.push(req.postDataJSON())
       currentConsent=req.postDataJSON().accepted
@@ -71,8 +74,14 @@ async function fixture(page,{outcome='success',off=false,unsupported=false,first
       expect(req.postDataJSON().document_id).toBe(doc)
       expect(calls.external).toHaveLength(1)
       fullKey=key
+      if (fullOutcome==='invalid') return error(503,'assistant_invalid_output')
       rows=[...rows,{id:fullUser,role:'user',text:req.postDataJSON().question},fullReply]
       return reply(fullReply)
+    }
+    if (url.pathname.endsWith('/assistant/local-answer') && fullOutcome==='invalid') {
+      expect(get).toBe(true)
+      expect(key).toBe(fullKey)
+      return reply({state:'no_evidence'})
     }
     if (url.pathname.endsWith('/threads')) {
       if (get) return reply({items:created?[{id:thread,course_id:course}]:[],next_cursor:null})
@@ -132,7 +141,7 @@ async function fixture(page,{outcome='success',off=false,unsupported=false,first
       rows=[{id:user,role:'user',text:req.postDataJSON().question},localReply]
       return reply(localReply)
     }
-    if (url.pathname.endsWith('/documents')) return reply({items:[{id:doc,title:'One syllabus',
+    if (url.pathname.endsWith('/documents')) return reply({items:[{id:doc,title:documentTitle,
       status:'ready',version:1,is_syllabus:true}],next_cursor:null})
     if (url.pathname.endsWith('/source')) { calls.source++; return reply(citation) }
     if (url.pathname.endsWith('/usage')) return reply({used:0,daily_limit:15,
@@ -370,7 +379,7 @@ for (const q of ['Explain population density in plain language.','Please transla
 test('Verified Auto capability off does not block a deliberate new full-syllabus question',async({page})=>{
   const calls=await fixture(page,{off:true,allowFull:true})
   await expect(answerMode(page)).toHaveValue('auto')
-  await expect(page.getByText('Auto is unavailable; this choice uses local search only.',{exact:false})).toBeVisible()
+  await expect(answerMode(page)).toHaveAccessibleDescription(/Auto is unavailable; this choice uses local search only/);
   await answerMode(page).selectOption('full')
   await ask(page,'Explain the grading policy in plain language.')
   await expect(page.getByText(fullReply.text,{exact:true})).toBeVisible()
@@ -485,4 +494,79 @@ test('Explicit full mode still respects withdrawal while creating a new thread',
   expect(calls.auto).toHaveLength(0)
   expect(calls.local).toHaveLength(0)
   expect(calls.external).toHaveLength(0)
+})
+
+test('checked chat explains a temporarily disabled send without losing or sending the draft',async({page})=>{
+  let release
+  const statusGate=new Promise(resolve=>{release=resolve})
+  const calls=await fixture(page,{statusGate})
+  const send=page.getByRole('button',{name:'Send',exact:true})
+  try {
+    await editor(page).fill(question)
+    await expect(send).toBeDisabled()
+    await expect(send).toHaveAccessibleDescription(/Checking the chat/)
+    await editor(page).evaluate(el=>el.form.requestSubmit())
+    expect(calls.auto).toHaveLength(0)
+    expect(calls.external).toHaveLength(0)
+    expect(calls.local).toHaveLength(0)
+  } finally {release()}
+  await expect(send).toBeEnabled()
+  await expect(editor(page)).toHaveValue(question)
+  await expect(page.locator('#sc-v3-composer-note')).toHaveCount(0)
+  await send.click()
+  await expect(page.getByText(localReply.text,{exact:true})).toBeVisible()
+  expect(calls.auto).toHaveLength(1)
+})
+
+for (const width of [320,375,768,1440]) {
+  test('compact keyboard- and touch-size mode stays in the source toolbar · '+width,async({page})=>{
+    await page.setViewportSize({width,height:width===320?560:812})
+    const title='Syllabus UI UX 26 DOCX — long readable source name.docx'
+    const calls=await fixture(page,{documentTitle:title})
+    const mode=answerMode(page)
+    await expect(mode).toBeEnabled()
+    await expect(mode).toHaveValue('auto')
+    await expect(mode).toHaveAccessibleDescription(/Local sources first/)
+    const selector=await mode.boundingBox()
+    const toolbar=await page.locator('.sc-v3-context').boundingBox()
+    const settings=page.locator('.sc-v3-status')
+    const source=page.getByRole('button',{name:title})
+    const sourceBox=await source.boundingBox()
+    expect(selector.width).toBeGreaterThanOrEqual(44)
+    expect(selector.width).toBeLessThan(105)
+    expect(selector.height).toBeGreaterThanOrEqual(44)
+    expect(toolbar.height).toBeLessThanOrEqual(50)
+    expect(selector.x+selector.width).toBeLessThanOrEqual(sourceBox.x)
+    expect(sourceBox.x+sourceBox.width).toBeLessThanOrEqual(width)
+    expect((await editor(page).boundingBox()).width).toBeGreaterThanOrEqual(155)
+    expect(await page.evaluate(()=>document.documentElement.scrollWidth)).toBeLessThanOrEqual(width)
+    await settings.focus()
+    await page.keyboard.press('Tab')
+    await expect(mode).toBeFocused()
+    expect(await page.locator('.sc-v3-mode-face').evaluate(el=>getComputedStyle(el).outlineStyle)).toBe('solid')
+    await mode.selectOption('full')
+    await expect(mode).toHaveAccessibleDescription(/recognized syllabus.*current consent/)
+    await settings.click()
+    const dialog=page.getByRole('dialog')
+    await dialog.getByText('How answer modes work',{exact:true}).click()
+    await expect(dialog.getByText(/Sends your question and the selected recognized syllabus/)).toBeVisible()
+    expect(calls.auto).toHaveLength(0)
+    expect(calls.external).toHaveLength(0)
+    expect(calls.local).toHaveLength(0)
+  })
+}
+
+test('a known unverified Full AI answer and missing local fallback show one truthful notice, never resend',async({page})=>{
+  const calls=await fixture(page,{allowFull:true,fullOutcome:'invalid'})
+  await answerMode(page).selectOption('full')
+  await ask(page)
+  const terminal=bubble(page)
+  await expect(terminal.getByRole('alert')).toContainText('verify the AI answer')
+  await expect(terminal.getByRole('alert')).toContainText('The question was not resent.')
+  await expect(terminal.getByText('No new AI request was sent.',{exact:false})).toHaveCount(0)
+  await expect(terminal.getByText('so it was not published.',{exact:false})).toHaveCount(0)
+  await expect(editor(page)).toBeEditable()
+  expect(calls.external).toHaveLength(1)
+  expect(calls.auto).toHaveLength(0)
+  expect(calls.local).toHaveLength(0)
 })

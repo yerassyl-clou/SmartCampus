@@ -1028,6 +1028,13 @@ export function CourseChat({client, courseId, requested, t, locale, draftRef, ma
   const issueText=issue=>issue.assistant ? a(issue.key) :
     ['sendPending','localReady'].includes(issue.key) || issue.key.startsWith('auto') ? v(issue.key) : t(issue.key)
   const statusKey=statusFor(assistant,{pending,sending,error:assistantProblem,readyCount:ready.length})
+  const autoModeHelp=autoReadbackSettled && autoProbe.enabled===false ? 'autoAnswerModeOffHelp' : 'autoAnswerModeHelp'
+  const modeHelp=explicitFull ? 'fullAnswerModeHelp' : autoModeHelp
+  const sendWaiting=!composerLocked && !pending && !autoReadbackFailed && !!question.trim() && (
+    autoHydrating || (autoBuild && assistant.checking) || assistant.resolvingDefault)
+  const fullSetup=!composerLocked && !pending && !autoReadbackFailed && !sendWaiting && !!question.trim() &&
+    explicitFull && (!assistant.canSend || !selectedReady)
+  const composerNote=autoReadbackFailed || sendWaiting || fullSetup
   const sheetTitle=sheet==='history' ? t('savedChats') : v('settings')
   const toolbar=<div className="sc-v3-toolbar">
     <Action className="sc-v3-history" aria-label={t('savedChats')} title={t('savedChats')} onClick={event=>openSheet('history',event)}
@@ -1082,9 +1089,10 @@ export function CourseChat({client, courseId, requested, t, locale, draftRef, ma
           {turn && <li key={'turn:'+turn.key} data-role="user" data-turn-state={turn.terminal?'rejected':sending?'sending':'pending'}>
             <strong>{t('chatYou')}</strong>{turn.input.question!==null && <p dir="auto">{turn.input.question}</p>}
             <div className="sc-v3-turn">
-              {turn.issue ? <p role={turn.issue.status?'status':'alert'}>{issueText(turn.issue)}</p> :
-                <p role="status">{t('chatSending')}</p>}
-              {turn.localFailure && ['unverified','globalLimit','providerDailyLimit','providerMinuteLimit','personalBudgetLimit'].includes(turn.originalIssue) &&
+              {turn.issue ? <p role={turn.issue.status?'status':'alert'}>{
+                turn.localFailure && turn.originalIssue==='unverified' ? a('localUnverified') : issueText(turn.issue)
+              }</p> : <p role="status">{t('chatSending')}</p>}
+              {turn.localFailure && ['globalLimit','providerDailyLimit','providerMinuteLimit','personalBudgetLimit'].includes(turn.originalIssue) &&
                 <p>{a(turn.originalIssue)}</p>}
               {showProvisional && <section role="status" className="sc-provisional-excerpt" aria-label={a('temporaryExcerpt')}>
                 <strong>{a('temporaryExcerpt')}</strong>
@@ -1138,28 +1146,30 @@ export function CourseChat({client, courseId, requested, t, locale, draftRef, ma
               assistant.status.budget?.state==='available' ? <small aria-label={v('budgetRemaining').replace('{percent}',assistant.status.budget.remainingPercent)}>
                 {assistant.status.budget.remainingPercent}%</small> : null)}
           </Action>
+          {showEditor && autoBuild && <span className="sc-v3-mode">
+            <span className="sc-v3-mode-face" aria-hidden="true">{a(explicitFull?'fullAnswerModeShort':'autoAnswerModeShort')}</span>
+            <select aria-label={a('answerMode')} aria-describedby="sc-v3-answer-mode-detail"
+              title={a(modeHelp)} value={explicitFull?'full':'auto'}
+              disabled={composerLocked || !!pending || autoHydrating || assistant.checking || assistant.write.pending}
+              onChange={event=>chooseAnswerMode(event.target.value)}>
+              <option value="auto">{a('autoAnswerMode')}</option>
+              <option value="full" disabled={!assistant.status?.available || assistant.write.revokedRequested}>{a('fullAnswerMode')}</option>
+            </select>
+            <span id="sc-v3-answer-mode-detail" className="sc-sr">{a(modeHelp)}</span>
+          </span>}
           {!!ready.length && !(assistant.active && selectedReady) && <button type="button" className="sc-v3-document" onClick={openMaterials}
             title={ready.length===1 ? ready[0].title : v('courseMaterials')}><Glyph n="file"/><bdi>
               {ready.length===1 ? ready[0].title : t('documents')+' ('+ready.length+')'}</bdi></button>}
           {assistant.active && selectedReady && <button type="button" className="sc-v3-document"
             onClick={event=>openSheet('settings',event)} title={assistant.selectedDoc.title}><Glyph n="file"/><bdi>{assistant.selectedDoc.title}</bdi></button>}
         </div>
-        {showEditor && autoBuild && <div className="sc-v3-route-choice">
-          <label className="sc-v3-source-choice">
-            <span>{a('answerMode')}</span>
-            <select aria-describedby="sc-v3-answer-mode-detail" value={explicitFull?'full':'auto'}
-              disabled={composerLocked || !!pending || autoHydrating || assistant.checking || assistant.write.pending}
-              onChange={event=>chooseAnswerMode(event.target.value)}>
-              <option value="auto">{a('autoAnswerMode')}</option>
-              <option value="full" disabled={!assistant.status?.available || assistant.write.revokedRequested}>{a('fullAnswerMode')}</option>
-            </select>
-          </label>
-          <small id="sc-v3-answer-mode-detail">{a(explicitFull?'fullAnswerModeHelp':
-            autoReadbackSettled && autoProbe.enabled===false?'autoAnswerModeOffHelp':'autoAnswerModeHelp')}</small>
-          {autoReadbackFailed && <div role="status">
-            {a('autoReadbackFailed')} <Action disabled={composerLocked || assistant.checking}
-              onClick={assistant.recheck}>{v('checkTurn')}</Action>
-          </div>}
+        {showEditor && composerNote && <div className="sc-v3-composer-note">
+          <span id="sc-v3-composer-note" role="status">{a(autoReadbackFailed?'autoReadbackFailed':
+            sendWaiting?'composerChecking':'fullModeSetup')}</span>
+          {autoReadbackFailed && <Action disabled={composerLocked || assistant.checking}
+            onClick={assistant.recheck}>{v('checkTurn')}</Action>}
+          {fullSetup && <Action aria-haspopup="dialog"
+            onClick={event=>openSheet('settings',event)}>{v('settings')}</Action>}
         </div>}
         {showEditor && !explicitFull && (assistant.localOnly || autoCandidate && !assistant.active) && !pending && ready.length>1 && <label className="sc-v3-source-choice">
           <span>{a('localSource')}</span><select value={localDocument} onChange={event=>{
@@ -1185,7 +1195,8 @@ export function CourseChat({client, courseId, requested, t, locale, draftRef, ma
             </div>}
           </div>
           <label className="sc-sr" htmlFor="sc-chat-question">{t('chatQuestion')}</label>
-          <textarea ref={questionField} id="sc-chat-question" rows="1" aria-describedby={pending ? 'sc-chat-next-draft' : ready.length || materials.error ? undefined : 'sc-chat-status'} placeholder={t('askCourse')} value={question}
+          <textarea ref={questionField} id="sc-chat-question" rows="1" aria-describedby={pending ? 'sc-chat-next-draft' :
+            composerNote ? 'sc-v3-composer-note' : ready.length || materials.error ? undefined : 'sc-chat-status'} placeholder={t('askCourse')} value={question}
             onKeyDown={event=>{
               if (event.key==='Enter' && !event.shiftKey && !event.nativeEvent.isComposing && event.keyCode !== 229 &&
                   matchMedia('(pointer:fine)').matches && !submitBlocked && question.trim()) {
@@ -1194,7 +1205,8 @@ export function CourseChat({client, courseId, requested, t, locale, draftRef, ma
               }
             }}
             onChange={event => editQuestion(event.target.value)} />
-          <Action type="submit" primary disabled={submitBlocked || !question.trim()} aria-label={t('send')}>
+          <Action type="submit" primary disabled={submitBlocked || !question.trim()} aria-label={t('send')}
+            aria-describedby={composerNote ? 'sc-v3-composer-note' : undefined}>
             <Glyph n="send"/>
           </Action>
         </form>}
@@ -1217,6 +1229,11 @@ export function CourseChat({client, courseId, requested, t, locale, draftRef, ma
       <div className="sc-v3-settings-content" hidden={sheet==='history'}>
         {assistant.localOnly && <p role="status">{a('offlineLocalMode')}</p>}
         {!assistant.status && !assistant.checking && <p role="status">{v('unknownDetail')}</p>}
+        {showEditor && autoBuild && <details className="sc-v3-mode-guide">
+          <summary>{a('answerModesGuide')}</summary>
+          <p><strong>{a('autoAnswerMode')}:</strong> {a(autoModeHelp)}</p>
+          <p><strong>{a('fullAnswerMode')}:</strong> {a('fullAnswerModeHelp')}</p>
+        </details>}
         <Action disabled={assistant.checking || assistant.write.pending || sending} onClick={assistant.recheck}>{v('refresh')}</Action>
         <AiBudget budget={assistant.status?.budget} active={assistant.active && !assistant.checking} locale={locale}/>
         {(showEditor || messages && assistant.status?.consent.hasUnrevoked) && <AssistantPanel value={assistant} locale={locale} auto={autoCandidate && slot.current?.autoProbe?.enabled===true}

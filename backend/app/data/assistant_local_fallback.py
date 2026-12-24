@@ -146,6 +146,35 @@ def _local_answer(payload, source, course_title):
     return {**result, "text": _LABEL[payload.locale] + "\n" + result["text"]}, rows
 
 
+def _full_natural_result(payload,source,course_title):
+    # Preserve all previously reviewed exact legacy focused/overview
+    # renderers. A new natural answer is a separate verified local path,
+    # not a new interpretation of the prior provider's claims.
+    if focused_kind(payload.question,payload.locale) is not None or exact_generic_overview_request(payload.question,payload.locale):
+        return None
+    from ..services.assistant.full_local_natural import full_local_natural
+    checked=full_local_natural(source,question=payload.question,locale=payload.locale,
+                               document_id=payload.document_id,course_title=course_title)
+    if checked is None:return None
+    rows=[dict(document_id=str(source.document_id),chunk_id=str(span.chunk_id),
+               page_or_section=span.locator,quote=span.excerpt) for span in source.spans]
+    by_id={row["chunk_id"]:row for row in rows}
+    result=dict(kind="grounded",locale=payload.locale,text=_LABEL[payload.locale]+"\n"+checked.text,
+                citations=[dict(by_id[str(c.chunk_id)],quote=by_id[str(c.chunk_id)]["quote"][c.quote_start:c.quote_end])
+                           for c in checked.citations])
+    return result,rows
+
+
+def _known_full_local_origin(origin):
+    # Only a durably retired pre-wire key or fully accounted failed native
+    # operation qualifies for the new durable natural recovery. A marked
+    # unknown/uncertain result may still display the existing provisional
+    # local excerpt; it never gains a new durable publisher or wire.
+    if origin["operation"] is None:return True
+    return (origin["state"]=="failed" and origin.get("marked") is origin.get("attempted")
+            and type(origin.get("marked")) is bool and origin.get("accounted") is True)
+
+
 def _canonical(thread_id, payload):
     locale = resolve_effective_locale(payload.question, payload.locale)
     payload = payload.model_copy(update={"locale": locale})
@@ -218,7 +247,15 @@ def _origin(db, actor, key):
                EXISTS (
                    SELECT 1 FROM smartcampus_private.assistant_attempts a
                    WHERE a.operation_id=o.id AND a.status IN ('reserved','sending','blocked')
-               ) AS disallowed_attempt
+               ) AS disallowed_attempt,
+               o.first_sent_at IS NOT NULL AS marked,
+               EXISTS (SELECT 1 FROM smartcampus_private.assistant_attempts x
+                  WHERE x.operation_id=o.id AND NOT (
+                    x.status='rejected' AND x.error_class IS NOT DISTINCT FROM 'not_dispatched')) AS attempted,
+               NOT EXISTS (SELECT 1 FROM smartcampus_private.assistant_attempts x
+                  WHERE x.operation_id=o.id AND NOT (
+                    x.status='rejected' AND x.error_class IS NOT DISTINCT FROM 'not_dispatched')
+                  AND (x.status NOT IN ('invalid','rejected') OR x.actual_units IS NULL)) AS accounted
         FROM smartcampus_private.workspace_requests r
         LEFT JOIN smartcampus_private.assistant_operations o
           ON o.owner_key=r.owner_key AND o.operation_key=r.operation_id
@@ -379,7 +416,12 @@ def local_after_terminal(request, actor, thread_id, key, payload, *, qa_guard=No
                               "text": _LABEL[assessed.result["locale"]] + "\n" + assessed.result["text"]}
                     rows = assessed.rows
                 else:
-                    result, rows = _local_answer(payload, source, active["course_title"])
+                    natural=(_full_natural_result(payload,source,active["course_title"])
+                             if auto_pin is None and _known_full_local_origin(origin) else None)
+                    if natural is not None:
+                        result,rows=natural
+                    else:
+                        result,rows=_local_answer(payload,source,active["course_title"])
             except AssistantFailure as exc:
                 if exc.code != "assistant_local_no_evidence":
                     raise

@@ -196,6 +196,176 @@ def _outline_block(source,field,locale):
     return ValidatedAnswer("partial","grounded","\n".join(out),citations)
 
 
+# Explicit local-only current grade section, e.g. a manifested PDF whose
+# second physical page is exactly "Assessment weights\nLabel: N%; ...".
+# This is a narrower first-party grammar than a general model or prose
+# classifier. No external prompt or optional-provider admission changes.
+_EXPLICIT_WEIGHT_HEADING=re.compile(
+    r"^(?:assessment weights|grading weights|assessment breakdown|grading breakdown|"
+    r"распределение баллов|веса оценивания|бағалау салмақтары)\s*:?[ \t]*$",re.I)
+_WEIGHT_LINE=re.compile(r"^([^:;\r\n]{2,60})\s*:\s*(\d{1,3}(?:[.,]\d{1,2})?)\s*%$",re.I)
+_FIRST_COURSE_HEADING=re.compile(
+    r"^(?:course (?:objectives?|description|overview|aims?|outcomes?)|"
+    r"описание (?:курса|дисциплины)|цел[ьи] курса|пәннің (?:сипаттамасы|мақсаты|оқу нәтижелері))\s*:?[ \t]*$",re.I)
+_TITLEISH=re.compile(r"^[A-ZА-ЯЁ][a-zа-яё]+(?:[ -][A-ZА-ЯЁ][a-zа-яё]+){0,7}$")
+# The narrow adjacent-page proof requires a positive current-course prose
+# continuation, not merely the absence of a known code/title. These are
+# explicit course objective sentence starts, not topic assertions.
+_OBJECTIVE_START=re.compile(
+    r"^(?:(?:build|learn|calibrate|compare|analy[sz]e|evaluate|develop|understand|apply|design|create|"
+    r"explore|study|identify|describe|use|model|investigate|interpret|assess|test|simulate|explain|"
+    r"practice|practise|perform|acquire|demonstrate|provide|introduce|determine|recognize|recognise)\b"
+    r"|students?\s+(?:will|should|can|learn|are expected to)\b"
+    r"|(?:the|this) course\s+(?:aims|covers|introduces|provides|is designed)\b"
+    r"|by the end of (?:this|the) course\b"
+    r"|(?:изучить|сформировать|научиться|развить|получить|освоить|проанализировать|"
+    r"применять|понять|оценивать|познакомить|исследовать|сравнивать)\b"
+    r"|(?:студенты|обучающиеся)\s+(?:будут|научатся|смогут|должны)\b"
+    r"|(?:этот|данный)?\s*курс\s+(?:направлен|предназначен|знакомит|охватывает)\b"
+    r"|(?:студенттер|білім алушылар)\b|(?:бұл|осы) пән\b)",re.I)
+
+# Existing grammar's reviewed exact categories plus the explicit public
+# syllabus assessment labels independently observed in the current QA shape.
+_EXTRA_WEIGHT_LABELS={
+    "readings":"readings", "literature critique":"literature-critique",
+    "homework assignments":"homework", "homework":"homework",
+    "term project":"project", "participation":"participation",
+}
+_WEIGHT_COPY={
+    "en":"Explicit assessment weights in the selected syllabus (total 100%):",
+    "ru":"В выбранном силлабусе указаны веса оценивания (суммарно 100%):",
+    "kk":"Таңдалған силлабуста бағалау үлестері көрсетілген (жалпы 100%):",
+}
+_RU_LABELS={
+    "participation":"Участие","readings":"Чтение учебных материалов","quiz":"Квизы",
+    "literature-critique":"Критический анализ литературы","homework":"Домашние задания",
+    "project":"Проект","lab":"Лабораторные работы","exam":"Итоговый экзамен",
+    "midterm":"Промежуточный экзамен","assignment":"Задания","attendance":"Посещение",
+}
+_KK_LABELS={
+    "participation":"Қатысу","readings":"Оқу материалдарын оқу","quiz":"Квиздер",
+    "literature-critique":"Әдебиетті сыни талдау","homework":"Үй тапсырмалары",
+    "project":"Жоба","lab":"Зертханалық жұмыстар","exam":"Қорытынды емтихан",
+    "midterm":"Аралық емтихан","assignment":"Тапсырмалар","attendance":"Сабаққа қатысу",
+}
+
+
+def _scoped_weight_block(source,locale):
+    """Only adjacent first-course-front-matter + exact declared weight page.
+
+    The owner-bound text manifest and R3 source boundary must cover both
+    adjacent physical spans. The existing P0 focus helper independently
+    confirms the initial course-level front matter, not a later unrelated
+    heading. A full explicit same-span percentage list, unique recognized
+    assessment categories and total 100 are required. No inference of exam
+    points, arithmetic conversion or completeness of general question.
+    """
+    from decimal import Decimal
+    from .local_focus import _current_scope,_code_header,_SUBORDINATE_HEAD,_APPENDIX,local_focused_answer
+    from ..grading import _GRADE_LABELS,grades
+    from ..syllabus_evidence import passages
+
+    if source.coverage!="manifest_verified" or len(source.spans)<2 or source_conflict(source):
+        return None
+    scope=_current_scope(source)
+    front,grade=source.spans[:2]
+    first=re.fullmatch(r"(page|paragraph):1",front.locator)
+    if (scope is None or not first or grade.locator!=first[1]+":2"
+            or front.start!=0 or grade.end>scope):
+        return None
+    # First physical span must actually carry the root course section.
+    # Requiring the already reviewed P0 exact first-span original body
+    # disallows a mere nearby label, later objective, or named other course.
+    root_lines=front.excerpt.splitlines()
+    if len(root_lines)<2 or not _FIRST_COURSE_HEADING.fullmatch(root_lines[0].strip()):
+        return None
+    prior=local_focused_answer(source,question="what is this course about",locale="en")
+    if prior is None or not prior.citations:
+        return None
+    body_start=len(root_lines[0])+1
+    while body_start<len(front.excerpt) and front.excerpt[body_start].isspace():
+        body_start+=1
+    body_end=len(front.excerpt.rstrip())
+    anchored=any(c.chunk_id==front.chunk_id and c.locator==front.locator and c.quote_start==body_start
+                 and c.quote_end==body_end and _citation(front,body_start,body_end).digest==c.digest
+                 for c in prior.citations)
+    if not anchored:
+        return None
+    prior_text=front.excerpt[body_start:body_end]
+    if (not prior_text.endswith((".","!","?")) or not local_course_overview_scope_quote_safe(prior_text)):
+        return None
+    previous=""; previous_original=""
+    for raw in root_lines[1:]:
+        line=" ".join(normalize("NFKC",raw).split())
+        if not line:
+            continue
+        low=line.casefold(); joined=(previous+" "+low).strip()
+        # A new objective sentence must positively begin as course-level
+        # prose. A standalone lower-case or capitalized unknown title
+        # between two objective sentences must not establish scope for a
+        # later grade page. Wrapped PDF lines may continue an incomplete
+        # sentence, not start a disconnected capitalized paragraph.
+        if not previous_original or previous_original.endswith((".","!","?")):
+            if not _OBJECTIVE_START.match(line) or len(re.findall(r"[^\W\d_]+",line))<4:
+                return None
+        elif (line[0].isupper() and not previous_original.endswith((",",";",":","-","–","—"))):
+            return None
+        # Neither a bare course code/title nor a subordinate/example
+        # heading can be smuggled between the positive root and the grade.
+        if (_code_header(low) or (previous and re.fullmatch(r"[a-z]{2,10}",previous) and
+                re.match(r"^\d{2,4}",low) and _code_header(joined))
+                or _SUBORDINATE_HEAD.fullmatch(low) or _APPENDIX.match(low)
+                or _LOCAL_OVERVIEW_TITLE.fullmatch(low) or _TITLEISH.fullmatch(line)):
+            return None
+        previous=low;previous_original=line
+    # A single declared weight block, no competing marked declaration anywhere.
+    headings=[(span,line.strip()) for span in source.spans for line in span.excerpt.splitlines()
+              if _EXPLICIT_WEIGHT_HEADING.fullmatch(line.strip())]
+    if len(headings)!=1 or headings[0][0].chunk_id!=grade.chunk_id:
+        return None
+    grade_lines=grade.excerpt.splitlines()
+    if len(grade_lines)<2 or not _EXPLICIT_WEIGHT_HEADING.fullmatch(grade_lines[0].strip()):
+        return None
+    quote=grade.excerpt.strip()
+    if (len(quote)>800 or grade.excerpt.count(quote)!=1
+            or not local_course_overview_scope_quote_safe(quote)):
+        return None
+    data=" ".join(" ".join(grade_lines[1:]).split())
+    if not data.endswith("."):
+        return None
+    parsed=data[:-1].split(";")
+    if not 2<=len(parsed)<=14:
+        return None
+    labels={**_GRADE_LABELS,**_EXTRA_WEIGHT_LABELS};seen=set();fields=[];total=Decimal(0)
+    for part in parsed:
+        row=_WEIGHT_LINE.fullmatch(part.strip())
+        if row is None:
+            return None
+        label=" ".join(row[1].split()); key=labels.get(label.casefold())
+        weight=Decimal(row[2].replace(",","."))
+        if key is None or key in seen or not 0<weight<100:
+            return None
+        seen.add(key);total+=weight
+        localized=(_RU_LABELS if locale=="ru" else _KK_LABELS if locale=="kk" else {}).get(key,label)
+        if label.casefold()=="term project":
+            localized={"ru":"Семестровый проект","kk":"Семестрлік жоба"}.get(locale,label)
+        fields.append(f"{localized} — {row[2]}%")
+    if total!=100:
+        return None
+    # Do not introduce a new grade version alongside an already parsed
+    # complete or partial native assessment table/formula elsewhere.
+    rows=[dict(document_id=str(source.document_id),chunk_id=str(s.chunk_id),
+               page_or_section=s.locator,quote=s.excerpt) for s in source.spans]
+    if grades(list(passages(rows)),False,calculation=True)[0]:
+        return None
+    begin=grade.excerpt.index(quote)
+    cite=_citation(grade,begin,begin+len(quote))
+    # Exact source values and only known category translations. This gives
+    # a useful concise local response without assuming a scoring formula.
+    answer=_WEIGHT_COPY[locale]+"\n"+"\n".join("- "+v for v in fields)+" [1]"
+    return ValidatedAnswer("partial","grounded",answer,(cite,))
+
+
 def _week_block(source,field,locale):
     """Requested numeric week via the existing reviewed P0 schedule evidence
     primitives, not the generic first-three-topics rendering or a guess.
@@ -247,6 +417,8 @@ def local_natural_answer(source,intent,locale):
     for field in intent.fields:
         if field in {"grading","deadlines"}:
             answer=_outline_block(source,field,locale)
+            if answer is None and field=="grading":
+                answer=_scoped_weight_block(source,locale)
         elif field.startswith("week:"):
             answer=_week_block(source,field,locale)
         elif field in _FOCUS[locale]:
