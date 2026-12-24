@@ -207,6 +207,33 @@ test('cancel, invalid selection, and reselect start no transfer',async({page})=>
   expect(f.writes).toEqual([])
 })
 
+test('syllabus filename suggestion never overrides explicit draft intent or carries it to replacement',async({page})=>{
+  const f=await openCourse(page)
+  const mark=page.getByRole('checkbox',{name:'This is a syllabus'})
+  const suggested={...pdf,name:'Course-syllabus.pdf'}
+  const replace=async file=>{
+    const [chooser]=await Promise.all([page.waitForEvent('filechooser'),label(page,'Replace').click()])
+    await chooser.setFiles(file)
+  }
+  // An explicit negative prior to choosing must beat a filename suggestion.
+  await mark.check(); await mark.uncheck()
+  await (await openChooser(page)).setFiles(suggested)
+  await expect(mark).not.toBeChecked()
+  // The next file is a new choice, so its visible filename suggestion applies.
+  await replace(suggested)
+  await expect(mark).toBeChecked()
+  await mark.uncheck()
+  await backgroundCheck(page,f)
+  finishCheck(f)
+  await expect(page.locator('#work-documents')).toBeVisible()
+  await expect(mark).not.toBeChecked()
+  // A previous file's explicit affirmative is not inherited by generic bytes.
+  await mark.check(); await replace(pdf)
+  await expect(mark).not.toBeChecked()
+  await expect(page.locator('.sc-upload')).toContainText(pdf.name)
+  expect(f.writes).toEqual([])
+})
+
 test('updated notice discards selected file, flag and old picker, and does not upload',async({page})=>{
   const f=await openCourse(page)
   await page.getByRole('checkbox',{name:'This is a syllabus'}).check()

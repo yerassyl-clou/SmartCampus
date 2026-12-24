@@ -461,3 +461,35 @@ def test_topic_prompt_uses_verified_schedule_examples_before_generic_description
     assert 'не полный список' in result['text']
     out,fields=local_natural_answer(_source(ROWS),natural_intent(q),'ru')
     assert fields==('topics',) and 'полный список тем не подтверждён' in out['text'].lower()
+
+
+@pytest.mark.parametrize('question,field,caveat',[
+    ('Какие темы разбираются?','topics','полный список тем не подтверждён'),
+    ('Какие задания предусмотрены?','assignments','не полный список заданий'),
+])
+def test_useful_private_quick_action_never_sends_full_syllabus_for_more_detail(monkeypatch,question,field,caveat):
+    from types import SimpleNamespace
+    from backend.app.data import auto_chat_assessment_pg as assessment
+    from backend.app.services.syllabus_answers import plan
+    source=_source(ROWS)
+    rows=tuple(dict(document_id=str(source.document_id),chunk_id=str(s.chunk_id),page_or_section=s.locator,quote=s.excerpt) for s in source.spans)
+    monkeypatch.setenv('SMARTCAMPUS_AUTO_BROAD_CF','1')
+    monkeypatch.setattr(assessment,'_broad_allowed',lambda *_:True)
+    result=assessment._natural_assessment(object(),'synthetic',{'course_title':'Fictional Rainfall Mapping'},
+          {'is_syllabus':True},source,rows,SimpleNamespace(local_only=False,question=question),question,'ru',plan(question,'ru'))
+    assert result.outcome=='partial' and result.covered==(field,) and not result.external_eligible
+    assert caveat in result.result['text'].lower() and result.result['citations']
+
+
+@pytest.mark.parametrize('question',['Какие темы разбираются?','Какие задания предусмотрены?'])
+def test_native_quick_action_local_zero_with_existing_consent(monkeypatch,stage,question):
+    _replace_source(stage,ROWS)
+    _cf_consent(stage)
+    monkeypatch.setenv('SMARTCAMPUS_AUTO_BROAD_CF','1')
+    monkeypatch.setattr(auto_turns,'get_assistant_service',lambda *_:pytest.fail('optional sender'))
+    monkeypatch.setattr(auto_broad_cf,'ask_auto_cf_only',lambda *_a,**_kw:pytest.fail('useful local quick action'))
+    result=_send(stage,'ru',question)
+    assert (result['state'],result['route'],result['budget'])==('completed','local','local_zero'),result
+    history=_history(stage)
+    assert len(history)==2 and history[0]['text']==question and history[-1]['citations']
+    _empty_wire(stage)

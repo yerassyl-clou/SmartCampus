@@ -46,7 +46,13 @@ _SUBORDINATE=re.compile(
 
 
 
-def source_conflict(source):
+_NEUTRAL_APPENDIX = re.compile(r"^(?:appendix|annex|приложение|қосымша)\s*[:.]?$",re.I)
+# A clearly headed example is excluded, not interpreted as normative.
+# This exception is prefix-local only and never permits a whole-source send.
+_LOCAL_EXAMPLE_HEADING = re.compile(r"^(?:example|illustration|пример|үлгі)(?:\s*[:.]?|\s*[:.–—-]\s*[^\r\n|;]{1,75}|\s+[^\r\n|;]{1,75}[:.]?)$",re.I)
+
+
+def source_conflict(source,*,local_prefix=False):
     """Explicit prompt/stale/other-syllabus or multiple title veto.
 
     A recognizable new bare course-code/title after an actual current
@@ -55,7 +61,7 @@ def source_conflict(source):
     """
     if known_prompt_directive(source.full_text) or _focused_stale_section(source.full_text):
         return True
-    title_seen=False; titles=set();previous="";nonempty=0
+    title_seen=False; titles=set();previous="";nonempty=0;neutral_appendix=False
     for raw in source.full_text.splitlines():
         line=" ".join(normalize("NFKC",raw).split())
         if not line:
@@ -63,9 +69,35 @@ def source_conflict(source):
         nonempty+=1
         lower=line.casefold()
         if _SUBORDINATE.search(line):
-            return True
+            if not (local_prefix and (_NEUTRAL_APPENDIX.fullmatch(line) or _LOCAL_EXAMPLE_HEADING.fullmatch(line))):
+                return True
+            # Example headings explicitly mentioning another course or an
+            # old/foreign version remain hard vetoes, not just cutoffs.
+            from .validate import _LOCAL_OVERVIEW_ALTERNATE_COURSE
+            if (_LOCAL_OVERVIEW_ALTERNATE_COURSE.search(line) or
+                    re.search(r"\b(?:another|other|foreign|unrelated|obsolete|prior|previous|draft|different)\s+(?:course|subject|syllabus|version)\b",line,re.I)):
+                return True
+            neutral_appendix=True
+        # The explicit neutral Appendix heading only bounds the local
+        # prefix; continue scanning the entire source for actual foreign
+        # titles/codes, stale versions and injection. The default/broad
+        # external check remains unchanged and denies even neutral Appendix.
         if _LOCAL_OVERVIEW_OTHER_SYLLABUS.match(lower) or previous and _LOCAL_OVERVIEW_OTHER_SYLLABUS.match(previous+" "+lower):
             return True
+        if neutral_appendix:
+            # The bounded local prefix is safe only if an explicit later
+            # competing course identity is absent. A title in an unnamed
+            # root's appendix/example is not the current course. Inspect
+            # embedded/split labels as well as normalized code+title forms.
+            from .local_focus import _TITLE_CELL,_code_header
+            if (_LOCAL_OVERVIEW_TITLE.fullmatch(lower) or _TITLE_CELL.fullmatch(lower)
+                    or re.search(r"\b(?:course (?:name|title)|subject (?:name|title)|discipline (?:name|title))\s*[:|–—]\s*\S",lower,re.I)):
+                return True
+            code=_code_header(lower)
+            if not code and previous and re.fullmatch(r"[a-z]{2,10}",previous) and re.match(r"^\d{2,4}",lower):
+                code=_code_header(previous+" "+lower)
+            if code and code[1] and len(re.findall(r"[^\W\d_]+",code[1]))>=2:
+                return True
         previous=lower
         if title:=_LOCAL_OVERVIEW_TITLE.fullmatch(lower):
             if title["title"]:
@@ -76,6 +108,11 @@ def source_conflict(source):
         elif (title_seen or nonempty>1) and (heading:=_BARE_COURSE_HEADING.fullmatch(line)):
             if heading["code"] not in _STRUCTURAL_CODE:
                 return True
+    if neutral_appendix:
+        # Include the existing split-cell title/code and whole-manifest
+        # boundary check, not only the single-line negative classifier.
+        from .local_focus import _current_scope
+        return _current_scope(source) is None
     return False
 
 
@@ -482,6 +519,9 @@ def _grading_block(source,locale,course_title):
     if answer is None and course_title:
         from .local_course_root import local_table_grade_answer
         answer=local_table_grade_answer(source,locale,course_title)
+    if answer is None and course_title:
+        from .local_current_percentage import local_current_percent_answer
+        answer=local_current_percent_answer(source,locale,course_title)
     return answer
 
 
@@ -508,7 +548,7 @@ def _assignment_block(source,locale,course_title):
 
 def local_natural_answer(source,intent,locale,*,course_title=""):
     """Return (canonical local history shape, covered fields) or no evidence."""
-    if source.coverage!="manifest_verified" or intent.blocked or source_conflict(source):
+    if source.coverage!="manifest_verified" or intent.blocked or source_conflict(source,local_prefix=True):
         return None,()
     from .local_focus import local_focused_answer
     by_id={span.chunk_id:span for span in source.spans}

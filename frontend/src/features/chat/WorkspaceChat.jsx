@@ -1094,6 +1094,8 @@ export function CourseChat({client, courseId, requested, t, locale, draftRef, ma
   const showEditor = messages && materials && !empty && (!materials.error || !!active || !!question || !!turn)
   const v=key=>v3text(locale,key)
   const undeclaredReady=ready.length>0 && ready.every(row=>row.is_syllabus===false)
+  const sourceBadge=row=>row?.is_syllabus===true?v('sourceSyllabus'):row?.is_syllabus===false?v('sourceMaterial'):null
+  const selectedSourceRow=ready.find(row=>row.id===assistant.selectedDoc?.id)
   const declarationIssue=issue=>undeclaredReady && ['autoChooseSource','autoSourceUnresolved','autoNoEvidence','autoSelectedNoEvidence'].includes(issue?.key)
   const issueText=issue=>{
     if (declarationIssue(issue)) return v('autoDeclareSyllabus')
@@ -1204,6 +1206,7 @@ export function CourseChat({client, courseId, requested, t, locale, draftRef, ma
                     onClick={retryBeforeDispatch}>{t('retry')}</Action>)}
                 {!turn.terminal && turn.localReady &&
                   <Action onClick={()=>void checkTurn({finishLocal:true})}>{v('finishLocal')}</Action>}
+                {turn.terminal && turn.issue?.key==='needConsent' && <Action onClick={event=>openSheet('settings',event)}>{v('aiPrivacy')}</Action>}
                 {turn.terminal && declarationIssue(turn.issue) && <Action onClick={openMaterials}>{t('viewFiles')}</Action>}
                 {!turn.receipt && <Action onClick={()=>dismissTurn(slot.current,turn)}>{a('localDismiss')}</Action>}
               </div>}
@@ -1252,11 +1255,16 @@ export function CourseChat({client, courseId, requested, t, locale, draftRef, ma
             <span id="sc-v3-answer-mode-detail" className="sc-sr">{a(modeHelp)}</span>
           </span>}
           {!!ready.length && !(assistant.active && selectedReady) && <button type="button" className="sc-v3-document" onClick={openMaterials}
-            title={ready.length===1 ? ready[0].title : v('courseMaterials')}><Glyph n="file"/><bdi>
+            title={ready.length===1 ? [sourceBadge(ready[0]),ready[0].title,ready[0].is_syllabus===false?v('needDeclaration'):null].filter(Boolean).join(' · ') : v('courseMaterials')}>
+            <Glyph n="file"/>{ready.length===1 && sourceBadge(ready[0]) && <small className="sc-v3-doc-kind">{sourceBadge(ready[0])}</small>}<bdi>
               {ready.length===1 ? ready[0].title : t('documents')+' ('+ready.length+')'}</bdi></button>}
           {assistant.active && selectedReady && <button type="button" className="sc-v3-document"
-            onClick={event=>openSheet('settings',event)} title={assistant.selectedDoc.title}><Glyph n="file"/><bdi>{assistant.selectedDoc.title}</bdi></button>}
+            onClick={event=>openSheet('settings',event)} title={[sourceBadge(selectedSourceRow),assistant.selectedDoc.title].filter(Boolean).join(' · ')}>
+            <Glyph n="file"/>{sourceBadge(selectedSourceRow) && <small className="sc-v3-doc-kind">{sourceBadge(selectedSourceRow)}</small>}<bdi>{assistant.selectedDoc.title}</bdi></button>}
         </div>
+        {showEditor && !pending && !sending && assistant.status?.available && !assistant.status.consent.current && !assistant.status.qaOnly && !composerNote && <div className="sc-v3-privacy-center-link">
+          <Action onClick={event=>openSheet('settings',event)}>{v('aiPrivacy')}</Action>
+        </div>}
         {showEditor && composerNote && <div className="sc-v3-composer-note">
           <span id="sc-v3-composer-note" role="status">{a(autoReadbackFailed?'autoReadbackFailed':
             sendWaiting?'composerChecking':'fullModeSetup')}</span>
@@ -1323,6 +1331,11 @@ export function CourseChat({client, courseId, requested, t, locale, draftRef, ma
           <p>{v('historyEmpty')}</p>}
       </div>
       <div className="sc-v3-settings-content" hidden={sheet==='history'}>
+        <h3>{v('aiPrivacy')}</h3>
+        <Action href="/app/settings#ai-privacy" onClick={event=>{
+          if(event.metaKey||event.ctrlKey||event.shiftKey||event.altKey)return
+          event.preventDefault();setSheet('');navigate('/app/settings#ai-privacy')
+        }}>{v('accountAIPrivacy')}</Action>
         {assistant.localOnly && <p role="status">{a('offlineLocalMode')}</p>}
         {!assistant.status && !assistant.checking && <p role="status">{v('unknownDetail')}</p>}
         {showEditor && autoBuild && <details className="sc-v3-mode-guide">

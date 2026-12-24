@@ -3,7 +3,9 @@ import { Glyph } from '../../app/Glyph.jsx'
 import { Action, Card } from '../../app/components.jsx'
 import { requireWorkspaceUuid } from './verifiedWorkspace.js'
 
-export default function AccountControls({ session, t, signOut, recheck }) {
+const AIPrivacyCenter=React.lazy(()=>import('./AIPrivacyCenter.jsx'))
+
+export default function AccountControls({ session, t, locale, signOut, recheck }) {
   const { call, noticeVersion, accountCleanup, role } = session
   const dialog = useRef(null)
   const keys = useRef({})
@@ -62,6 +64,7 @@ export default function AccountControls({ session, t, signOut, recheck }) {
       <p><a href="/privacy">{t('privacy')}</a></p>
         <Action disabled={pending} onClick={() => ask('withdrawConsent')}>{t('withdrawConsent')}</Action>
       </section>
+      <React.Suspense fallback={<p role="status">{t('loading')}</p>}><AIPrivacyCenter call={call} locale={locale}/></React.Suspense>
       {accountCleanup && role === 'student' && <section>
           <p>{t('removeEffect')}</p>
           <Action className="sc-danger" disabled={pending} onClick={() => ask('deleteAccount')}>{t('deleteAccount')}</Action></section>}

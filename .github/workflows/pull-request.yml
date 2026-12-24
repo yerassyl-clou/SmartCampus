@@ -61,6 +61,8 @@ jobs:
       - name: Verify Auto turn and pending UI in synthetic browser
         if: github.ref == 'refs/heads/main' || github.ref == 'refs/heads/integration/smartcampus-assistant-phase2' || github.head_ref == 'integration/smartcampus-assistant-phase2' || github.ref == 'refs/heads/integration/smartcampus-assistant-reliability' || github.head_ref == 'integration/smartcampus-assistant-reliability'
         run: npx playwright test -c playwright.auto-turns.config.js
+      - name: Verify AI and privacy consent center (local fixtures only)
+        run: npx playwright test -c playwright.ai-privacy.config.js
       - name: Verify protected Groq and AxForge canary browser flows
         if: github.ref == 'refs/heads/integration/smartcampus-assistant-phase2' || github.head_ref == 'integration/smartcampus-assistant-phase2' || github.ref == 'refs/heads/integration/smartcampus-assistant-reliability' || github.head_ref == 'integration/smartcampus-assistant-reliability'
         run: |

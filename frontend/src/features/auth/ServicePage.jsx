@@ -53,7 +53,7 @@ export default function ServicePage({ session, authConfig, route, t, locale, sig
   if (route.id === 'groqPreview' && phase2GroqPreview) return <GroqPreviewCanary call={call}/>
   if (route.id === 'axForgePreview' && phase2AxForgePreview) return <AxForgePreviewCanary call={call} locale={locale}/>
   if (route.id === 'profile') return <Profile {...{session,t}}/>
-  if (route.id === 'settings') return <AccountControls {...{session,t,signOut,recheck}}/>
+  if (route.id === 'settings') return <AccountControls {...{session,t,locale,signOut,recheck}}/>
   if (route.id === 'admin') return session.role === 'admin' ? <AdminReport {...{call,t,locale}}/> :
     <Card><h1>{t('admin')}</h1><p role="alert">{t('analyticsUnavailable')}</p><Action onClick={signOut}>{t('logout')}</Action></Card>
   const thread = route.id === 'thread'

@@ -569,7 +569,7 @@ for (const width of [320,375,768,1440]) {
     const mode=answerMode(page)
     await expect(mode).toBeEnabled()
     await expect(mode).toHaveValue('auto')
-    await expect(mode).toHaveAccessibleDescription(/Local sources first/)
+    await expect(mode).toHaveAccessibleDescription(/Answers from course materials first; AI when needed/)
     const selector=await mode.boundingBox()
     const toolbar=await page.locator('.sc-v3-context').boundingBox()
     const settings=page.locator('.sc-v3-status')
@@ -598,6 +598,40 @@ for (const width of [320,375,768,1440]) {
     expect(calls.local).toHaveLength(0)
   })
 }
+
+for (const [locale,label] of [['ru','Режим ответа'],['kk','Жауап режимі']]) {
+  test('320px localized mode and source controls remain unclipped · '+locale,async({page})=>{
+    await page.setViewportSize({width:320,height:560})
+    await page.addInitScript(lang=>localStorage.setItem('sc-v2-locale',lang),locale)
+    const calls=await fixture(page,{documentTitle:'Long course material syllabus document for browser fixture.docx'})
+    const mode=page.getByRole('combobox',{name:label})
+    await expect(mode).toBeEnabled()
+    for (const value of ['auto','full']) {
+      await mode.selectOption(value)
+      await expect(mode).toHaveValue(value)
+      const toolbar=page.locator('.sc-v3-context')
+      const controls=await toolbar.evaluate(el=>{
+        const box=e=>{const r=e.getBoundingClientRect();return {x:r.x,right:r.right,width:r.width,height:r.height,scroll:e.scrollWidth,client:e.clientWidth}}
+        return {viewport:window.innerWidth,page:document.documentElement.scrollWidth,toolbar:box(el),
+          status:box(el.querySelector('.sc-v3-status')),mode:box(el.querySelector('.sc-v3-mode select')),
+          face:box(el.querySelector('.sc-v3-mode-face')),source:box(el.querySelector('.sc-v3-document'))}
+      })
+      console.log('localized geometry',locale,value,JSON.stringify(controls))
+      expect(controls.page).toBeLessThanOrEqual(320)
+      expect(controls.toolbar.height).toBeLessThanOrEqual(50)
+      for (const x of [controls.status,controls.mode,controls.source]) {
+        expect(x.width).toBeGreaterThanOrEqual(44);expect(x.height).toBeGreaterThanOrEqual(44)
+        expect(x.x).toBeGreaterThanOrEqual(0);expect(x.right).toBeLessThanOrEqual(320)
+      }
+      expect(controls.status.right).toBeLessThanOrEqual(controls.mode.x)
+      expect(controls.mode.right).toBeLessThanOrEqual(controls.source.x)
+      expect(controls.face.scroll).toBeLessThanOrEqual(controls.face.client)
+      expect((await page.getByRole('textbox').boundingBox()).width).toBeGreaterThanOrEqual(155)
+    }
+    expect(calls.auto).toHaveLength(0);expect(calls.external).toHaveLength(0);expect(calls.local).toHaveLength(0)
+  })
+}
+
 
 test('a known unverified Full AI answer and missing local fallback show one truthful notice, never resend',async({page})=>{
   const calls=await fixture(page,{allowFull:true,fullOutcome:'invalid'})
@@ -717,13 +751,14 @@ test('unmarked Ready material has explicit owner declaration and never retries o
   const calls=await fixture(page,{outcome:'undeclared',consent:false,documentTitle:'Syllabus Academic Reading.docx'})
   await ask(page)
   const terminal=bubble(page)
+  await expect(page.locator('.sc-v3-document .sc-v3-doc-kind')).toHaveText('Material')
   await expect(terminal.getByRole('alert')).toContainText('not marked as a syllabus')
   await terminal.getByRole('button',{name:'Course materials'}).click()
   await expect(page.getByText('Material (not marked as syllabus)')).toBeVisible()
   await page.getByRole('button',{name:'Mark as syllabus'}).click()
   await expect(page.getByRole('dialog')).toContainText('AI consent is separate')
   await page.getByRole('dialog').getByRole('button',{name:'Mark as syllabus'}).click()
-  await expect(page.getByText('Syllabus',{exact:true})).toBeVisible()
+  await expect(page.locator('#documents').getByText('Syllabus',{exact:true})).toBeVisible()
   expect(calls.declarations).toHaveLength(1)
   expect(calls.auto).toHaveLength(1)
   expect(calls.external).toHaveLength(0)
@@ -731,6 +766,7 @@ test('unmarked Ready material has explicit owner declaration and never retries o
   expect(calls.consent).toHaveLength(0)
   await page.getByRole('button',{name:'Chat',exact:true}).click()
   await expect(terminal.getByRole('alert')).toContainText('The question was not resent.')
+  await expect(page.locator('.sc-v3-document .sc-v3-doc-kind')).toHaveText('Syllabus')
   await expect(page.locator('.sc-v3-status')).not.toContainText('Mark file as syllabus')
   expect(calls.auto).toHaveLength(1)
 })
@@ -751,4 +787,36 @@ test('clear filename suggests visible editable declaration, ordinary files stay 
   expect(calls.declarations).toHaveLength(0)
   expect(calls.auto).toHaveLength(0)
   expect(calls.external).toHaveLength(0)
+})
+
+
+for (const width of [375,1440]) {
+  test('default Auto explains local-first and requires no mode change · '+width,async({page})=>{
+    await page.setViewportSize({width,height:width===375?812:900})
+    const calls=await fixture(page)
+    const mode=answerMode(page)
+    await expect(mode).toHaveValue('auto')
+    await expect(mode).toHaveAccessibleDescription(/Answers from course materials first; AI when needed/)
+    await expect(page.locator('.sc-v3-document .sc-v3-doc-kind')).toHaveText('Syllabus')
+    await ask(page)
+    await expect(page.getByText(localReply.text,{exact:true})).toBeVisible()
+    expect(calls.auto).toHaveLength(1)
+    expect(calls.local).toHaveLength(0)
+    expect(calls.external).toHaveLength(0)
+  })
+}
+
+test('missing external consent opens the existing privacy sheet without sending or changing the draft',async({page})=>{
+  const calls=await fixture(page,{consent:false})
+  const open=page.getByRole('button',{name:'AI and privacy',exact:true})
+  await expect(open).toBeVisible()
+  await page.locator('#sc-chat-question').fill('A private unsent question')
+  await open.click()
+  await expect(page.locator('dialog.sc-v3-sheet')).toBeVisible()
+  await expect(page.getByRole('link',{name:'All AI and privacy settings'})).toHaveAttribute('href','/app/settings#ai-privacy')
+  await page.keyboard.press('Escape')
+  await expect(page.locator('#sc-chat-question')).toHaveValue('A private unsent question')
+  expect(calls.auto).toHaveLength(0)
+  expect(calls.external).toHaveLength(0)
+  expect(calls.consent).toHaveLength(0)
 })

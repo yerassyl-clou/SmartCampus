@@ -607,6 +607,17 @@ class PGPublicWriter:
             return public
         return await run_in_threadpool(self._account,source,mark,"discarded",result.input_tokens,result.output_tokens,latency)
 
+    def _parent_current(self,db):
+        # Explicit public API is unchanged. A separately constructed private
+        # Auto writer overrides this with the exact committed parent fence.
+        return True
+
+    def _persist_checked(self,db,source,live,result,answer):
+        checked=CheckedDelivery("axforge",MODEL,result.input_tokens,result.output_tokens,live.fingerprint,"",answer)
+        payload=AssistantQuestion(question=_LABELS[self.language][self.intent],locale=self.language,document_id=str(source.document))
+        return _persist_verified(db,actor=self.actor,key=self.key,thread=source.thread,payload=payload,
+                                 source=live,checked=checked,witnessed_metadata=True)
+
     def _publish(self,source,mark,result,latency):
         if not self._bound_positive(): return None
         left=min(4000,int((self.deadline-self.s.mono())*1000))
@@ -614,6 +625,8 @@ class PGPublicWriter:
             return None
         with self.s.tx(self.actor,consent=True) as db:
             db.execute("SELECT set_config('statement_timeout',%s,true)",(str(left)+"ms",))
+            if self._parent_current(db) is not True:
+                return None
             r=db.execute("SELECT smartcampus_private.public_axforge_publication_scope(%s,%s,%s,%s) AS ok",
                          (source.operation,mark.receipt,self.params,mark.wire_digest)).fetchone()
             if _value(r,"ok") is not True:
@@ -629,10 +642,7 @@ class PGPublicWriter:
             answer=prepare_public_history(result,source,self.wire,live,self.language)
             if not answer:
                 return None
-            checked=CheckedDelivery("axforge",MODEL,result.input_tokens,result.output_tokens,live.fingerprint,"",answer)
-            payload=AssistantQuestion(question=_LABELS[self.language][self.intent],locale=self.language,document_id=str(source.document))
-            meta=_persist_verified(db,actor=self.actor,key=self.key,thread=source.thread,payload=payload,
-                                   source=live,checked=checked,witnessed_metadata=True)
+            meta=self._persist_checked(db,source,live,result,answer)
             try:
                 ack=db.execute("SELECT smartcampus_private.complete_axforge_public(%s,%s,%s,%s,%s,%s,%s,%s,%s) AS result",
                     (source.operation,mark.receipt,UUID(meta["id"]),self.params,mark.wire_digest,result.outcome,

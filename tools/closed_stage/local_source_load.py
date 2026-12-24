@@ -63,17 +63,16 @@ def workload(client, tokens, db):
             assert data["citations"][0]["quote"] == quote
         return reply
 
-    # Fail on *even resolving* an external writer in the source-bound lane.
-    # Keep a separate narrow spy for the later legacy unscoped control.
+    # Fail on *even resolving* an external writer for these arbitrary
+    # private-source questions, including the unscoped legacy control.
+    # The professional public-help-only route has separate native tests.
     original_writer, original_select = pg_chat._ordinary_groq_writer, pg_chat.select_answer
-    legacy = False
     resolutions = 0
 
     def forbidden_writer():
         nonlocal resolutions
         resolutions += 1
-        assert legacy, "guaranteed local attempted external writer resolution"
-        return None
+        raise AssertionError("local/private-source question attempted external writer resolution")
 
     def forbidden_select(*args, **kwargs):
         raise AssertionError("external selection attempted")
@@ -128,18 +127,18 @@ def workload(client, tokens, db):
         assert ordinary(users[10]).status_code==429
         assert resolutions == 0
 
-        # Unscoped general lane retains independent four global starts.
-        legacy = True
+        # Unscoped general lane retains independent four global starts,
+        # but arbitrary questions cannot enter professional Groq writer
+        # resolution even when the local reader has no exact help intent.
         for index,user in enumerate(users[:5]):
             response = post(user,fixtures[user][0],dict(question=question,locale="en"))
             assert response.status_code==(200 if index<4 else 429)
-        assert resolutions == 4
+        assert resolutions == 0
         assert db.execute("SELECT count(*) FROM smartcampus_private.chat_window").fetchone()[0] == 4
         assert db.execute("SELECT count(*) FROM smartcampus_private.syllabus_window").fetchone()[0] == 60
         db.execute("UPDATE smartcampus_private.syllabus_window SET started_at=now()-interval '61 seconds'")
-        legacy = False
         assert ordinary(users[10]).status_code==200
-        assert resolutions == 4
+        assert resolutions == 0
         assert db.execute("SELECT count(*) FROM smartcampus_private.syllabus_window").fetchone()[0] == 1
 
         # Exercise both incident shapes through the real production-capable
@@ -168,7 +167,7 @@ def workload(client, tokens, db):
             assert [cite["quote"] for cite in answer["citations"]] == expected, answer
             assert [cite["page_or_section"] for cite in answer["citations"]] == locators, answer
             assert {cite["document_id"] for cite in answer["citations"]} == {selected}, answer
-        assert resolutions == 4
+        assert resolutions == 0
         assert db.execute("SELECT count(*) FROM smartcampus_private.syllabus_window").fetchone()[0] == 3
         assert db.execute("SELECT count(*) FROM public.ai_usage_ledger").fetchone()[0] == 0
         assert db.execute("SELECT count(*) FROM smartcampus_private.assistant_attempts").fetchone()[0] == 0
