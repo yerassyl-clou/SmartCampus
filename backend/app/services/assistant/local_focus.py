@@ -107,8 +107,9 @@ def _code_header(line):
     from ..grading import CATEGORY,_GRADE_LABELS
     if row:=re.fullmatch(r"([^|]+)\s*\|\s*[0-9]+(?:[.,][0-9]+)?\s*%?",line):
         label=row[1].strip().casefold()
-        if (label in _GRADE_LABELS or
-                re.fullmatch(r"[^\W\d_]+",label) and CATEGORY.fullmatch(label)):
+        if (label in _GRADE_LABELS
+                or re.fullmatch(r"[^\W\d_]+",label) and CATEGORY.fullmatch(label)
+                or re.fullmatch(r"(?:lectures?|seminars?|tutorials?|practicals?)",label)):
             return None
     m=_COURSE_CODE_HEAD.fullmatch(line)
     if not m or m["letters"].casefold() in _NOT_COURSE_CODE:

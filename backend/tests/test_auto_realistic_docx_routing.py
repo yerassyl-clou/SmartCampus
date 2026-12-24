@@ -319,7 +319,8 @@ def test_pure_legacy_auto_renderers_never_acquire_broad_runtime_authority(monkey
     assert not assessed.external_eligible and not assessed.broad_cf_only
 
 
-@pytest.mark.parametrize("label",["Essay","Homework","Coursework","Report","Practice"])
+@pytest.mark.parametrize("label",["Essay","Homework","Coursework","Report","Practice",
+                                  "Lecture","Lectures","Seminars","Tutorials","Practicals"])
 def test_exact_academic_category_numeric_row_is_not_foreign_course_code(label):
     from backend.app.services.assistant.local_focus import _code_header,_current_scope
     # A typed activity-hours table is not itself a grade table. Its exact
@@ -336,7 +337,7 @@ def test_exact_academic_category_numeric_row_is_not_foreign_course_code(label):
 
 
 @pytest.mark.parametrize("text",["math | 201","math201","essay 35 | foreign subject",
-                                  "homework35 | foreign title","biology | 201","coursework 35"])
+                                  "homework35 | foreign title","biology | 201","coursework 35","lectures 24 | foreign title"])
 def test_exact_academic_exception_does_not_hide_real_code_or_title(text):
     from backend.app.services.assistant.local_focus import _code_header
     assert _code_header(text) is not None

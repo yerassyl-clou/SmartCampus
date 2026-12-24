@@ -46,8 +46,16 @@ _UNTITLED_SYLLABUS = re.compile(r"^(?:syllabus|course syllabus|силлабус|
 _UNTITLED_GRADE = re.compile(r"^(?:\d{1,2}(?:\.\d{1,2})*\.?\s+)?(?:course (?:assessment|grading|evaluation)|"
                             r"(?:assessment|grading) (?:breakdown|weights)|распределение баллов|бағалау салмақтары)\s*[:.]?$",re.I)
 _PLAIN_PREREQUISITE = re.compile(r"^(?:course )?prerequisites?\s*[:.]?$",re.I)
+_BACKGROUND_PREPARATION = re.compile(
+    r"^(?:a )?(?:basic|foundational|introductory) (?:understanding|knowledge|familiarity|experience)\b"
+    r"[^.!?\r\n]{3,160}\b(?:is|are) (?:sufficient|required|recommended|adequate)(?: (?:preparation|background))?\."
+    r"(?: No [^.!?\r\n]{2,95} is required\.)?$",re.I)
+_BACKGROUND_FOREIGN = re.compile(
+    r"\b(?:another|other|different|prerequisite) (?:course|subject|discipline)|"
+    r"\b(?:course|subject|discipline) (?:named|titled|called)\b|(?<!\w)[A-Z]{2,10}[ -]?\d{2,5}(?!\w)",re.I)
 _NO_PREREQUISITE = re.compile(r"^(?:none|n/?a|no|not required|no prerequisites?|no prior (?:coursework|study|knowledge|experience) is required|нет|не требуется|жоқ)\s*[.!]?$",re.I)
 _WORKLOAD_LABEL = re.compile(r"^(?:lectures?|lecture hours?|practical sessions?|practical hours?|seminars?|contact hours?|independent work|self study|laboratory hours?)$",re.I)
+_EARLY_MODULE_CODE = re.compile(r"^(?:module|course|discipline|subject) code\s*[:|–—-]?\s*(?P<code>[A-Z]{2,10}[- ]?\d{2,5}[A-Z]?)$",re.I)
 _EARLY_METADATA = re.compile(r"^(?:instructor|lecturer|contact|teacher|преподаватель|оқытушы)\b",re.I)
 _NAMED = re.compile(r'["“«]([^"”»\r\n]+)["”»]\s+(?:course|subject|discipline)\s+(?:aims? to|is designed to|introduces|covers|focuses on)\s+[^\r\n]+',re.I)
 _TABLE = re.compile(r"^table:(\d+),row:(\d+)$")
@@ -233,6 +241,15 @@ def _current_root(source,course_title,*,allow_untitled=False):
                     or _LOCAL_OVERVIEW_ALTERNATE_COURSE.search(line)
                     or _different_assessment_target(raw,name) or _focused_stale_section(raw)):
                 block_stop=True;break
+            if typed_code:=_EARLY_MODULE_CODE.fullmatch(raw.strip()):
+                # A typed code is structural identity, whether Word used a
+                # space or hyphen. Never silently cross a second distinct
+                # labelled code, including in the titleless front matter.
+                code_key=re.sub(r"[- ]","",typed_code["code"]).casefold()
+                if (known_code and code_key!=known_code) or (content and not known_code):
+                    block_stop=True;break
+                known_code=code_key;pending_code=False
+                previous=line;continue
             if label:=_COURSE_CODE_LABEL.fullmatch(line):
                 value=(label["value"] or "").strip()
                 code=_code_header(value) if value else None
@@ -344,13 +361,25 @@ def _after_plain_prerequisites(source,root,index,by_id):
     bounded skip never emits prerequisite text, and must encounter a short
     exact course-level heading followed immediately by declarative course
     prose in consecutive original paragraphs inside the verified source prefix.
-    The optional preceding field must explicitly say no prerequisite; any
-    named or ambiguous prerequisite leaves this rescue closed.
+    The optional preceding field must explicitly say no prerequisite or
+    describe generic educational preparation without another course/code.
+    An immediately adjacent direct course-subject paragraph may itself prove
+    its role. Named or ambiguous prerequisites leave this rescue closed.
     """
+    observed_preparation=None
     for j in range(index+1,min(index+5,len(root.blocks)-1)):
         heading=root.blocks[j]
         if not _inside_root(source,heading,root.scope,by_id):return None
         raw=heading.text.strip()
+        if observed_preparation is not None and _direct_course_prose(raw):
+            # Positive self-reference immediately after an independently
+            # typed generic background/no-prerequisite paragraph; no bare
+            # prerequisite course title, no inferred title, no skipped
+            # intervening section. Only the actual course prose is quoted.
+            a,b=_PARAGRAPH.fullmatch(observed_preparation.locator),_PARAGRAPH.fullmatch(heading.locator)
+            if (a and b and int(b[1])==int(a[1])+1 and _refs_before(source,heading,root.scope,by_id)):
+                return raw,heading.refs
+            return None
         if _DESCRIPTION.fullmatch(raw):
             following=root.blocks[j+1]
             a,b=_PARAGRAPH.fullmatch(heading.locator),_PARAGRAPH.fullmatch(following.locator)
@@ -362,10 +391,15 @@ def _after_plain_prerequisites(source,root,index,by_id):
             return None
         # Do not cross another substantive section or use arbitrary
         # prerequisite prose to manufacture a new course-level identity.
-        if not _PARAGRAPH.fullmatch(heading.locator) or not _NO_PREREQUISITE.fullmatch(raw):
+        if (not _PARAGRAPH.fullmatch(heading.locator)
+                or observed_preparation is not None
+                or not _refs_before(source,heading,root.scope,by_id)
+                or not (_NO_PREREQUISITE.fullmatch(raw)
+                        or (_BACKGROUND_PREPARATION.fullmatch(raw) and not _BACKGROUND_FOREIGN.search(raw)))):
             # A named prerequisite can be a different course. Do not
             # cross its prose to publish a later possibly foreign aim.
             return None
+        observed_preparation=heading
     return None
 
 
@@ -382,7 +416,11 @@ def local_root_overview_answer(source,locale,course_title):
         if (_SCOPE_STOP.match(_key(block.text)) or _OVERVIEW_SUBSECTION.match(_key(block.text))) and not _DESCRIPTION.match(block.text.strip()):
             # Ordinary leading metadata is not a sibling course, and is not
             # included in the answer. Never step over a substantive section.
-            if root.name is None and not candidates and _EARLY_METADATA.match(_key(block.text)):continue
+            if root.name is None and not candidates and not direct:
+                if _EARLY_METADATA.match(_key(block.text)):continue
+                # Explicit early code-label front matter, not an arbitrary
+                # Module/Week heading. Do not infer or display a title.
+                if i<12 and _EARLY_MODULE_CODE.fullmatch(block.text.strip()):continue
             if not candidates and not direct and _PLAIN_PREREQUISITE.fullmatch(block.text.strip()):
                 if adjacent:=_after_plain_prerequisites(source,root,i,by_id):
                     candidates.append(adjacent)
