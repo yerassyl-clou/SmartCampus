@@ -66,13 +66,18 @@ export function useAssistant({client,courseId,conversation,readRows,readyVersion
     return ()=>window.removeEventListener('pageshow',restore)
   },[scope])
 
-  const resetAt = status?.resetsAt
+  const resetAt=status?.resetsAt
+  const budgetResetAt=status?.budget?.resetsAt
   useEffect(()=>{
-    const elapsed = Date.parse(resetAt) - Date.now()
-    if (!Number.isFinite(elapsed) || elapsed < -1000 || elapsed > 86400000) return
-    const timer = setTimeout(recheck, Math.max(0, elapsed) + 1200)
+    // The legacy technical request window and the provider's real daily
+    // resource window can reset at different times.
+    const now=Date.now()
+    const timers=[resetAt,budgetResetAt].map(value=>Date.parse(value)-now)
+      .filter(ms=>Number.isFinite(ms) && ms>=-1000 && ms<=86400000)
+    if (!timers.length) return
+    const timer=setTimeout(recheck,Math.max(0,Math.min(...timers))+1200)
     return ()=>clearTimeout(timer)
-  },[scope,resetAt])
+  },[scope,resetAt,budgetResetAt])
 
   useEffect(()=>()=>{
     writeController.current?.abort()
@@ -145,6 +150,7 @@ export function useAssistant({client,courseId,conversation,readRows,readyVersion
   return {
     eligible, readySyllabuses, staleInventory, status, checking, active, localOnly, localSelected, resolvingDefault, choose, docs, selectedDoc, selected, allowRecent, includeRecent,
     recheck, consent, write, consentEpoch,
+    explicitSyllabus:prefs.selected ? {id:prefs.selected,version:prefs.selectedVersion} : null,
     clearDocs:()=>{
       setDocuments({scope,readyVersion,loading:true})
       refreshDocs(value=>value+1)
@@ -167,7 +173,7 @@ function ReceiverList({recipients,a}) {
   </>
 }
 
-export function AssistantPanel({value,locale,locked}) {
+export function AssistantPanel({value,locale,locked,auto=false}) {
   const a = key=>assistantLabel(locale,key)
   const {status,checking,active,resolvingDefault,choose,docs,selectedDoc,selected,clearDocs,
     allowRecent,includeRecent,consent,write}=value
@@ -210,18 +216,18 @@ export function AssistantPanel({value,locale,locked}) {
     <label className="sc-assistant-toggle">
       <input type="checkbox" checked={active} disabled={locked || (!active && (!status?.available || checking))}
         onChange={event=>choose({active:event.target.checked,includeRecent:false})} />
-      <strong>{a('title')}</strong>
+      <strong>{a(auto?'autoExternal':'title')}</strong>
     </label>
-    {active && !drill && <Action disabled={locked} onClick={()=>choose({active:false,includeRecent:false})}>{a('ordinaryMode')}</Action>}
+    {active && !drill && <Action disabled={locked} onClick={()=>choose({active:false,includeRecent:false})}>{a(auto?'autoOnlyLocal':'ordinaryMode')}</Action>}
     {canManage && <Action disabled={checking || write.pending} onClick={()=>consent(false)}>{drill?'Withdraw rehearsal consent':a('revoke')}</Action>}
     </div>
     {!!write.error && <p role="alert" className="sc-error">{a('consentError')}</p>}
     {active && !status?.available && <p role="status">{a('unavailable')}</p>}
     {active && status?.available && <>
-      <p className="sc-assistant-usage" aria-live="polite">
+      {status.budget===undefined && <p className="sc-assistant-usage" aria-live="polite">
         {a('usage').replace('{used}',status.used).replace('{limit}',status.limit)}
         <small> · {a('reset').replace('{time}', localReset(status.resetsAt,locale))}</small>
-      </p>
+      </p>}
       {status.used>=status.limit && <p role="status">{a('dailyLimit')}</p>}
       {!onlyReady && !!docs.items?.length && <label className="sc-assistant-document">
         <span className={compact?'sc-sr':undefined}>{a('document')}</span>

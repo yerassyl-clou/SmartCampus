@@ -27,7 +27,8 @@ def make_bound(source,grant,env):
                approval_sha=grant.approval_sha,notice_sha=DIGEST)
     revoke={k:guard[k] for k in ("dpl","sha","ref","base_revoke")}
     row={k:getattr(source,k) for k in ("source_fingerprint","canonical_sections")}
-    row.update(document_id=source.document,edition_id=source.edition,consent_epoch=source.accept_epoch,withdrawable=True)
+    row.update(document_id=source.document,edition_id=source.edition,consent_epoch=source.accept_epoch,
+               consent_notice_sha=DIGEST,withdrawable=True)
     return b.Bound(revoke,guard,row,grant,object())
 
 
@@ -319,3 +320,26 @@ def test_saved_receipt_cannot_be_retargeted_to_another_document(monkeypatch):
     monkeypatch.setattr(service,"replay",lambda *_:pytest.fail("Wrong-source replay must not expose content"))
     out=run(service.public_message(str(source.actor),source.thread,UUID(int=25),"assessment","en",source.document))
     assert out.result=="send_pending"
+
+
+@pytest.mark.parametrize("digest",[None,"465d22c360fe0c85e4d99d5684c28a53cbe5a431f927ba1d48fca0f868e21b1e"])
+def test_stale_or_unknown_consent_digest_never_claims_or_looks_accepted(monkeypatch,digest):
+    env,source,grant=case()
+    prior=make_bound(source,grant,env)
+    prior.row["consent_notice_sha"]=digest
+    svc=b.ProductionPublicService(env,{},platform=lambda _:True)
+    monkeypatch.setattr(svc,"current",lambda *_:prior)
+    async def available(*_):
+        return True
+    monkeypatch.setattr(svc,"positive_available",available)
+    seen=[]
+    def query(actor,sql,args,*,consent):
+        assert "write_axforge_public_consent" in sql and args[2] is False and consent is False
+        seen.append(sql)
+        return {"result":"revoked"}
+    monkeypatch.setattr(svc,"one",query)
+    assert run(svc.scope_status(str(source.actor),source.thread))==(True,False,True,grant.funding_mode,source.document)
+    result=run(svc.public_message(str(source.actor),source.thread,UUID(int=7),"summary","en",source.document))
+    assert result.result=="disabled" and not seen
+    assert run(svc.save_consent(str(source.actor),source.thread,UUID(int=8),False))
+    assert len(seen)==1

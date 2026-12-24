@@ -10,21 +10,25 @@ from contextvars import ContextVar
 from hashlib import sha256
 from inspect import Parameter, signature
 import json
+import math
 import re
 import time
 
 from ...data.assistant_pg import RecipientNotice
 from ...data.assistant_runtime_pg import ExternalRuntime
 from .catalog import ServerRouteCatalog, VerifiedCapacity
+from .contracts import WireRequest, WireReply
+from .timing import REQUEST_SECONDS
 from .diagnostics import capture_preview_diagnostics
 from .preview_binding import _json_pairs, _preview_bound, preview_revocation_assistant
-from .preview_fixture_v2 import QUESTION, HeldPreviewV2Assistant, held_preview_v2_fixture_guard
+from .preview_fixture_v2 import PROOF_ENV, QUESTION, HeldPreviewV2Assistant, held_preview_v2_fixture_guard
+from .prompt import SYSTEM_VERSION, CLOUDFLARE_COMPACT_SYSTEM, CLOUDFLARE_COMPACT_SYSTEM_VERSION
+from .orchestrator import RoutingStop
 from .providers import cloudflare
-from .providers._http import send_once
+from .providers._http import _validate_binding, send_once
 from .routing_v2 import CANDIDATES, SyntheticRouteEvidence, SyntheticRoutingPlan
 from .service import SynchronousAssistant
 
-PROOF_ENV = "SMARTCAMPUS_ASSISTANT_PREVIEW_V2_CLOUDFLARE_PROOF"
 QA_RECIPIENT = "cloudflare.glm47.flash.v2qa"
 PRIVACY_SUMMARY = (
     "In this protected Preview test, Cloudflare Workers AI receives the full extracted text "
@@ -47,10 +51,15 @@ _ACCOUNT = re.compile(r"[0-9a-f]{32}\Z", re.ASCII)
 
 
 _sent_fingerprint = ContextVar("preview_route_receipt", default=None)
+_compact_marked_request = ContextVar("compact_preview_marked_request", default=None)
 
 
-def _preview_send(request, *, timeout_seconds):
-    reply = send_once(request, timeout_seconds=timeout_seconds)
+def _preview_send(request, *, timeout_seconds, body_admission=None, deadline_alive=None):
+    if body_admission is None:
+        reply = send_once(request, timeout_seconds=timeout_seconds)
+    else:
+        reply = send_once(request, timeout_seconds=timeout_seconds, body_admission=body_admission,
+                          deadline_alive=deadline_alive)
     if request.provider == "cloudflare" and reply.status_code == 200:
         auth = request.headers.get("Authorization", "")
         if auth.startswith("Bearer ") and len(auth) >= 23 and auth.isascii():
@@ -72,6 +81,7 @@ class _DiagnosedFixtureAssistant(HeldPreviewV2Assistant):
     def ask(self, *, actor, key, thread_id, payload):
         import os
         token = _sent_fingerprint.set(None)
+        marked_token = _compact_marked_request.set(None)
         try:
             with capture_preview_diagnostics():
                 result = super().ask(actor=actor, key=key, thread_id=thread_id, payload=payload)
@@ -88,6 +98,7 @@ class _DiagnosedFixtureAssistant(HeldPreviewV2Assistant):
                     pass  # Missing evidence prevents signing, never repeat a send.
             return result
         finally:
+            _compact_marked_request.reset(marked_token)
             _sent_fingerprint.reset(token)
 
 
@@ -99,7 +110,16 @@ def _profile(raw, now, fixture_deadline):
         row = json.loads(raw, object_pairs_hook=_json_pairs)
     except (ValueError, UnicodeError, RecursionError):
         return None
-    if type(row) is not dict or row.keys() != _FIELDS:
+    if type(row) is not dict:
+        return None
+    # Legacy proof bytes retain the original exact field set, never compact by
+    # default. The only new profile is explicitly reviewed in this same proof.
+    if row.keys() == _FIELDS:
+        prompt_version = SYSTEM_VERSION
+    elif row.keys() == _FIELDS | {"prompt_version"} and type(row["prompt_version"]) is str \
+            and row["prompt_version"] == CLOUDFLARE_COMPACT_SYSTEM_VERSION:
+        prompt_version = CLOUDFLARE_COMPACT_SYSTEM_VERSION
+    else:
         return None
     provider, model, operator = (row[k] for k in ("provider", "model", "operator"))
     account, summary = row["expected_account_id"], row["privacy_summary"]
@@ -127,7 +147,7 @@ def _profile(raw, now, fixture_deadline):
     notice = RecipientNotice(provider, model, operator, summary)
     capacity = VerifiedCapacity(provider, model, operator, maximum, context, output, expiry,
                                 _preview_bound, allow_ordinary=False, expected_account_id=account)
-    return evidence, notice, capacity
+    return evidence, notice, capacity, prompt_version
 
 
 def preview_assistant_v2(env: Mapping[str, str], *, clock=time.time):
@@ -160,7 +180,7 @@ def preview_assistant_v2(env: Mapping[str, str], *, clock=time.time):
     selected = _profile(raw, clock(), deadline)
     if selected is None:
         return None
-    evidence, notice, capacity = selected
+    evidence, notice, capacity, prompt_version = selected
 
     def pinned_clock():
         # Changing manifest, toggling revoke or reaching either deadline
@@ -173,7 +193,8 @@ def preview_assistant_v2(env: Mapping[str, str], *, clock=time.time):
 
     # The same composed gate wraps status/consent/asks, pre-candidate and the
     # normal runtime's begin, mark and pre-publication revalidation.
-    gate = held_preview_v2_fixture_guard(env, clock=pinned_clock)
+    gate = held_preview_v2_fixture_guard(env, clock=pinned_clock, prompt_version=prompt_version,
+                                         prompt_proof=raw if prompt_version == CLOUDFLARE_COMPACT_SYSTEM_VERSION else None)
     if gate is None:
         return None
     recipient = evidence.recipient_id
@@ -190,9 +211,77 @@ def preview_assistant_v2(env: Mapping[str, str], *, clock=time.time):
             return SyntheticRoutingPlan({})
         return plan
 
+    class _PinnedPromptRuntime(ExternalRuntime):
+        def _expected_system(self, request):
+            if not gate.compact_cloudflare:
+                return super()._expected_system(request)
+            # Exact held source, actor, notice, model and live proof pin. An
+            # expired/rotated compact proof is a stop, never a legacy downgrade.
+            if (self.prepared is None or self.prepared.preview_fixture_guard is not gate
+                    or self.prepared.recipient_ids != (recipient,)
+                    or request.provider != _PIN.provider or request.model != _PIN.model
+                    or not gate.allows_prepared(str(self.actor), self.payload, self.prepared)):
+                raise RoutingStop("assistant_disabled")
+            return CLOUDFLARE_COMPACT_SYSTEM
+
+        def mark(self, attempt, request):
+            if not gate.compact_cloudflare:
+                return super().mark(attempt, request)
+            _compact_marked_request.set(None)
+            result = super().mark(attempt, request)
+            # Native mark returns None only after successful transaction exit.
+            # Do not throw if the gate changed during commit: settlement, not
+            # unmarked abandonment/refund, owns that post-commit uncertainty.
+            if result is None:
+                _compact_marked_request.set((gate, request, str(self.actor), self.payload, self.prepared))
+            return result
+
+    def compact_send(request, *, timeout_seconds):
+        started = time.monotonic()
+        receipt = _compact_marked_request.get()
+        _compact_marked_request.set(None)  # single use, even on failure
+        denied = WireReply(error_class="uncertain", delivery_uncertain=True)
+        if (receipt is None or receipt[0] is not gate or receipt[1] is not request
+                or type(request) is not WireRequest or type(timeout_seconds) not in (int, float)
+                or not math.isfinite(timeout_seconds) or not 0 < timeout_seconds <= REQUEST_SECONDS):
+            return denied
+        _, _, actor, payload, prepared = receipt
+
+        def alive():
+            return time.monotonic() - started < timeout_seconds and gate.ready(actor)
+
+        def admitted():
+            try:
+                if (not alive() or prepared.preview_fixture_guard is not gate
+                        or prepared.recipient_ids != (recipient,)
+                        or not gate.allows_prepared(actor, payload, prepared)
+                        or request.provider != _PIN.provider or request.model != _PIN.model
+                        or request.policy.operator != _PIN.operator
+                        or request.url != f"https://api.cloudflare.com/client/v4/accounts/{capacity.expected_account_id}/ai/run/{_PIN.model}"
+                        or not gate.allows_prompt(actor, prepared, request.prompt.system, request.prompt.user)):
+                    return False
+                _validate_binding(request, now=clock())
+                return alive()
+            except Exception:
+                # This is the last send barrier after a committed marker.
+                # Even a local failure retains its hold and never retries.
+                return False
+
+        if not admitted():
+            return denied
+        remaining = timeout_seconds - (time.monotonic() - started)
+        if not 0 < remaining <= timeout_seconds:
+            return denied
+        # Reuse the existing physical Cloudflare fence (no long-read widening).
+        # It checks the live proof before connect and each TLS header/body write,
+        # after the real transport's sealed-request shape validation.
+        return _preview_send(request, timeout_seconds=remaining, body_admission=admitted,
+                             deadline_alive=alive)
+
     service = SynchronousAssistant(
         {recipient: notice}, gate.wrap_catalog(single_cloudflare),
-        hooks_factory=gate.wrap_runtime(ExternalRuntime), enabled=True,
-        send=_preview_send, production_scope=False, synthetic_routing_v2=True, preview_fixture_guard=gate,
+        hooks_factory=gate.wrap_runtime(_PinnedPromptRuntime), enabled=True,
+        send=compact_send if gate.compact_cloudflare else _preview_send,
+        production_scope=False, synthetic_routing_v2=True, preview_fixture_guard=gate,
     )
     return _DiagnosedFixtureAssistant(gate, service, revoke)

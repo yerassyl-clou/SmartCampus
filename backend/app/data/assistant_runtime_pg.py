@@ -31,7 +31,7 @@ _SKIP = frozenset((
 ))
 _REPLAY_RECEIPT_CODES = frozenset((
     "provider_limit", "provider_context_limit", "provider_minute_limit", "provider_daily_limit",
-    "invalid_output",
+    "invalid_output", "assistant_personal_budget_limit",
 ))
 _SETTLED = frozenset(("invalid", "blocked", "rejected", "uncertain"))
 _DEFINITE = frozenset(("rate_limit", "provider_unavailable", "auth", "skipped_billing"))
@@ -48,13 +48,21 @@ def _stop(code):
     if code in {"resource_missing", "text_incomplete"}:
         raise RoutingStop("source_missing" if code == "resource_missing" else "source_changed")
     if code in {"assistant_consent_required", "assistant_disabled", "assistant_daily_limit",
-                "assistant_rate_limit", "operation_conflict", "assistant_notice_changed", "assistant_follow_up_changed"}:
+                "assistant_rate_limit", "assistant_personal_budget_limit", "operation_conflict",
+                "assistant_notice_changed", "assistant_follow_up_changed"}:
         if code == "assistant_notice_changed":
             raise RoutingStop("assistant_consent_required")
         raise RoutingStop(code)
     if code in {"session_required", "workspace_denied", "consent_required"}:
         raise RoutingStop("access_denied")
     raise RoutingStop("operation_pending")
+
+
+def _known_fair_share_pre_wire_denial(code):
+    return code in _SKIP or code in {
+        "assistant_personal_budget_limit", "assistant_daily_limit", "assistant_disabled",
+        "assistant_notice_changed", "assistant_consent_required", "operation_conflict", "resource_missing",
+    }
 
 
 def _explicit_pairs(pairs):
@@ -175,6 +183,12 @@ class ExternalRuntime:
             _stop("operation_conflict")
         return op, saved["result"]
 
+    def _expected_system(self, request):
+        # Default, legacy and protected synthetic callers retain the exact
+        # original prompt. Only the reviewed signed canonical CF composition
+        # may override this to its one fixed compact template.
+        return SYSTEM
+
     def _check_wire(self, request):
         if self.prepared is None or self.operation is None:
             _stop("operation_conflict")
@@ -195,7 +209,7 @@ class ExternalRuntime:
                 if not expected or not isinstance(got, list) or any(not isinstance(pair, list)
                         or any(type(n) is not int for n in pair) for pair in got) or got != expected:
                     _stop("assistant_follow_up_changed")
-            if (request.prompt.system != SYSTEM or not isinstance(obj, dict)
+            if (request.prompt.system != self._expected_system(request) or not isinstance(obj, dict)
                     or set(obj) != keys
                     or obj["locale"] != self.payload.locale
                     or obj["syllabus_text"] != self.prepared.source.full_text
@@ -224,6 +238,7 @@ class ExternalRuntime:
 
     def begin(self, request):
         prompt_day = self._check_wire(request)
+        observed_denial = None
         try:
             with transaction(self.actor, consent=True) as db:
                 self._configure_timeout(db)
@@ -233,18 +248,36 @@ class ExternalRuntime:
                                     operator=request.policy.operator)
                 result = db.execute("""
                     WITH quota_reasons AS MATERIALIZED (
-                        SELECT set_config('smartcampus.assistant_quota_result_version','2',true) AS version
+                        SELECT set_config('smartcampus.assistant_quota_result_version','2',true) AS version,
+                               set_config('smartcampus.cf_fair_share_v1_observed','0',true) AS reset_meter
+                    ), admission AS MATERIALIZED (
+                        SELECT smartcampus_private.assistant_reserve_external(%s,%s,%s,%s,%s,%s,%s) AS outcome
+                        FROM quota_reasons WHERE version='2' AND reset_meter='0'
                     )
-                    SELECT smartcampus_private.assistant_reserve_external(%s,%s,%s,%s,%s,%s,%s) AS outcome
-                    FROM quota_reasons WHERE version='2'
+                    SELECT outcome,
+                      current_setting('smartcampus.cf_fair_share_v1_observed',true)='1' AS fair_share_observed
+                    FROM admission
                     """, (self.operation, request.provider, request.model,
                             self.prepared.notice_version, self.prepared.source.fingerprint,
                             request.prompt.input_tokens, request.prompt.max_output_tokens)).fetchone()
                 code = result["outcome"] if result else None
-                if code in _SKIP:
-                    raise RoutingSkip(code)
                 if code != "ok":
-                    _stop(code)
+                    if (self.prepared.production_scope is True and request.provider == "cloudflare"
+                            and result and result.get("fair_share_observed") is True
+                            and _known_fair_share_pre_wire_denial(code)):
+                        # The revised native function has already rolled back
+                        # the provisional attempt and all quota buckets. Commit
+                        # ONLY its monotonic observation before a typed denial;
+                        # legacy or unknown results still roll back the tx.
+                        observed_denial = code
+                    elif code in _SKIP:
+                        raise RoutingSkip(code)
+                    else:
+                        _stop(code)
+            if observed_denial in _SKIP:
+                raise RoutingSkip(observed_denial)
+            if observed_denial is not None:
+                _stop(observed_denial)
             # This receipt is emitted only after the transaction committed.
             return ExternalAttempt(self.operation, request.provider, request.model, request)
         except AssistantFailure as exc:

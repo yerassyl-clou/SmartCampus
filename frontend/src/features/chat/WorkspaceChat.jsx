@@ -1,10 +1,10 @@
 import React, { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import {createPortal} from 'react-dom'
-import {AnswerText,ChatSheet,CopyAnswer,v3text} from './ChatV3.jsx'
+import {AiBudget,AnswerText,ChatSheet,CopyAnswer,v3text} from './ChatV3.jsx'
 import {localChoice,statusFor} from './chatV3State.js'
 import { Glyph } from '../../app/Glyph.jsx'
 import { Action, Loading, Reader } from '../../app/components.jsx'
-import { publicAxForgeEnabled, v2Routes } from '../../app/v2Routes.js'
+import { autoTurnsEnabled, publicAxForgeEnabled, v2Routes } from '../../app/v2Routes.js'
 import { assistantFailure, messageRow, sourceRow, threadRow } from './chatClient.js'
 import {AssistantPanel, useAssistant} from './AssistantPanel.jsx'
 import {GroqPrivacy} from './GroqPrivacy.jsx'
@@ -216,7 +216,8 @@ export function CourseChat({client, courseId, requested, t, locale, draftRef, ma
   const [attempt, setAttempt] = useState(0)
   const [question, setQuestion] = useState('')
   const [sending, setSending] = useState(false)
-  const [retrying, setRetrying] = useState(false)
+  const [turnRevision, reviseTurn] = useState(0)
+  const redrawTurn = () => reviseTurn(n=>n+1)
   const [refreshing, setRefreshing] = useState(false)
   const controller = useRef(null)
   const slot = useRef(null)
@@ -246,18 +247,23 @@ export function CourseChat({client, courseId, requested, t, locale, draftRef, ma
     }
   },[options])
 
-  const [assistantProblem,setAssistantProblem] = useState('')
   const [provisional,setProvisional] = useState(null)
   const [armedDrill,setArmedDrill] = useState(null)
   const usedDrills = useRef(new Set())
   // The slot survives URL promotion but changes on a real conversation switch.
-  const pending = slot.current?.intent
+  const turn = slot.current?.intent
+  const pending = turn && !turn.terminal ? turn : null
+  const retrying = !!pending && !sending
+  const assistantProblem = turn?.issue?.assistant ? turn.issue.key : ''
   const titles=useMemo(()=>new Map(materials?.documents?.map(doc=>[doc.id,doc.title])),[materials?.documents])
   const readyVersion = JSON.stringify(ready.map(row=>[row.id,row.version]).sort())
   const assistant = useAssistant({client,courseId,conversation:slot.current,readRows,readyVersion,readyDocuments:ready,
     pendingSourceId:pending?.fullSyllabus ? pending.input.document_id : undefined,
-    pendingOrdinary:pending?.fullSyllabus===false})
+    pendingOrdinary:!!pending && !pending.autoCandidate && pending.fullSyllabus===false})
   const localDocument=localChoice(ready,assistant.localSelected,assistant.selectedDoc)
+  const autoBuild=autoTurnsEnabled && assistant.status?.qaOnly!==true
+  const autoCandidate=autoBuild && !assistant.checking
+  const autoHydrating=autoCandidate && !!active && !pending && !slot.current?.autoProbe?.settled
 
   // Follow replies only while the student is reading the end. A tab hidden
   // with display:none has no scroll geometry and must not reset the anchor.
@@ -347,14 +353,14 @@ export function CourseChat({client, courseId, requested, t, locale, draftRef, ma
       list.removeEventListener('scroll', track)
       size.disconnect()
     }
-  }, [messages,provisional,problem,assistantProblem])
+  }, [messages,provisional,problem,turnRevision])
 
   async function loadMessages(id, signal, operation) {
     // A successful HTTP envelope is not a receipt. The key belongs to
     // one send, and an acknowledgement is meaningful only on its own page.
     let acknowledged
     const rows = await readRows(async options => {
-      const response = await client.listMessages(id, {...options, idempotencyKey:operation?.key})
+      const response = await client.listMessages(id, {...options, idempotencyKey:operation?.auto?undefined:operation?.key})
       const {items,acknowledged_id:ack} = response.data
       if (operation && ack && items.some(row=>row.id===ack && row.role==='assistant')) {
         if (acknowledged && ack!==acknowledged) throw new Error('Conflicting receipts')
@@ -365,19 +371,35 @@ export function CourseChat({client, courseId, requested, t, locale, draftRef, ma
     signal.throwIfAborted()
     const receipt = operation?.receipt
     if (receipt && acknowledged && receipt!==acknowledged) throw new Error('Receipt mismatch')
-    const confirmed = rows.some(row=>row.role==='assistant' && row.id===(acknowledged ?? receipt))
+    const confirmed = rows.some(row=>row.role==='assistant' && row.id===(acknowledged ?? receipt)) &&
+      (!operation?.auto || rows.some(row=>row.role==='user' && row.id===operation.userReceipt))
     if (receipt && !confirmed) throw new Error('Missing receipt')
     return {rows,confirmed}
   }
 
-  function confirm(entry) {
+  function confirm(entry, operation) {
+    if (slot.current!==entry || !operation || entry.intent!==operation) return
     setProvisional(null)
-    entry.text = ''
     entry.intent = null
-    setQuestion('')
-    setRetrying(false)
-    setAssistantProblem('')
+    // The current text is a different draft, even if it is identical.
+    redrawTurn()
     setProblem('')
+  }
+
+  function noteTurn(operation,key,assistant=false,{terminal=false,status=false}={}) {
+    operation.issue={key,assistant,status}
+    operation.terminal=terminal
+    redrawTurn()
+  }
+
+  function dismissTurn(entry,operation) {
+    if (slot.current!==entry || entry.intent!==operation || operation.running || entry.reading) return
+    entry.intent=null
+    if (operation.autoId) entry.dismissedAutoId=operation.autoId
+    setProvisional(null)
+    // Dismiss is only a local UI action; a possibly sent request remains on the server.
+    redrawTurn()
+    requestAnimationFrame(()=>questionField.current?.focus({preventScroll:true}))
   }
 
   function remember(rows, id) {
@@ -403,7 +425,6 @@ export function CourseChat({client, courseId, requested, t, locale, draftRef, ma
     setProvisional(null)
     setProblem('')
     setOptions(false)
-    setAssistantProblem('')
     setSending(false)
     setRefreshing(false)
     follow.current = true
@@ -427,13 +448,15 @@ export function CourseChat({client, courseId, requested, t, locale, draftRef, ma
       setActive(id)
       if (id) draftRef.current.set(lastKey,id)
       if (id && !requested) promote(id)
-      const result = id ? await loadMessages(id, signal, entry.intent) : {rows:[]}
+      const operation=entry.intent
+      const result = id ? await loadMessages(id, signal, operation) : {rows:[]}
       signal.throwIfAborted()
-      if (result.confirmed) confirm(entry)
-      setRetrying(!!entry.intent)
-      if (entry.intent?.fullSyllabus && id) setAssistantProblem(entry.intent.localFallback ?
-        entry.intent.localFailure ?? 'localRetry' : 'pending')
-      else if (entry.intent) setProblem(id?'chatRetryPending':'chatCreateFailed')
+      if (result.confirmed) confirm(entry,operation)
+      else if (operation && !operation.issue && !operation.terminal) {
+        noteTurn(operation,operation.dispatched ?
+          (operation.fullSyllabus ? 'pending' : 'sendPending') : 'chatCreateFailed',
+          operation.dispatched && operation.fullSyllabus)
+      }
       setQuestion(entry.text)
       remember(result.rows,id)
       setHistoryPhase('ready')
@@ -447,6 +470,94 @@ export function CourseChat({client, courseId, requested, t, locale, draftRef, ma
       setProblem('chatHistoryUnavailable')
     })
   }, [client, courseId, requested, attempt])
+
+  function probeAuto(entry,id,signal) {
+    const known=entry.autoProbe
+    if (known?.id===id && known.pending) return known.pending
+    if (known?.id===id && known.settled && !known.failed) return Promise.resolve({enabled:known.enabled,items:known.items??[]})
+    const checkSignal=AbortSignal.any([signal,AbortSignal.timeout(4500)])
+    const probe=entry.autoProbe={id,settled:false}
+    probe.pending=client.listAutoTurns(id,{signal:checkSignal}).catch(error=>{
+      // Old/disabled APIs are distinguishable from network uncertainty. A
+      // mixed-version submission below can only fall back to local-only.
+      if (error.status===404 && ['http','not_found','resource_missing','auto_turns_disabled'].includes(error.code))
+        return {enabled:false,items:[]}
+      throw error
+    }).then(result=>{
+      probe.enabled=result.enabled
+      probe.items=result.items
+      return result
+    },error=>{
+      probe.failed=true
+      throw error
+    }).finally(()=>{
+      probe.settled=true
+      probe.pending=null
+      if (!signal.aborted && slot.current===entry) redrawTurn()
+    })
+    return probe.pending
+  }
+
+  useEffect(()=>{
+    if (!autoCandidate || !active || !slot.current || !controller.current) return
+    const entry=slot.current,{signal}=controller.current
+    let live=true
+    void probeAuto(entry,active,signal).then(result=>{
+      if (!live || signal.aborted || slot.current!==entry) return
+      if (entry.autoProbe?.id===active) entry.autoProbe.items=[]
+      if (entry.intent) return
+      const rows=result.items.filter(row=>row.id!==entry.dismissedAutoId)
+      const row=rows.find(item=>['generating','uncertain'].includes(item.state))??rows[0]
+      if (!row) return
+      // Recovered question text is an authorised, no-store server response,
+      // not a locally persisted draft or a match by text/approximate time.
+      const operation=entry.intent={
+        key:row.id,autoId:row.id,auto:true,autoCandidate:true,dispatched:true,autoRoute:row.route,
+        input:Object.freeze({question:row.question,locale:row.locale}),
+      }
+      applyAutoIssue(operation,row)
+    }).catch(error=>{
+      if (live && !signal.aborted && slot.current===entry && [401,403].includes(error.status)) deny('denied')
+    })
+    return ()=>{live=false}
+  },[client,courseId,active,autoCandidate])
+
+  function applyAutoIssue(operation,row) {
+    if (row.state==='generating') {
+      return noteTurn(operation,row.route==='external'?'autoGenerating':'autoSearching',false,{status:true})
+    }
+    if (row.state==='uncertain') return noteTurn(operation,'sendPending')
+    const hints={auto_source_ambiguous:'autoChooseSource',auto_source_conflict:'autoChooseSource',
+      auto_source_missing:'autoSourceMissing',auto_no_evidence:'autoNoEvidence',auto_busy:'autoBusy',
+      auto_turns_disabled:'autoUnavailable'}
+    const hint=hints[row.errorCode]??({choose_source:'autoChooseSource',wait_source:'autoWaitSource',
+      local_only:'autoUnavailable'})[row.nextAction]
+    if (hint) return noteTurn(operation,hint,false,{terminal:true})
+    const typed=({upload_original:'unverifiedSource',grant_consent:'needConsent'})[row.nextAction] ??
+      assistantFailure({status:409,code:row.errorCode}).key
+    return noteTurn(operation,typed,true,{terminal:true})
+  }
+
+  async function acceptAutoRow(entry,operation,id,row,signal) {
+    if (signal.aborted || slot.current!==entry || entry.intent!==operation) return
+    if (operation.autoId && operation.autoId!==row.id) throw new Error('Auto turn receipt changed')
+    operation.autoId=row.id
+    operation.autoRoute=row.route
+    if (row.state==='completed') {
+      operation.receipt=row.assistantId
+      operation.userReceipt=row.userId
+      await refreshHistory(id)
+    } else if (row.state==='rejected' && row.question===null && row.errorCode==='resource_missing') {
+      const oldIds=new Set([operation.receipt,operation.userReceipt].filter(Boolean))
+      operation.input=Object.freeze({question:null,locale:row.locale})
+      operation.autoInput=undefined
+      operation.receipt=null
+      operation.userReceipt=null
+      if (oldIds.size) setMessages(previous=>previous?.filter(message=>!oldIds.has(message.id))??previous)
+      noteTurn(operation,'autoResultRemoved',false,{terminal:true})
+      await refreshHistory(id)
+    } else applyAutoIssue(operation,row)
+  }
 
   function promote(id) {
     routeId.current = id
@@ -473,15 +584,19 @@ export function CourseChat({client, courseId, requested, t, locale, draftRef, ma
 
   async function refreshHistory(id=active) {
     const entry = slot.current
-    if (entry.reading) return
+    if (!entry || entry.reading || !id) return
     const {signal} = controller.current
+    const operation=entry.intent
     entry.reading = true
     setRefreshing(true)
     setHistoryPhase('loading')
     setProblem('')
     try {
-      const {rows,confirmed} = await loadMessages(id, signal, entry.intent)
-      if (confirmed) confirm(entry)
+      const {rows,confirmed} = await loadMessages(id, signal, operation)
+      if (confirmed) confirm(entry,operation)
+      else if (operation && !operation.terminal) {
+        noteTurn(operation,operation.fullSyllabus?'pending':'sendPending',operation.fullSyllabus)
+      }
       remember(rows,id)
       setHistoryPhase('ready')
     } catch (error) {
@@ -495,21 +610,22 @@ export function CourseChat({client, courseId, requested, t, locale, draftRef, ma
     }
   }
 
-  async function recoverLocal(entry,operation,id,signal,observing=false) {
-    // Read-only bounded reconciliation. No external Assistant POST is ever
-    // repeated after a possibly dispatched request.
-    if (!observing) setAssistantProblem('localChecking')
+  async function recoverLocal(entry,operation,id,signal,{observing=false,readOnly=false}={}) {
+    // Readback and the one separately authorised local answer use the same
+    // original key. The explicit status control never calls a POST.
+    if (!observing) noteTurn(operation,'localChecking',true,{status:true})
     const live=()=>!signal.aborted && slot.current===entry && entry.intent===operation
-    for (const delay of observing ? [0] : [0, 350, 750, 1400]) {
-      if (delay) await new Promise(resolve=>setTimeout(resolve, delay))
+    for (const delay of observing || readOnly ? [0] : [0,350,750,1400]) {
+      if (delay) await new Promise(resolve=>setTimeout(resolve,delay))
       if (!live()) return
       let status
       const checkSignal=AbortSignal.any([signal,AbortSignal.timeout(3000)])
       try {
         const checked=await loadMessages(id,checkSignal,operation)
         if (!live()) return
+        if (checked.confirmed) confirm(entry,operation)
         remember(checked.rows,id)
-        if (checked.confirmed) return confirm(entry)
+        if (checked.confirmed) return
         status=await client.localAnswerStatus(id,{signal:checkSignal,idempotencyKey:operation.key})
         if (!live()) return
       } catch (error) {
@@ -527,16 +643,21 @@ export function CourseChat({client, courseId, requested, t, locale, draftRef, ma
       if (status.state==='no_evidence') {
         setProvisional(null)
         operation.localFailure='localNoEvidence'
-        return setAssistantProblem(operation.localFailure)
+        return noteTurn(operation,operation.localFailure,true,{terminal:true})
       }
       if (status.state!=='ready' || operation.localDispatched) continue
-      if (!ready.some(row=>row.id===operation.input.document_id)) {
+      if (!ready.some(row=>row.id===operation.input.document_id && row.version===operation.version)) {
         operation.localFailure='localUnavailable'
-        return setAssistantProblem(operation.localFailure)
+        return noteTurn(operation,operation.localFailure,true,{terminal:true})
+      }
+      if (readOnly) {
+        operation.localReady=true
+        return noteTurn(operation,'localReady',false,{status:true})
       }
       // One automatic local action per stable original key. If its ACK is
-      // lost, the next iterations only read the durable local/original state.
+      // lost, subsequent iterations only read the same original state.
       setProvisional(null)
+      operation.localReady=false
       operation.localDispatched=true
       try {
         const receipt=await client.sendLocalAnswer(id,operation.input,{signal,idempotencyKey:operation.key})
@@ -553,12 +674,18 @@ export function CourseChat({client, courseId, requested, t, locale, draftRef, ma
           'resource_missing','idempotency_conflict','invalid_request'].includes(error.code)) {
           operation.localFailure='localUnavailable'
         }
-        if (operation.localFailure) return setAssistantProblem(operation.localFailure)
+        if (operation.localFailure) return noteTurn(operation,operation.localFailure,true,{terminal:true})
       }
     }
     if (!live() || observing) return
-    setAssistantProblem(operation.localDispatched ? 'localRetry' : 'pending')
-    if (!operation.provisionalEligible || operation.provisionalDispatched || operation.localDispatched ||
+    operation.localReady=false
+    if (operation.budgetDenied && !operation.localDispatched) {
+      // A typed personal-budget denial is pre-wire. The lookup did not
+      // authorise a local write, so don't represent it as unknown delivery.
+      return noteTurn(operation,'personalBudgetLimit',true,{terminal:true})
+    }
+    noteTurn(operation,operation.localDispatched?'localRetry':'pending',true)
+    if (readOnly || !operation.provisionalEligible || operation.provisionalDispatched || operation.localDispatched ||
         operation.localFailure || !operation.notice ||
         !ready.some(row=>row.id===operation.input.document_id && row.version===operation.version)) return
     operation.provisionalDispatched=true
@@ -573,8 +700,8 @@ export function CourseChat({client, courseId, requested, t, locale, draftRef, ma
     if (!live() || epoch!==assistant.consentEpoch.current || operation.receipt) return
     setProvisional({key:operation.key,thread:id,document:operation.input.document_id,notice:operation.notice,
       version:operation.version,...excerpt})
-    // This is a bounded, foreground-only check of the *same* stable key.
-    // The excerpt is never inserted in the conversation or in a draft store.
+    // Bounded foreground-only reconciliation of the same key. A temporary
+    // excerpt is never inserted in the conversation or draft store.
     void (async ()=>{
       const expiry=AbortSignal.timeout(55000)
       for (const delay of [2000,4000,8000,15000,20000]) {
@@ -583,71 +710,124 @@ export function CourseChat({client, courseId, requested, t, locale, draftRef, ma
             operation.receipt || operation.localFailure) break
         if (operation.running || entry.reading) continue
         operation.running=true
-        try { await recoverLocal(entry,operation,id,AbortSignal.any([signal,expiry]),true) }
-        catch { /* No automatic second send from a readback failure. */ }
-        finally { operation.running=false }
+        try { await recoverLocal(entry,operation,id,AbortSignal.any([signal,expiry]),{observing:true}) }
+        catch { /* Do not retry the provider. */ }
+        finally { operation.running=false; if (live()) redrawTurn() }
       }
       setProvisional(previous=>previous?.key===operation.key ? null : previous)
     })()
   }
 
-  async function send(event) {
-    event.preventDefault()
-    const entry = slot.current
-    if (!ready.length || entry.intent?.running || entry.intent?.receipt || entry.reading || composerLocked) return
-    if (entry.intent?.localFallback) {
-      const operation=entry.intent
-      if (!active || operation.localFailure || !controller.current || controller.current.signal.aborted) return
-      const {signal}=controller.current
-      operation.running=true
-      setSending(true)
-      try { await recoverLocal(entry,operation,active,signal) }
-      finally {
-        operation.running=false
-        if (!signal.aborted) setSending(false)
+  async function checkTurn({finishLocal=false}={}) {
+    const entry=slot.current, operation=entry?.intent, id=active
+    const signal=controller.current?.signal
+    if (!id || !signal || signal.aborted || !operation || operation.terminal ||
+        operation.running || entry.reading || !operation.dispatched) return
+    if (finishLocal && !operation.localReady) return
+    operation.running=true
+    setSending(true)
+    try {
+      if (operation.auto) {
+        try {
+          const lookup=operation.autoId ? {turnId:operation.autoId} : {idempotencyKey:operation.key}
+          const row=await client.readAutoTurn(id,{...lookup,signal})
+          await acceptAutoRow(entry,operation,id,row,signal)
+        } catch(error) {
+          if (signal.aborted || slot.current!==entry || entry.intent!==operation) return
+          if ([401,403].includes(error.status)) return deny('denied')
+          noteTurn(operation,'sendPending')
+        }
+      } else if (operation.localFallback && !operation.receipt) {
+        await recoverLocal(entry,operation,id,signal,{readOnly:!finishLocal})
+      } else {
+        await refreshHistory(id)
       }
-      return
+    } finally {
+      operation.running=false
+      if (!signal.aborted && slot.current===entry) setSending(false)
     }
-    if (!question.trim() || [...question.trim()].length > 600) {
+  }
+
+  function send(event) {
+    event.preventDefault()
+    const entry=slot.current
+    if (!entry || entry.intent?.running || entry.reading || submitBlocked || !controller.current) return
+    const draftText=entry.text
+    const text=draftText.trim()
+    if (!text || [...text].length>600 ||
+        [...text].some(char=>/[\p{Cc}\p{Cs}\u202a-\u202e\u2066-\u2069]/u.test(char) && !['\n','\t'].includes(char))) {
       setProblem('chatInvalidQuestion')
       return
     }
-    const {signal} = controller.current
-    if (signal.aborted) return
-    const retry = !!entry.intent
-    if (!retry && assistant.resolvingDefault) return
-    const fullSyllabus = retry ? entry.intent.fullSyllabus : assistant.active
-    if (fullSyllabus && (!selectedReady || (retry ? !assistantRetryAllowed : !assistant.canSend))) return
-    if (!retry && assistant.status?.qaOnly && (!fullSyllabus || !drillKey || usedDrills.current.has(drillKey))) return
-    const operation = entry.intent ??= {
-      threadKey:crypto.randomUUID(), key:drillKey ?? crypto.randomUUID(), fullSyllabus,
+    const {signal}=controller.current
+    if (signal.aborted || assistant.resolvingDefault || (entry.intent && !entry.intent.terminal)) return
+    const fullSyllabus=assistant.active && !autoCandidate
+    if (fullSyllabus && (!selectedReady || !assistant.canSend)) return
+    if (assistant.status?.qaOnly && (!fullSyllabus || !drillKey || usedDrills.current.has(drillKey))) return
+    // All required inputs and both keys exist before the first await. The
+    // composer owns a separate ref-backed draft that a receipt cannot clear.
+    const explicitAutoSource=assistant.active?assistant.explicitSyllabus:assistant.localSelected
+    const autoSource=explicitAutoSource?.id ??
+      (assistant.active && selectedReady ? assistant.selectedDoc.id : localDocument||undefined)
+    const autoLocal=assistant.localOnly || !assistant.status || !assistant.active || assistant.write.revokedRequested || !!assistant.write.pending
+    const operation=entry.intent={
+      threadKey:crypto.randomUUID(),key:drillKey??crypto.randomUUID(),fullSyllabus,autoCandidate,
+      autoMayShare:autoCandidate && !autoLocal,
+      autoInput:autoCandidate ? Object.freeze({question:text,locale,
+        ...(autoSource?{document_id:autoSource}:{}),local_only:!!autoLocal,
+        include_recent_context:!autoLocal && assistant.status?.followUp===true &&
+          assistant.status.consent.current && assistant.status.consent.recent && assistant.includeRecent,
+      }) : undefined,
       notice:fullSyllabus ? assistant.status.noticeVersion : undefined,
       version:fullSyllabus ? assistant.selectedDoc.version : undefined,
-      input:fullSyllabus ? {
-        question:question.trim(),locale,document_id:assistant.selectedDoc.id,
+      input:Object.freeze(fullSyllabus ? {
+        question:text,locale,document_id:assistant.selectedDoc.id,
         include_recent_context:assistant.status.followUp && assistant.status.consent.recent && assistant.includeRecent,
-      } : {question:question.trim(),locale,...(assistant.localOnly ? {local_only:true,...(localDocument ? {local_document_id:localDocument} : {})} : {})},
+      } : {question:text,locale,...(autoCandidate || assistant.localOnly ?
+        {local_only:true,...(autoCandidate && autoSource ? {local_document_id:autoSource} :
+          localDocument ? {local_document_id:localDocument} : {})} : {})}),
     }
-    if (!retry && drillKey) {
+    if (drillKey) {
       usedDrills.current.add(drillKey)
       setArmedDrill(null)
     }
-    const consentEpoch = assistant.consentEpoch.current
-    operation.running = true
-    if (!retry && fullSyllabus && assistant.includeRecent) assistant.choose({includeRecent:false})
-    setAssistantProblem('')
+    setProvisional(null)
+    if (entry.text===draftText) editQuestion('')
+    follow.current=true
+    redrawTurn()
+    if ((fullSyllabus || autoCandidate) && assistant.includeRecent) assistant.choose({includeRecent:false})
+    if (autoCandidate && explicitAutoSource &&
+        !ready.some(row=>row.id===explicitAutoSource.id && row.version===explicitAutoSource.version)) {
+      return noteTurn(operation,'autoChangedSource',false,{terminal:true})
+    }
+    void dispatchTurn(entry,operation,signal)
+  }
+
+  function retryBeforeDispatch() {
+    const entry=slot.current, operation=entry?.intent, signal=controller.current?.signal
+    if (!operation || operation.terminal || operation.running || operation.dispatched || entry.reading ||
+        !signal || signal.aborted || composerLocked ||
+        (operation.fullSyllabus && (!selectedReady || !assistantRetryAllowed))) return
+    void dispatchTurn(entry,operation,signal)
+  }
+
+  async function dispatchTurn(entry,operation,signal) {
+    if (entry.intent!==operation || operation.running || operation.dispatched || signal.aborted) return
+    const {fullSyllabus}=operation, consentEpoch=assistant.consentEpoch.current
+    operation.running=true
+    operation.issue=null
+    redrawTurn()
     setSending(true)
     setProblem('')
-    let id = active
+    let id=active
     try {
       if (!id) {
-        // Never guess which new row is ours after a lost response.
-        if (retry) await readThreads(client,courseId,signal)
+        // Reuse only our idempotent thread-creation key. No question POST
+        // has begun, and another conversation is never guessed from history.
+        const {data}=await client.createThread(courseId,{signal,idempotencyKey:operation.threadKey})
         signal.throwIfAborted()
-        const {data} = await client.createThread(courseId,{signal,idempotencyKey:operation.threadKey})
-        signal.throwIfAborted()
-        const row = threadRow(data,courseId)
-        id = row.id
+        const row=threadRow(data,courseId)
+        id=row.id
         draftRef.current.delete(keyFor(null))
         draftRef.current.set(keyFor(id),entry)
         setActive(id)
@@ -656,83 +836,103 @@ export function CourseChat({client, courseId, requested, t, locale, draftRef, ma
         setHasHistory(true)
         promote(id)
       }
-      if (operation.dispatched) {
-        // A failed history check never changes the send outcome or its key.
-        try {
-          const {rows,confirmed} = await loadMessages(id,signal,operation)
-          remember(rows,id)
-          if (confirmed) return confirm(entry)
-        } catch (error) {
-          if (signal.aborted) return
-          if (accessProblem(error)) return deny(accessProblem(error))
-          if (fullSyllabus) setAssistantProblem('pending')
-          else setProblem('chatRetryPending')
-          return
-        }
-      }
       signal.throwIfAborted()
-      // Revocation remains possible while the new thread is being created.
-      if (fullSyllabus && consentEpoch !== assistant.consentEpoch.current) {
-        entry.intent = null
-        setRetrying(false)
-        setAssistantProblem('needConsent')
+      // Revocation remains possible while a new thread is being created.
+      if ((fullSyllabus || operation.autoMayShare) && consentEpoch!==assistant.consentEpoch.current) {
+        noteTurn(operation,'needConsent',true,{terminal:true})
         return
       }
-      operation.dispatched = true
-      const options = {signal,idempotencyKey:operation.key}
-      const response = await (fullSyllabus ? client.sendAssistantMessage(id,operation.input,options)
+      if (operation.autoCandidate) {
+        let verified
+        try {
+          verified=await probeAuto(entry,id,signal)
+        } catch (error) {
+          if (signal.aborted) return
+          if ([401,403].includes(error.status)) return deny('denied')
+          return noteTurn(operation,'autoUnavailable',false,{terminal:true})
+        }
+        signal.throwIfAborted()
+        if (operation.autoMayShare && consentEpoch!==assistant.consentEpoch.current) {
+          return noteTurn(operation,'needConsent',true,{terminal:true})
+        }
+        if (verified.enabled) {
+          // Pin the namespace before invoking its POST. Neither an HTTP
+          // error nor missing readback may retry or switch to legacy.
+          operation.auto=true
+          operation.dispatched=true
+          const row=await client.sendAutoTurn(id,operation.autoInput,{signal,idempotencyKey:operation.key})
+          await acceptAutoRow(entry,operation,id,row,signal)
+          return
+        }
+        // Feature off/older API before any Auto attempt: the already-frozen
+        // legacy input is explicitly local-only. Never use ordinary Groq.
+      }
+      operation.dispatched=true
+      const options={signal,idempotencyKey:operation.key}
+      const response=await (fullSyllabus ? client.sendAssistantMessage(id,operation.input,options)
         : client.sendMessage(id,operation.input,options))
       signal.throwIfAborted()
-      const receipt = messageRow(response.data)
+      const receipt=messageRow(response.data)
       if (receipt.role!=='assistant') throw new Error('Invalid receipt')
-      operation.receipt = receipt.id
+      operation.receipt=receipt.id
       await refreshHistory(id)
     } catch (error) {
       if (signal.aborted) return
-      const access = accessProblem(error)
+      const access=accessProblem(error)
+      if (operation.auto) {
+        if ([401,403].includes(error.status)) return deny('denied')
+        if (error.code==='auto_turns_disabled') return noteTurn(operation,'autoUnavailable',false,{terminal:true})
+        if ([400,409,422,429].includes(error.status) && ['invalid_input','invalid-input','invalid_request',
+          'idempotency_conflict','operation_conflict','auto_busy','assistant_personal_budget_limit',
+          'assistant_consent_required','text_incomplete'].includes(error.code)) {
+          return noteTurn(operation,error.code==='idempotency_conflict'?'changed':assistantFailure(error).key,
+            true,{terminal:true})
+        }
+        return noteTurn(operation,'sendPending')
+      }
       if (access && (!fullSyllabus || !operation.dispatched || error.status!==404)) return deny(access)
-      const outcome = fullSyllabus && operation.dispatched ? assistantFailure(error) : null
-      const provider = providerErrors.has(error.code)
-      const uncertain = outcome ? outcome.retry : !provider && (!error.status || error.status >= 500 ||
+      const outcome=fullSyllabus && operation.dispatched ? assistantFailure(error) : null
+      const provider=providerErrors.has(error.code)
+      const uncertain=outcome ? outcome.retry : !provider && (!error.status || error.status>=500 ||
         error.status===408 || error.code==='protocol' || error.code==='send_pending')
-      const eligibleForReadback = ['assistant_delivery_uncertain','assistant_invalid_output','assistant_unavailable',
-        'assistant_busy','assistant_rate_limit','assistant_daily_limit','assistant_provider_limit',
-        'assistant_provider_minute_limit','assistant_provider_daily_limit'].includes(error.code)
+      const eligibleForReadback=['assistant_delivery_uncertain','assistant_invalid_output','assistant_unavailable',
+        'assistant_busy','assistant_rate_limit','assistant_daily_limit','assistant_personal_budget_limit',
+        'assistant_provider_limit','assistant_provider_minute_limit','assistant_provider_daily_limit'].includes(error.code)
       if (fullSyllabus && id && operation.dispatched && (uncertain || eligibleForReadback)) {
         operation.localFallback=true
+        operation.originalIssue=outcome?.key
+        operation.budgetDenied=error.status===429 && error.code==='assistant_personal_budget_limit'
         operation.provisionalEligible=error?.name==='TimeoutError' ||
           (!error.status && ['network','protocol'].includes(error.code)) ||
           ([503,504].includes(error.status) && ['http','protocol','assistant_unavailable','assistant_timeout'].includes(error.code))
-        setRetrying(true)
         await recoverLocal(entry,operation,id,signal)
         return
       }
       if (uncertain && id && operation.dispatched) {
         try {
-          const {rows,confirmed} = await loadMessages(id,signal,operation)
+          const {rows,confirmed}=await loadMessages(id,signal,operation)
+          if (confirmed) confirm(entry,operation)
           remember(rows,id)
-          if (confirmed) return confirm(entry)
+          if (confirmed) return
         } catch (readError) {
           if (signal.aborted) return
           if (accessProblem(readError)) return deny(accessProblem(readError))
         }
       }
-      if (!uncertain) entry.intent = null
-      setRetrying(uncertain)
       if (outcome) {
-        setAssistantProblem(outcome.key)
+        noteTurn(operation,outcome.key,true,{terminal:!uncertain})
         if (outcome.key==='changed') assistant.clearDocs()
         return
       }
-      setProblem(error.code==='provider_privacy_revoked'?'groqPrivacyRevoked':
+      noteTurn(operation,error.code==='provider_privacy_revoked'?'groqPrivacyRevoked':
         error.code==='chat_rate_limit'?'chatSlow':error.code==='chat_limit'?'chatAiLimit':
         error.status===429?'chatLimit':!id?'chatCreateFailed':provider?'chatProviderUnavailable':
-          uncertain?'chatRetryPending':'chatSendFailed')
+          uncertain?'sendPending':'chatSendFailed',false,{terminal:!uncertain})
     } finally {
-      operation.running = false
+      operation.running=false
       if (!signal.aborted) {
         setSending(false)
-        if (fullSyllabus && operation.dispatched) assistant.recheck()
+        if (operation.dispatched && (fullSyllabus || operation.auto && operation.autoRoute!=='local')) assistant.recheck()
       }
     }
   }
@@ -757,12 +957,10 @@ export function CourseChat({client, courseId, requested, t, locale, draftRef, ma
     assistant.status.noticeVersion===pending?.notice && assistant.selectedDoc?.status==='ready' &&
     assistant.selectedDoc.id===pending.input.document_id && assistant.selectedDoc.version===pending.version &&
     (!pending.input.include_recent_context || (assistant.status.followUp && assistant.status.consent.recent))
-  const localFallback = pending?.localFallback === true
   const showProvisional=provisional && provisional.key===pending?.key && !pending?.receipt &&
     !pending?.localFailure && provisional.thread===active && assistant.status?.consent.current===true &&
     provisional.notice===assistant.status.noticeVersion && !assistant.write.revokedRequested &&
     ready.some(row=>row.id===provisional.document && row.version===provisional.version)
-  const assistantPending = retrying && pending?.fullSyllabus && !localFallback
   const plan = assistant.status?.qaRecovery
   const scopedDrill = assistant.status?.qaOnly && assistant.canSend && locale==='en' &&
     plan?.thread===active && plan?.course===courseId && plan?.document===assistant.selectedDoc?.id ? plan : null
@@ -772,19 +970,19 @@ export function CourseChat({client, courseId, requested, t, locale, draftRef, ma
     question.trim()===scopedDrill.question && !usedDrills.current.has(armedDrill.key) ? armedDrill.key : null
   const submitBlocked = !ready.length || composerLocked ||
     (assistant.status?.qaOnly && !pending && !drillKey) ||
-    (localFallback ? !!pending.localFailure || !!pending.receipt || !active :
-      pending ? pending.fullSyllabus && (!assistantRetryAllowed || !selectedReady) :
-      assistant.resolvingDefault || (assistant.active && (!assistant.canSend || !selectedReady)))
+    !!pending || autoHydrating || (autoBuild && assistant.checking) || assistant.resolvingDefault || (!autoCandidate && assistant.active && (!assistant.canSend || !selectedReady))
   const a = key=>assistantLabel(locale,key)
 
   const waiting = materials?.documents?.filter(row=>row.status!=='ready') ?? []
   const processing = waiting.some(row=>row.status==='processing') || draft.progress !== null
-  const empty = materials?.documents?.length===0 && draft.progress === null && !draft.status && !active && !question
+  const empty = materials?.documents?.length===0 && draft.progress === null && !draft.status && !active && !question && !turn
   const attaching = draft.expanded==='chat' && !draft.transfer.current
   const adding = !attaching && !!(draft.file || draft.problem || draft.automatic.current)
   const first = !!messages && (empty || (waiting.length > 0 && !processing && !ready.length && !active && !question))
-  const showEditor = messages && materials && !empty && (!materials.error || !!active || !!question)
+  const showEditor = messages && materials && !empty && (!materials.error || !!active || !!question || !!turn)
   const v=key=>v3text(locale,key)
+  const issueText=issue=>issue.assistant ? a(issue.key) :
+    ['sendPending','localReady'].includes(issue.key) || issue.key.startsWith('auto') ? v(issue.key) : t(issue.key)
   const statusKey=statusFor(assistant,{pending,sending,error:assistantProblem,readyCount:ready.length})
   const sheetTitle=sheet==='history' ? t('savedChats') : v('settings')
   const toolbar=<div className="sc-v3-toolbar">
@@ -797,9 +995,9 @@ export function CourseChat({client, courseId, requested, t, locale, draftRef, ma
     {chatToolbar ? createPortal(toolbar,chatToolbar) : toolbar}
     <section className="sc-conversation-body" aria-busy={refreshing || undefined}>
       <div className="sc-conversation-scroll" ref={transcript} tabIndex={0} role="region" aria-label={t('chatTranscript')}>
-      {!messages && problem && <p role="alert" className="sc-error">{t(problem)}</p>}
+      {!messages && problem && !historyUnavailable && <p role="alert" className="sc-error">{t(problem)}</p>}
       {(!messages && !problem || !materials) && <Loading>{t('loading')}</Loading>}
-      {historyUnavailable && <Action onClick={retryHistory}>{t('retry')}</Action>}
+      {historyUnavailable && <><p role="alert" className="sc-error">{t(problem)}</p><Action onClick={retryHistory}>{t('retry')}</Action></>}
       {materials?.error && <div role="alert" className="sc-error">
         {t('serviceDocumentsError')} <Action onClick={retryMaterials}>{t('retry')}</Action>
       </div>}
@@ -817,7 +1015,7 @@ export function CourseChat({client, courseId, requested, t, locale, draftRef, ma
         {!!waiting.length && !ready.length && <Action onClick={openMaterials}>{t('viewFiles')}</Action>}
       </div>}
       {showEditor && <>
-        {!!messages.length && <ol className="sc-chat-transcript" role="list" aria-label={t('chatTranscript')}>
+        {(!!messages.length || !!turn) && <ol className="sc-chat-transcript" role="list" aria-label={t('chatTranscript')}>
           {messages.map(message => <li key={message.id} data-role={message.role}>
             <strong>{t(message.role === 'user' ? 'chatYou' : 'chatAssistant')}</strong>
             {/* The API supplies citations but no answer offsets. Preserve
@@ -837,8 +1035,36 @@ export function CourseChat({client, courseId, requested, t, locale, draftRef, ma
                 <span>{providerLabel[message.assistant.provider]} · </span><code>{message.assistant.model}</code>
               </details>}</div>}
           </li>)}
+          {turn && <li key={'turn:'+turn.key} data-role="user" data-turn-state={turn.terminal?'rejected':sending?'sending':'pending'}>
+            <strong>{t('chatYou')}</strong>{turn.input.question!==null && <p dir="auto">{turn.input.question}</p>}
+            <div className="sc-v3-turn">
+              {turn.issue ? <p role={turn.issue.status?'status':'alert'}>{issueText(turn.issue)}</p> :
+                <p role="status">{t('chatSending')}</p>}
+              {turn.localFailure && ['unverified','globalLimit','providerDailyLimit','providerMinuteLimit','personalBudgetLimit'].includes(turn.originalIssue) &&
+                <p>{a(turn.originalIssue)}</p>}
+              {showProvisional && <section role="status" className="sc-provisional-excerpt" aria-label={a('temporaryExcerpt')}>
+                <strong>{a('temporaryExcerpt')}</strong>
+                <p>{a(provisional.status==='no_matching_excerpt'?'temporaryMissing':'temporaryDetail')}</p>
+                {provisional.citations.map((citation,index)=>
+                  <div key={citation.chunk_id+':'+index}>
+                    <blockquote dir="auto">{citation.quote}</blockquote>
+                    <VerifiedSource client={client} citation={citation} t={t} onDenied={()=>deny('denied')}
+                      number={index+1} documentTitle={titles.get(citation.document_id)}/>
+                  </div>)}
+              </section>}
+              {!sending && !refreshing && (turn.issue || turn.receipt) && <div className="sc-v3-turn-actions">
+                {!turn.terminal && (turn.dispatched ?
+                  <Action onClick={()=>void checkTurn()}>{v('checkTurn')}</Action> :
+                  <Action disabled={composerLocked || (turn.fullSyllabus && (!selectedReady || !assistantRetryAllowed))}
+                    onClick={retryBeforeDispatch}>{t('retry')}</Action>)}
+                {!turn.terminal && turn.localReady &&
+                  <Action onClick={()=>void checkTurn({finishLocal:true})}>{v('finishLocal')}</Action>}
+                {!turn.receipt && <Action onClick={()=>dismissTurn(slot.current,turn)}>{a('localDismiss')}</Action>}
+              </div>}
+            </div>
+          </li>}
         </ol>}
-        {!messages.length && !!ready.length && !adding && <div className="sc-prompts sc-v3-prompts">
+        {!messages.length && !turn && !!ready.length && !adding && <div className="sc-prompts sc-v3-prompts">
           <h2>{t('promptTitle')}</h2>
           {['gradePrompt','topicPrompt','taskPrompt'].map(key=>
             <Action key={key} disabled={composerLocked || retrying} onClick={()=>choosePrompt(key)}>{t(key)}</Action>)}
@@ -854,46 +1080,19 @@ export function CourseChat({client, courseId, requested, t, locale, draftRef, ma
                 editQuestion(scopedDrill.question)
               }}>{probeLabels[mode]}</Action>)}
         </section>}
-        {showProvisional && <section role="status" className="sc-provisional-excerpt" aria-label={a('temporaryExcerpt')}>
-          <strong>{a('temporaryExcerpt')}</strong>
-          <p>{a(provisional.status==='no_matching_excerpt'?'temporaryMissing':'temporaryDetail')}</p>
-          {provisional.citations.map((citation,index)=>
-            <div key={citation.chunk_id+':'+index}>
-              <blockquote dir="auto">{citation.quote}</blockquote>
-              <VerifiedSource client={client} citation={citation} t={t} onDenied={()=>deny('denied')}
-                number={index+1} documentTitle={titles.get(citation.document_id)}/>
-            </div>)}
-        </section>}
-        {localFallback && !composerLocked && !pending.receipt && <>
-          <Action onClick={()=>{
-            slot.current.intent=null
-            setProvisional(null)
-            editQuestion('')
-            setRetrying(false)
-            setAssistantProblem('')
-          }}>{a('localDismiss')}</Action>
-        </>}
-        {assistantPending && !composerLocked && <Action onClick={()=>{
-          slot.current.intent=null
-          editQuestion(question)
-          setRetrying(false)
-          setAssistantProblem('')
-          setProblem('')
-          assistant.choose({active:false,includeRecent:false})
-        }}>{a('dismissPending')}</Action>}
-        {problem && <p role="alert" className="sc-error">{t(problem)}</p>}
-        {assistantProblem && <p role="alert" className="sc-error">
-          {['closed','unverified','unavailable','uncertain'].includes(assistantProblem) && a('technical')+' '}
-          {a(assistantProblem)}
-        </p>}
+        {problem && !historyUnavailable && <p role="alert" className="sc-error">{t(problem)}</p>}
       </>}
       </div>
       {(showEditor || messages && assistant.status?.consent.hasUnrevoked) && <div className="sc-dock sc-v3-footer" data-sending={sending}>
         <div className="sc-v3-context">
           <Action className="sc-v3-status" aria-haspopup="dialog" data-state={statusKey}
             title={v('settings')} onClick={event=>openSheet('settings',event)}>
-            <Glyph n="settings"/><span>{v(statusKey)}</span>
-            {statusKey==='active' && <small>{assistant.status.used}/{assistant.status.limit}</small>}
+            <Glyph n="settings"/><span>{v(autoCandidate && slot.current?.autoProbe?.enabled &&
+              ['active','ordinary','local','consent'].includes(statusKey)?'autoMode':statusKey)}</span>
+            {statusKey==='active' && (assistant.status.budget===undefined ?
+              <small>{assistant.status.used}/{assistant.status.limit}</small> :
+              assistant.status.budget?.state==='available' ? <small aria-label={v('budgetRemaining').replace('{percent}',assistant.status.budget.remainingPercent)}>
+                {assistant.status.budget.remainingPercent}%</small> : null)}
           </Action>
           {!!ready.length && !(assistant.active && selectedReady) && <button type="button" className="sc-v3-document" onClick={openMaterials}
             title={ready.length===1 ? ready[0].title : v('courseMaterials')}><Glyph n="file"/><bdi>
@@ -901,7 +1100,7 @@ export function CourseChat({client, courseId, requested, t, locale, draftRef, ma
           {assistant.active && selectedReady && <button type="button" className="sc-v3-document"
             onClick={event=>openSheet('settings',event)} title={assistant.selectedDoc.title}><Glyph n="file"/><bdi>{assistant.selectedDoc.title}</bdi></button>}
         </div>
-        {showEditor && assistant.localOnly && !pending && ready.length>1 && <label className="sc-v3-source-choice">
+        {showEditor && (assistant.localOnly || autoCandidate && !assistant.active) && !pending && ready.length>1 && <label className="sc-v3-source-choice">
           <span>{a('localSource')}</span><select value={localDocument} onChange={event=>{
             const row=ready.find(item=>item.id===event.target.value)
             assistant.choose({localSelected:row?{id:row.id,version:row.version}:null})
@@ -925,7 +1124,7 @@ export function CourseChat({client, courseId, requested, t, locale, draftRef, ma
             </div>}
           </div>
           <label className="sc-sr" htmlFor="sc-chat-question">{t('chatQuestion')}</label>
-          <textarea ref={questionField} id="sc-chat-question" rows="1" aria-describedby={ready.length || materials.error ? undefined : 'sc-chat-status'} placeholder={t('askCourse')} value={question}
+          <textarea ref={questionField} id="sc-chat-question" rows="1" aria-describedby={pending ? 'sc-chat-next-draft' : ready.length || materials.error ? undefined : 'sc-chat-status'} placeholder={t('askCourse')} value={question}
             onKeyDown={event=>{
               if (event.key==='Enter' && !event.shiftKey && !event.nativeEvent.isComposing && event.keyCode !== 229 &&
                   matchMedia('(pointer:fine)').matches && !submitBlocked && question.trim()) {
@@ -933,13 +1132,12 @@ export function CourseChat({client, courseId, requested, t, locale, draftRef, ma
                 if (!event.repeat) event.currentTarget.form.requestSubmit()
               }
             }}
-            readOnly={composerLocked || retrying} onChange={event => editQuestion(event.target.value)} />
-          <Action type="submit" primary disabled={submitBlocked || !question.trim()}
-            aria-label={t(retrying ? 'retry' : 'send')}>
-            <Glyph n={retrying?'replay':'send'}/>{retrying && t('retry')}
+            onChange={event => editQuestion(event.target.value)} />
+          <Action type="submit" primary disabled={submitBlocked || !question.trim()} aria-label={t('send')}>
+            <Glyph n="send"/>
           </Action>
         </form>}
-        {sending && <span className="sc-sr" role="status">{t('chatSending')}</span>}
+        {pending && <span id="sc-chat-next-draft" className="sc-sr">{v('nextDraft')}</span>}
       </div>}
     </section>
     <ChatSheet open={!!sheet} close={()=>setSheet('')} title={sheetTitle} closeLabel={t('close')} kind={sheet} trigger={sheetTrigger}>
@@ -959,7 +1157,8 @@ export function CourseChat({client, courseId, requested, t, locale, draftRef, ma
         {assistant.localOnly && <p role="status">{a('offlineLocalMode')}</p>}
         {!assistant.status && !assistant.checking && <p role="status">{v('unknownDetail')}</p>}
         <Action disabled={assistant.checking || assistant.write.pending || sending} onClick={assistant.recheck}>{v('refresh')}</Action>
-        {(showEditor || messages && assistant.status?.consent.hasUnrevoked) && <AssistantPanel value={assistant} locale={locale} locked={!showEditor || composerLocked || retrying}/>}
+        <AiBudget budget={assistant.status?.budget} active={assistant.active && !assistant.checking} locale={locale}/>
+        {(showEditor || messages && assistant.status?.consent.hasUnrevoked) && <AssistantPanel value={assistant} locale={locale} auto={autoCandidate && slot.current?.autoProbe?.enabled===true} locked={!showEditor || composerLocked || retrying}/>}
         {!assistant.status?.qaOnly && assistant.active && selectedReady && assistant.selectedDoc?.status==='ready' && assistant.status?.recipients.length>0 &&
           <p className="sc-assistant-dispatch" dir="auto">
             {a('dispatch')}{' '}

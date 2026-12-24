@@ -13,7 +13,7 @@ from ..contracts import (
     WireRequest,
     AdmissionError,
 )
-from ..diagnostics import diagnostic
+from ..diagnostics import diagnostic, extended_cloudflare_diagnostics_enabled
 from ._http import bind_request
 
 PROVIDER = "cloudflare"
@@ -122,6 +122,54 @@ def _reasoning_label(result: dict[str, Any], output: int | None, reasoning: int 
         return "reasoning_zero"
     return "reasoning_all" if reasoning == output else "reasoning_some"
 
+def _observe_cf_completion(result, output, *, cap, status, usage_known):
+    """Emit only closed categories before shape/finish rejection; diagnostic only."""
+    if not extended_cloudflare_diagnostics_enabled():
+        return
+    try:
+        completion = ("completion_unknown" if output is None else
+                      "completion_over_cap" if output > cap else
+                      "completion_at_cap" if output == cap else "completion_below_cap")
+        diagnostic(PROVIDER, "completion", completion, status=status, usage_known=usage_known)
+        choices = result.get("choices")
+        choice = choices[0] if type(choices) is list and len(choices) == 1 and type(choices[0]) is dict else {}
+        finish = choice.get("finish_reason")
+        if finish is None:
+            finish_label = "finish_missing"
+        elif type(finish) is not str:
+            finish_label = "finish_other"
+        else:
+            finish_label = {"stop": "finish_stop", "length": "finish_length",
+                            "content_filter": "finish_safety", "safety": "finish_safety",
+                            "tool_calls": "finish_tools", "function_call": "finish_tools"}.get(finish, "finish_other")
+        diagnostic(PROVIDER, "finish", finish_label, status=status, usage_known=usage_known)
+        message = choice.get("message")
+        if type(message) is not dict or "content" not in message:
+            size = "content_size_missing"
+        else:
+            content = message["content"]
+            if content is None:
+                size = "content_size_null"
+            elif type(content) is not str:
+                size = "content_size_nontext"
+            elif len(content) > _MAX_CONTENT_BYTES:
+                size = "content_size_over_limit"
+            elif not content.strip():
+                size = "content_size_empty"
+            else:
+                # Bound even diagnostic work: do not encode over-limit raw text.
+                byte_count = len(content.encode("utf-8", errors="replace"))
+                size = next((label for limit, label in (
+                    (1024, "content_size_le_1k"), (4096, "content_size_le_4k"),
+                    (8192, "content_size_le_8k"), (16384, "content_size_le_16k"),
+                    (_MAX_CONTENT_BYTES, "content_size_le_48k")) if byte_count <= limit),
+                    "content_size_over_limit")
+        diagnostic(PROVIDER, "content_size", size, status=status, usage_known=usage_known)
+    except Exception:
+        # Diagnostic-only observation is never a reason to change settlement.
+        pass
+
+
 def _codes(body: object) -> set[int]:
     errors = body.get("errors") if isinstance(body, dict) else None
     if not isinstance(errors, list):
@@ -207,6 +255,8 @@ def parse_response(reply: WireReply, policy: RoutePolicy) -> ProviderResult:
         return normalized(error_class="invalid_output", label="result_shape_invalid")
     inp, out, reasoning = _usage(result)
     usage = dict(input_tokens=inp, output_tokens=out, reasoning_tokens=reasoning)
+    _observe_cf_completion(result, out, cap=min(MAX_OUTPUT_TOKENS, policy.max_output_tokens),
+                                   status=status, usage_known=inp is not None and out is not None)
     diagnostic(PROVIDER, "reasoning", _reasoning_label(result, out, reasoning),
                status=status, usage_known=inp is not None and out is not None)
     if result.get("model") != MODEL or (out is not None and out > min(MAX_OUTPUT_TOKENS, policy.max_output_tokens)):

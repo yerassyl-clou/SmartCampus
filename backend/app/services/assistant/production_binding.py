@@ -16,13 +16,14 @@ import time
 from uuid import UUID
 
 from ...data.assistant_audience_pg import production_catalog_allowed
-from ...data.assistant_pg import PostgresAssistant, RecipientNotice
+from ...data.assistant_pg import PostgresAssistant, PreparedRequest, RecipientNotice
 from ...data.assistant_runtime_pg import ExternalRuntime
 from ...data.assistant_release_pg import ReleaseSequencePin
 from ...routes.v2.assistant import AssistantFailure, DisabledAssistant
 from .catalog import ServerRouteCatalog, VerifiedCapacity
+from .context import FullSyllabusContext
 from .contracts import ROUTES, WireReply, WireRequest
-from .prompt import source_reference_payload
+from .prompt import source_reference_payload, CLOUDFLARE_COMPACT_SYSTEM
 from .providers import openrouter, cloudflare
 from .providers._http import WITHHELD_CREDENTIAL, _validate_binding, send_once
 from .orchestrator import RoutingStop
@@ -296,11 +297,22 @@ class _ProductionService(SynchronousAssistant):
         from ...data.workspace_pg import transaction
         try:
             with transaction(actor, consent=True) as db:
-                row = db.execute("SELECT * FROM smartcampus_private.personal_usage()").fetchone()
+                row = db.execute("""
+                    SELECT p.*,coalesce(has_function_privilege(
+                       to_regprocedure('smartcampus_private.api_cf_fair_share_v1(text)'), 'EXECUTE'
+                    ),false) AS budget_installed
+                    FROM smartcampus_private.personal_usage() p
+                 """).fetchone()
+                budget = None
+                if (row and row.get("budget_installed") is True and len(status.recipients) == 1
+                        and status.recipients[0].provider == "cloudflare"):
+                    from ...data.assistant_fair_share_pg import read_budget
+                    budget = read_budget(db, status, row)
         except Exception:
             row = None
-        return (status.model_copy(update={"used":row["daily_used"], "resets_at":row["resets_at"]})
-                if row else status.model_copy(update={"available":False, "used":None}))
+        return (status.model_copy(update={"used":row["daily_used"], "resets_at":row["resets_at"],
+                                          "budget":budget})
+                if row else status.model_copy(update={"available":False, "used":None, "budget":None}))
 
     def consent(self, *, actor, key, payload):
         if not self._live_host():
@@ -390,7 +402,7 @@ def production_assistant(env: Mapping[str, str], *,
     def verified_catalog(**request):
         prepared = request["prepared"]
         source = getattr(prepared, "source", None)
-        if not checked_host() or getattr(source, "coverage", None) != "manifest_verified":
+        if not checked_host():
             return {}
         try:
             envelope = json.loads(request["user"], object_pairs_hook=_pairs)
@@ -407,6 +419,17 @@ def production_assistant(env: Mapping[str, str], *,
                 or envelope.get("syllabus_reference_lines", []) != lines
                 or envelope["syllabus_text"] != source.full_text
                 or not production_catalog_allowed(prepared, envelope.get("question"))):
+            return {}
+        if getattr(source, "coverage", None) != "manifest_verified":
+            # The authenticated preparation already locked the owner, course,
+            # document and consent. A genuine legacy snapshot, unlike a host
+            # or policy denial, needs document reprocessing. Never admit it
+            # to the route catalog, operation claim or any provider hold.
+            if (type(prepared) is PreparedRequest and type(source) is FullSyllabusContext
+                    and source.coverage == "legacy_contiguous_only"
+                    and prepared.production_scope is True and prepared.release_pin == release_pin
+                    and prepared.consent_epoch is not None):
+                raise AssistantFailure("text_incomplete")
             return {}
         return catalog(**request)
 
@@ -494,6 +517,14 @@ def production_assistant(env: Mapping[str, str], *,
     hooks = ExternalRuntime
     if approval_alive is not None:
         class _FreshApprovalRuntime(ExternalRuntime):
+            def _expected_system(self, request):
+                prepared = self.prepared
+                if (long_read and request.provider == cloudflare.PROVIDER and request.model == cloudflare.MODEL
+                        and prepared is not None and prepared.production_scope is True
+                        and prepared.release_pin == release_pin):
+                    return CLOUDFLARE_COMPACT_SYSTEM
+                return super()._expected_system(request)
+
             def revalidate(self, provider=None):
                 # Includes the pre-publication phase. None of these checks
                 # replaces the authoritative owner/consent/source DB locks.

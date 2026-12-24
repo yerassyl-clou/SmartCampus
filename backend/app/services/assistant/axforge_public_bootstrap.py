@@ -155,7 +155,8 @@ class ProductionPublicService:
         doc=_value(x.row,"document_id")
         safe_scope=x.grant is not None and type(doc) is UUID and bool(doc.int)
         available=await self.positive_available(actor,thread,x.guard) if safe_scope else False
-        accepted=safe_scope and type(_value(x.row,"consent_epoch")) is int
+        accepted=(safe_scope and type(_value(x.row,"consent_epoch")) is int
+                  and _value(x.row,"consent_notice_sha")==DIGEST)
         mode=x.grant.funding_mode if safe_scope and x.grant.funding_mode in (ONE_SHOT,BOUNDED) else "closed"
         return available,accepted,_value(x.row,"withdrawable") is True,mode,doc if safe_scope else None
 
@@ -190,6 +191,7 @@ class ProductionPublicService:
         started=self.mono()
         x=await run_in_threadpool(self.current,actor,thread)
         if (x is None or x.guard is None or type(_value(x.row,"consent_epoch")) is not int
+                or _value(x.row,"consent_notice_sha")!=DIGEST
                 or _value(x.row,"document_id")!=document_id):
             return PublicOutcome("disabled")
         enable_long=(x.grant.long_budget and self.env.get("SMARTCAMPUS_ASSISTANT_AXFORGE_PUBLIC_LONG_GATE")=="reviewed-public-long-v1")
@@ -283,9 +285,10 @@ class ProductionPublicService:
             # native extraction proof and exact authority heads. Compare the
             # exact signed manifest/capsules previously verified, not a prefix.
             fields=("document_id","source_fingerprint","edition_id","canonical_sections","manifest",
-                    "issue_capsule","revoke_capsule","ax_issue","ax_revoke","consent_epoch")
+                    "issue_capsule","revoke_capsule","ax_issue","ax_revoke","consent_epoch","consent_notice_sha")
             def matching(current):
-                return (bool(current) and all(_value(current,k)==_value(x.row,k) for k in fields)
+                return (bool(current) and _value(current,"consent_notice_sha")==DIGEST
+                    and all(_value(current,k)==_value(x.row,k) for k in fields)
                     and (_value(current,"document_id"),_value(current,"source_fingerprint"),_value(current,"edition_id"),
                          _value(current,"canonical_sections"),_value(current,"consent_epoch"))==
                         (source.document,source.source_fingerprint,source.edition,source.canonical_sections,source.accept_epoch))

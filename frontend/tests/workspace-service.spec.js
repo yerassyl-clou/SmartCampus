@@ -435,9 +435,14 @@ for (const width of [375,1440]) {
       expect(persisted.size).toBe(1)
       expect(navigations).toEqual([])
 
+      const editor=page.getByRole('textbox')
+      await expect(editor).toHaveValue('')
+      await editor.fill('A separate draft after thread creation failed')
       await page.getByRole('button',{name:'Retry',exact:true}).click()
       await expect(page).toHaveURL(url=>url.pathname===threadPath)
-      await expect(page.getByRole('textbox')).toBeEditable()
+      await expect(page.getByText('Received',{exact:true})).toBeVisible()
+      await expect(editor).toHaveValue('A separate draft after thread creation failed')
+      await expect(editor).toBeEditable()
       expect(attempts).toEqual([attempts[0],attempts[0]])
       expect([...persisted.values()]).toEqual([{id:thread,course_id:course}])
       expect(navigations).toEqual([threadPath])
@@ -445,9 +450,12 @@ for (const width of [375,1440]) {
   }
 }
 
-test('exhausted AI allows chat and uncertain sends reuse one intent', async ({page})=>{
+test('exhausted AI allows chat; ambiguous delivery uses readback without another POST', async ({page})=>{
   const keys = []
   const messages = []
+  const reads = []
+  let settled=false
+  const answer={id:crypto.randomUUID(),role:'assistant',text:'Local response',kind:'insufficient',citations:[],locale:'en'}
   await page.route('**/api/v2/**', async route=>{
     const req = route.request()
     const path = new URL(req.url()).pathname
@@ -459,11 +467,14 @@ test('exhausted AI allows chat and uncertain sends reuse one intent', async ({pa
     if (req.method()==='POST') {
       keys.push(req.headers()['idempotency-key'])
       if (keys.length===1) return route.abort()
-      if (keys.length===3) return route.fulfill({status:429,json:{error:{code:'chat_rate_limit'}}})
-      messages.push({id:crypto.randomUUID(),role:'assistant',text:'Local response',kind:'insufficient',citations:[],locale:'en'})
-      return reply(messages[0])
+      return route.fulfill({status:429,json:{error:{code:'chat_rate_limit'}}})
     }
-    return reply({items:path.endsWith('/threads')?[{id:thread,course_id:course}]:path.endsWith('/messages')?messages:[],next_cursor:null})
+    if (path.endsWith('/messages')) {
+      const key=req.headers()['idempotency-key']
+      if (key) reads.push(key)
+      return reply({items:settled?messages:[],next_cursor:null,...(settled&&key===keys[0]?{acknowledged_id:answer.id}:{})})
+    }
+    return reply({items:path.endsWith('/threads')?[{id:thread,course_id:course}]:[],next_cursor:null})
   })
   await page.goto('/app/courses/'+course+'/chats/'+thread)
   await settings(page)
@@ -491,22 +502,36 @@ test('exhausted AI allows chat and uncertain sends reuse one intent', async ({pa
   await expect(field).toBeEditable()
   expect(keys).toHaveLength(0)
   await page.getByRole('button',{name:'Send'}).click()
-  await expect(field).toHaveValue('When is the exam?')
-  await page.getByRole('button',{name:'Retry'}).click()
-  await expect(page.getByText('Local response')).toBeVisible()
+  const pending=page.locator('.sc-chat-transcript > li[data-turn-state="pending"]')
+  await expect(pending).toContainText('When is the exam?')
+  await expect(pending.getByRole('alert')).toContainText('will not be sent again')
   await expect(field).toHaveValue('')
-  expect(keys).toHaveLength(2)
-  expect(keys[0]).toBeTruthy()
-  expect(keys[1]).toBe(keys[0])
   await field.fill('Rejected draft')
+  const status=pending.getByRole('button',{name:'Check status'})
+  await status.click()
+  await expect(status).toBeEnabled()
+  expect(keys).toHaveLength(1)
+  expect(reads.every(key=>key===keys[0])).toBe(true)
+  messages.push({id:crypto.randomUUID(),role:'user',text:'When is the exam?'},answer)
+  settled=true
+  await status.click()
+  await expect(page.getByText('Local response')).toBeVisible()
+  await expect(page.locator('.sc-chat-transcript').getByText('When is the exam?',{exact:true})).toHaveCount(1)
+  await expect(field).toHaveValue('Rejected draft')
+  expect(keys).toHaveLength(1)
   await page.getByRole('button',{name:'Send'}).click()
-  await expect(page.locator('.sc-conversation-scroll [role=alert]')).toBeVisible()
+  const rejected=page.locator('.sc-chat-transcript > li[data-turn-state="rejected"]')
+  await expect(rejected.getByRole('alert')).toBeVisible()
+  await expect(rejected).toContainText('Rejected draft')
   await expect(field).toBeEditable()
+  await expect(field).toHaveValue('')
+  await field.fill('Preserve the next draft')
   const refreshed = page.waitForResponse(r=>new URL(r.url()).pathname.endsWith('/messages'))
   await page.evaluate(()=>window.dispatchEvent(new Event('visibilitychange')))
   await refreshed
-  await expect(field).toHaveValue('Rejected draft')
-  expect(keys).toHaveLength(3)
+  await expect(field).toHaveValue('Preserve the next draft')
+  expect(keys).toHaveLength(2)
+  expect(keys[0]).not.toBe(keys[1])
 })
 
 test('operator can recover a failed report and distinguish no test run from empty', async ({page})=>{
@@ -660,7 +685,7 @@ test('a delayed answer respects the current reading position and a single submit
   await page.getByRole('textbox').fill('Next question')
   await page.getByRole('textbox').press('Enter')
   await page.getByRole('textbox').press('Enter')
-  const sending=page.locator('.sc-v3-footer').getByRole('status')
+  const sending=page.locator('.sc-chat-transcript > li[data-turn-state="sending"]').getByRole('status')
   await expect(sending).toHaveText('Sending…')
   await expect(sending).toBeVisible()
   await list.focus()
@@ -876,6 +901,7 @@ for (const fault of ['saved','not saved','ack on wrong page']) {
     await page.setViewportSize(fault==='saved'?{width:1440,height:900}:{width:390,height:844})
     const path='/app/courses/'+course
     const creates=[],sends=[],reads=[]
+    let settled=fault==='saved'
     const answer={id:crypto.randomUUID(),role:'assistant',kind:'insufficient',locale:'en',citations:[],text:'Canonical answer'}
     const row={id:thread,course_id:course}
     const question='What is the final deadline?'
@@ -897,11 +923,11 @@ for (const fault of ['saved','not saved','ack on wrong page']) {
         expect(url.pathname).toBe('/api/v2/threads/'+thread+'/messages')
         if(req.method()==='POST'){
           sends.push({key,body:req.postDataJSON()})
-          return reply(sends.length===1?{id:answer.id,role:'assistant',text:null}:answer)
+          return reply({id:answer.id,role:'assistant',text:null})
         }
         reads.push(key)
-        if(sends.length===1 && fault==='not saved')return rows([])
-        if(sends.length===1 && fault==='ack on wrong page'){
+        if(!settled && fault==='not saved')return rows([])
+        if(!settled && fault==='ack on wrong page'){
           if(!url.searchParams.has('cursor'))return reply({items:[],next_cursor:'2',acknowledged_id:answer.id})
           return rows([answer])
         }
@@ -916,19 +942,24 @@ for (const fault of ['saved','not saved','ack on wrong page']) {
     await expect(page).toHaveURL(path+'/chats/'+thread)
     await expect.poll(()=>reads.length).toBeGreaterThan(0)
     if(fault!=='saved'){
-      await expect(field).toHaveValue(question)
-      await expect(field).not.toBeEditable()
+      const pending = page.locator('.sc-chat-transcript > li[data-turn-state="pending"]')
+      await expect(pending).toContainText(question)
+      await expect(field).toHaveValue('')
+      await expect(field).toBeEditable()
       await page.getByRole('button',{name:'New conversation'}).click()
       await expect(field).toHaveValue('')
       await page.goBack()
-      await expect(field).toHaveValue(question)
+      await expect(field).toHaveValue('')
+      await expect(pending).toContainText(question)
       expect(sends).toHaveLength(1)
-      await page.getByRole('button',{name:'Retry',exact:true}).click()
+      settled=true
+      await pending.getByRole('button',{name:'Check status',exact:true}).click()
+      await expect(pending).toHaveCount(0)
     }
     await expect(page.locator('.sc-chat-transcript')).toContainText(answer.text)
     await expect(field).toHaveValue('')
     expect(creates).toHaveLength(1)
-    expect(sends).toHaveLength(fault==='saved'?1:2)
+    expect(sends).toHaveLength(1)
     expect(sends[0].key).toBeTruthy()
     expect(creates[0]).not.toBe(sends[0].key)
     for(const send of sends)expect(send).toEqual({key:sends[0].key,body:{question,locale:'en'}})

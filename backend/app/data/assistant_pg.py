@@ -11,6 +11,7 @@ import json
 from typing import TYPE_CHECKING
 from uuid import UUID
 
+from .assistant_auto_pin import auto_source_pin
 from .assistant_follow_up_pg import FollowUpReferences, find_references
 from .assistant_release_pg import ReleaseSequencePin, lock_release_pin
 from .workspace_pg import profile, transaction
@@ -369,7 +370,12 @@ def prepare_request(*, actor, key, thread_id, payload, approved_notices, dispatc
             raise AssistantFailure("assistant_consent_required")
         fingerprint = _hash(["POST", "/api/v2/threads/" + str(thread_id) + "/assistant/messages",
                              payload.model_dump(mode="json")])
+        pin = auto_source_pin.get()
         if _receipt(db, actor, key, fingerprint):
+            if pin is not None:
+                # A new Auto worker owns a fresh private child key. Only
+                # parent GET may reconcile; never replay a sender here.
+                raise AssistantFailure("operation_conflict")
             op = db.execute("""
                 SELECT state,message_id,error_class FROM smartcampus_private.assistant_operations
                 WHERE owner_key=%s AND operation_key=%s AND thread_id=%s AND document_id=%s
@@ -391,6 +397,11 @@ def prepare_request(*, actor, key, thread_id, payload, approved_notices, dispatc
             source = _assemble_locked_source(db, actor, payload.document_id, records, row["source_sha256"], **proof)
         except ContextError as exc:
             raise AssistantFailure(exc.code) from None
+        if pin is not None and (
+            source.coverage != "manifest_verified" or row.get("is_syllabus") is not True
+            or not pin.matches(actor, thread_id, key, payload.document_id, source.fingerprint, fingerprint)
+        ):
+            raise AssistantFailure("text_incomplete")
         epoch = _current_consent_epoch(db, actor, notice.version)
         if epoch is None:
             raise AssistantFailure("assistant_consent_required")

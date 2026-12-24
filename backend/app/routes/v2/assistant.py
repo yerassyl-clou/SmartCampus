@@ -46,6 +46,7 @@ ERRORS = {
     "context_too_large": 422,
     "assistant_rate_limit": 429,
     "assistant_daily_limit": 429,
+    "assistant_personal_budget_limit": 429,
     "assistant_busy": 429,
     "assistant_provider_limit": 429,
     "assistant_provider_minute_limit": 429,
@@ -114,6 +115,37 @@ class Recipient(Payload):
     privacy_summary: Annotated[str, Field(strict=True, min_length=1, max_length=1500)]
 
 
+class AssistantBudgetV1(Payload):
+    version: Literal[1] = 1
+    provider: Literal["cloudflare"] = "cloudflare"
+    resource: Literal["neurons"] = "neurons"
+    state: Literal["available", "limited", "unavailable"]
+    remaining_percent: Annotated[int, Field(strict=True, ge=0, le=100)] | None
+    entitlement_units: Annotated[int, Field(strict=True, ge=0, le=7000)] | None
+    accounted_units: Annotated[int, Field(strict=True, ge=0)] | None
+    held_units: Annotated[int, Field(strict=True, ge=0)] | None
+    shared_burst_available: StrictBool
+    resets_at: datetime
+
+    @model_validator(mode="after")
+    def check_own_balance(self):
+        values = (self.remaining_percent, self.entitlement_units, self.accounted_units, self.held_units)
+        if self.resets_at.utcoffset() != timedelta(0) or self.resets_at.time() != time.min:
+            raise ValueError("invalid UTC budget boundary")
+        if self.state == "unavailable":
+            if any(value is not None for value in values) or self.shared_burst_available:
+                raise ValueError("unavailable budget has no balance")
+        else:
+            if any(value is None for value in values):
+                raise ValueError("incomplete budget balance")
+            remaining = max(0, self.entitlement_units - self.accounted_units - self.held_units)
+            if (self.remaining_percent != min(100, 100 * remaining // max(1, self.entitlement_units))
+                    or self.state == "limited" and self.shared_burst_available
+                    or self.state == "available" and remaining == 0 and not self.shared_burst_available):
+                raise ValueError("inconsistent budget balance")
+        return self
+
+
 class AssistantStatus(Payload):
     available: StrictBool = False
     follow_up_references: StrictBool = False
@@ -124,6 +156,12 @@ class AssistantStatus(Payload):
     daily_limit: Annotated[int, Field(strict=True, ge=1)] = 15
     resets_at: datetime
     server_time: datetime
+    budget: AssistantBudgetV1 | None = None
+
+    def wire_status(self):
+        # Preserve the previous exact envelope when the new meter is dormant,
+        # absent, or not the app's sole verified live Cloudflare route.
+        return self.model_dump(mode="json", exclude={"budget"} if self.budget is None else None)
 
 
 class Citation(Payload):
@@ -258,7 +296,7 @@ def status(request: Request, actor=Depends(require_actor), service=Depends(get_a
         data = service.status(actor=actor)
     except AssistantFailure as exc:
         return assistant_problem(request, exc)
-    return response(request, data.model_dump(mode="json"))
+    return response(request, data.wire_status())
 
 
 @router.post("/assistant/consent")
@@ -268,7 +306,7 @@ def write_consent(request: Request, payload: ConsentWrite, key: Key,
         data = service.consent(actor=actor, key=key, payload=payload)
     except AssistantFailure as exc:
         return assistant_problem(request, exc)
-    return response(request, data.model_dump(mode="json"))
+    return response(request, data.wire_status())
 
 
 @router.post("/threads/{ident}/assistant/messages")

@@ -3,6 +3,7 @@ from dataclasses import dataclass, field
 import json
 
 from .activity import record
+from .assistant_auto_pin import auto_source_pin, bind_published_pair
 from .assistant_audience_pg import check_production_audience
 from .assistant_follow_up_pg import check_references
 from .assistant_pg import (PreparedRequest, _assemble_locked_source, _consent_state,
@@ -132,10 +133,17 @@ def _load_saved(db, actor, thread, message_id):
 
 def _persist_verified(db, *, actor, key, thread, payload, source, checked, witnessed_metadata=False):
     _check_offsets(checked, source)
-    db.execute("""
+    pin = auto_source_pin.get()
+    if pin is not None and not pin.matches(
+        actor, thread, key, payload.document_id, source.fingerprint, checked.request_fingerprint
+    ):
+        raise AssistantFailure("operation_conflict")
+    user_write = db.execute("""
         INSERT INTO public.messages(owner_key,thread_id,role,content,locale)
         VALUES (%s,%s,'user',%s,%s)
-        """, (actor, thread, payload.question, payload.locale))
+        """ + (" RETURNING id::text" if pin is not None else ""),
+        (actor, thread, payload.question, payload.locale))
+    auto_user = user_write.fetchone()["id"] if pin is not None else None
     msg = db.execute("""
         INSERT INTO public.messages(owner_key,thread_id,role,content,locale,answer_kind,citation_count)
         VALUES (%s,%s,'assistant',%s,%s,%s,%s) RETURNING id::text
@@ -160,6 +168,8 @@ def _persist_verified(db, *, actor, key, thread, payload, source, checked, witne
     record(db, actor, key, "assistant_messages")
     if checked.body.citations:
         record(db, actor, msg, "grounded_chat")
+    if pin is not None and not bind_published_pair(db, pin, auto_user, msg):
+        raise AssistantFailure("operation_conflict")
     return {"id": msg, "assistant": True, "outcome": checked.body.status,
             "provider": checked.provider, "model": checked.model}
 

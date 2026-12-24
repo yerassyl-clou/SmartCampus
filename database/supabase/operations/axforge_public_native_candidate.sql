@@ -256,7 +256,7 @@ begin
  if p_edition.edition_id is null or jsonb_typeof(p_guard) is distinct from 'object'
     or not (p_guard ?& keys) or (p_guard-keys)<>'{}'::jsonb
     or p_guard->>'ref' is distinct from 'xfixvobhhzdvxajjwjlj'
-    or p_guard->>'notice_sha' is distinct from '465d22c360fe0c85e4d99d5684c28a53cbe5a431f927ba1d48fca0f868e21b1e'
+    or p_guard->>'notice_sha' is distinct from '1074f446c6361287a021fb5c2c25b3ae6568c36c5f2fe990b8fef452fcfb6c94'
     or exists(select from unnest(array['base_issue','base_revoke','base_expires','ax_issue','ax_revoke','ax_expires']) k
           where jsonb_typeof(p_guard->k) is distinct from 'number'
             or p_guard->>k !~ '^[1-9][0-9]{0,17}$')
@@ -285,11 +285,21 @@ begin
  select * into a from smartcampus_private.axp_account where singleton for share;
  t:=clock_timestamp();
  if not found or a.paused
-    or not d @> '{"schema":"signed-public-edition-v1","delivery_mode":"explicit_public_direct_v1","model":"qwen3.8-27b-nvfp4","wire_model":"qwen3.8-27b","operator":"AxForge","region":"eu-se-1","recipient":"axforge.qwen38.public-course.v1","notice":"axforge-public-eea-overnight-ram-v1","funding_mode":"single_use_no_rollover","no_rollover":true,"long_budget":false,"grant_tokens":3000000,"safe_cap":2700000,"public_and_nonpersonal":true,"public_processing_right":true,"controller_reviewed":true,"overnight_account_ram_accepted":true,"no_training_or_disk":true,"no_paid_or_bonus_balance":true,"no_auto_topup_or_paid_plan":true,"exclusive_or_fenced_account":true,"canonical_model_region_confirmed":true,"same_account_catalog_and_billing":true,"exclusive_current_writer":true,"no_outstanding_unknown_meter":true}'::jsonb
+    or not d @> '{"schema":"signed-public-edition-v1","delivery_mode":"explicit_public_direct_v1","model":"qwen3.8-27b-nvfp4","wire_model":"qwen3.8-27b","operator":"AxForge","region":"eu-se-1+eu-es-1","terms_profile":"axforge-terms-2026-12-21-privacy-2026-12-22-dpa-regions-2026-12-18","recipient":"axforge.qwen38.public-course.v1","notice":"axforge-public-eea-pair-overnight-ram-v2","funding_mode":"single_use_no_rollover","no_rollover":true,"long_budget":false,"grant_tokens":3000000,"safe_cap":2700000,"public_and_nonpersonal":true,"public_processing_right":true,"controller_reviewed":true,"overnight_account_ram_accepted":true,"no_training_or_disk":true,"no_paid_or_bonus_balance":true,"no_auto_topup_or_paid_plan":true,"exclusive_or_fenced_account":true,"canonical_model_region_confirmed":true,"same_account_catalog_and_billing":true,"exclusive_current_writer":true,"no_outstanding_unknown_meter":true}'::jsonb
     or (d->>'account_tag',d->>'key_sha256',d->>'edition',d->>'edition_sha',d->>'edition_authority_sha',d->>'notice_sha')
      is distinct from (a.account_tag::text,a.key_sha::text,p_edition.edition_id::text,p_edition.edition_sha::text,
                        p_edition.authority_sha::text,p_guard->>'notice_sha')
-    or exists(select from unnest(array['max_input','reviewed_at','expires_at','outside_used_upper','outside_holds_upper','nonrenewing_cutoff']) k
+    -- Signed reviewer proof must bind the exact same account/key and billed
+    -- and wire model to the current permitted region pair and terms.
+    or exists(select from unnest(array['region_evidence_sha','region_binding_sha','vendor_terms_snapshot_sha']) k
+       where jsonb_typeof(d->k) is distinct from 'string' or d->>k !~ '^[a-f0-9]{64}$'
+          or d->>k=repeat('0',64))
+    or d->>'region_binding_sha' is distinct from encode(sha256(convert_to(concat_ws('|',
+       'axforge-public-region-pair-v2',d->>'account_tag',d->>'key_sha256',d->>'model',d->>'wire_model',
+       d->>'region',d->>'terms_profile',d->>'region_evidence_sha',d->>'vendor_terms_snapshot_sha',
+       d->>'region_reviewed_at',d->>'terms_reviewed_at'),'UTF8')),'hex')
+    or exists(select from unnest(array['max_input','reviewed_at','expires_at','outside_used_upper','outside_holds_upper','nonrenewing_cutoff',
+                                  'region_reviewed_at','terms_reviewed_at']) k
        where jsonb_typeof(d->k) is distinct from 'number' or d->>k !~ '^[0-9]{1,10}$')
     or (d->>'outside_used_upper')::bigint<a.outside_used or (d->>'outside_holds_upper')::bigint<a.outside_holds
     or (d->>'outside_used_upper')::bigint+(d->>'outside_holds_upper')::bigint>=2700000
@@ -299,6 +309,9 @@ begin
     or to_timestamp((d->>'nonrenewing_cutoff')::bigint) is distinct from a.cutoff
     or a.cutoff>(((d->>'cycle_reset_date_only')::date-1)::timestamp at time zone 'UTC')
     or to_timestamp((d->>'reviewed_at')::bigint)>t
+    or (d->>'region_reviewed_at')::bigint not between 1 and (d->>'reviewed_at')::bigint
+    or (d->>'terms_reviewed_at')::bigint not between 1 and (d->>'reviewed_at')::bigint
+    or (d->>'expires_at')::bigint>least((d->>'region_reviewed_at')::bigint,(d->>'terms_reviewed_at')::bigint)+900
     or (d->>'expires_at')::bigint>(d->>'reviewed_at')::bigint+900
     or to_timestamp((d->>'expires_at')::bigint)>least(
          to_timestamp((p_guard->>'base_expires')::bigint),to_timestamp((p_guard->>'ax_expires')::bigint))
@@ -335,7 +348,8 @@ $$;
 
 create function smartcampus_private.read_axforge_public_scope(p_thread uuid,p_dpl text,p_sha text,p_ref text)
 returns table(document_id uuid,source_fingerprint text,edition_id uuid,canonical_sections text,
- manifest text,issue_capsule text,revoke_capsule text,ax_issue bigint,ax_revoke bigint,consent_epoch bigint,withdrawable boolean)
+ manifest text,issue_capsule text,revoke_capsule text,ax_issue bigint,ax_revoke bigint,consent_epoch bigint,withdrawable boolean,
+ consent_notice_sha text)
 language plpgsql volatile security definer set search_path='' as $$
 declare who uuid:=smartcampus_private.axp_actor(false); e smartcampus_private.axp_edition%rowtype;
  c smartcampus_private.axp_consent%rowtype; i smartcampus_private.axp_authorization%rowtype;
@@ -364,15 +378,16 @@ begin
  then
    if c.epoch is not null and not c.revoked then
      return query select null::uuid,null::text,null::uuid,null::text,null::text,null::text,null::text,
-                         null::bigint,null::bigint,c.epoch,true;
+                         null::bigint,null::bigint,null::bigint,true,c.notice_sha::text;
    end if;
    return;
  end if;
  return query select e.document_id,e.source_fingerprint::text,e.edition_id,e.canonical_sections,
   i.manifest,i.capsule,r.capsule,i.sequence,r.sequence,
   case when c.revoked is false and c.edition_id=e.edition_id and c.authority_sha=e.authority_sha
+            and c.notice_sha='1074f446c6361287a021fb5c2c25b3ae6568c36c5f2fe990b8fef452fcfb6c94'
             and c.base_epoch=(select p.consent_accepted_at from public.auth_profiles p where p.owner_key=who)
-       then c.epoch end,coalesce(not c.revoked,false);
+       then c.epoch end,coalesce(not c.revoked,false),c.notice_sha::text;
 end
 $$;
 
@@ -383,7 +398,7 @@ declare who uuid:=smartcampus_private.axp_actor(false); e smartcampus_private.ax
  c smartcampus_private.axp_consent%rowtype; ev smartcampus_private.axp_consent_event%rowtype; epoch_value bigint;
  base_epoch_value timestamptz;
  base_seq bigint;
- notice constant text:='465d22c360fe0c85e4d99d5684c28a53cbe5a431f927ba1d48fca0f868e21b1e';
+ notice constant text:='1074f446c6361287a021fb5c2c25b3ae6568c36c5f2fe990b8fef452fcfb6c94';
 begin
  if who is null or p_thread is null or p_key is null or p_key='00000000-0000-0000-0000-000000000000' or p_accepted is null
  then return 'route_unverified'; end if;
@@ -397,7 +412,7 @@ begin
      -- and cannot report acceptance past any approval/authority withdrawal.
      e:=smartcampus_private.axp_owned_edition(who,p_thread);
      if smartcampus_private.axp_actor(true) is not null and c.epoch=ev.epoch and not c.revoked
-       and (c.edition_id,c.authority_sha)=(e.edition_id,e.authority_sha)
+       and (c.edition_id,c.authority_sha)=(e.edition_id,e.authority_sha) and c.notice_sha=notice
        and c.base_epoch=(select p.consent_accepted_at from public.auth_profiles p where p.owner_key=who)
        and smartcampus_private.axp_guard(p_guard,e) is not null
      then return 'accepted'; end if;
@@ -444,7 +459,7 @@ create function smartcampus_private.axp_effective_consent(p_e smartcampus_privat
 returns bigint language sql volatile security invoker set search_path='' as $$
  select q.epoch from smartcampus_private.axp_consent q join public.auth_profiles p on p.owner_key=q.actor
  where (q.actor,q.thread_id,q.edition_id,q.authority_sha)=(p_e.actor,p_e.thread_id,p_e.edition_id,p_e.authority_sha)
-   and q.notice_sha='465d22c360fe0c85e4d99d5684c28a53cbe5a431f927ba1d48fca0f868e21b1e'
+   and q.notice_sha='1074f446c6361287a021fb5c2c25b3ae6568c36c5f2fe990b8fef452fcfb6c94'
    and q.base_epoch=p.consent_accepted_at and not q.revoked
  for share of q,p
 $$;
@@ -492,7 +507,7 @@ begin
  values(who,p_key,fp,'{"assistant":true,"pending":true,"public_axforge":true}'::jsonb);
  insert into smartcampus_private.assistant_operations(owner_key,operation_key,thread_id,document_id,
       request_fingerprint,source_fingerprint,notice_version,consent_epoch)
- values(who,p_key,p_thread,e.document_id,fp,e.source_fingerprint,'axforge-public-eea-overnight-ram-v1',
+ values(who,p_key,p_thread,e.document_id,fp,e.source_fingerprint,'axforge-public-eea-pair-overnight-ram-v2',
         (select q.consent_accepted_at from public.auth_profiles q where q.owner_key=who)) returning id into id_value;
  insert into smartcampus_private.axp_turn values(id_value,who,p_thread,e.document_id,e.edition_id,e.source_fingerprint,
                  e.authority_sha,epoch_value,approval,p_intent,p_language);
@@ -524,7 +539,7 @@ returns boolean language sql volatile security invoker set search_path='' as $$
       join smartcampus_private.workspace_requests r on (r.owner_key,r.operation_id,r.fingerprint)=
         (o.owner_key,o.operation_key,o.request_fingerprint)
       where (d.operation_id,d.actor)=(p_operation,p_actor) and o.state='pending' and o.first_sent_at is null
-        and o.message_id is null and o.notice_version='axforge-public-eea-overnight-ram-v1'
+        and o.message_id is null and o.notice_version='axforge-public-eea-pair-overnight-ram-v2'
         and r.result @> '{"assistant":true,"pending":true,"public_axforge":true}'::jsonb
         and not exists(select from public.ai_usage_ledger l where l.operation_id in (o.id,o.operation_key)))
    and not exists(select from smartcampus_private.assistant_attempts q where q.operation_id=p_operation)

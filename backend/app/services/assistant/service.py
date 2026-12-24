@@ -4,6 +4,7 @@ Application default remains DisabledAssistant. There is no default route
 catalog, secret lookup, or environment-only enablement in this module.
 """
 from collections.abc import Callable, Mapping
+from contextlib import nullcontext
 from dataclasses import replace
 from datetime import datetime, timezone
 import math
@@ -21,7 +22,7 @@ from ...data.assistant_release_pg import ReleaseSequencePin
 from ...data.workspace_pg import transaction
 from ...routes.v2.assistant import AssistantFailure, AssistantMessage, request_start_monotonic
 from .contracts import PromptEnvelope, ProviderResult, RoutePolicy, WireReply, WireRequest
-from .diagnostics import diagnostic
+from .diagnostics import capture_production_cloudflare_diagnostics, capture_compact_preview_cloudflare_diagnostics, diagnostic
 from .orchestrator import (
     ProviderRoute, REQUEST_SECONDS, RoutingHooks, RoutingInvalidOutput, RoutingStop,
     run_assistant,
@@ -53,6 +54,7 @@ _PUBLIC = {
     "consent_required": "consent_required",
     "assistant_rate_limit": "assistant_rate_limit",
     "assistant_daily_limit": "assistant_daily_limit",
+    "assistant_personal_budget_limit": "assistant_personal_budget_limit",
     "provider_limit": "assistant_provider_limit",
     "provider_context_limit": "context_too_large",
     "provider_minute_limit": "assistant_provider_minute_limit",
@@ -146,11 +148,19 @@ class SynchronousAssistant:
             self._enabled = False
         if self._production_scope and (self._v2 or type(self._release_pin) is not ReleaseSequencePin):
             self._enabled = False
+        self._preview_cf_compact = False
         if self._fixture_guard is not None:
             from .preview_fixture_v2 import PreviewV2FixtureGuard
 
             if (type(self._fixture_guard) is not PreviewV2FixtureGuard or not self._v2 or self._production_scope):
                 self._enabled = False  # Never silently fall back to a different lane.
+            elif self._fixture_guard.compact_cloudflare:
+                self._preview_cf_compact = True
+                from .providers.cloudflare import MODEL
+                if (len(self._approved_notices) != 1
+                        or next(iter(self._approved_notices.values())).provider != "cloudflare"
+                        or next(iter(self._approved_notices.values())).model != MODEL):
+                    self._enabled = False
 
     def status(self, *, actor: str):
         with transaction(actor, consent=False) as db:
@@ -211,7 +221,8 @@ class SynchronousAssistant:
             # continuity data is a bounded list of verified source line numbers.
             references = prepared.follow_up_refs.lines if prepared.follow_up_refs is not None else ()
             system, user = render(full_text=prepared.source.full_text, question=payload.question,
-                                  locale=payload.locale, now=self._utc_now(), source_references=references)
+                                  locale=payload.locale, now=self._utc_now(), source_references=references,
+                                  compact_cloudflare=self._canonical_cf_long_read or self._preview_cf_compact)
             if self._v2 and (prepared.synthetic_approved is not True
                              or prepared.source.coverage != "manifest_verified"):
                 raise AssistantFailure("text_incomplete")
@@ -239,7 +250,8 @@ class SynchronousAssistant:
             raise AssistantFailure("assistant_unavailable") from None
         if self._monotonic() >= deadline:
             raise AssistantFailure("assistant_timeout")
-        if not routes or self._canonical_cf_long_read and set(routes) != {"cloudflare"}:
+        if (not routes or self._canonical_cf_long_read and set(routes) != {"cloudflare"}
+                or self._preview_cf_compact and (set(routes) != {"cloudflare"} or chosen.allow_fallback)):
             # No operation, counters or quota admission when all models were
             # ruled out before attempting a hold.
             raise AssistantFailure("assistant_unavailable")
@@ -329,9 +341,17 @@ class SynchronousAssistant:
             validate_and_commit=publish,
         )
         dispatch_plan = (SyntheticRoutingPlan(routes, allow_fallback=chosen.allow_fallback) if self._v2 else routes)
-        outcome = run_assistant(dispatch_plan, callbacks, send=send, monotonic=self._monotonic,
-                                started_at=started, production=self._production_scope,
-                                canonical_cf_long_read=self._canonical_cf_long_read)
+        # Only after authenticated prepare/consent, exact checked route and
+        # fresh durable operation claim. Production composition also verifies
+        # the live signed host/proofs and canonical shared meter before here.
+        capture = (capture_production_cloudflare_diagnostics() if self._canonical_cf_long_read
+                   and self._production_scope and set(routes) == {"cloudflare"} else nullcontext())
+        if self._preview_cf_compact and self._v2 and not self._production_scope and set(routes) == {"cloudflare"}:
+            capture = capture_compact_preview_cloudflare_diagnostics()
+        with capture:
+            outcome = run_assistant(dispatch_plan, callbacks, send=send, monotonic=self._monotonic,
+                                    started_at=started, production=self._production_scope,
+                                    canonical_cf_long_read=self._canonical_cf_long_read)
         observed.clear()
         if outcome.code == "completed":
             if isinstance(outcome.value, AssistantMessage):

@@ -14,7 +14,7 @@ from ...auth_v2 import require_actor
 from ...services.assistant.axforge_public_delivery import PublicOutcome
 from ...services.assistant.axforge_public_local_excerpt import LocalPublicExcerpt, KNOWN_CANCELLED, KNOWN_INVALID
 from ...services.assistant.axforge_public_policy import BOUNDED, ONE_SHOT, MODEL, NOTICE, OPERATOR
-from ...services.assistant.axforge_public_notice import DIGEST, DISCLOSURE
+from ...services.assistant.axforge_public_notice import DIGEST, DISCLOSURE, LEGACY_VERSION, LEGACY_DIGEST
 from .assistant import AssistantMessage, Citation
 
 _PATH="/threads/{thread_id}/assistant/public-material"
@@ -38,7 +38,7 @@ def _document(value):
 
 class _Consent(BaseModel):
     model_config=ConfigDict(extra="forbid",frozen=True)
-    notice: Literal["axforge-public-eea-overnight-ram-v1"]
+    notice: Literal["axforge-public-eea-pair-overnight-ram-v2","axforge-public-eea-overnight-ram-v1"]
     accepted: StrictBool
     notice_sha: Annotated[str, Field(strict=True, min_length=64, max_length=64, pattern=r"^[a-f0-9]+$")]
     document_id: UUID | None = None
@@ -117,7 +117,9 @@ def install_public_axforge_router(api,env,service: ActivatedPublicService | None
     @router.post(_PATH+"/consent",include_in_schema=False)
     async def consent(thread_id: UUID,body: _Consent,request: Request,actor: str=Depends(require_actor)):
         key=_idempotency(request)
-        if thread_id.int==0 or request.url.query or key is None or body.notice_sha!=DIGEST:
+        current=(body.notice,body.notice_sha)==(NOTICE,DIGEST)
+        legacy_withdrawal=(not body.accepted and (body.notice,body.notice_sha)==(LEGACY_VERSION,LEGACY_DIGEST))
+        if thread_id.int==0 or request.url.query or key is None or not (current or legacy_withdrawal):
             return reply(request,"invalid_request",422)
         try:
             if await service.save_consent(actor,thread_id,key,body.accepted,body.document_id) is True:

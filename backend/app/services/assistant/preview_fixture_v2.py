@@ -20,7 +20,7 @@ from ...data.assistant_pg import PreparedRequest
 from ...routes.v2.assistant import AssistantFailure, AssistantQuestion
 from .context import ContextError, FullSyllabusContext, assemble_context
 from .orchestrator import RoutingStop
-from .prompt import SYSTEM
+from .prompt import SYSTEM, SYSTEM_VERSION, CLOUDFLARE_COMPACT_SYSTEM, CLOUDFLARE_COMPACT_SYSTEM_VERSION
 from .routing_v2 import SyntheticRoutingPlan
 
 
@@ -30,6 +30,7 @@ _BRANCH = "integration/smartcampus-course-ai-v2"
 _COMBINED_BRANCH = "integration/smartcampus-assistant-multi-v1"
 _RELIABILITY_BRANCH = "integration/smartcampus-assistant-reliability"
 _GATE = "protected-synthetic-v2"
+PROOF_ENV = "SMARTCAMPUS_ASSISTANT_PREVIEW_V2_CLOUDFLARE_PROOF"
 _EXPIRE_SECONDS = 3 * 60 * 60
 _SHA = re.compile(r"[a-f0-9]{40}\Z", re.ASCII)
 _REF = re.compile(r"[a-z0-9]{20}\Z", re.ASCII)
@@ -154,12 +155,27 @@ class PreviewV2FixtureGuard:
     _env: Mapping = field(repr=False)
     _pin: _GatePin = field(repr=False)
     _clock: Callable[[], float] = field(repr=False)
+    _prompt_version: str = SYSTEM_VERSION
+    _prompt_proof: str | None = field(default=None, repr=False)
+    _prompt_expiry: int | None = field(default=None, repr=False)
+
+    @property
+    def compact_cloudflare(self) -> bool:
+        return self._prompt_version == CLOUDFLARE_COMPACT_SYSTEM_VERSION
+
+    @property
+    def system(self) -> str:
+        return CLOUDFLARE_COMPACT_SYSTEM if self.compact_cloudflare else SYSTEM
 
     def ready(self, actor) -> bool:
         # The authenticated workspace actor is provided by the server, never
         # by the payload. On change/expiry, no implicit new authorization.
+        now = self._clock()
         return (_canonical_owner(actor) == self._pin.owner
-                and _read_gate(self._env, self._clock()) == self._pin)
+                and _read_gate(self._env, now) == self._pin
+                and (not self.compact_cloudflare or self._prompt_proof is not None
+                     and type(self._prompt_expiry) is int and now < self._prompt_expiry
+                     and self._env.get(PROOF_ENV) == self._prompt_proof))
 
     def allows_question(self, actor, payload) -> bool:
         return (self.ready(actor) and type(payload) is AssistantQuestion
@@ -169,22 +185,27 @@ class PreviewV2FixtureGuard:
         return (self.allows_question(actor, payload) and _pinned_source(prepared)
                 and payload.document_id == prepared.source.document_id)
 
+    def allows_prompt(self, actor, prepared, system, user):
+        """Same exact draft check at candidate and compact physical-send boundaries."""
+        if (not self.ready(actor) or not _pinned_source(prepared) or system != self.system
+                or self.compact_cloudflare and prepared.preview_fixture_guard is not self):
+            return False
+        try:
+            if type(user) is not str or not 0 < len(user) <= prepared.source.utf8_bytes + 4_096:
+                return False
+            envelope = json.loads(user, object_pairs_hook=_unique_json_pairs)
+            return (type(envelope) is dict and envelope.keys() == _REQUIRED_PROMPT_FIELDS
+                    and envelope["question"] == QUESTION and envelope["locale"] == "en"
+                    and envelope["syllabus_text"] == prepared.source.full_text
+                    and type(envelope["today_almaty"]) is str
+                    and date.fromisoformat(envelope["today_almaty"]).isoformat() == envelope["today_almaty"])
+        except (KeyError, RecursionError, TypeError, ValueError):
+            return False
+
     def wrap_catalog(self, catalog):
         """Check the pinned draft before calling provider policy or key lookup."""
         def routes(*, actor, prepared, system, user, deadline):
-            if not self.ready(actor) or not _pinned_source(prepared) or system != SYSTEM:
-                return SyntheticRoutingPlan({})
-            try:
-                if type(user) is not str or not 0 < len(user) <= prepared.source.utf8_bytes + 4_096:
-                    return SyntheticRoutingPlan({})
-                envelope = json.loads(user, object_pairs_hook=_unique_json_pairs)
-                if (type(envelope) is not dict or envelope.keys() != _REQUIRED_PROMPT_FIELDS
-                        or envelope["question"] != QUESTION or envelope["locale"] != "en"
-                        or envelope["syllabus_text"] != prepared.source.full_text
-                        or type(envelope["today_almaty"]) is not str
-                        or date.fromisoformat(envelope["today_almaty"]).isoformat() != envelope["today_almaty"]):
-                    return SyntheticRoutingPlan({})
-            except (KeyError, RecursionError, TypeError, ValueError):
+            if not self.allows_prompt(actor, prepared, system, user):
                 return SyntheticRoutingPlan({})
             picked = catalog(actor=actor, prepared=prepared, system=system, user=user, deadline=deadline)
             # Do not use a legacy route mapping or silent policy fallback.
@@ -248,7 +269,26 @@ class HeldPreviewV2Assistant:
         return self._assistant.ask(actor=actor, key=key, thread_id=thread_id, payload=payload)
 
 
-def held_preview_v2_fixture_guard(env: Mapping, *, clock=time.time):
-    """Unconfigured, wrong identity/host or expired returns None; no default mount."""
-    pin = _read_gate(env, clock())
-    return None if pin is None else PreviewV2FixtureGuard(env, pin, clock)
+def held_preview_v2_fixture_guard(env: Mapping, *, clock=time.time, prompt_version=SYSTEM_VERSION, prompt_proof=None):
+    """One fixed prompt, chosen only by the independently reviewed proof composition."""
+    if type(prompt_version) is not str or prompt_version not in (SYSTEM_VERSION, CLOUDFLARE_COMPACT_SYSTEM_VERSION):
+        return None
+    now = clock()
+    pin = _read_gate(env, now)
+    if pin is None:
+        return None
+    expiry = None
+    if prompt_version == CLOUDFLARE_COMPACT_SYSTEM_VERSION:
+        # No standalone flag or incomplete proof can select compact. Reuse
+        # the same strict profile reader even at this inner construction seam;
+        # the actual binding additionally pins all proof bytes in its clock.
+        from .preview_binding_v2 import _profile
+        if type(prompt_proof) is not str or env.get(PROOF_ENV) != prompt_proof:
+            return None
+        selected = _profile(prompt_proof, now, pin.until)
+        if selected is None or selected[3] != prompt_version:
+            return None
+        expiry = selected[0].expires_at
+    elif prompt_proof is not None:
+        return None
+    return PreviewV2FixtureGuard(env, pin, clock, prompt_version, prompt_proof, expiry)

@@ -33,7 +33,7 @@ _MIN_V2_ATTEMPT_SECONDS = 5.0
 _GLOBAL_STOPS = {
     "access_denied", "auth_required", "consent_required", "consent_revoked",
     "assistant_consent_required", "assistant_consent_revoked", "assistant_disabled",
-    "operation_conflict", "operation_pending", "assistant_daily_limit",
+    "operation_conflict", "operation_pending", "assistant_daily_limit", "assistant_personal_budget_limit",
     "assistant_rate_limit", "assistant_quota", "rollout_off", "source_missing",
     "source_changed", "document_missing", "document_not_ready", "context_missing",
     "resource_missing", "assistant_notice_changed", "assistant_follow_up_changed", "text_incomplete", "send_pending", "deadline", "provider_cooldown_unavailable",
@@ -414,28 +414,41 @@ def run_assistant(
                         return outcome("provider_limit")
                 continue
 
+            # These fixed production-only enums distinguish post-adapter
+            # publication failures from invalid provider content. Never log
+            # exception text, exact time, request identifier or answer.
+            def publication_label(label):
+                diagnostic(provider, "routing", label, status=reply.status_code,
+                           usage_known=result.usage_known)
             if monotonic() >= deadline:
+                publication_label("publication_deadline_before_revalidate")
                 settle_result(attempt, replace(result, content=None, error_class="publication_deadline"))
                 return outcome("deadline")
             try:
                 checked_revalidate(provider)
             except RoutingSkip:
+                publication_label("publication_revalidate_skip")
                 settle_result(attempt, replace(result, content=None, error_class="publication_denied"))
                 return outcome("publication_denied")
             except RoutingStop:
+                publication_label("publication_revalidate_stop")
                 settle_result(attempt, replace(result, content=None, error_class="publication_denied"))
                 raise
             if monotonic() >= deadline:
+                publication_label("publication_deadline_after_revalidate")
                 settle_result(attempt, replace(result, content=None, error_class="publication_deadline"))
                 return outcome("deadline")
             try:
                 value = hooks.validate_and_commit(attempt, result)
             except RoutingStop:
+                publication_label("publication_commit_denied")
                 settle_result(attempt, replace(result, content=None, error_class="publication_denied"))
                 raise
             except RoutingInvalidOutput:
+                publication_label("publication_validation_invalid")
                 settle_result(attempt, replace(result, content=None, error_class="invalid_output"))
                 return outcome("invalid_output")
+            publication_label("publication_completed")
             return outcome("completed", value)
     except RoutingStop as exc:
         return outcome(_code(exc, _GLOBAL_STOPS, "access_denied"))

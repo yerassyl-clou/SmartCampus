@@ -1,9 +1,11 @@
-"""Closed, request-local diagnostic labels for approved synthetic Preview only."""
+"""Closed request-local enums for approved synthetic Preview or canonical CF."""
 from contextlib import contextmanager
 from contextvars import ContextVar
 import logging
 
 _CAPTURE = ContextVar("assistant_preview_diagnostics", default=False)
+_PRODUCTION_CLOUDFLARE = object()
+_COMPACT_PREVIEW_CLOUDFLARE = object()
 _LOG = logging.getLogger(__name__)
 _PROVIDERS = frozenset({"openrouter", "cloudflare", "axforge"})
 _LABELS = {
@@ -43,6 +45,54 @@ _LABELS = {
 }
 
 
+# Additional exact Cloudflare enum categories. Never emit token counts,
+# byte lengths, raw finish values, source text, IDs, or provider error data.
+_CF_PRODUCTION_LABELS = {
+    "completion": frozenset({"completion_unknown", "completion_below_cap",
+                             "completion_at_cap", "completion_over_cap"}),
+    "finish": frozenset({"finish_stop", "finish_length", "finish_safety",
+                         "finish_tools", "finish_missing", "finish_other"}),
+    "content_size": frozenset({"content_size_missing", "content_size_null",
+                               "content_size_nontext", "content_size_empty",
+                               "content_size_le_1k", "content_size_le_4k",
+                               "content_size_le_8k", "content_size_le_16k",
+                               "content_size_le_48k", "content_size_over_limit"}),
+    "routing": frozenset({"publication_deadline_before_revalidate",
+                          "publication_revalidate_skip", "publication_revalidate_stop",
+                          "publication_deadline_after_revalidate", "publication_commit_denied",
+                          "publication_validation_invalid", "publication_completed"}),
+}
+
+
+@contextmanager
+def capture_production_cloudflare_diagnostics():
+    """Only the exact admitted canonical CF request enters this scope."""
+    token = _CAPTURE.set(_PRODUCTION_CLOUDFLARE)
+    try:
+        yield
+    finally:
+        _CAPTURE.reset(token)
+
+
+def production_cloudflare_diagnostics_enabled():
+    return _CAPTURE.get() is _PRODUCTION_CLOUDFLARE
+
+
+def extended_cloudflare_diagnostics_enabled():
+    mode = _CAPTURE.get()
+    return mode is _PRODUCTION_CLOUDFLARE or mode is _COMPACT_PREVIEW_CLOUDFLARE
+
+
+@contextmanager
+def capture_compact_preview_cloudflare_diagnostics():
+    """Only an exact reviewed held compact Preview request after operation claim."""
+    token = _CAPTURE.set(_COMPACT_PREVIEW_CLOUDFLARE)
+    try:
+        yield
+    finally:
+        _CAPTURE.reset(token)
+
+
 @contextmanager
 def capture_preview_diagnostics():
     """Activate only around a request admitted by the protected Preview binding."""
@@ -55,18 +105,30 @@ def capture_preview_diagnostics():
 
 def diagnostic(provider, stage, label, *, status=None, usage_known=None):
     """Emit strictly enums plus a bounded HTTP status. Never format arbitrary objects."""
-    if not _CAPTURE.get():
+    mode = _CAPTURE.get()
+    production = mode is _PRODUCTION_CLOUDFLARE
+    extended = production or mode is _COMPACT_PREVIEW_CLOUDFLARE
+    if mode is not True and not extended:
         return
     if (type(provider) is not str or provider not in _PROVIDERS
-            or type(stage) is not str or stage not in _LABELS
-            or type(label) is not str or label not in _LABELS[stage]):
+            or extended and provider != "cloudflare"
+            or type(stage) is not str or type(label) is not str):
+        return
+    allowed = label in _LABELS.get(stage, ())
+    if extended:
+        allowed = allowed or label in _CF_PRODUCTION_LABELS.get(stage, ())
+    if not allowed:
         return
     # Zero means there was no observed, valid HTTP status.
     status = status if type(status) is int and 100 <= status <= 599 else 0
     usage = "known" if usage_known is True else "unknown" if usage_known is False else "n/a"
     try:
-        _LOG.warning("assistant_preview_diagnostic provider=%s stage=%s reason=%s status=%d usage=%s",
-                     provider, stage, label, status, usage, exc_info=None, stack_info=False)
+        if production:
+            _LOG.warning("assistant_production_cloudflare_diagnostic provider=%s stage=%s reason=%s status=%d usage=%s",
+                         provider, stage, label, status, usage, exc_info=None, stack_info=False)
+        else:
+            _LOG.warning("assistant_preview_diagnostic provider=%s stage=%s reason=%s status=%d usage=%s",
+                         provider, stage, label, status, usage, exc_info=None, stack_info=False)
     except Exception:
         # A diagnostics handler failure cannot affect provider use or settlement.
         pass

@@ -18,7 +18,7 @@ parts=[a.read_text() for a in artifacts]
 A="b4f00ec9-00c7-46e2-9101-e07bf540851d"; T="1242d338-b9d1-446b-aafb-fe295729cc71"
 D="c3bf9790-8619-41f6-a02a-7dae38effec3"; E="41261b7b-c27f-46ec-81aa-7c429d7c8093"
 DP="dpl_SyntheticAxPublic53426"; SHA="4b764501d18c7bb7c50924f252d8d6cca7941f1b"
-REF="xfixvobhhzdvxajjwjlj"; NOTICE="465d22c360fe0c85e4d99d5684c28a53cbe5a431f927ba1d48fca0f868e21b1e"
+REF="xfixvobhhzdvxajjwjlj"; NOTICE="1074f446c6361287a021fb5c2c25b3ae6568c36c5f2fe990b8fef452fcfb6c94"
 OP_KEY="3537c6e5-0b97-4834-98d6-3464a10260cf"
 def assert_sql(expr,label):
     return f"""do $check$ begin if ({expr}) is not true then raise exception 'FAILED {label}'; end if;
@@ -76,7 +76,15 @@ parts.append(f"""insert into public.threads(id,owner_key,course_id,title)
  update smartcampus_personal.lane_control set paused=false where provider='axforge';
  with manifest as (
   select jsonb_build_object('schema','signed-public-edition-v1','model','qwen3.8-27b-nvfp4','wire_model','qwen3.8-27b',
-   'operator','AxForge','region','eu-se-1','recipient','axforge.qwen38.public-course.v1','notice','axforge-public-eea-overnight-ram-v1',
+   'operator','AxForge','region','eu-se-1+eu-es-1','terms_profile','axforge-terms-2026-12-21-privacy-2026-12-22-dpa-regions-2026-12-18',
+   'region_evidence_sha',repeat('7',64),'vendor_terms_snapshot_sha',repeat('3',64),
+   'region_reviewed_at',floor(extract(epoch from statement_timestamp()))::bigint,
+   'terms_reviewed_at',floor(extract(epoch from statement_timestamp()))::bigint,
+   'region_binding_sha',encode(sha256(convert_to(concat_ws('|','axforge-public-region-pair-v2',
+     a.account_tag,a.key_sha,'qwen3.8-27b-nvfp4','qwen3.8-27b','eu-se-1+eu-es-1','axforge-terms-2026-12-21-privacy-2026-12-22-dpa-regions-2026-12-18',
+     repeat('7',64),repeat('3',64),floor(extract(epoch from statement_timestamp()))::bigint,
+     floor(extract(epoch from statement_timestamp()))::bigint),'UTF8')),'hex'),
+   'recipient','axforge.qwen38.public-course.v1','notice','axforge-public-eea-pair-overnight-ram-v2',
    'funding_mode','single_use_no_rollover','no_rollover',true,'long_budget',false,'grant_tokens',3000000,'safe_cap',2700000,
    'public_and_nonpersonal',true,'public_processing_right',true,'controller_reviewed',true,'overnight_account_ram_accepted',true,
    'no_training_or_disk',true,'no_paid_or_bonus_balance',true,'no_auto_topup_or_paid_plan',true,'exclusive_or_fenced_account',true,
@@ -120,7 +128,7 @@ parts.append(assert_sql("""exists(select from smartcampus_personal.activation wh
 parts.append(set_role+assert_sql(f"""(select result from smartcampus_private.claim_axforge_public_operation('{T}','{OP_KEY}',
  'objective','en',{G}))='route_unverified'""","no recipient opt-in no claim"))
 parts.append(set_role+assert_sql(f"""smartcampus_private.write_axforge_public_consent('{T}',
- '09819623-8e9e-4ed9-9f54-a389716d1ab0',true,{G})='accepted'""","separate consent and exact 465d notice"))
+ '09819623-8e9e-4ed9-9f54-a389716d1ab0',true,{G})='accepted'""","separate consent and exact V2 notice"))
 parts.append(set_role+f"""do $claim$ declare r record; begin
  select * into r from smartcampus_private.claim_axforge_public_operation('{T}','{OP_KEY}','objective','en',{G});
  if r.result<>'newly_claimed' or r.operation_id is null then raise exception 'claim %',r.result; end if;

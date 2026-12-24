@@ -14,6 +14,32 @@ const strings = {
   consent:['Review AI consent','Согласие на внешний ИИ','Сыртқы ЖИ-ге келісім'],
   choose:['Choose a syllabus','Выберите силлабус','Силлабусты таңдаңыз'],
   quota:['AI daily limit reached','Дневной лимит ИИ исчерпан','ЖИ күндік шегіне жетті'],
+  checkTurn:['Check status','Проверить статус','Күйін тексеру'],
+  sendPending:['This question may still be processing. Check its status; it will not be sent again.','Вопрос, возможно, ещё обрабатывается. Проверьте его статус: повторной отправки не будет.','Сұрақ әлі өңделіп жатуы мүмкін. Күйін тексеріңіз: ол қайта жіберілмейді.'],
+  nextDraft:['You can draft your next question. Resolve the current question before sending another.','Можно написать следующий вопрос. Перед отправкой завершите текущий.','Келесі сұрақты жаза аласыз. Жібермес бұрын ағымдағы сұрақты аяқтаңыз.'],
+  localReady:['A local answer can be checked without sending another AI request.','Можно проверить локальный ответ без нового запроса к ИИ.','ЖИ-ге жаңа сұрау жібермей, жергілікті жауапты тексеруге болады.'],
+  finishLocal:['Find a local answer','Найти локальный ответ','Жергілікті жауапты табу'],
+  autoMode:['Automatic search','Автоматический поиск','Автоматты іздеу'],
+  autoGenerating:['Preparing an AI answer…','Готовим ответ ИИ…','ЖИ жауабы дайындалуда…'],
+  autoSearching:['Searching course materials…','Ищем в материалах курса…','Курс материалдарынан ізделуде…'],
+  autoChooseSource:['Choose the exact syllabus in Chat settings and ask again.','Выберите нужный силлабус в настройках чата и задайте вопрос снова.','Чат параметрлерінде нақты силлабусты таңдап, сұрақты қайта қойыңыз.'],
+  autoResultRemoved:['The saved result is no longer available. You can ask a new question.','Сохранённый результат больше недоступен. Можно задать новый вопрос.','Сақталған нәтиже енді қолжетімсіз. Жаңа сұрақ қоя аласыз.'],
+  autoChangedSource:['The selected material changed. Confirm your source in Chat settings and ask again.','Выбранный материал изменился. Проверьте источник в настройках чата и задайте вопрос снова.','Таңдалған материал өзгерді. Чат параметрлерінде дереккөзді тексеріп, сұрақты қайта қойыңыз.'],
+  autoSourceMissing:['No suitable course document was found. Open course materials to select or add one.','Подходящий документ не найден. Откройте материалы курса, чтобы выбрать или загрузить его.','Курсқа сәйкес құжат табылмады. Оны таңдау не жүктеу үшін курс материалдарын ашыңыз.'],
+  autoWaitSource:['The document is still processing. Wait until it is ready.','Документ ещё обрабатывается. Дождитесь его готовности.','Құжат әлі өңделуде. Дайын болғанша күтіңіз.'],
+  autoNoEvidence:['There is not enough evidence in the course materials.','В материалах курса недостаточно подтверждений.','Курс материалдарында растау жеткіліксіз.'],
+  autoBusy:['Another question is being processed. Check its status before sending a new one.','Другой вопрос ещё обрабатывается. Проверьте его статус перед новой отправкой.','Басқа сұрақ өңделуде. Жаңа сұрақ жібермей тұрып оның күйін тексеріңіз.'],
+  autoUnavailable:['Automatic search is temporarily unavailable. This question was not resent.','Автоматический поиск временно недоступен. Этот вопрос не был отправлен повторно.','Автоматты іздеу уақытша қолжетімсіз. Бұл сұрақ қайта жіберілген жоқ.'],
+  budgetRemaining:['{percent}% of today’s AI budget left','Осталось {percent}% дневного бюджета ИИ','ЖИ-дің күндік бюджетінің {percent}%-ы қалды'],
+  budgetLimited:['Available AI capacity is limited','Доступный ресурс ИИ ограничен','Қолжетімді ЖИ ресурсы шектеулі'],
+  budgetUnknown:['AI budget unavailable','Бюджет ИИ недоступен','ЖИ бюджеті қолжетімсіз'],
+  budgetTitle:['AI budget · Cloudflare','Бюджет ИИ · Cloudflare','ЖИ бюджеті · Cloudflare'],
+  budgetEntitlement:['Daily share','Дневная доля','Күндік үлес'],
+  budgetSpent:['Accounted','Учтено','Есептелді'],
+  budgetHeld:['Reserved','Зарезервировано','Резервте'],
+  budgetBurst:['Additional shared capacity is available.','Дополнительный общий ресурс доступен.','Қосымша ортақ ресурс қолжетімді.'],
+  budgetNoBurst:['No additional shared capacity.','Дополнительного общего ресурса нет.','Қосымша ортақ ресурс жоқ.'],
+  budgetReset:['Resets at {time} (Almaty)','Сброс в {time} (Алматы)','Қалпына келтіру уақыты: {time} (Алматы)'],
   wait:['Checking your request…','Проверяем запрос…','Сұрау тексерілуде…'],
   busy:['AI is busy','ИИ занят','ЖИ бос емес'],
   retry:['Request needs attention','Проверьте состояние запроса','Сұраудың күйін тексеріңіз'],
@@ -31,6 +57,29 @@ const strings = {
   courseMaterials:['Course materials','Материалы курса','Курс материалдары'],
 }
 export function v3text(locale,key) { return strings[key][({ru:1,kk:2})[locale]??0] }
+
+export function AiBudget({budget,locale,active}) {
+  if (budget===undefined) return null
+  const v=key=>v3text(locale,key)
+  if (!budget || budget.state==='unavailable' || !active) return <p role="status">{v('budgetUnknown')}</p>
+  const label=v('budgetRemaining').replace('{percent}',budget.remainingPercent)
+  const number=new Intl.NumberFormat(locale)
+  const time=new Intl.DateTimeFormat(locale,{timeZone:'Asia/Almaty',hour:'2-digit',minute:'2-digit',hourCycle:'h23'})
+    .format(new Date(budget.resetsAt))
+  return <details className="sc-v3-budget">
+    <summary>{v('budgetTitle')}</summary>
+    {budget.state==='limited' ? <p role="status">{v('budgetLimited')}</p> :
+      <div className="sc-v3-budget-meter"><span>{label}</span>
+        <meter min={0} max={100} value={budget.remainingPercent} aria-label={label}/></div>}
+    <dl>
+      <div><dt>{v('budgetEntitlement')}</dt><dd>{number.format(budget.entitlement)}</dd></div>
+      <div><dt>{v('budgetSpent')}</dt><dd>{number.format(budget.accounted)}</dd></div>
+      <div><dt>{v('budgetHeld')}</dt><dd>{number.format(budget.held)}</dd></div>
+    </dl>
+    <p>{v(budget.burst?'budgetBurst':'budgetNoBurst')}</p>
+    <p>{v('budgetReset').replace('{time}',time)}</p>
+  </details>
+}
 
 /** A native sheet keeps its children mounted: closing settings must not abort
  * a consent write, forget a reserved operation, or reset an optional adapter. */

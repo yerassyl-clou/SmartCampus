@@ -76,6 +76,54 @@ blank strings or placeholders inside claims. Omit a fact if it has no valid
 quote. If other facts remain, use partial. If none remain, use missing.
 For missing, clarify or social use an empty claims array. No markdown fences,
 tool calls or hidden reasoning."""
+# Separate canonical CF production template; leave the other provider and
+# synthetic Preview prompt fingerprints unmodified. The response contract's
+# hard maxima are unchanged. Compact guidance is deliberately soft so a
+# necessary complete quote/condition is never chopped into invalid evidence.
+CLOUDFLARE_COMPACT_SYSTEM_VERSION = "full-syllabus-v8-cf-compact-v1"
+_CF_OUTPUT_OLD = '''"claims" is an array; for grounded, partial or conflict include 1 to 12 claims.
+Each claim is an object with exactly two required keys: "text" (one non-empty
+statement, max 650 characters) and "quotes" (an array of 1 to 3 non-empty
+strings, never a single string). Quotes are exact contiguous substrings of
+syllabus_text, max 450 characters each. Keep labels and values in the quotes.
+Use one short exact quote per fact whenever possible. Prefer under 150 characters.
+Never paste a whole section or a series of unrelated lines into one quote.
+Do not translate, shorten or add ellipses to quotes.'''
+_CF_OUTPUT_NEW = '''"claims": 1 to 12 for grounded, partial or conflict. Each claim has exactly
+"text" (non-empty, max 650 chars) and "quotes" (array of 1 to 3 non-empty
+strings, max 450 chars each). Keep each quote an exact contiguous source
+substring with its label, value and necessary conditions. No ellipses or
+translated quotes. Aim for 3–4 concise complete priority facts, usually
+one exact quote each; prefer claim text under 120 chars and quotes under
+150 chars. For grading, up to 6–8 short complete rows if they fit.
+Stay within the output budget (at most 2000 tokens). Finish the valid JSON.
+Before adding a fact that may not fit, stop adding and use partial if
+more requested facts remain. Never cut a JSON object, claim or quote.'''
+_CF_DETAIL_OLD = '''For an overview, assemble separate supported claims from the relevant sections.
+For a multipart question, identify each requested field before answering.
+Locate evidence for each field independently across the whole document.
+For objectives, grading, submission deadlines and deliverables, check the
+opening, the distinct assessment section, and the final project section.
+Do not stop after the first match or substitute a deadline for a deliverable.
+Use one claim per item in a verified grade breakdown; skip a total row if it
+only sums the items. Use grounded only if every requested field is covered.
+Keep only quotes that support their claim, including relevant conditions.
+Check each object before returning JSON. Never use empty text, empty quotes,
+blank strings or placeholders inside claims. Omit a fact if it has no valid
+quote. If other facts remain, use partial. If none remain, use missing.'''
+_CF_DETAIL_NEW = '''Scan the whole source independently for each requested field; do not stop
+after the first match. Check opening, assessment and final project sections
+for objectives, grading, deadlines and deliverables; do not substitute one
+for another. Prefer distinct priority facts, not repeated explanations.
+For grading use one labelled item per claim, omit a merely summing total.
+Grounded only if every requested field is covered; otherwise partial.
+Include necessary conditions with exact evidence; don't cut longer evidence
+just to meet a preferred length. Never return empty text, quotes, placeholders
+or unsupported claims. Omit unsupported facts; partial if others remain,
+missing if none. Reserve room for closing brackets and the empty note.'''
+# Preserve all other instructions and schema. The canonical variant should
+# not raise input reservations for a given user/source payload.
+CLOUDFLARE_COMPACT_SYSTEM = SYSTEM.replace(_CF_OUTPUT_OLD, _CF_OUTPUT_NEW).replace(_CF_DETAIL_OLD, _CF_DETAIL_NEW)
 LOCALES = frozenset(("ru", "kk", "en"))
 ALMATY = ZoneInfo("Asia/Almaty")
 QUESTION_LIMIT = 600
@@ -243,7 +291,7 @@ def source_reference_payload(refs: SourceReferences, full_text: str) -> list[lis
 
 
 def render(*, full_text: str, question: str, locale: Locale, now: datetime,
-           source_references: SourceReferences = ()) -> tuple[str, str]:
+           source_references: SourceReferences = (), compact_cloudflare: bool = False) -> tuple[str, str]:
     """Use the supplied effective locale verbatim; optional source-only references are absent by default."""
     if (not isinstance(full_text, str) or not 1 <= len(full_text) <= FULL_TEXT_LIMIT
             or not full_text.strip() or "\x00" in full_text):
@@ -264,4 +312,5 @@ def render(*, full_text: str, question: str, locale: Locale, now: datetime,
     references = source_reference_payload(source_references, full_text)
     if references:
         body["syllabus_reference_lines"] = references
-    return SYSTEM, json.dumps(body, ensure_ascii=False, allow_nan=False, separators=(",", ":"))
+    return (CLOUDFLARE_COMPACT_SYSTEM if compact_cloudflare is True else SYSTEM), json.dumps(
+        body, ensure_ascii=False, allow_nan=False, separators=(",", ":"))
