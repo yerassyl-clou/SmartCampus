@@ -77,39 +77,65 @@ def source_conflict(source):
 
 
 def broad_identity_clear(source,course_title):
-    """New broad-only conservative identity precheck.
+    """Hard actual source-identity veto, independent of local section layout.
 
-    R3's root-scope scanner properly stops later foreign codes after formal
-    course metadata. For an actual bare initial title, a following unlabeled
-    course code is ambiguous: do not send the entire selected text merely
-    because no formal root section has yet established identity. This does
-    not alter R3 local proof, old closed intents, or explicit legacy AI.
+    An owner-selected Ready manifested syllabus can have a user-created
+    folder label, ordinary schedule/assessment sections and repeated course
+    description headings. These do not themselves identify another course.
+    Explicit competing titles/codes, late new identity, embedded foreign
+    scope and unproved subordinate roots still deny external broad routing.
+    This is a negative precheck; native consent/release/admission remain.
     """
-    from .local_focus import _code_header,_COURSE_CODE_LABEL,_TITLE_CELL,_FOCUSED_HEADING_FORMAT
+    from .local_focus import (
+        _code_header,_COURSE_CODE_LABEL,_TITLE_CELL,_FOCUSED_HEADING_FORMAT,
+        _COURSE_HEADER,_SUBORDINATE_HEAD,_NOT_COURSE_CODE,
+    )
+    from .validate import _LOCAL_OVERVIEW_TITLE
+    from .local_course_root import _embedded_structure,_different_assessment_target
 
     def root_key(text):
         return " ".join(_FOCUSED_HEADING_FORMAT.sub("",normalize("NFKC",text)).casefold().split())
 
-    lines=[line for raw in source.full_text.splitlines() if (line:=root_key(raw))]
+    raw_lines=[raw for raw in source.full_text.splitlines() if root_key(raw)]
+    lines=[root_key(raw) for raw in raw_lines]
     active=root_key(course_title)
     names={active} if active else set()
+    explicit_names=set()
     codes=set()
     if active_header:=_code_header(active):
         codes.add(active_header[0])
         if active_header[1]:
             names.add(active_header[1])
-    bare_root=bool(lines and active and lines[0]==active)
+    # Actual bare title in the source is meaningful, but a generic document
+    # label such as "Syllabus ..." is not the course's formal identity.
+    bare_root=bool(lines and active and lines[0]==active and not
+                  re.match(r"^(?:syllabus|course syllabus|силлабус|пән силлабусы)\b",active,re.I))
 
     def same_current_name(name):
         header=_code_header(name)
         return name in names or bool(header and (header[0] in codes or header[1] and header[1] in names))
 
-    previous=""; pending_label=None; pending_title=False
+    inline_title=re.compile(r"\b(?:course(?: name| title)?|subject|discipline|название курса|дисциплина|пәннің атауы)\s*[:|—–]\s*\S",re.I)
+    inline_code=re.compile(r"(?<!\w)([A-Z]{2,10})[ \t]*([0-9]{2,5})(?:[A-Z])?(?!\w)")
+    foreign_link=re.compile(r"\b(?:assessment|grading|grade|weights?|table)\b.{0,100}\b(?:belongs? to|belonging to|for another|for other|for a different)\b",re.I)
+    structural_labels=set(_NOT_COURSE_CODE)|{"task","tasks","project","projects","test","tests","practical","practicum"}
+    previous=""; pending_label=None; pending_title=False; content_seen=False; actual_root=False
     for i,line in enumerate(lines):
+        raw=normalize("NFKC",raw_lines[i]).strip()
+        joined=(previous+" "+line).strip()
+        # Reuse the reviewed structural checks before any metadata/code
+        # early continue, including implicit root text with a second title
+        # inside a cell or sentence. Generic self-reference is not a
+        # different named course even when no formal title is present.
+        observed_name=next(iter(explicit_names)) if explicit_names else active if bare_root else "this course"
+        if _embedded_structure(raw,observed_name) or _different_assessment_target(raw,observed_name):
+            return False
+        if previous and _SUBORDINATE.search(joined):
+            return False
         if pending_title:
             if bare_root and not same_current_name(line):
                 return False
-            names.add(line)
+            names.add(line);explicit_names.add(line);actual_root=True
             if header:=_code_header(line):
                 if codes and header[0] not in codes:
                     return False
@@ -122,9 +148,13 @@ def broad_identity_clear(source,course_title):
         if title or _TITLE_CELL.fullmatch(line):
             name=title["title"] if title else ""
             if name:
+                if "|" in name or ";" in name or re.search(r"\b[a-z]{2,}\.\s+\w+",name):
+                    return False
                 if bare_root and not same_current_name(name):
                     return False
-                names.add(name)
+                if explicit_names and name not in explicit_names:
+                    return False
+                names.add(name);explicit_names.add(name);actual_root=True
                 if header:=_code_header(name):
                     if codes and header[0] not in codes:
                         return False
@@ -137,13 +167,39 @@ def broad_identity_clear(source,course_title):
             continue
         if label:=(_COURSE_CODE_LABEL.fullmatch(line) or _COURSE_CODE_LABEL.fullmatch(line.rstrip(" :|—–-"))):
             value=label["value"] or ""
+            if content_seen and not codes:
+                return False
             if header:=_code_header(value):
                 if codes and header[0] not in codes:
                     return False
-                codes.add(header[0])
+                if header[1] and explicit_names and header[1] not in explicit_names:
+                    return False
+                codes.add(header[0]);actual_root=True
             pending_label=i if not value else None
             previous=line
             continue
+        course_heading=_COURSE_HEADER.fullmatch(line)
+        if course_heading:
+            content_seen=True
+            body=course_heading["body"] or ""
+            if inline_title.search(body) or foreign_link.search(body):
+                return False
+            if any(m[1].casefold() not in structural_labels and m[1].casefold()+m[2] not in codes for m in inline_code.finditer(raw)):
+                return False
+        elif inline_title.search(line) or foreign_link.search(line):
+            # A title/foreign attribution embedded in otherwise non-title
+            # prose is not a second root we may silently ignore.
+            return False
+        elif re.match(r"^(?:department|programme|program|faculty|school|кафедра|факультет)\s*[:|—–]",line):
+            # Only an actual initial course-code field establishes that
+            # identity. A department/programme value embedding another
+            # apparent course identifier cannot be flattened into ordinary
+            # metadata (including one merged extracted chunk).
+            if any(m[1].casefold() not in structural_labels and m[1].casefold()+m[2] not in codes
+                   for m in inline_code.finditer(raw)):
+                return False
+        if (_SUBORDINATE_HEAD.fullmatch(line) or previous and _SUBORDINATE_HEAD.fullmatch(joined)) and not (actual_root or content_seen):
+            return False
         direct=_code_header(line)
         split=(_code_header(previous+" "+line) if not direct and previous and
                re.fullmatch(r"[a-z]{2,10}",previous) and re.match(r"^\d{2,4}",line) else None)
@@ -151,13 +207,20 @@ def broad_identity_clear(source,course_title):
         if header:
             code,name=header
             labelled=pending_label is not None and start==pending_label+1
-            # Only first root header, known same code/title, or explicitly
-            # labelled root metadata can establish this identifier.
+            # A normal numbered task/project is layout, not a new course
+            # identifier. Existing bare arbitrary letter/number codes still
+            # require actual same identity or an explicit initial label.
+            if ((prefix:=re.match(r"^[a-z]+",code)) and prefix[0] in structural_labels
+                    and not name and re.fullmatch(r"[a-z]+\s+[0-9]{1,3}",line)
+                    and (actual_root or content_seen)):
+                pending_label=None;previous=line;continue
             if codes and code not in codes:
+                return False
+            if labelled and content_seen and not codes:
                 return False
             if not (start==0 or labelled or code in codes or name and name in names):
                 return False
-            codes.add(code)
+            codes.add(code);actual_root=True
             if name:
                 names.add(name)
             pending_label=None
@@ -406,7 +469,7 @@ def _week_block(source,field,locale):
     return ValidatedAnswer("partial","grounded",text,citations)
 
 
-def local_natural_answer(source,intent,locale):
+def local_natural_answer(source,intent,locale,*,course_title=""):
     """Return (canonical local history shape, covered fields) or no evidence."""
     if source.coverage!="manifest_verified" or intent.blocked or source_conflict(source):
         return None,()
@@ -422,6 +485,9 @@ def local_natural_answer(source,intent,locale):
                 if answer is None:
                     from .local_explicit_paragraph_grade import explicit_paragraph_grade_answer
                     answer=explicit_paragraph_grade_answer(source,locale)
+                if answer is None and course_title:
+                    from .local_course_root import local_table_grade_answer
+                    answer=local_table_grade_answer(source,locale,course_title)
         elif field.startswith("week:"):
             answer=_week_block(source,field,locale)
         elif field in _FOCUS[locale]:
@@ -431,6 +497,9 @@ def local_natural_answer(source,intent,locale):
             answer=focused[kind]
             if answer is None and field=="overview":
                 answer=_outline_block(source,"overview",locale)
+                if answer is None and course_title:
+                    from .local_course_root import local_root_overview_answer
+                    answer=local_root_overview_answer(source,locale,course_title)
         else:
             continue
         if (type(answer) is not ValidatedAnswer or answer.status!="partial" or

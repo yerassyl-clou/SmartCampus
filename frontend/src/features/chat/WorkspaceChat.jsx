@@ -546,7 +546,13 @@ export function CourseChat({client, courseId, requested, t, locale, draftRef, ma
       auto_turns_disabled:'autoUnavailable'}
     const hint=hints[row.errorCode]??({choose_source:'autoChooseSource',wait_source:'autoWaitSource',
       local_only:'autoUnavailable'})[row.nextAction]
-    if (hint) return noteTurn(operation,hint,false,{terminal:true})
+    // A frozen/receipted source or a sole ready material cannot be solved
+    // by telling the student to choose between unavailable alternatives.
+    // Do not rebind the accepted turn or repeat the request.
+    const hasSource=!!(operation.autoInput?.document_id || row.documentId)
+    const display=hasSource && hint==='autoChooseSource' ? 'autoSourceUnresolved' :
+      hasSource && hint==='autoNoEvidence' ? 'autoSelectedNoEvidence' : hint
+    if (display) return noteTurn(operation,display,false,{terminal:true})
     const typed=({upload_original:'unverifiedSource',grant_consent:'needConsent'})[row.nextAction] ??
       assistantFailure({status:409,code:row.errorCode}).key
     return noteTurn(operation,typed,true,{terminal:true})
@@ -1025,9 +1031,22 @@ export function CourseChat({client, courseId, requested, t, locale, draftRef, ma
   const first = !!messages && (empty || (waiting.length > 0 && !processing && !ready.length && !active && !question))
   const showEditor = messages && materials && !empty && (!materials.error || !!active || !!question || !!turn)
   const v=key=>v3text(locale,key)
-  const issueText=issue=>issue.assistant ? a(issue.key) :
-    ['sendPending','localReady'].includes(issue.key) || issue.key.startsWith('auto') ? v(issue.key) : t(issue.key)
+  const issueText=issue=>{
+    // A cold turn may arrive before the ready inventory. Update only its
+    // presentation as that inventory loads; never change the saved receipt.
+    const key=ready.length===1 && issue.key==='autoChooseSource' ? 'autoSourceUnresolved' :
+      ready.length===1 && issue.key==='autoNoEvidence' ? 'autoSelectedNoEvidence' : issue.key
+    return issue.assistant ? a(key) :
+      ['sendPending','localReady'].includes(key) || key.startsWith('auto') ? v(key) : t(key)
+  }
   const statusKey=statusFor(assistant,{pending,sending,error:assistantProblem,readyCount:ready.length})
+  // The legacy request count and Cloudflare budget describe external AI,
+  // not all automatic questions. Auto can still answer locally at zero cost.
+  const showExternalMeter=!autoBuild || explicitFull
+  const statusLabel=autoBuild && !explicitFull ?
+    ['ordinary','local','consent'].includes(statusKey) ? 'local' :
+      statusKey==='active' ? (autoReadbackFailed ? 'retry' : autoReadbackSettled && autoProbe.enabled===false ? 'local' :
+        autoReadbackSettled && autoProbe.enabled===true ? 'autoEligible' : 'autoMode') : statusKey : statusKey
   const autoModeHelp=autoReadbackSettled && autoProbe.enabled===false ? 'autoAnswerModeOffHelp' : 'autoAnswerModeHelp'
   const modeHelp=explicitFull ? 'fullAnswerModeHelp' : autoModeHelp
   const sendWaiting=!composerLocked && !pending && !autoReadbackFailed && !!question.trim() && (
@@ -1139,10 +1158,10 @@ export function CourseChat({client, courseId, requested, t, locale, draftRef, ma
         <div className="sc-v3-context">
           <Action className="sc-v3-status" aria-haspopup="dialog" data-state={statusKey}
             title={v('settings')} onClick={event=>openSheet('settings',event)}>
-            <Glyph n="settings"/><span>{v(autoCandidate && slot.current?.autoProbe?.enabled &&
-              ['active','ordinary','local','consent'].includes(statusKey)?'autoMode':statusKey)}</span>
-            {statusKey==='active' && (assistant.status.budget===undefined ?
-              <small>{assistant.status.used}/{assistant.status.limit}</small> :
+            <Glyph n="settings"/><span>{v(statusLabel)}</span>
+            {showExternalMeter && statusKey==='active' && (assistant.status.budget===undefined ?
+              <small aria-label={v('externalCount').replace('{used}',assistant.status.used).replace('{limit}',assistant.status.limit)}
+                title={v('externalCount').replace('{used}',assistant.status.used).replace('{limit}',assistant.status.limit)}>{assistant.status.used}/{assistant.status.limit}</small> :
               assistant.status.budget?.state==='available' ? <small aria-label={v('budgetRemaining').replace('{percent}',assistant.status.budget.remainingPercent)}>
                 {assistant.status.budget.remainingPercent}%</small> : null)}
           </Action>

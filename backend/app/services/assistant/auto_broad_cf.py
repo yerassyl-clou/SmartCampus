@@ -54,7 +54,7 @@ def _known_local_denial(service,actor):
 
 def ask_auto_cf_only(request,*,actor,key,thread_id,payload):
     pin=auto_source_pin.get()
-    if (type(pin) is not AutoSourcePin or str(pin.owner)!=str(actor) or
+    if (type(pin) is not AutoSourcePin or pin.broad_cf_only is not True or str(pin.owner)!=str(actor) or
             (pin.child,pin.thread,pin.document)!=(key,thread_id,payload.document_id)):
         raise AssistantFailure("assistant_disabled")
     if os.getenv("VERCEL_ENV")=="production":

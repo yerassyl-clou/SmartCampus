@@ -396,22 +396,26 @@ def local_after_terminal(request, actor, thread_id, key, payload, *, qa_guard=No
             if not auto_pin.matches(actor, thread_id, key, payload.document_id, source.fingerprint, fingerprint):
                 raise AssistantFailure("text_incomplete")
             auto_budget = _auto_recovery_budget(db, actor, thread_id, key, origin, auto_pin, auto_body)
-            # Only the original, still-useful partial assessment may reach
-            # this writer; never promote a fresh lexical guess/no-evidence
-            # search or replace the document after its scope has changed.
-            from .auto_chat_assessment_pg import evaluate_local
+            # The native terminal budget and the freshly locked exact
+            # parent source above remain mandatory. External eligibility
+            # may legitimately disappear (provider/consent/rollout changed)
+            # after this one attempted child. It must not suppress an
+            # independently verified local answer from that SAME source.
+            from .auto_chat_assessment_pg import evaluate_local,_verified_local
             assessed = evaluate_local(db, actor, active, auto_body)
-            if not (assessed.outcome == "partial" and assessed.external_eligible and assessed.result
+            exact_rows=tuple(dict(document_id=str(source.document_id),chunk_id=str(span.chunk_id),
+                                  page_or_section=span.locator,quote=span.excerpt) for span in source.spans)
+            if not (assessed.outcome in {"complete","partial"} and assessed.result
                     and assessed.document_id == auto_pin.document
-                    and assessed.source_fingerprint == auto_pin.source_fingerprint):
+                    and assessed.source_fingerprint in (None,auto_pin.source_fingerprint)
+                    and assessed.rows==exact_rows and _verified_local(assessed.result,exact_rows)):
                 raise AssistantFailure("assistant_local_no_evidence")
 
         def save():
             try:
-                if assessed is not None and assessed.overview_scoped:
-                    # Preserve the exact positively scoped Auto result.
-                    # Rerendering a broad recognized form could fall back
-                    # to lexical ranking that never proved course scope.
+                if assessed is not None:
+                    # Preserve the exact freshly verified Auto result.
+                    # No second lexical renderer, new source, or request.
                     result = {**assessed.result,
                               "text": _LABEL[assessed.result["locale"]] + "\n" + assessed.result["text"]}
                     rows = assessed.rows

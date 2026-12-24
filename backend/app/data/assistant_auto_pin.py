@@ -19,6 +19,10 @@ class AutoSourcePin:
     document: UUID = field(repr=False)
     source_fingerprint: str = field(repr=False)
     child_fingerprint: str = field(repr=False)
+    # Private server-selected child mode from the committed parent. The
+    # HTTP DTO has no such field. A broad CF-only child keeps the original
+    # question's general strict validation instead of P1 alias semantics.
+    broad_cf_only: bool = False
 
     def matches(self, actor, thread, key, document, source_fingerprint, child_fingerprint):
         return (
@@ -34,7 +38,7 @@ auto_source_pin: ContextVar[AutoSourcePin | None] = ContextVar("auto_source_pin"
 
 @contextmanager
 def bind_auto_source(pin: AutoSourcePin):
-    if type(pin) is not AutoSourcePin or auto_source_pin.get() is not None:
+    if type(pin) is not AutoSourcePin or type(pin.broad_cf_only) is not bool or auto_source_pin.get() is not None:
         raise ValueError("invalid_auto_source_pin")
     token = auto_source_pin.set(pin)
     try:

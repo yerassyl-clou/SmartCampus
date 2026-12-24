@@ -140,7 +140,7 @@ def test_native_broad_default_sole_child_preserves_native_accounting(monkeypatch
     def sender(request,*,actor,key,thread_id,payload):
         calls.append(key)
         pin=auto_source_pin.get()
-        assert pin is not None and pin.child==key and pin.document==stage[7] and pin.thread==thread_id
+        assert pin is not None and pin.broad_cf_only is True and pin.child==key and pin.document==stage[7] and pin.thread==thread_id
         assert payload.question==question
         if scenario=="known_local":
             raise AssistantFailure("assistant_provider_limit")
@@ -216,7 +216,7 @@ def test_broad_cf_guard_rejects_untrusted_or_mixed_notice(monkeypatch):
     from backend.app.data.assistant_release_pg import ReleaseSequencePin
     owner,turn,thread,key,doc=(uuid4() for _ in range(5))
     payload=AssistantQuestion(question=ARBITRARY,locale="en",document_id=str(doc))
-    pin=AutoSourcePin(owner,turn,thread,key,doc,"1"*64,"2"*64)
+    pin=AutoSourcePin(owner,turn,thread,key,doc,"1"*64,"2"*64,broad_cf_only=True)
     monkeypatch.setenv("VERCEL_ENV","production")
     request=SimpleNamespace()
     class Fake:
@@ -277,7 +277,7 @@ def test_broad_route_resolves_ordinary_only_and_accepts_exact_single_cf(monkeypa
     from backend.app.services.assistant import production_bootstrap
     owner,turn,thread,key,doc=(uuid4() for _ in range(5))
     payload=AssistantQuestion(question=ARBITRARY,locale="en",document_id=str(doc))
-    pin=AutoSourcePin(owner,turn,thread,key,doc,"1"*64,"2"*64)
+    pin=AutoSourcePin(owner,turn,thread,key,doc,"1"*64,"2"*64,broad_cf_only=True)
     monkeypatch.setenv("VERCEL_ENV","production")
     resolver=object.__new__(ProductionApprovalResolver)
     issue=object.__new__(_ProductionService)

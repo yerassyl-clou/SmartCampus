@@ -82,22 +82,42 @@ def validate_delivery(source: PreparedRequest, payload, result: ProviderResult, 
     # No new alias may widen the exceptional focused quote-salvage lane.
     compose = None
     common = None
+    broad_alias = False
     validation_question = payload.question
-    if auto_source_pin.get() is not None:
-        from ..services.assistant.auto_compose import CANONICAL_OUTLINE_QUESTION, compose_intent
-        from ..services.assistant.auto_common_intents import common_intent
+    if (pin:=auto_source_pin.get()) is not None:
+        from ..services.assistant.auto_compose import (
+            CANONICAL_OUTLINE_QUESTION,compose_intent,local_outline_proof)
+        from ..services.assistant.auto_common_intents import common_intent,local_common_proof
 
-        intent = compose_intent(payload.question)
-        if intent is not None and intent.valid:
-            compose = intent
-            validation_question = CANONICAL_OUTLINE_QUESTION
-        else:
-            selected = common_intent(payload.question)
-            if selected is not None and selected.language == payload.locale:
-                common = selected
-                validation_question = common.validation_question
+        # Exact private pin remains attached to this prepared source and
+        # request. Broad is a server-only child mode, never a client alias
+        # or permission to switch provider/relax cite verification.
+        if (pin.document!=payload.document_id or pin.document!=source.source.document_id
+                or pin.source_fingerprint!=source.source.fingerprint
+                or pin.child_fingerprint!=source.request_fingerprint):
+            raise AssistantFailure("text_incomplete")
+        intent=compose_intent(payload.question)
+        selected=common_intent(payload.question)
+        if pin.broad_cf_only:
+            if (result.provider,result.model)!=("cloudflare",CLOUDFLARE_MODEL):
+                raise AssistantFailure("assistant_unavailable")
+            # The broad route intentionally does not promise closed P1
+            # coverage. Validate original question exactly as existing Full
+            # syllabus AI, not as a different canonical strict outline.
+            # No new exceptional focused quote salvage for these aliases.
+            broad_alias=bool((intent is not None and intent.valid) or selected is not None)
+        elif intent is not None and intent.valid:
+            if not local_outline_proof(source.source).external_scope:
+                raise AssistantFailure("text_incomplete")
+            compose=intent
+            validation_question=CANONICAL_OUTLINE_QUESTION
+        elif selected is not None and selected.language==payload.locale:
+            if not local_common_proof(source.source,selected).external_scope:
+                raise AssistantFailure("text_incomplete")
+            common=selected
+            validation_question=common.validation_question
     body = validate_for_delivery(result.content, source.source, locale=payload.locale, question=validation_question,
-                                 allow_focused_original_partial=(focused_partial and validation_question == payload.question),
+                                 allow_focused_original_partial=(focused_partial and validation_question == payload.question and not broad_alias),
                                  allow_compact_quote_overflow=compact_overflow)
     # No second inference or repair of unsupported provider text. Only
     # an exact metered known-stop CF result that the strict validator turns
