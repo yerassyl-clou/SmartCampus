@@ -26,10 +26,13 @@ _FOCUS = {
 }
 _LABEL={
  "en":{"overview":"Confirmed course objective excerpt:","grading":"Confirmed assessment excerpts:","deadlines":"Confirmed submission cutoff (not an exhaustive schedule):",
+       "assignments":"Confirmed final deliverable (not a complete assignment list):",
        "week":"Confirmed topic for requested week:","missing":"Other requested details could not be verified from this selected source."},
  "ru":{"overview":"Подтверждённая выдержка о цели курса:","grading":"Подтверждённые выдержки об оценивании:","deadlines":"Подтверждённый срок сдачи (не полный календарь):",
+       "assignments":"Подтверждённое итоговое задание (не полный список заданий):",
        "week":"Подтверждённая тема запрошенной недели:","missing":"Остальные запрошенные сведения не удалось подтвердить по выбранному источнику."},
  "kk":{"overview":"Пәннің мақсаты туралы расталған үзінді:","grading":"Бағалау туралы расталған үзінділер:","deadlines":"Расталған тапсыру мерзімі (толық күнтізбе емес):",
+       "assignments":"Расталған қорытынды тапсырма (тапсырмалардың толық тізімі емес):",
        "week":"Сұралған аптаның расталған тақырыбы:","missing":"Қалған сұралған мәліметтер таңдалған дереккөзден расталмады."},
 }
 _BARE_COURSE_HEADING=re.compile(r"^(?P<code>[A-Z]{2,8})\s*\d{2,5}[A-Z]?\s*(?:[:|—–-]\s*|\s+)[^\n]{2,120}$")
@@ -241,7 +244,7 @@ def _outline_block(source,field,locale):
     proof=local_outline_proof(source)
     if field!="overview" and not proof.external_scope:
         return None
-    target={"overview":"objective","deadlines":"deadline"}.get(field,field)
+    target={"overview":"objective","deadlines":"deadline","assignments":"deliverable"}.get(field,field)
     selected=[fact for fact in proof.facts if fact.field==target]
     if not selected:
         return None
@@ -469,6 +472,40 @@ def _week_block(source,field,locale):
     return ValidatedAnswer("partial","grounded",text,citations)
 
 
+def _grading_block(source,locale,course_title):
+    answer=_outline_block(source,"grading",locale)
+    if answer is None:
+        answer=_scoped_weight_block(source,locale)
+    if answer is None:
+        from .local_explicit_paragraph_grade import explicit_paragraph_grade_answer
+        answer=explicit_paragraph_grade_answer(source,locale)
+    if answer is None and course_title:
+        from .local_course_root import local_table_grade_answer
+        answer=local_table_grade_answer(source,locale,course_title)
+    return answer
+
+
+def _assignment_block(source,locale,course_title):
+    # The selected syllabus may explicitly name a deliverable; do not
+    # derive actual assignments or invent deadlines from assessment weights.
+    answer=_outline_block(source,"assignments",locale)
+    if answer is not None:
+        return answer
+    assessed=_grading_block(source,locale,course_title)
+    if assessed is None:
+        return None
+    # Assessment categories (including exams/attendance) are relevant to a
+    # question about coursework, but do not establish an exhaustive list
+    # or instructions for the assignments. Preserve exact cited values.
+    from dataclasses import replace
+    note={
+        "en":"The syllabus confirms these assessment components. This is not a full assignment list or instructions.",
+        "ru":"В силлабусе подтверждены следующие компоненты оценивания. Это не полный список заданий и не инструкции к ним.",
+        "kk":"Силлабуста мына бағалау құрамдастары расталған. Бұл тапсырмалардың толық тізімі немесе нұсқаулығы емес.",
+    }[locale]
+    return replace(assessed,text=note+"\n"+assessed.text)
+
+
 def local_natural_answer(source,intent,locale,*,course_title=""):
     """Return (canonical local history shape, covered fields) or no evidence."""
     if source.coverage!="manifest_verified" or intent.blocked or source_conflict(source):
@@ -478,16 +515,12 @@ def local_natural_answer(source,intent,locale,*,course_title=""):
     out=[];items=[];used={};covered=[]
     focused={}
     for field in intent.fields:
-        if field in {"grading","deadlines"}:
+        if field=="grading":
+            answer=_grading_block(source,locale,course_title)
+        elif field=="deadlines":
             answer=_outline_block(source,field,locale)
-            if answer is None and field=="grading":
-                answer=_scoped_weight_block(source,locale)
-                if answer is None:
-                    from .local_explicit_paragraph_grade import explicit_paragraph_grade_answer
-                    answer=explicit_paragraph_grade_answer(source,locale)
-                if answer is None and course_title:
-                    from .local_course_root import local_table_grade_answer
-                    answer=local_table_grade_answer(source,locale,course_title)
+        elif field=="assignments":
+            answer=_assignment_block(source,locale,course_title)
         elif field.startswith("week:"):
             answer=_week_block(source,field,locale)
         elif field in _FOCUS[locale]:
@@ -495,11 +528,17 @@ def local_natural_answer(source,intent,locale,*,course_title=""):
             if kind not in focused:
                 focused[kind]=local_focused_answer(source,question=_FOCUS[locale][kind],locale=locale)
             answer=focused[kind]
-            if answer is None and field=="overview":
+            if answer is None and field in {"overview","topics"}:
                 answer=_outline_block(source,"overview",locale)
                 if answer is None and course_title:
                     from .local_course_root import local_root_overview_answer
                     answer=local_root_overview_answer(source,locale,course_title)
+                if answer is not None and field=="topics":
+                    from dataclasses import replace
+                    caveat={"en":"Full topic list not verified; here is the relevant course description.",
+                            "ru":"Полный список тем не подтверждён; ниже сведения о содержании курса.",
+                            "kk":"Тақырыптардың толық тізімі расталмады; төменде пәннің сипаттамасы."}[locale]
+                    answer=replace(answer,text=caveat+"\n"+answer.text)
         else:
             continue
         if (type(answer) is not ValidatedAnswer or answer.status!="partial" or

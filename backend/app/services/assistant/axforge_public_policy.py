@@ -21,6 +21,8 @@ ONE_SHOT = "single_use_no_rollover"
 BOUNDED = "bounded_nonrenewing"
 BOUNDED_GATE = "SMARTCAMPUS_ASSISTANT_AXFORGE_PUBLIC_BOUNDED_GATE"
 BOUNDED_GATE_VALUE = "owner-reviewed-bounded-v1"
+STANDING_V3_GATE = "SMARTCAMPUS_ASSISTANT_AXFORGE_PUBLIC_STANDING_V3_GATE"
+STANDING_V3_VALUE = "owner-bounded-native-ledger-v3"
 RECIPIENT = "axforge.qwen38.public-course.v1"
 MODEL = "qwen3.8-27b-nvfp4"  # documented current exact ID; no alias or deployment proof implied
 OPERATOR = "AxForge"
@@ -102,6 +104,9 @@ class PublicPolicy:
     region_binding_sha: str | None = field(default=None,repr=False)
     region_reviewed_at: int | None = None
     terms_reviewed_at: int | None = None
+    standing_ledger_at: int | None = None
+    standing_contract_until: int | None = None
+    standing_owner_until: int | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -135,6 +140,18 @@ def region_binding_digest(manifest):
 
 
 def region_proof_current(grant, now):
+    if type(grant) is PublicPolicy and grant.standing_ledger_at is not None:
+        # Initial signed region/wallet observation remains historical. Current
+        # admission is bounded by distinct native ledger and contract proofs.
+        return (grant.region == REGION and grant.terms_profile == TERMS_PROFILE
+                and _digest(grant.region_binding_sha) and grant.funding_mode == BOUNDED
+                and all(type(v) is int for v in (grant.region_reviewed_at, grant.terms_reviewed_at,
+                    grant.reviewed_at, grant.standing_ledger_at, grant.standing_contract_until,
+                    grant.standing_owner_until, grant.expires_at))
+                and 0 < grant.region_reviewed_at <= grant.reviewed_at
+                and 0 < grant.terms_reviewed_at <= grant.reviewed_at <= grant.standing_ledger_at
+                <= now < grant.expires_at <= min(grant.standing_owner_until,
+                    grant.standing_contract_until,grant.standing_ledger_at+900))
     return (type(grant) is PublicPolicy and grant.region == REGION and grant.terms_profile == TERMS_PROFILE
             and _digest(grant.region_binding_sha)
             and type(grant.region_reviewed_at) is int and type(grant.terms_reviewed_at) is int
@@ -152,6 +169,11 @@ def _pairs(fields):
     return result
 
 
+def standing_gate_current(env, grant):
+    return (isinstance(env, Mapping) and type(grant) is PublicPolicy
+            and (grant.standing_ledger_at is None or env.get(STANDING_V3_GATE)==STANDING_V3_VALUE))
+
+
 def ready(env, expected, grant, *, now=time.time):
     """Recheck exact local hosting/deploy fence, independently of feature DB rows."""
     return (
@@ -166,6 +188,7 @@ def ready(env, expected, grant, *, now=time.time):
         and grant.tenant == expected.production_supabase_ref
         and expected.production_supabase_ref != expected.preview_supabase_ref
         and region_proof_current(grant, now())
+        and standing_gate_current(env, grant)
         and (grant.funding_mode!=BOUNDED or env.get(BOUNDED_GATE)==BOUNDED_GATE_VALUE
              and _digest(grant.aggregate_policy_sha))
     )

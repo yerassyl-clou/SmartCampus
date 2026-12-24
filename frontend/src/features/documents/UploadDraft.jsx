@@ -11,6 +11,14 @@ export function suggestedName(filename) {
   return /\p{L}/u.test(name) && !/^(scan|document|untitled|img|file)[- .\d]*$/i.test(name) ? name : ''
 }
 
+// Suggest only explicit syllabus words in a supported filename. The visibly
+// checked control remains editable and upload still requires the user's action.
+export function syllabusFilename(filename) {
+  const parts=filename.normalize('NFKC').toLocaleLowerCase('en-US')
+    .replace(/\.(pdf|docx)$/i,'').split(/[^\p{L}\p{N}]+/u)
+  return parts.some(part=>['syllabus','syllabuses','syllabi','силлабус','силлабусы'].includes(part))
+}
+
 function selectionError(files) {
   if (files.length !== 1) return 'oneFile'
   const file = files[0]
@@ -76,6 +84,7 @@ export function CourseUploadDraft({ children, accessSignal, courseId, handoff })
     setProgress(null)
     setStatus('')
     setFile(error ? null : files[0])
+    setSyllabus(!error && syllabusFilename(files[0].name))
   }
   function change(event) {
     const acceptResult = armed.current || verified()

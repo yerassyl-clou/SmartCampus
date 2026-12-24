@@ -21,6 +21,10 @@ from .release_resolver import ProductionApprovalResolver, _actor_only
 from .vercel_identity import verify_vercel_identity
 
 MODE = "reviewed-ordinary-v2-standing-cf"
+# Owner-reviewed exact static admission only. The native immutable row is
+# mandatory; this environment marker alone has zero dispatch authority.
+STATIC_FREE_GATE = "SMARTCAMPUS_ASSISTANT_CF_OWNER_STATIC_FREE_GATE"
+STATIC_FREE_MODE = "reviewed-owner-static-free-v3"
 
 
 @dataclass(frozen=True)
@@ -62,6 +66,7 @@ class _Issue:
     route: object
     pin: ReleaseSequencePin
     raw: str = field(repr=False)
+    admission_mode: str = "observed_v2"
 
 
 class StandingProductionResolver(ProductionApprovalResolver):
@@ -123,6 +128,11 @@ class StandingProductionResolver(ProductionApprovalResolver):
                     or (day["deployment_id"],day["issue_sequence"],day["revoke_sequence"])
                     != (dpl,issue.grant.sequence,revoke.grant.sequence)):
                     return None
+                admission_mode=day.get("admission_mode","observed_v2")
+                if (admission_mode not in ("observed_v2","owner_static_free_v3")
+                        or (admission_mode=="owner_static_free_v3" and
+                            self._env.get(STATIC_FREE_GATE)!=STATIC_FREE_MODE)):
+                    return None
                 expiry=_epoch(day["expires_at"])
                 if expiry<=time.time()+5 or expiry>_epoch(s["exclusive_until"]):
                     return None
@@ -133,7 +143,7 @@ class StandingProductionResolver(ProductionApprovalResolver):
                 # mode, function preimages, day, key state, activation/head,
                 # resource caps, and actor. JSON alone cannot authorize.
                 bind_standing_pin(db,pin)
-                return _Issue(issue,revoke,route,pin,raw)
+                return _Issue(issue,revoke,route,pin,raw,admission_mode)
         except Exception:
             return None
 

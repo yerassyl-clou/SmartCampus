@@ -37,6 +37,20 @@ _COURSE_KK = r"(?:(?:осы|бұл|берілген|таңдалған)\s+)?(?:�
 def _rx(*parts):
     return re.compile("(?:"+"|".join(parts)+")",re.I)
 
+# Conversational high-level requests can be answered with a directly
+# evidenced description/objective. This does not identify another course,
+# infer usefulness, or promise a complete synopsis of every syllabus field.
+# Compose/explicit field-specific requests still retain their own stronger
+# completeness requirements; unknown extra clauses prevent this shortcut.
+_BRIEF_OVERVIEW = _rx(
+    rf"(?:about\s+(?:the\s+content\s+of\s+)?{_COURSE}|(?:briefly\s+)?(?:tell|describe|explain)\s+(?:me\s+)?(?:briefly\s+)?(?:about\s+)?{_COURSE})",
+    rf"what\s+(?:useful|practical|new)\s+(?:things?|skills?|knowledge)\s+(?:will|can|do)\s+(?:i|we|students)\s+(?:learn|study|cover|gain|develop)(?:\s+in\s+{_COURSE})?",
+    rf"(?:кратко\s+)?(?:расскажи(?:те)?|опиши(?:те)?|объясни(?:те)?)\s+(?:мне\s+)?(?:кратко\s+)?(?:о|об)\s+(?:содержани\w*\s+)?{_COURSE_RU}(?:\s+(?:кратко|простыми словами))?",
+    rf"что\s+(?:полезного|нового|интересного|практического)\s+(?:(?:мы|я|студенты)\s+)?(?:будем\s+|буду\s+|будут\s+)?(?:проходи\w*|изуча\w*|осваива\w*|узна\w*)(?:\s+(?:на|в)\s+{_COURSE_RU})?",
+    rf"чему\s+(?:(?:мы|я|студенты)\s+)?(?:научим\w*|научусь|научат\w*)(?:\s+(?:на|в)\s+{_COURSE_RU})?",
+    rf"(?:осы|бұл)\s+(?:пәнде|курста)\s+(?:қандай\s+пайдалы\s+(?:нәрселерді|дағдыларды)\s+(?:үйренеміз|меңгереміз)|не\s+үйренеміз)",
+)
+
 _FIELDS = {
  "overview": _rx(
      rf"about\s+(?:(?:the\s+)?content\s+of\s+)?{_COURSE}",
@@ -50,8 +64,13 @@ _FIELDS = {
  "topics": _rx(
      rf"what\s+(?:are\s+)?(?:the\s+)?(?:main\s+)?topics(?:\s+(?:will\s+(?:we|i)\s+(?:study|cover|learn)|are\s+(?:covered|studied|taught)))?(?:\s+in\s+{_COURSE})?",
      rf"(?:(?:list|show|give me)\s+(?:the\s+)?)?(?:main\s+)?(?:topics|course topics)(?:\s+(?:in|of)\s+{_COURSE})?",
-     rf"(?:какие\s+(?:основные\s+)?темы(?:\s+(?:будем изучать|будут(?:\s+на\s+лекциях)?|изуча\w*|проход\w*|рассматрива\w*))?(?:\s+(?:на|в)\s+{_COURSE_RU}|\s+{_COURSE_RU})?|(?:список\s+|основные\s+)?тем[ыа](?:\s+{_COURSE_RU})?)",
-     rf"(?:{_COURSE_KK}\s+қандай\s+(?:негізгі\s+)?тақырыптар(?:\s+(?:оқытылады|қаралады|өтеміз|бар))?|қандай\s+тақырыптар(?:\s+(?:оқытылады|қаралады|өтеміз))?|(?:негізгі\s+)?тақырыптар(?:\s+тізімі)?)",
+     rf"(?:какие\s+(?:основные\s+)?темы(?:\s+(?:будем изучать|будут(?:\s+на\s+лекциях)?|изуча\w*|проход\w*|рассматрива\w*|разбира\w*))?(?:\s+(?:на|в)\s+{_COURSE_RU}|\s+{_COURSE_RU})?|(?:список\s+|основные\s+)?тем[ыа](?:\s+{_COURSE_RU})?)",
+     rf"(?:{_COURSE_KK}\s+қандай\s+(?:негізгі\s+)?тақырыптар(?:\s+(?:оқытылады|қарастырылады|қаралады|өтеміз|бар))?|қандай\s+тақырыптар(?:\s+(?:оқытылады|қарастырылады|қаралады|өтеміз))?|(?:негізгі\s+)?тақырыптар(?:\s+тізімі)?)",
+ ),
+ "assignments": _rx(
+     rf"(?:what\s+(?:are\s+)?(?:the\s+)?(?:course\s+)?(?:assignments|tasks|coursework)(?:\s+(?:are\s+there|are\s+(?:planned|required)|will\s+(?:we|i)\s+(?:do|complete)))?|(?:which|what)\s+(?:assignments|tasks)\s+(?:should|must|will)\s+(?:we|i)\s+(?:do|complete))(?:\s+(?:in|for)\s+{_COURSE})?",
+     rf"(?:какие\s+(?:учебные\s+|основные\s+)?(?:задания|работы)(?:\s+(?:предусмотрен\w*|будут|нужно\s+выполнить|мы\s+будем\s+выполнять))?)(?:\s+(?:по|на|в)\s+{_COURSE_RU})?",
+     rf"(?:қандай\s+(?:оқу\s+)?тапсырмалар\s+(?:бар|беріледі|орындаймыз)|{_COURSE_KK}\s+қандай\s+тапсырмалар\s+бар)",
  ),
  "attendance": _rx(
      rf"(?:what\s+(?:are|is)\s+(?:the\s+)?(?:attendance\s+(?:rules|policy|requirements)|rules\s+for\s+attendance)|(?:attendance\s+(?:rules|policy|requirements)|attendance)|how many\s+(?:classes|lessons|lectures)\s+(?:can|may)\s+(?:i|we)\s+miss|what\s+happens\s+if\s+(?:i|we)\s+(?:miss|skip)\s+(?:a\s+)?(?:class|classes|lectures)|(?:do|must)\s+(?:i|we)\s+(?:have to\s+)?attend\s+(?:all\s+)?(?:classes|lectures)|(?:are there|do we get)\s+points\s+for\s+attendance)(?:\s+in\s+{_COURSE})?",
@@ -78,7 +97,7 @@ _FIELDS = {
 _WEEK = (
     re.compile(r"(?:what(?:'s| is| are)\s+(?:the\s+)?(?:topic\w*|covered|planned)\s+(?:for|in|on)\s+week\s+(?P<n>\d{1,2})|what\s+(?:will|do)\s+(?:we|i)\s+(?:study|learn|cover)\s+(?:in|on)\s+week\s+(?P<m>\d{1,2})|week\s+(?P<k>\d{1,2})\s+topics?)",re.I),
     re.compile(r"(?:(?:что\s+(?:будет|изучаем|проходим)|какие\s+темы)\s+на\s+(?P<n>\d{1,2})(?:[- ]?(?:й|ой))?\s+недел\w*|тем[аы]\s+(?:недели\s+(?P<m>\d{1,2})|(?P<k>\d{1,2})(?:[- ]?й)?\s+недели))",re.I),
-    re.compile(r"(?:(?P<n>\d{1,2})[- ]?апта(?:да|ның)\s+(?:қандай\s+тақырып(?:тар)?(?:\s+(?:оқытылады|қаралады))?|тақырыбы\s+қандай|не\s+өтеміз))",re.I),
+    re.compile(r"(?:(?P<n>\d{1,2})[- ]?апта(?:да|ның)\s+(?:қандай\s+тақырып(?:тар)?(?:\s+(?:оқытылады|қарастырылады|қаралады))?|тақырыбы\s+қандай|не\s+өтеміз))",re.I),
 )
 
 
@@ -87,6 +106,7 @@ class NaturalIntent:
     fields: tuple[str,...]
     unknown: bool=False
     blocked: bool=False
+    brief_overview: bool=False
 
 
 def _normalize(clause):
@@ -106,12 +126,12 @@ def natural_intent(question,course_title=""):
     from ..course_overview import overview_target, _matches
     # Preserve common punctuation within "что нужно сделать, чтобы..." etc.
     parts=_SPLIT.split(re.sub(r",\s+(?=чтобы\b|to\b)"," ",question,flags=re.I))
-    fields=[]; unknown=False
+    fields=[]; unknown=False; brief=False
     named_compound=re.compile(r"^(?i:расскажи(?:те)?\s+(?:о|про)|tell me about)\s+"
                               r"(?P<name>[A-ZА-ЯЁ][\w-]+(?:\s+[A-ZА-ЯЁ][\w-]+){1,5})$")
     for raw in parts:
         clause=_normalize(raw)
-        if not clause or clause in {"привет","hello","hi","сәлем","пожалуйста","please"}:
+        if not clause or clause in {"привет","здравствуйте","здравствуй","добрый день","hello","hi","hey","сәлем","сәлеметсіз бе","пожалуйста","please"}:
             continue
         week=next((match for rule in _WEEK if (match:=rule.fullmatch(clause))),None)
         if week:
@@ -120,6 +140,10 @@ def natural_intent(question,course_title=""):
                 fields.append(f"week:{n}")
             else:
                 unknown=True
+            continue
+        if _BRIEF_OVERVIEW.fullmatch(clause):
+            fields.append("overview")
+            brief=True
             continue
         selected=[field for field,pattern in _FIELDS.items() if pattern.fullmatch(clause)]
         if len(selected)==1:
@@ -149,4 +173,4 @@ def natural_intent(question,course_title=""):
     if len(fields)>6:
         unknown=True
         fields=fields[:6]
-    return NaturalIntent(tuple(fields),unknown)
+    return NaturalIntent(tuple(fields),unknown,brief_overview=brief and not unknown and fields==["overview"])

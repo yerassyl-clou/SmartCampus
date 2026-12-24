@@ -10,6 +10,7 @@ from typing import Literal
 from uuid import UUID, NAMESPACE_URL, uuid5
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request
+from starlette.responses import JSONResponse
 from httpx import Client as HttpClient, SyncByteStream
 from pydantic import Field, StrictBool, model_validator
 from psycopg import Error as DatabaseError
@@ -18,6 +19,8 @@ from .chat import Question
 from .workspace import Key, Payload, page, require_actor, response
 from ...data.activity import record
 from ...data.assistant_release_pg import ReleaseSequencePin, lock_release_pin
+from ...services.ordinary_groq_standing import (GroqStandingPin, MODE as GROQ_STANDING_MODE,
+    GATE as GROQ_STANDING_GATE, VERSION as GROQ_STANDING_VERSION, resolve_groq_standing_authority)
 from ...data.workspace_pg import mutate, owned_deadline, transaction
 from ...services.assistant.contracts import PERSONAL_MARK_MIN_REMAINING_SECONDS
 from ...services.chat_v2 import answer, groq_request_logging_safe, groq_selector, GROQ_CHAT_URL, LEAD
@@ -25,8 +28,11 @@ from ...services.deadline_candidates import extract_candidates
 from ...services.ordinary_groq_authority import (
     DISCLOSURE as GROQ_DISCLOSURE, NOTICE as GROQ_NOTICE, NOTICE_SHA256 as GROQ_NOTICE_SHA256,
     OrdinaryGroqGrant, RECIPIENT as GROQ_RECIPIENT, PUBLIC_HELP_GATE, PUBLIC_HELP_MODE,
+    PROFESSIONAL_HELP_GATE, PROFESSIONAL_HELP_MODE, PROFESSIONAL_CLASSES, PROFESSIONAL_RECIPIENT,
+    PROFESSIONAL_NOTICE, PROFESSIONAL_NOTICE_SHA256, PROFESSIONAL_DISCLOSURE,
 )
 from ...services.ordinary_groq_public_help import PUBLIC_HELP
+from ...services import ordinary_groq_local_recovery as recovery
 from ...services.ordinary_groq_limits import log_groq_limits
 from ...services.ordinary_groq_transport import GroqWireRejected, OrdinaryGroqTLSTransport
 from ...services.syllabus_answers import plan, state_answer, structured_answer
@@ -493,6 +499,10 @@ def _ordinary_groq_writer():
             or os.getenv("SMARTCAMPUS_ORDINARY_GROQ_FREE_GATE") != "prod-shared-personal-v1"
             or not groq_request_logging_safe()):
         return None
+    if (os.getenv("SMARTCAMPUS_ASSISTANT_PRODUCTION_GATE")==GROQ_STANDING_MODE
+            and (os.getenv(GROQ_STANDING_GATE)!=GROQ_STANDING_VERSION
+                 or os.getenv(PROFESSIONAL_HELP_GATE)!=PROFESSIONAL_HELP_MODE)):
+        return None  # Independent withdrawal does not need to load any key.
     deployment = os.getenv("VERCEL_DEPLOYMENT_ID", "")
     git_sha = os.getenv("VERCEL_GIT_COMMIT_SHA", "")
     project = os.getenv("SMARTCAMPUS_PRODUCTION_SUPABASE_REF", "")
@@ -559,6 +569,23 @@ def _ordinary_payload_is_eligible(db, writer, pin, approved):
         return False
 
 
+def _ordinary_standing_pair(actor,writer):
+    if writer is None or os.getenv(GROQ_STANDING_GATE)!=GROQ_STANDING_VERSION:
+        return None
+    try:
+        from ...services.assistant.production_bootstrap import resolve_production
+        resolver=resolve_production(os.environ,actor,ordinary_only=True)
+        pair=resolve_groq_standing_authority(resolver,actor,writer.tag,writer.key_digest)
+        if pair is None:return None
+        pin,grant=pair
+        if not (_ordinary_release_pin_matches(writer,pin) and _professional_grant(grant)
+                and _ordinary_recipient_matches(writer,grant) and pin.accepts(grant)):
+            return None
+        return pair
+    except Exception:
+        return None
+
+
 def _ordinary_release_pin(actor, writer):
     # Must run outside the writer transaction: the verifier reads through
     # its own scoped connection and the workspace profile lock is exclusive.
@@ -567,40 +594,86 @@ def _ordinary_release_pin(actor, writer):
     try:
         from ...services.assistant.production_bootstrap import resolve_production
         resolver = resolve_production(os.environ, actor, ordinary_only=True)
-        pin = resolver.personal_marker_pin(actor) if resolver is not None else None
+        if os.getenv('SMARTCAMPUS_ASSISTANT_PRODUCTION_GATE')==GROQ_STANDING_MODE:
+            paired=resolve_groq_standing_authority(resolver,actor,writer.tag,writer.key_digest)
+            pin=paired[0] if paired is not None else None
+        else:
+            pin = resolver.personal_marker_pin(actor) if resolver is not None else None
     except Exception:
         return None  # No raw signing, DB or platform diagnostics in ordinary chat.
     return pin if _ordinary_release_pin_matches(writer, pin) else None
 
 
 def _ordinary_recipient_grant(actor,writer):
-    if writer is None:
+    if writer is None or os.getenv(PROFESSIONAL_HELP_GATE)!=PROFESSIONAL_HELP_MODE:
         return None
     try:
         from ...services.assistant.production_bootstrap import resolve_production
         resolver=resolve_production(os.environ,actor,ordinary_only=True)
-        grant=resolver.ordinary_recipient_pin(actor,writer.tag,writer.key_digest) if resolver is not None else None
+        if os.getenv('SMARTCAMPUS_ASSISTANT_PRODUCTION_GATE')==GROQ_STANDING_MODE:
+            paired=resolve_groq_standing_authority(resolver,actor,writer.tag,writer.key_digest)
+            grant=paired[1] if paired is not None else None
+        else:
+            grant=resolver.ordinary_recipient_pin(actor,writer.tag,writer.key_digest) if resolver is not None else None
     except Exception:
         return None
-    return grant if _ordinary_recipient_matches(writer,grant) else None
+    # All real production calls now require the separately named, signed
+    # professional authority. Never use the legacy catalog or manual pilot.
+    return grant if _professional_grant(grant) and _ordinary_recipient_matches(writer,grant) else None
+
+
+def _professional_grant(grant):
+    return (type(grant) is OrdinaryGroqGrant and grant.professional_use_class in PROFESSIONAL_CLASSES
+            and grant.proof_class == "approved_public_nonpersonal"
+            and grant.notice == PROFESSIONAL_NOTICE and grant.notice_sha256 == PROFESSIONAL_NOTICE_SHA256
+            and type(grant.public_catalog_sha256) is str and re.fullmatch(r"[a-f0-9]{64}",grant.public_catalog_sha256)
+            and grant.public_catalog_sha256 != "0"*64
+            and type(grant.agreement_evidence_sha256) is str
+            and re.fullmatch(r"[a-f0-9]{64}",grant.agreement_evidence_sha256)
+            and grant.agreement_evidence_sha256 != "0"*64)
 
 
 def _ordinary_recipient_matches(writer,grant):
+    standing=os.getenv('SMARTCAMPUS_ASSISTANT_PRODUCTION_GATE')==GROQ_STANDING_MODE
+    if type(grant) is not OrdinaryGroqGrant or standing!=(grant.standing_base is not None):return False
     return (writer is not None and type(grant) is OrdinaryGroqGrant
             and grant.deployment_id==writer.deployment_id and grant.account_tag==writer.tag
             and grant.key_sha256==writer.key_digest and time()<grant.expires_at
-            and (grant.public_catalog_sha256 is None or os.getenv(PUBLIC_HELP_GATE)==PUBLIC_HELP_MODE))
+            and ((_professional_grant(grant) and os.getenv(PROFESSIONAL_HELP_GATE)==PROFESSIONAL_HELP_MODE)
+                 or (grant.professional_use_class is None and
+                     (grant.public_catalog_sha256 is None or os.getenv(PUBLIC_HELP_GATE)==PUBLIC_HELP_MODE))))
 
 
-def _bind_recipient_credentials(db,grant):
+def _set_recipient_credentials(db,grant):
     db.execute("""SELECT set_config('smartcampus.groq_recipient_seq',%s,true),
        set_config('smartcampus.groq_capsule_sha256',%s,true),set_config('smartcampus.groq_manifest_sha256',%s,true),
        set_config('smartcampus.groq_recipient_expires',%s,true),set_config('smartcampus.groq_notice_version',%s,true),
        set_config('smartcampus.groq_notice_sha256',%s,true),set_config('smartcampus.groq_proof_class',%s,true),
        set_config('smartcampus.groq_evidence_sha256',%s,true),
-       set_config('smartcampus.groq_public_catalog_sha256',%s,true)""",
+       set_config('smartcampus.groq_public_catalog_sha256',%s,true),
+       set_config('smartcampus.groq_professional_use_class',%s,true),
+       set_config('smartcampus.groq_agreement_evidence_sha256',%s,true)""",
        (str(grant.sequence),grant.capsule_sha256,grant.manifest_sha256,str(grant.expires_at),
-        grant.notice,grant.notice_sha256,grant.proof_class,grant.evidence_sha256,grant.public_catalog_sha256 or ""))
+        grant.notice,grant.notice_sha256,grant.proof_class,grant.evidence_sha256,grant.public_catalog_sha256 or "",
+        grant.professional_use_class or "",grant.agreement_evidence_sha256 or ""))
+
+
+def _bind_recipient_credentials(db,grant):
+    _set_recipient_credentials(db,grant)
+    if grant.professional_use_class is not None:
+        if not _professional_grant(grant):
+            raise HTTPException(503,"provider_unavailable")
+        # An old native catalog cannot admit R2 even when every other flag
+        # is on; independently verify the current institutional epoch.
+        installed=db.execute("""SELECT to_regprocedure(
+              'smartcampus_private.ordinary_groq_professional_help_epoch(text,text)') IS NOT NULL AS ok""").fetchone()
+        if not installed or installed["ok"] is not True:
+            raise HTTPException(503,"provider_unavailable")
+        ready=db.execute("""SELECT smartcampus_private.ordinary_groq_professional_help_epoch(%s,%s) AS epoch""",
+                         (grant.public_catalog_sha256,grant.professional_use_class)).fetchone()
+        if not ready or type(ready["epoch"]) is not UUID:
+            raise HTTPException(503,"provider_unavailable")
+        return
     if grant.public_catalog_sha256 is not None:
         # An old/partial deployment cannot interpret the catalog-only grant.
         # Never let R5's manual permit authorize it after setting a new GUC.
@@ -664,20 +737,45 @@ def _recipient_live(db,operation,writer,pin,grant):
 
 
 def _ordinary_release_pin_matches(writer, pin):
-    return (writer is not None and type(pin) is ReleaseSequencePin
+    if os.getenv('SMARTCAMPUS_ASSISTANT_PRODUCTION_GATE')==GROQ_STANDING_MODE:
+        return (os.getenv(GROQ_STANDING_GATE)==GROQ_STANDING_VERSION and type(pin) is GroqStandingPin and pin.matches(writer) and pin.identity_current())
+    return (writer is not None and type(pin) is ReleaseSequencePin and pin.standing_generation is None
             and pin.deployment_id == writer.deployment_id and time() < pin.expires_at)
+
+
+def _lock_ordinary_release(db,pin,grant):
+    if type(pin) is GroqStandingPin:
+        from psycopg.types.json import Jsonb
+        if not pin.accepts(grant):
+            raise HTTPException(503,"provider_unavailable")
+        row=db.execute("SELECT smartcampus_private.ordinary_groq_standing_base(%s) AS allowed",
+                       (Jsonb(pin.native()),)).fetchone()
+        if row!={"allowed":True}:raise HTTPException(503,"provider_unavailable")
+    else:
+        lock_release_pin(db,pin)
 
 
 def _ordinary_release_still_live(actor, operation, writer, pin, grant):
     if not _ordinary_release_pin_matches(writer, pin) or writer != _ordinary_groq_writer():
         return False
     try:
-        # The exact pair was cryptographically verified once before the mark.
-        # The protected rows are append-only. Revalidate current watermarks,
-        # account/consent and expiry in a fresh transaction after commit.
+        # The exact signed pair and static host were cryptographically
+        # verified before mark; each physical boundary revalidates local
+        # platform identity and both current signed native heads, key state,
+        # exact immutable pinned recipient, consent and short launch lease.
+        # Do not consume the five-second launch window with duplicate
+        # remote signature-resolution transactions before each TLS write.
         with transaction(actor) as db:
             _bind_ordinary_marker_context(db, writer, pin)
-            lock_release_pin(db, pin)
+            if type(pin) is GroqStandingPin:
+                if not pin.accepts(grant) or not pin.identity_current():return False
+                _set_recipient_credentials(db,grant)
+                row=db.execute("""SELECT smartcampus_private.ordinary_check_personal_launch(%s)
+                       AND smartcampus_private.ordinary_groq_recipient_live(%s) AS allowed""",
+                       (operation,operation)).fetchone()
+                return bool(row and row["allowed"] is True and pin.identity_current()
+                            and _ordinary_release_pin_matches(writer,pin))
+            _lock_ordinary_release(db,pin,grant)
             row = db.execute("""SELECT smartcampus_private.ordinary_check_personal_launch(%s)
                                AS allowed""", (operation,)).fetchone()
             if not row or row["allowed"] is not True or not _recipient_live(db,operation,writer,pin,grant):
@@ -688,6 +786,9 @@ def _ordinary_release_still_live(actor, operation, writer, pin, grant):
 
 
 def _bind_ordinary_marker_context(db, writer, pin):
+    if type(pin) is GroqStandingPin:
+        from ...services.ordinary_groq_authority import canonical
+        db.execute("SELECT set_config('smartcampus.groq_standing_pin',%s,true)",(canonical(pin.native()),))
     db.execute("""SELECT pg_catalog.set_config('smartcampus.groq_account_tag',%s,true),
         pg_catalog.set_config('smartcampus.groq_deployment_id',%s,true),
         pg_catalog.set_config('smartcampus.groq_git_sha',%s,true),
@@ -753,6 +854,9 @@ def _prepare_ordinary_mark(db, actor, operation, writer, pin, grant, epoch, appr
     # Releasing it here adds a SQL round trip after the last deadline check.
     db.execute("SAVEPOINT ordinary_groq_precommit")
     try:
+        if type(pin) is GroqStandingPin:
+            _bind_ordinary_marker_context(db,writer,pin)
+            _lock_ordinary_release(db,pin,grant)
         if grant.public_catalog_sha256 is not None:
             if not _is_catalog_help_pair(grant,approved):
                 raise HTTPException(503,"provider_unavailable")
@@ -794,10 +898,14 @@ class OrdinaryGroqConsent(Payload):
     accepted: StrictBool
     notice_version: str | None = Field(default=None,min_length=1,max_length=64)
     notice_sha256: str | None = Field(default=None,pattern=r"^[a-f0-9]{64}$")
+    expected_revision: int | None = Field(default=None,strict=True,ge=0,le=9007199254740990)
 
 
 def _groq_consent_authority(actor):
     writer = _ordinary_groq_writer()
+    if os.getenv('SMARTCAMPUS_ASSISTANT_PRODUCTION_GATE')==GROQ_STANDING_MODE:
+        pair=_ordinary_standing_pair(actor,writer)
+        return (writer,*pair) if pair is not None else (None,None,None)
     pin = _ordinary_release_pin(actor, writer)
     grant = _ordinary_recipient_grant(actor, writer) if pin is not None else None
     return writer, pin, grant
@@ -806,7 +914,7 @@ def _groq_consent_authority(actor):
 def _groq_consent_available(db, authority):
     writer,pin,grant = authority
     if (not _ordinary_release_pin_matches(writer,pin) or not _ordinary_recipient_matches(writer,grant)
-            or writer != _ordinary_groq_writer()):
+            or (type(pin) is GroqStandingPin and not pin.accepts(grant)) or writer != _ordinary_groq_writer()):
         return False
     try:
         with db.transaction():
@@ -834,13 +942,45 @@ def _ordinary_groq_privacy(db,authority):
     # Mixed schema may still express an existing opt-in under R5. It can
     # withdraw that record but must not advertise availability before SQL R6.
     withdrawable=row.get("withdrawable",row["accepted"]) is True
-    exact=(row["version"],row["notice_sha256"])==(GROQ_NOTICE,GROQ_NOTICE_SHA256)
+    version,digest=row["version"],row["notice_sha256"]
+    professional=(version,digest)==(PROFESSIONAL_NOTICE,PROFESSIONAL_NOTICE_SHA256)
+    legacy=(version,digest)==(GROQ_NOTICE,GROQ_NOTICE_SHA256)
+    writer,pin,grant=authority
+    exact=(professional and _professional_grant(grant)) or (legacy and grant is not None and grant.professional_use_class is None)
     available=exact and _groq_consent_available(db,authority)
-    if not available and not withdrawable:
+    link_available=professional and available
+    if (professional and _professional_grant(grant) and not available
+            and _ordinary_release_pin_matches(writer,pin) and _ordinary_recipient_matches(writer,grant)):
+        # The exact reviewed artifact may be linked BEFORE new opt-in, but
+        # only for the independently authorized cohort and signed writer.
+        try:
+            with db.transaction():
+                _bind_ordinary_marker_context(db,writer,pin)
+                _bind_recipient_credentials(db,grant)
+                link_available=True
+        except Exception:
+            pass
+    if not available and not withdrawable and not link_available:
         return closed
-    return {"configured":True,"available":available,"accepted":available and row["accepted"] is True,
-            "withdrawable":withdrawable,"recipient":GROQ_RECIPIENT,"notice_version":GROQ_NOTICE,
-            "notice_sha256":GROQ_NOTICE_SHA256,"disclosure":GROQ_DISCLOSURE}
+    # Unrecognised old notice must never be presented as a positive offer.
+    result={"configured":True,"available":available,"accepted":available and row["accepted"] is True,
+            "withdrawable":withdrawable,"recipient":PROFESSIONAL_RECIPIENT if professional else GROQ_RECIPIENT,
+            "notice_version":PROFESSIONAL_NOTICE if professional else GROQ_NOTICE,
+            "notice_sha256":PROFESSIONAL_NOTICE_SHA256 if professional else GROQ_NOTICE_SHA256,
+            "disclosure":PROFESSIONAL_DISCLOSURE if professional else GROQ_DISCLOSURE}
+    if professional:
+        result["link_available"]=link_available
+    # A current signed positive offer must also have ordered native consent.
+    if os.getenv('SMARTCAMPUS_ASSISTANT_PRODUCTION_GATE')==GROQ_STANDING_MODE:
+        marker=db.execute("SELECT to_regprocedure('smartcampus_private.ordinary_groq_consent_revision()') IS NOT NULL AS ok").fetchone()
+        revision=db.execute("SELECT smartcampus_private.ordinary_groq_consent_revision() AS revision").fetchone() if marker and marker["ok"] is True else None
+        value=revision["revision"] if revision else None
+        if type(value) is int and 0<=value<=9007199254740991:
+            result["consent_revision"]=value
+        else:
+            result.update(available=False,accepted=False,link_available=False)
+            if not withdrawable:return closed
+    return result
 
 
 @router.get("/courses/{ident}/chat/groq-questions")
@@ -864,6 +1004,8 @@ def ordinary_groq_public_questions(request:Request,ident:UUID,actor=Depends(requ
                 if not _groq_consent_available(db,authority):
                     return response(request,{"locale":"en","questions":questions})
                 for key,question,quote in PUBLIC_HELP:
+                    if _professional_grant(grant) and key!="withdraw-groq-consent":
+                        continue
                     if plan(question,"en").fields:
                         continue
                     rows = _ordinary_context(db,ident,question)
@@ -899,7 +1041,8 @@ def install_ordinary_groq_public_help(request:Request,ident:UUID,body:PublicGroq
     """Explicit link of a normal Ready upload, not an inference or consent action."""
     if request.url.query:
         raise HTTPException(422,"invalid_request")
-    if os.getenv(PUBLIC_HELP_GATE)!=PUBLIC_HELP_MODE:
+    if (os.getenv(PROFESSIONAL_HELP_GATE)!=PROFESSIONAL_HELP_MODE
+            and os.getenv(PUBLIC_HELP_GATE)!=PUBLIC_HELP_MODE):
         raise HTTPException(404,"resource_missing")
     writer,pin,grant=_groq_consent_authority(actor)
     if (not _ordinary_release_pin_matches(writer,pin) or not _ordinary_recipient_matches(writer,grant)
@@ -942,13 +1085,25 @@ def write_ordinary_groq_privacy(request:Request,body:OrdinaryGroqConsent,key:Key
                 if not body.accepted:
                     return {"updated":True}
                 raise HTTPException(503,"provider_unavailable")
+            standing=os.getenv('SMARTCAMPUS_ASSISTANT_PRODUCTION_GATE')==GROQ_STANDING_MODE
+            if standing:
+                ordered=db.execute("SELECT to_regprocedure('smartcampus_private.ordinary_groq_write_consent_revision(boolean,text,text,bigint,uuid)') IS NOT NULL AS ok").fetchone()
+                if body.accepted and (not ordered or ordered["ok"] is not True or body.expected_revision is None):
+                    raise HTTPException(503,"provider_unavailable")
             if body.accepted and not _groq_consent_available(db,authority):
                 raise HTTPException(503,"provider_unavailable")
-            row=db.execute("""SELECT smartcampus_private.ordinary_groq_write_consent(%s,%s,%s) AS result""",
-                           (body.accepted,body.notice_version,body.notice_sha256)).fetchone()
+            if standing and ordered and ordered["ok"] is True and body.expected_revision is not None:
+                row=db.execute("SELECT smartcampus_private.ordinary_groq_write_consent_revision(%s,%s,%s,%s,%s) AS result",
+                    (body.accepted,body.notice_version if body.accepted else None,
+                     body.notice_sha256 if body.accepted else None,body.expected_revision,key)).fetchone()
+            else:
+                row=db.execute("SELECT smartcampus_private.ordinary_groq_write_consent(%s,%s,%s) AS result",
+                    (body.accepted,body.notice_version,body.notice_sha256)).fetchone()
             if row and row["result"]=="unavailable":
                 raise HTTPException(503,"provider_unavailable")
-            if row is None or row["result"] not in ("accepted","revoked"):
+            if row and row["result"]=="operation_conflict":
+                raise HTTPException(409,"operation_conflict")
+            if row is None or row["result"] not in ("accepted","revoked","replayed"):
                 raise HTTPException(409,"notice_changed")
             return {"updated":True}
         mutate(db,request,actor,key,body.model_dump(),write)
@@ -1073,6 +1228,27 @@ def select_answer(body, rows, secret, before_send, observe_usage=None, *,
 @router.get("/chat/usage")
 def chat_usage(request: Request, actor=Depends(require_actor)):
     with transaction(actor) as db:
+        if os.getenv("SMARTCAMPUS_ASSISTANT_PRODUCTION_GATE")==GROQ_STANDING_MODE:
+            # The shared ledger remains authoritative after CF day expiry or
+            # a global pause. Never display the ordinary-only legacy counter
+            # on a standing deployment, even with a mixed/missing schema.
+            target=(os.getenv("VERCEL_DEPLOYMENT_ID"),os.getenv("VERCEL_GIT_COMMIT_SHA"),
+                    os.getenv("SMARTCAMPUS_PRODUCTION_SUPABASE_REF"))
+            if (os.getenv("VERCEL_ENV")!="production" or os.getenv("VERCEL_TARGET_ENV")!="production"
+                    or any(not value for value in target)):
+                raise HTTPException(503,"usage_unavailable")
+            try:
+                marker=db.execute("SELECT to_regprocedure('smartcampus_private.ordinary_standing_personal_usage(text,text,text)') IS NOT NULL AS ok").fetchone()
+                common=(db.execute("""SELECT daily_used AS used,daily_limit,resets_at,
+                     statement_timestamp() AS server_time
+                     FROM smartcampus_private.ordinary_standing_personal_usage(%s,%s,%s)""",target).fetchone()
+                        if marker and marker["ok"] is True else None)
+            except DatabaseError:
+                raise HTTPException(503,"usage_unavailable") from None
+            if common is None or type(common.get("used")) is not int or common["used"]<0 or common.get("daily_limit")!=15:
+                raise HTTPException(503,"usage_unavailable")
+            return response(request,common)
+
         # Keep the same public envelope. When the signed combined meter is
         # active report the person's actual shared total, not vendor usage.
         installed = db.execute("""SELECT to_regprocedure('smartcampus_private.personal_usage()')
@@ -1104,6 +1280,42 @@ def finish(db, request, actor, ident, key, body, result, rows, error=None):
         return response(request, required(items)[0])
 
 
+def _recovery_source(db, operation, ident, key, fp):
+    ready=db.execute("""SELECT to_regprocedure(
+      'smartcampus_private.ordinary_groq_local_recovery_source(uuid,uuid,uuid,text)') IS NOT NULL AS ok""").fetchone()
+    if not ready or ready["ok"] is not True:
+        return None
+    return db.execute("""SELECT * FROM smartcampus_private.ordinary_groq_local_recovery_source(%s,%s,%s,%s)""",
+                         (operation,ident,key,fp)).fetchone()
+
+
+def _temporary_recovery(request, actor, operation, ident, key, fp):
+    # Actor/session is rechecked in a fresh read transaction. Do not reuse a
+    # possibly lost commit connection or turn this readback into publication.
+    try:
+        with transaction(actor) as db:
+            excerpt=recovery.temporary(_recovery_source(db,operation,ident,key,fp))
+        if excerpt is not None:
+            return JSONResponse(response(request,excerpt),headers={"Cache-Control":"private, no-store"})
+    except Exception:
+        pass
+    return None
+
+
+@router.get("/threads/{ident}/chat/groq-local-excerpt")
+def ordinary_groq_local_excerpt(request:Request,ident:UUID,key:Key,actor=Depends(require_actor)):
+    # Exact public help, own pending request, no retry, no user-provided source.
+    if request.url.query or not request.url.path.endswith("/chat/groq-local-excerpt"):
+        raise HTTPException(404,"resource_missing")
+    operation=uuid5(NAMESPACE_URL,f"smartcampus/chat/{actor}/{key}")
+    path=request.url.path.removesuffix("/chat/groq-local-excerpt")+"/messages"
+    fp=recovery.fingerprint(path,{"question":recovery.QUESTION,"locale":"en"})
+    result=_temporary_recovery(request,actor,operation,ident,key,fp)
+    if result is None:
+        raise HTTPException(404,"resource_missing")
+    return result
+
+
 @router.post("/threads/{ident}/messages")
 def send(request: Request, ident: UUID, body: OrdinaryQuestion, key: Key, actor=Depends(require_actor)):
     if not body.question.strip() or "\x00" in body.question:
@@ -1124,6 +1336,8 @@ def send(request: Request, ident: UUID, body: OrdinaryQuestion, key: Key, actor=
     if selected is None:
         omit.add("local_document_id")
     fingerprint_body = body.model_dump(mode="json", exclude=omit)
+    exact_professional_help=recovery.exact_question(body)
+    recovery_fp=recovery.fingerprint(request.url.path,fingerprint_body) if exact_professional_help else None
     started = False
     with transaction(actor) as db:
         thread(db, actor, ident)
@@ -1140,6 +1354,16 @@ def send(request: Request, ident: UUID, body: OrdinaryQuestion, key: Key, actor=
         receipt = mutate(db, request, actor, key, fingerprint_body, start)
         if not started:
             if "id" not in receipt:
+                if recovery_fp and receipt=={"pending":True}:
+                    # The same operation can be observed, never dispatched
+                    # twice. A local excerpt has no history message ID.
+                    try:
+                        with db.transaction():
+                            excerpt=recovery.temporary(_recovery_source(db,operation,ident,key,recovery_fp))
+                        if excerpt is not None:
+                            return JSONResponse(response(request,excerpt),headers={"Cache-Control":"private, no-store"})
+                    except Exception:
+                        pass
                 raise HTTPException(receipt.get("status", 409), receipt.get("error", "send_pending"))
             items = messages(db, actor, ident, message_id=receipt["id"])["items"]
             return response(request, required(items)[0])
@@ -1147,10 +1371,17 @@ def send(request: Request, ident: UUID, body: OrdinaryQuestion, key: Key, actor=
     # Resolve only the exact production identity/capsules; Preview never
     # loads a key or asks the production resolver. Do not nest approval
     # reads inside the exclusively locked source/business transaction.
-    writer = None if guaranteed_local else _ordinary_groq_writer()
-    pin = _ordinary_release_pin(actor, writer) if writer is not None else None
-    grant = _ordinary_recipient_grant(actor,writer) if pin is not None else None
-    if pin is None or grant is None:
+    # Real production may resolve ONLY its exact closed public pair. The
+    # legacy compatibility contract is solely exercised in offline tests.
+    writer = None if guaranteed_local or not exact_professional_help else _ordinary_groq_writer()
+    if os.getenv('SMARTCAMPUS_ASSISTANT_PRODUCTION_GATE')==GROQ_STANDING_MODE:
+        paired=_ordinary_standing_pair(actor,writer)
+        pin,grant=paired if paired is not None else (None,None)
+    else:
+        pin = _ordinary_release_pin(actor, writer) if writer is not None else None
+        grant = _ordinary_recipient_grant(actor,writer) if pin is not None else None
+    if (pin is None or grant is None or (type(pin) is GroqStandingPin and not pin.accepts(grant)) or (_professional_grant(grant)
+            and (body.locale!="en" or body.question!=PUBLIC_HELP[0][1]))):
         writer = None
 
     commit_attempted = False
@@ -1260,6 +1491,10 @@ def send(request: Request, ident: UUID, body: OrdinaryQuestion, key: Key, actor=
                     db.close()
                 except Exception:
                     pass
+                if recovery_fp and _professional_grant(grant):
+                    temporary=_temporary_recovery(request,actor,operation,ident,key,recovery_fp)
+                    if temporary is not None:
+                        return temporary
                 raise HTTPException(409, "send_pending") from None
             error = exc if isinstance(exc, HTTPException) else HTTPException(503, "provider_unavailable")
         if not dispatched:
@@ -1275,8 +1510,15 @@ def send(request: Request, ident: UUID, body: OrdinaryQuestion, key: Key, actor=
         # Billing uses an owned receipt, not publishing authorization. A
         # separate idempotent writer transaction survives any publication
         # failure or user's consent withdrawal during the upstream request.
-        with transaction(actor,consent=False) as accounting:
-            _settle_recipient_only(accounting,operation,charged,outcome)
+        try:
+            with transaction(actor,consent=False) as accounting:
+                _settle_recipient_only(accounting,operation,charged,outcome)
+        except Exception:
+            if recovery_fp and _professional_grant(grant):
+                temporary=_temporary_recovery(request,actor,operation,ident,key,recovery_fp)
+                if temporary is not None:
+                    return temporary
+            raise
 
         with transaction(actor,consent=False) as db:
             if not error:
@@ -1288,7 +1530,7 @@ def send(request: Request, ident: UUID, body: OrdinaryQuestion, key: Key, actor=
                         if (not _ordinary_release_pin_matches(writer,pin) or writer!=_ordinary_groq_writer()
                                 or not _recipient_live(db,operation,writer,pin,grant)):
                             raise HTTPException(409,"provider_privacy_revoked")
-                        lock_release_pin(db,pin)
+                        _lock_ordinary_release(db,pin,grant)
                         # Thread/document may have disappeared independently.
                         thread(db,actor,ident)
                         for citation in result["citations"]:
@@ -1305,7 +1547,29 @@ def send(request: Request, ident: UUID, body: OrdinaryQuestion, key: Key, actor=
                 except Exception:
                     error=HTTPException(409,"provider_privacy_revoked")
             if error:
-                reply=finish(db,request,actor,ident,key,body,None,[],error)
+                if recovery_fp and _professional_grant(grant):
+                    try:
+                        with db.transaction():
+                            source=_recovery_source(db,operation,ident,key,recovery_fp)
+                            local=recovery.known_local(source)
+                            if local is not None:
+                                # A confirmed settled receipt can publish one
+                                # deterministic local answer (no AI metadata).
+                                reply=finish(db,request,actor,ident,key,body,local,local["citations"])
+                                error=None
+                            else:
+                                excerpt=recovery.temporary(source)
+                                if excerpt is not None:
+                                    # Unknown delivery stays an honest volatile
+                                    # view. Do not replace the pending receipt.
+                                    return JSONResponse(response(request,excerpt),
+                                                        headers={"Cache-Control":"private, no-store"})
+                    except Exception:
+                        # In an ambiguous local publication failure, preserve
+                        # the original pending receipt and never dispatch.
+                        raise HTTPException(409,"send_pending") from None
+                if error:
+                    reply=finish(db,request,actor,ident,key,body,None,[],error)
     if error:
         raise error
     return reply

@@ -394,6 +394,7 @@ function ServiceWorkspaceView({ client, route, paneRef, locale, translate, inspe
         upload={pane==='documents' && upload} ask={ask} hasHistory={hasHistory}
         openSource={(trigger, source) => setSpec({ title:t('source'), trigger, source })}
         openMutation={openMutation} updateDeadline={updateDeadline}
+        documentDeclared={()=>refresh(n=>n+1)}
         documentRemoved={()=>{
           draft.setStatus('')
           setMaterials(null)

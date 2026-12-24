@@ -410,6 +410,14 @@ def _natural_assessment(db,actor,active,selected,source,rows,body,clean,locale,r
     if result and intent.fields==("grading",) and covered==("grading",) and not intent.unknown:
         return LocalAssessment("partial",document,requested=requested,covered=covered,
                                result=result,rows=rows,overview_scoped=True)
+    # A conversational request asking what this course covers/teaches is
+    # satisfied for now by a positively scoped, directly quoted description.
+    # Do not claim a full syllabus summary or subjective benefits. Explicit
+    # compound/unknown clauses and a missing description still fall through
+    # to the existing consented, metered route (if genuinely eligible).
+    if result and intent.brief_overview and covered==("overview",):
+        return LocalAssessment("partial",document,requested=requested,covered=covered,
+                               result=result,rows=rows,overview_scoped=True)
     # The local span boundary may be an ordinary lab/schedule heading, not
     # a conflicting course identity. Actual mixed identifiers and unsafe
     # source remain hard stops in the independent broad precheck.

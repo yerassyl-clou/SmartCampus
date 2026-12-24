@@ -60,6 +60,11 @@ if service:
         # All dedicated canary routers must share this single trusted request
         # identity boundary. No inference adapter is added to ordinary chat.
         preview_needs_platform_identity = False
+        if os.getenv("SMARTCAMPUS_GROQ_R3_SYNTHETIC_PREVIEW_GATE") == "protected-no-provider-v1":
+            from .groq_professional_recovery_preview import mountable as recovery_mountable, router as recovery_router
+            if recovery_mountable(os.environ):
+                preview_needs_platform_identity = True
+                api.include_router(recovery_router)
         if os.getenv("SMARTCAMPUS_GROQ_PREVIEW_GATE") == "protected-one-shot-v1":
             from .groq_preview_canary import mountable, router as groq_preview_router
             if mountable(os.environ):

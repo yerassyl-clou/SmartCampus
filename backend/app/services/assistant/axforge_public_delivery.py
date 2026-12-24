@@ -20,7 +20,7 @@ import re
 import time
 
 from .axforge_public_policy import (DIRECT, GATE, MODE, MODEL, MAX_ACCOUNT, NOTICE, RECIPIENT, ONE_SHOT, BOUNDED, BOUNDED_GATE, BOUNDED_GATE_VALUE, PublicPolicy, _INTENTS,
-    _LANGUAGE, _SLOTS, _canonical, _digest, _pairs, encode_curated_edition, region_proof_current)
+    _LANGUAGE, _SLOTS, _canonical, _digest, _pairs, encode_curated_edition, region_proof_current, standing_gate_current)
 from .axforge_public_notice import DIGEST as NOTICE_SHA
 from .contracts import WireReply
 from .axforge_response_format import closed_response_object, has_side_content
@@ -135,7 +135,7 @@ def _hash(value):
 def compile_public_wire(grant,source,*,intent,language,long_budget_verified=False):
     if (type(grant) is not PublicPolicy or type(source) is not ReviewedSource or
         grant.delivery_mode!=DIRECT or grant.notice_sha!=NOTICE_SHA
-        or not region_proof_current(grant,grant.reviewed_at)
+        or not region_proof_current(grant,grant.reviewed_at if grant.standing_ledger_at is None else grant.standing_ledger_at)
         or grant.wire_model!=WIRE_ALIAS or not _digest(grant.wire_binding_sha)
         or grant.edition!=source.edition or not _digest(source.source_fingerprint)
         or source.recipient!=RECIPIENT or source.notice!=NOTICE or source.include_history is not False
@@ -337,6 +337,7 @@ async def deliver_public(env,source,grant,*,intent,language,native,platform_curr
                 and env.get("SMARTCAMPUS_ASSISTANT_PERSONAL_METER_GATE")=="personal-canonical-v1"
                 and (grant.funding_mode!=BOUNDED or env.get(BOUNDED_GATE)==BOUNDED_GATE_VALUE
                      and _digest(grant.aggregate_policy_sha))
+                and standing_gate_current(env,grant)
                 and region_proof_current(grant,clock()) and grant.notice_sha==NOTICE_SHA
                 and platform_current(source,grant) is True)
     async def freshly_current():
@@ -361,6 +362,10 @@ async def deliver_public(env,source,grant,*,intent,language,native,platform_curr
 
     started=mono()
     try:
+        # A pending V3 grant may lose its explicitly separate gate while
+        # awaiting prior admission. Do not even request a new native mark.
+        if grant.standing_ledger_at is not None and not active():
+            return await cancel_known("disabled")
         mark=await native.mark_public(source,grant,wire)
         if type(mark) is str:
             if mark in ("assistant_daily_limit","assistant_rate_limit","personal_window_refresh","capacity_unverified","route_unverified"):

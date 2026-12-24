@@ -5,7 +5,7 @@ import {localChoice,statusFor} from './chatV3State.js'
 import { Glyph } from '../../app/Glyph.jsx'
 import { Action, Loading, Reader } from '../../app/components.jsx'
 import { autoTurnsEnabled, geminiMainEnabled, geminiPrivacyEnabled, publicAxForgeEnabled, publicAxForgePrivacyEnabled, v2Routes } from '../../app/v2Routes.js'
-import { assistantFailure, messageRow, sourceRow, threadRow } from './chatClient.js'
+import { assistantFailure, messageRow, sourceRow, threadRow, ordinaryGroqHelpQuestion } from './chatClient.js'
 import {AssistantPanel, useAssistant} from './AssistantPanel.jsx'
 import {GroqPrivacy} from './GroqPrivacy.jsx'
 import {GeminiPrivacy} from './GeminiPrivacy.jsx'
@@ -233,6 +233,7 @@ export function CourseChat({client, courseId, requested, t, locale, draftRef, ma
   const keyFor = id => courseId + '/' + (id ?? 'new')
   const lastKey = courseId + '/last'
   function editQuestion(text) {
+    if (text!==ordinaryGroqHelpQuestion) slot.current.groqHelpDraft=false
     slot.current.text = text
     setQuestion(text)
   }
@@ -250,6 +251,7 @@ export function CourseChat({client, courseId, requested, t, locale, draftRef, ma
   },[options])
 
   const [provisional,setProvisional] = useState(null)
+  const [ordinaryExcerpt,setOrdinaryExcerpt] = useState(null)
   const [armedDrill,setArmedDrill] = useState(null)
   const usedDrills = useRef(new Set())
   // The slot survives URL promotion but changes on a real conversation switch.
@@ -258,7 +260,7 @@ export function CourseChat({client, courseId, requested, t, locale, draftRef, ma
   const retrying = !!pending && !sending
   const assistantProblem = turn?.issue?.assistant ? turn.issue.key : ''
   const titles=useMemo(()=>new Map(materials?.documents?.map(doc=>[doc.id,doc.title])),[materials?.documents])
-  const readyVersion = JSON.stringify(ready.map(row=>[row.id,row.version]).sort())
+  const readyVersion = JSON.stringify(ready.map(row=>[row.id,row.version,row.is_syllabus]).sort())
   const assistant = useAssistant({client,courseId,conversation:slot.current,readRows,readyVersion,readyDocuments:ready,
     pendingSourceId:pending?.fullSyllabus ? pending.input.document_id : undefined,
     pendingOrdinary:!!pending && !pending.autoCandidate && pending.fullSyllabus===false})
@@ -391,6 +393,7 @@ export function CourseChat({client, courseId, requested, t, locale, draftRef, ma
   function confirm(entry, operation) {
     if (slot.current!==entry || !operation || entry.intent!==operation) return
     setProvisional(null)
+    setOrdinaryExcerpt(null)
     entry.intent = null
     // The current text is a different draft, even if it is identical.
     redrawTurn()
@@ -408,6 +411,7 @@ export function CourseChat({client, courseId, requested, t, locale, draftRef, ma
     entry.intent=null
     if (operation.autoId) entry.dismissedAutoId=operation.autoId
     setProvisional(null)
+    setOrdinaryExcerpt(null)
     // Dismiss is only a local UI action; a possibly sent request remains on the server.
     redrawTurn()
     requestAnimationFrame(()=>questionField.current?.focus({preventScroll:true}))
@@ -434,6 +438,7 @@ export function CourseChat({client, courseId, requested, t, locale, draftRef, ma
     setHistory([])
     setMessages(null)
     setProvisional(null)
+    setOrdinaryExcerpt(null)
     setProblem('')
     setOptions(false)
     setSending(false)
@@ -592,6 +597,7 @@ export function CourseChat({client, courseId, requested, t, locale, draftRef, ma
     setActive(null)
     setQuestion('')
     setProvisional(null)
+    setOrdinaryExcerpt(null)
     for (const [key,value] of draftRef.current) {
       if (value===slot.current) draftRef.current.delete(key)
     }
@@ -738,6 +744,42 @@ export function CourseChat({client, courseId, requested, t, locale, draftRef, ma
     })()
   }
 
+  function showOrdinaryExcerpt(entry,operation,id,excerpt) {
+    if (slot.current!==entry || entry.intent!==operation || operation.fullSyllabus || operation.auto) return false
+    const doc=ready.find(row=>row.id===excerpt.citations[0].document_id)
+    if (!doc) return false
+    operation.observeGroq=true
+    setOrdinaryExcerpt({...excerpt,thread:id,key:operation.key,version:doc.version})
+    setProblem('')
+    noteTurn(operation,'sendPending')
+    return true
+  }
+
+  async function observeOrdinary(entry,operation,id,signal) {
+    operation.observeGroq=true
+    try {
+      const {rows,confirmed}=await loadMessages(id,signal,operation)
+      if (signal.aborted || slot.current!==entry || entry.intent!==operation) return
+      remember(rows,id)
+      if (confirmed) return confirm(entry,operation)
+    } catch (error) {
+      if (signal.aborted) return
+      if (accessProblem(error)) return deny(accessProblem(error))
+    }
+    try {
+      const excerpt=await client.ordinaryGroqLocalExcerpt(id,{signal,idempotencyKey:operation.key})
+      if (!signal.aborted && showOrdinaryExcerpt(entry,operation,id,excerpt)) return
+    } catch (error) {
+      if (signal.aborted) return
+      const access=accessProblem(error)
+      if (access && error.status!==404) return deny(access)
+    }
+    if (!signal.aborted && entry.intent===operation) {
+      setOrdinaryExcerpt(null)
+      noteTurn(operation,'sendPending')
+    }
+  }
+
   async function checkTurn({finishLocal=false}={}) {
     const entry=slot.current, operation=entry?.intent, id=active
     const signal=controller.current?.signal
@@ -757,6 +799,8 @@ export function CourseChat({client, courseId, requested, t, locale, draftRef, ma
           if ([401,403].includes(error.status)) return deny('denied')
           noteTurn(operation,'sendPending')
         }
+      } else if (operation.observeGroq && !operation.receipt) {
+        await observeOrdinary(entry,operation,id,signal)
       } else if (operation.localFallback && !operation.receipt) {
         await recoverLocal(entry,operation,id,signal,{readOnly:!finishLocal})
       } else {
@@ -773,6 +817,7 @@ export function CourseChat({client, courseId, requested, t, locale, draftRef, ma
     if (!entry || entry.reading || !autoBuild || assistant.checking || assistant.write.pending ||
         composerLocked || pending || autoHydrating || !['auto','full'].includes(value)) return
     if (value==='full' && (!assistant.status?.available || assistant.write.revokedRequested)) return
+    entry.groqHelpDraft=false
     entry.answerMode=value
     assistant.choose(value==='full' ? {active:true,includeRecent:false} : {includeRecent:false})
     redrawTurn()
@@ -782,6 +827,7 @@ export function CourseChat({client, courseId, requested, t, locale, draftRef, ma
     // Explicit privacy/ordinary-mode action changes only the next draft;
     // a running or accepted operation keeps its frozen namespace.
     if (autoBuild && slot.current) {
+      slot.current.groqHelpDraft=false
       slot.current.answerMode='auto'
       redrawTurn()
     }
@@ -802,15 +848,16 @@ export function CourseChat({client, courseId, requested, t, locale, draftRef, ma
     if (signal.aborted || assistant.resolvingDefault || (entry.intent && !entry.intent.terminal)) return
     // Freeze the user's explicit route selection before the first await.
     // No text inspection, and no Auto response can trigger a legacy send.
-    const selectedFull=autoBuild && entry.answerMode==='full'
-    const sendAuto=autoReady && !selectedFull
-    const fullSyllabus=selectedFull || (!autoBuild && assistant.active)
+    const groqHelp=entry.groqHelpDraft===true && locale==='en' && text===ordinaryGroqHelpQuestion && !assistant.status?.qaOnly
+    const selectedFull=!groqHelp && autoBuild && entry.answerMode==='full'
+    const sendAuto=!groqHelp && autoReady && !selectedFull
+    const fullSyllabus=!groqHelp && (selectedFull || (!autoBuild && assistant.active))
     if (autoBuild && active) {
       const probe=entry.autoProbe
       if (!probe?.settled || probe.failed || probe.id!==active ||
           probe.items?.some(row=>row.id!==entry.dismissedAutoId && ['generating','uncertain'].includes(row.state))) return
     }
-    if (autoBuild && !sendAuto && !selectedFull) return
+    if (autoBuild && !groqHelp && !sendAuto && !selectedFull) return
     if (fullSyllabus && (!selectedReady || !assistant.canSend)) return
     if (assistant.status?.qaOnly && (!fullSyllabus || !drillKey || usedDrills.current.has(drillKey))) return
     // All required inputs and both keys exist before the first await. The
@@ -820,7 +867,7 @@ export function CourseChat({client, courseId, requested, t, locale, draftRef, ma
       (assistant.active && selectedReady ? assistant.selectedDoc.id : localDocument||undefined)
     const autoLocal=assistant.localOnly || !assistant.status || !assistant.active || assistant.write.revokedRequested || !!assistant.write.pending
     const operation=entry.intent={
-      threadKey:crypto.randomUUID(),key:drillKey??crypto.randomUUID(),fullSyllabus,autoCandidate:sendAuto,
+      threadKey:crypto.randomUUID(),key:drillKey??crypto.randomUUID(),fullSyllabus,autoCandidate:sendAuto,ordinaryGroqHelp:groqHelp,
       autoMayShare:sendAuto && !autoLocal,
       autoInput:sendAuto ? Object.freeze({question:text,locale,
         ...(autoSource?{document_id:autoSource}:{}),local_only:!!autoLocal,
@@ -832,7 +879,7 @@ export function CourseChat({client, courseId, requested, t, locale, draftRef, ma
       input:Object.freeze(fullSyllabus ? {
         question:text,locale,document_id:assistant.selectedDoc.id,
         include_recent_context:assistant.status.followUp && assistant.status.consent.recent && assistant.includeRecent,
-      } : {question:text,locale,...(sendAuto || assistant.localOnly ?
+      } : {question:text,locale,...(!groqHelp && (sendAuto || assistant.localOnly) ?
         {local_only:true,...(sendAuto && autoSource ? {local_document_id:autoSource} :
           localDocument ? {local_document_id:localDocument} : {})} : {})}),
     }
@@ -841,6 +888,8 @@ export function CourseChat({client, courseId, requested, t, locale, draftRef, ma
       setArmedDrill(null)
     }
     setProvisional(null)
+    setOrdinaryExcerpt(null)
+    entry.groqHelpDraft=false
     if (entry.text===draftText) editQuestion('')
     follow.current=true
     redrawTurn()
@@ -921,6 +970,10 @@ export function CourseChat({client, courseId, requested, t, locale, draftRef, ma
       const response=await (fullSyllabus ? client.sendAssistantMessage(id,operation.input,options)
         : client.sendMessage(id,operation.input,options))
       signal.throwIfAborted()
+      if (!fullSyllabus && response.data?.status==='ordinary_groq_provisional_excerpt') {
+        if (!showOrdinaryExcerpt(entry,operation,id,response.data)) throw new Error('Unavailable local excerpt')
+        return
+      }
       const receipt=messageRow(response.data)
       if (receipt.role!=='assistant') throw new Error('Invalid receipt')
       operation.receipt=receipt.id
@@ -955,6 +1008,12 @@ export function CourseChat({client, courseId, requested, t, locale, draftRef, ma
           (!error.status && ['network','protocol'].includes(error.code)) ||
           ([503,504].includes(error.status) && ['http','protocol','assistant_unavailable','assistant_timeout'].includes(error.code))
         await recoverLocal(entry,operation,id,signal)
+        return
+      }
+      if (!fullSyllabus && id && operation.dispatched && operation.input.locale==='en' &&
+          operation.input.question===ordinaryGroqHelpQuestion && !operation.input.local_only &&
+          (uncertain || provider)) {
+        await observeOrdinary(entry,operation,id,signal)
         return
       }
       if (uncertain && id && operation.dispatched) {
@@ -1010,6 +1069,9 @@ export function CourseChat({client, courseId, requested, t, locale, draftRef, ma
     !pending?.localFailure && provisional.thread===active && assistant.status?.consent.current===true &&
     provisional.notice===assistant.status.noticeVersion && !assistant.write.revokedRequested &&
     ready.some(row=>row.id===provisional.document && row.version===provisional.version)
+  const showOrdinary=ordinaryExcerpt && ordinaryExcerpt.thread===active && ordinaryExcerpt.key===pending?.key &&
+    pending?.observeGroq && !pending.receipt &&
+    ready.some(row=>row.id===ordinaryExcerpt.citations[0].document_id && row.version===ordinaryExcerpt.version)
   const plan = assistant.status?.qaRecovery
   const scopedDrill = assistant.status?.qaOnly && assistant.canSend && locale==='en' &&
     plan?.thread===active && plan?.course===courseId && plan?.document===assistant.selectedDoc?.id ? plan : null
@@ -1031,7 +1093,10 @@ export function CourseChat({client, courseId, requested, t, locale, draftRef, ma
   const first = !!messages && (empty || (waiting.length > 0 && !processing && !ready.length && !active && !question))
   const showEditor = messages && materials && !empty && (!materials.error || !!active || !!question || !!turn)
   const v=key=>v3text(locale,key)
+  const undeclaredReady=ready.length>0 && ready.every(row=>row.is_syllabus===false)
+  const declarationIssue=issue=>undeclaredReady && ['autoChooseSource','autoSourceUnresolved','autoNoEvidence','autoSelectedNoEvidence'].includes(issue?.key)
   const issueText=issue=>{
+    if (declarationIssue(issue)) return v('autoDeclareSyllabus')
     // A cold turn may arrive before the ready inventory. Update only its
     // presentation as that inventory loads; never change the saved receipt.
     const key=ready.length===1 && issue.key==='autoChooseSource' ? 'autoSourceUnresolved' :
@@ -1043,7 +1108,7 @@ export function CourseChat({client, courseId, requested, t, locale, draftRef, ma
   // The legacy request count and Cloudflare budget describe external AI,
   // not all automatic questions. Auto can still answer locally at zero cost.
   const showExternalMeter=!autoBuild || explicitFull
-  const statusLabel=autoBuild && !explicitFull ?
+  const statusLabel=statusKey==='needReady' && undeclaredReady ? 'needDeclaration' : autoBuild && !explicitFull ?
     ['ordinary','local','consent'].includes(statusKey) ? 'local' :
       statusKey==='active' ? (autoReadbackFailed ? 'retry' : autoReadbackSettled && autoProbe.enabled===false ? 'local' :
         autoReadbackSettled && autoProbe.enabled===true ? 'autoEligible' : 'autoMode') : statusKey : statusKey
@@ -1123,6 +1188,15 @@ export function CourseChat({client, courseId, requested, t, locale, draftRef, ma
                       number={index+1} documentTitle={titles.get(citation.document_id)}/>
                   </div>)}
               </section>}
+              {showOrdinary && <section role="status" className="sc-provisional-excerpt" aria-label="Temporary local excerpt">
+                <strong>Temporary local excerpt</strong>
+                <p>{ordinaryExcerpt.delivery_unconfirmed ? 'External answer or usage is not confirmed. No new AI request was sent.' :
+                  'The result was not saved. No new AI request was sent.'}</p>
+                <blockquote dir="auto">{ordinaryExcerpt.citations[0].quote}</blockquote>
+                <VerifiedSource client={client} citation={ordinaryExcerpt.citations[0]} t={t} onDenied={()=>deny('denied')}
+                  number={1} documentTitle={titles.get(ordinaryExcerpt.citations[0].document_id)}/>
+                <p>This is not a saved answer.</p>
+              </section>}
               {!sending && !refreshing && (turn.issue || turn.receipt) && <div className="sc-v3-turn-actions">
                 {!turn.terminal && (turn.dispatched ?
                   <Action onClick={()=>void checkTurn()}>{v('checkTurn')}</Action> :
@@ -1130,6 +1204,7 @@ export function CourseChat({client, courseId, requested, t, locale, draftRef, ma
                     onClick={retryBeforeDispatch}>{t('retry')}</Action>)}
                 {!turn.terminal && turn.localReady &&
                   <Action onClick={()=>void checkTurn({finishLocal:true})}>{v('finishLocal')}</Action>}
+                {turn.terminal && declarationIssue(turn.issue) && <Action onClick={openMaterials}>{t('viewFiles')}</Action>}
                 {!turn.receipt && <Action onClick={()=>dismissTurn(slot.current,turn)}>{a('localDismiss')}</Action>}
               </div>}
             </div>
@@ -1198,6 +1273,8 @@ export function CourseChat({client, courseId, requested, t, locale, draftRef, ma
             <option value="">{a('localSourceChoose')}</option>
             {ready.map(row=><option key={row.id} value={row.id}>{row.title}</option>)}
           </select></label>}
+        {showEditor && slot.current?.groqHelpDraft===true && locale==='en' && question===ordinaryGroqHelpQuestion &&
+          <p role="status" className="sc-v3-composer-note">Optional Groq public help · only this reviewed English question.</p>}
         {showEditor && <form className="sc-chat-composer" onSubmit={send}>
           <div ref={menu} className="sc-attach" onKeyDown={event=>{
             if (event.key==='Escape' && options) {
@@ -1292,14 +1369,17 @@ export function CourseChat({client, courseId, requested, t, locale, draftRef, ma
             remember(verified.rows,active)
             return true
           }} />}
-        {showEditor && !assistant.active && <>
-            {upload && <Usage client={client} t={t} sending={sending}/>}
-            <GroqPrivacy client={client} locale={locale} courseId={courseId} readyVersion={readyVersion} localOnly={assistant.localOnly}
-              draftLocked={submitBlocked || retrying || !!pending || !!question.trim()}
+        {showEditor && <>
+            {!assistant.active && upload && <Usage client={client} t={t} sending={sending}/>}
+            <GroqPrivacy client={client} locale={locale} courseId={courseId} readyVersion={readyVersion} localOnly={assistant.status?.qaOnly===true} visible={sheet==='settings'}
+              draftLocked={composerLocked || retrying || !!pending || !!question.trim() || explicitFull || autoHydrating || autoReadbackFailed || assistant.checking}
               onChooseQuestion={value => {
                 if (!slot.current || slot.current.intent || slot.current.text?.trim() ||
-                    assistant.active || submitBlocked || retrying) return
+                    explicitFull || composerLocked || retrying || autoHydrating || autoReadbackFailed ||
+                    assistant.checking || locale!=='en' || value!==ordinaryGroqHelpQuestion || assistant.status?.qaOnly) return
                 editQuestion(value)
+                slot.current.groqHelpDraft=true
+                redrawTurn()
                 setSheet('')
                 requestAnimationFrame(()=>questionField.current?.focus())
               }}/>

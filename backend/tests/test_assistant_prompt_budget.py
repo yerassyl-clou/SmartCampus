@@ -106,3 +106,15 @@ def test_distinct_windows_include_gemini_daylight_savings():
     assert (almaty.hour, cloud.hour, google.hour, google_end.hour) == (19, 0, 8, 7)
     _, router_end = budget.window(provider="openrouter", when=when)
     assert router_end == when
+
+
+@pytest.mark.parametrize('question,ui,expected',[
+    ('что полезного мы будем проходить','en','ru'),
+    ('Что нового будем изучать на этом предмете?','kk','ru'),
+    ('Чему я научусь на этом курсе?','en','ru'),
+    ('What useful things will we learn?','ru','en'),
+    ('What practical skills can we develop?','kk','en'),
+    ('Осы пәнде не үйренеміз?','en','kk'),
+])
+def test_conversational_course_language_cues(question,ui,expected):
+    assert prompt.resolve_effective_locale(question,ui)==expected
