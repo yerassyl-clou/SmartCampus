@@ -63,6 +63,7 @@ function ServiceWorkspaceView({ client, route, paneRef, locale, translate, inspe
   const draft = useUploadDraft()
   const trigger = useRef(null)
   const [revision, refresh] = useState(0)
+  const [chatToolbar,setChatToolbar] = useState(null)
   const [hasHistory, setHasHistory] = useState(false)
   const courseId = route.id === 'course' ? route.params.id.toLowerCase() : null
   const listCourses = route.id === 'courses'
@@ -344,6 +345,8 @@ function ServiceWorkspaceView({ client, route, paneRef, locale, translate, inspe
 
   return <div className={'sc-workspace' + (courseId ? ' sc-study' : '')}>
     <div className="sc-heading">
+      {course && pane==='chat' && <Action className="sc-v3-course-back" href="/app/courses"
+        aria-label={t('backCourses')} title={t('backCourses')}><Glyph n="back"/></Action>}
       <h1 ref={heading} tabIndex="-1" dir="auto">
         {course && Array.from(title).length > 26 ?
           <button type="button" className="sc-long-title" aria-expanded={fullTitle}
@@ -354,6 +357,7 @@ function ServiceWorkspaceView({ client, route, paneRef, locale, translate, inspe
       {listCourses && snapshot && <Action primary disabled={pending} onClick={event => {trigger.current=event.currentTarget; draft.setDialog(true)}}>
         <Glyph n="plus"/>{t('newCourse')}
       </Action>}
+      {course && <div ref={setChatToolbar} className="sc-v3-course-actions" hidden={pane!=='chat'} />}
       {course && <MoreActions label={t('courseActions')}>
         <Action disabled={pending} onClick={event=>editCourse(event,course)}><Glyph n="edit"/>{t('rename')}</Action>
         <Action className="sc-danger" disabled={pending} onClick={event=>deleteCourse(event,course)}><Glyph n="remove"/>{t('deleteCourse')}</Action>
@@ -398,7 +402,7 @@ function ServiceWorkspaceView({ client, route, paneRef, locale, translate, inspe
         }}/>}
     </div>}
     {course && <div id="work-chat" data-active={pane==='chat'}>
-      {courseContent?.(course,{t,materials,ready,upload:pane==='chat' && upload,
+      {courseContent?.(course,{t,materials,ready,chatToolbar,upload:pane==='chat' && upload,
         openMaterials:()=>setPane('documents'), setHasHistory, retryMaterials:()=>refresh(n=>n+1)})}
     </div>}
     {snapshot && !listCourses && <div id="work-deadlines" data-active={!course || pane==='deadlines'}>

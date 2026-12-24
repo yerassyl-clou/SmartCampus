@@ -5,6 +5,14 @@ import { matchRoute } from '../src/app/v2Routes.js'
 const course = '00000000-0000-4000-8000-000000000001'
 const thread = '00000000-0000-4000-8000-000000000002'
 const readyPage = {items:[{id:crypto.randomUUID(),title:'Outline.pdf',version:1,status:'ready'}],next_cursor:null}
+async function settings(page, open=true) {
+  const sheet=page.locator('dialog.sc-v3-sheet')
+  if(open && !await sheet.isVisible()) await page.locator('.sc-v3-status').click()
+  if(!open && await sheet.isVisible()) await page.keyboard.press('Escape')
+  if(open) await expect(sheet).toBeVisible()
+  else await expect(sheet).toBeHidden()
+}
+
 
 test('thread identity and source chunk are preserved', async () => {
   expect(matchRoute('/app/courses/'+course+'/chats/'+thread).params).toEqual({courseId:course,threadId:thread})
@@ -195,7 +203,7 @@ test('processing survives reload, reads status only, and every cited row opens s
   await expect(sourceAction).toBeEnabled()
   await expect(page.locator('dialog[open]')).toHaveCount(0)
   for (const [index, citation] of citations.entries()) {
-    await expect(sources.nth(index)).toContainText('[' + (index + 1) + '] Стр. 8')
+    await expect(sources.nth(index)).toContainText('[' + (index + 1) + '] outline.pdf · Стр. 8')
     await sources.nth(index).click()
     await expect(page.getByRole('dialog').locator('mark')).toHaveText(citation.quote)
     await page.keyboard.press('Escape')
@@ -325,7 +333,7 @@ test('wide passage rejects mismatches, retries and restores the transcript and d
   await page.goto('/app/courses/'+course+'/chats/'+thread)
   const field = page.getByRole('textbox',{name:'Question'})
   await field.fill('Keep my draft')
-  const list = page.locator('.sc-chat-transcript')
+  const list = page.locator('.sc-conversation-scroll')
   const source = page.getByRole('button',{name:'Open source'}).nth(4)
   await source.scrollIntoViewIfNeeded()
   const scroll = await list.evaluate(el=>el.scrollTop)
@@ -458,6 +466,7 @@ test('exhausted AI allows chat and uncertain sends reuse one intent', async ({pa
     return reply({items:path.endsWith('/threads')?[{id:thread,course_id:course}]:path.endsWith('/messages')?messages:[],next_cursor:null})
   })
   await page.goto('/app/courses/'+course+'/chats/'+thread)
+  await settings(page)
   await expect(page.getByText(/Local answers still work/)).toBeVisible()
   const usage = page.locator('.sc-usage details')
   await expect(usage.locator('summary')).toContainText('15/15')
@@ -467,12 +476,15 @@ test('exhausted AI allows chat and uncertain sends reuse one intent', async ({pa
     ['kk','Жеке шегіңізден қалғаны — 0. Ортақ квота'],
     ['en','Your remaining allowance is 0. The shared quota'],
   ]) {
+    await settings(page,false)
     await page.locator('header select').selectOption(locale)
+    await settings(page)
     await expect(usage.locator('small')).toBeVisible()
     await expect(usage.locator('small')).toContainText(expected)
   }
   await usage.locator('summary').click()
   const field = page.getByRole('textbox')
+  await settings(page,false)
   await field.fill('When is the exam?')
   await field.dispatchEvent('keydown',{key:'Enter', keyCode:229, bubbles:true, cancelable:true})
   await field.dispatchEvent('keydown',{key:'Enter', repeat:true, bubbles:true, cancelable:true})
@@ -488,7 +500,7 @@ test('exhausted AI allows chat and uncertain sends reuse one intent', async ({pa
   expect(keys[1]).toBe(keys[0])
   await field.fill('Rejected draft')
   await page.getByRole('button',{name:'Send'}).click()
-  await expect(page.locator('.sc-dock [role=alert]')).toBeVisible()
+  await expect(page.locator('.sc-conversation-scroll [role=alert]')).toBeVisible()
   await expect(field).toBeEditable()
   const refreshed = page.waitForResponse(r=>new URL(r.url()).pathname.endsWith('/messages'))
   await page.evaluate(()=>window.dispatchEvent(new Event('visibilitychange')))
@@ -600,11 +612,14 @@ test('usage has distinct unavailable and near-limit states without blocking the 
     return reply({items:path.endsWith('/threads')?[{id:thread,course_id:course}]:[],next_cursor:null})
   })
   await page.goto('/app/courses/'+course+'/chats/'+thread)
+  await settings(page)
   const usage = page.locator('.sc-usage')
   await expect(usage).toContainText('AI usage unavailable')
   await expect(usage).not.toContainText('0/')
+  await settings(page,false)
   await page.getByRole('textbox').fill('Keep this question')
   available = true
+  await settings(page)
   await usage.getByRole('button').click()
   await expect(usage).toContainText('15/17')
   await expect(usage).toContainText('Nearly at the limit')
@@ -612,6 +627,7 @@ test('usage has distinct unavailable and near-limit states without blocking the 
   await usage.locator('summary').press('Enter')
   await expect(usage.locator('small')).toContainText('Your remaining allowance is 2.')
   await expect(usage.locator('small')).toContainText('midnight in Almaty')
+  await settings(page,false)
   await expect(page.getByRole('textbox')).toHaveValue('Keep this question')
   await expect(page.getByRole('button',{name:'Send'})).toBeEnabled()
 })
@@ -639,18 +655,22 @@ test('a delayed answer respects the current reading position and a single submit
     return reply({items:path.endsWith('/threads')?[{id:thread,course_id:course}]:path.endsWith('/messages')?messages:[],next_cursor:null})
   })
   await page.goto('/app/courses/'+course+'/chats/'+thread)
-  const list = page.locator('.sc-chat-transcript')
+  const list = page.locator('.sc-conversation-scroll')
   await expect(list.locator('li').last()).toBeInViewport()
   await page.getByRole('textbox').fill('Next question')
   await page.getByRole('textbox').press('Enter')
   await page.getByRole('textbox').press('Enter')
-  await expect(page.getByText('Sending…')).toBeVisible()
+  const sending=page.locator('.sc-v3-footer').getByRole('status')
+  await expect(sending).toHaveText('Sending…')
+  await expect(sending).toBeVisible()
   await list.focus()
   await page.keyboard.press('Home')
   await expect.poll(()=>list.evaluate(node=>node.scrollTop)).toBe(0)
   release()
   await expect(list).toContainText('A new answer')
+  await settings(page)
   await expect(page.locator('.sc-usage')).toContainText('1/10')
+  await settings(page,false)
   await expect.poll(()=>list.evaluate(node=>node.scrollTop)).toBe(0)
   expect(writes).toBe(1)
 })
@@ -754,7 +774,7 @@ for (const fault of ['lost send receipt','failed history read']) {
       return rows([])
     })
     await page.goto(path)
-    await expect(page.locator('.sc-availability')).toContainText('New lecture.pdf')
+    await expect(page.locator('.sc-availability:visible')).toContainText('New lecture.pdf')
     await page.getByText('What topics are covered?').click()
     const field=page.getByRole('textbox')
     await expect(field).toHaveValue('What topics are covered?')
@@ -779,7 +799,7 @@ for (const fault of ['lost send receipt','failed history read']) {
     await expect(field).toHaveValue('Existing draft')
     await page.goForward()
     await expect(field).toHaveValue('New draft')
-    await page.locator('.sc-history summary').click()
+    await page.locator('.sc-v3-history').click()
     await page.getByRole('link',{name:'How is my grade calculated?'}).click()
     await expect(field).toHaveValue('Existing draft')
     await page.reload()
@@ -804,6 +824,8 @@ test('latest activity, direct link, upload menu, last deletion and failed status
     const rows=items=>reply({items,next_cursor:null})
     if(path.endsWith('/session'))return reply(acceptedSession)
     if(path.endsWith('/'+course))return reply({id:course,name:'Physics'})
+    if(path.endsWith('/assistant/status'))return reply({available:false,notice_version:null,used:null,daily_limit:15,
+      resets_at:'2026-12-25T00:00:00+05:00',server_time:'2026-12-24T15:00:00+05:00',recipients:[]})
     if(req.method()!=='GET')writes.push(req.method())
     if(req.method()==='DELETE'){removed=true;return reply({status:'deleted'})}
     if(path.endsWith('/threads'))return rows(threads)
@@ -820,12 +842,12 @@ test('latest activity, direct link, upload menu, last deletion and failed status
   await expect(page.getByText('Add your first material')).toHaveCount(0)
   fail=false
   await page.locator('#work-chat [role=alert] button').click()
-  await expect(page.locator('.sc-availability')).toContainText('Outline.pdf')
+  await expect(page.locator('.sc-v3-document:visible')).toContainText('Outline.pdf')
   await page.goto('/app/courses/'+course+'/chats/'+thread)
   await expect(page.locator('.sc-chat-transcript')).toContainText('Original topic')
-  await page.locator('.sc-history summary').click()
+  await page.locator('.sc-v3-history').click()
   await expect(page.getByRole('link',{name:'Personal title'})).toBeVisible()
-  await page.locator('.sc-history summary').click()
+  await page.keyboard.press('Escape')
   const field=page.getByRole('textbox')
   await field.fill('Keep me')
   const plus=page.getByRole('button',{name:'Add a file to this course'})
@@ -1147,3 +1169,125 @@ test('switching away aborts old deadline pagination before new tab readback', as
     release()
   }
 })
+
+test('history distinguishes loading, failure, confirmed data, and a later denied source', async ({page})=>{
+  let readCount=0, releaseRead
+  const inFlight=new Promise(resolve=>{releaseRead=resolve})
+  const topic='Synthetic private conversation'
+  const source={document_id:readyPage.items[0].id,chunk_id:'98765432-0000-4000-8000-000000000000',
+    page_or_section:'page:2',quote:'Publicly invented course quotation.'}
+  await page.route('**/api/v2/**',async route=>{
+    const req=route.request(),path=new URL(req.url()).pathname
+    expect(req.method()).toBe('GET')
+    const ok=data=>route.fulfill({json:{request_id:'qa',data}})
+    const rows=items=>ok({items,next_cursor:null})
+    if(path.endsWith('/session'))return ok(acceptedSession)
+    if(path.endsWith('/courses/'+course))return ok({id:course,name:'Private QA course'})
+    if(path.endsWith('/documents'))return ok(readyPage)
+    if(path.endsWith('/threads')){
+      readCount++
+      if(readCount===1){await inFlight;return route.fulfill({status:503,json:{error:{code:'unavailable'}}})}
+      return rows([{id:thread,course_id:course,title:topic}])
+    }
+    if(path.endsWith('/messages'))return rows([{id:'98765432-0000-4000-8000-000000000001',
+      role:'assistant',kind:'grounded',locale:'en',text:source.quote,citations:[source]}])
+    if(path.endsWith('/source'))return route.fulfill({status:403,json:{error:{code:'access_denied'}}})
+    return rows([])
+  })
+  await page.goto('/app/courses/'+course+'/chats/'+thread)
+  const trigger=page.locator('.sc-v3-history')
+  await trigger.click()
+  const pane=page.getByRole('dialog'), status=pane.locator('.sc-v3-history-state')
+  await expect(status).toHaveAttribute('data-state','loading')
+  await expect(status.getByRole('status')).toBeVisible()
+  await expect(pane.getByRole('link')).toHaveCount(0)
+  releaseRead()
+  await expect(status).toHaveAttribute('data-state','error')
+  await expect(status.getByRole('alert')).toHaveText('Saved chats are currently unavailable.')
+  await status.getByRole('button',{name:'Retry'}).click()
+  await expect(pane.getByRole('link',{name:topic})).toBeVisible()
+  await page.keyboard.press('Escape')
+  await page.locator('.sc-v3-source').click()
+  // The verified transport treats HTTP 403 as scope loss: it closes the whole
+  // private workspace, not just the reader. Cached titles must disappear too.
+  await expect(page.getByRole('main').getByRole('status')).toHaveText('Access denied')
+  await expect(trigger).toHaveCount(0)
+  await expect(page.getByText(topic,{exact:true})).toHaveCount(0)
+  // After a new verified session, a URL for a thread outside its course
+  // inventory must likewise expose no cached history inside the sheet.
+  await page.goto('/app/courses/'+course+'/chats/98765432-0000-4000-8000-000000000009')
+  await trigger.click()
+  await expect(status).toHaveAttribute('data-state','denied')
+  await expect(status.getByRole('alert')).toHaveText('This chat is unavailable in this course.')
+  await expect(pane.getByRole('link')).toHaveCount(0)
+  await expect(pane).not.toContainText(topic)
+})
+
+for (const readingEarlier of [false,true]) {
+  test('keyboard resize preserves ' + (readingEarlier?'the manual reading position':'follow mode and visibility of the new reply'),async ({page})=>{
+    await page.setViewportSize({width:375,height:812})
+    const sent='Synthetic reply after resize'
+    const quote='Use the syllabus for the terminology.'
+    const citation={document_id:readyPage.items[0].id,chunk_id:thread,page_or_section:'page:2',quote}
+    const message=text=>({id:crypto.randomUUID(),text,role:'assistant',kind:'grounded',locale:'en',citations:[citation]})
+    const messages=Array.from({length:10},(_,i)=>message('Synthetic prior reply '+i+'. '+quote.repeat(2)))
+    let writes=0, releaseReply, dispatch
+    const held=new Promise(r=>{releaseReply=r}), dispatched=new Promise(r=>{dispatch=r})
+    await page.route('**/api/v2/**',async r=>{
+      const req=r.request(),p=new URL(req.url()).pathname
+      const reply=data=>r.fulfill({json:{request_id:'synthetic',data}})
+      const list=items=>reply({items,next_cursor:null})
+      if(p.endsWith('/session'))return reply(acceptedSession)
+      if(p.endsWith('/courses/'+course))return reply({id:course,name:'Synthetic keyboard course'})
+      if(p.endsWith('/threads'))return list([{id:thread,course_id:course,title:'Saved test chat'}])
+      if(p.endsWith('/documents'))return reply(readyPage)
+      if(p.endsWith('/assistant/status'))return reply({available:false,used:null,daily_limit:15,recipients:[],
+        resets_at:'2026-12-25T00:00:00+05:00',server_time:'2026-12-24T15:00:00+05:00',
+        notice_version:null,consent:{accepted:false,has_unrevoked:false,include_recent_context:false,include_tasks:false}})
+      if(p.endsWith('/messages')&&req.method()==='POST'){
+        expect(p).toBe('/api/v2/threads/'+thread+'/messages')
+        expect(req.postDataJSON().local_only).toBe(true)
+        writes++;dispatch();await held
+        const answer=message(sent)
+        messages.push({id:crypto.randomUUID(),role:'user',text:req.postDataJSON().question},answer)
+        return reply(answer)
+      }
+      if(p.endsWith('/messages'))return list(messages)
+      expect(req.method()).toBe('GET')
+      return list([])
+    })
+    try{
+      await page.goto('/app/courses/'+course+'/chats/'+thread)
+      const area=page.locator('.sc-conversation-scroll')
+      const editor=page.getByRole('textbox',{name:'Question'})
+      await expect(area.locator('.sc-chat-transcript > li')).toHaveCount(10)
+      await expect(page.locator('.sc-v3-status')).toHaveText(/Local search/)
+      const remaining=()=>area.evaluate(e=>e.scrollHeight-e.clientHeight-e.scrollTop)
+      await expect.poll(remaining).toBeLessThan(2)
+      await editor.fill('Synthetic multi-line question.\nSecond line.')
+      await expect.poll(remaining).toBeLessThan(2)
+      await page.setViewportSize({width:375,height:497})
+      const send=page.getByRole('button',{name:'Send',exact:true})
+      await expect(editor).toBeInViewport({ratio:1})
+      await expect(send).toBeInViewport({ratio:1})
+      await send.click()
+      await dispatched
+      if(readingEarlier){
+        await area.hover()
+        await page.mouse.wheel(0,-2200)
+        await expect.poll(()=>area.evaluate(e=>e.scrollTop)).toBeLessThan(2)
+      }
+      releaseReply()
+      const answer=area.getByText(sent,{exact:true})
+      await expect(answer).toBeVisible()
+      if(readingEarlier){
+        // A delayed reply should not pull a student out of a passage they scrolled up to read.
+        await expect.poll(()=>area.evaluate(e=>e.scrollTop)).toBeLessThan(2)
+        await expect(answer).not.toBeInViewport()
+      }else{
+        await expect(answer).toBeInViewport({ratio:1})
+      }
+      expect(writes).toBe(1)
+    }finally{releaseReply()}
+  })
+}

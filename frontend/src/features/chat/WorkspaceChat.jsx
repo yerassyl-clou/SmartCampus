@@ -1,6 +1,9 @@
-import React, { useEffect, useLayoutEffect, useRef, useState } from 'react'
+import React, { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
+import {createPortal} from 'react-dom'
+import {AnswerText,ChatSheet,CopyAnswer,v3text} from './ChatV3.jsx'
+import {localChoice,statusFor} from './chatV3State.js'
 import { Glyph } from '../../app/Glyph.jsx'
-import { Action, Card, Loading, Reader } from '../../app/components.jsx'
+import { Action, Loading, Reader } from '../../app/components.jsx'
 import { publicAxForgeEnabled, v2Routes } from '../../app/v2Routes.js'
 import { assistantFailure, messageRow, sourceRow, threadRow } from './chatClient.js'
 import {AssistantPanel, useAssistant} from './AssistantPanel.jsx'
@@ -9,6 +12,7 @@ import {AxForgePublicPanel} from './AxForgePublicPanel.jsx'
 import {assistantLabel,providerLabel} from './assistantCopy.js'
 import {useUploadDraft} from '../documents/UploadDraft.jsx'
 import './workspace-chat.css'
+import './chat-v3.css'
 
 const courseHref = id => v2Routes.course.path.replace(':id', id)
 const threadHref = (courseId, threadId) => v2Routes.thread.path
@@ -69,7 +73,7 @@ function sourceLabel(locator, t) {
   }).join(' · ')
 }
 
-function VerifiedSource({ client, citation, t, onDenied, number, multiple }) {
+function VerifiedSource({ client, citation, t, onDenied, number, documentTitle, modal=false }) {
   const [result, setResult] = useState(null)
   const [trigger, setTrigger] = useState(null)
   const controller = useRef(null)
@@ -104,10 +108,13 @@ function VerifiedSource({ client, citation, t, onDenied, number, multiple }) {
   const quote = result?.source?.quote
   const start = quote?.indexOf(citation.quote)
   return <>
-    <Action aria-haspopup="dialog" aria-expanded={!!trigger} onClick={open}>
-      <Glyph n="file"/><span><mark aria-hidden={!multiple}>[{number}]</mark> {multiple ? sourceLabel(citation.page_or_section,t) : t('chatOpenSource')}</span>
+    <Action className="sc-v3-source" aria-haspopup="dialog" aria-expanded={!!trigger} onClick={open}
+      aria-label={[t('chatOpenSource'),number,documentTitle,sourceLabel(citation.page_or_section,t)].filter(Boolean).join(' · ')}
+      title={[documentTitle,sourceLabel(citation.page_or_section,t)].filter(Boolean).join(' · ')}>
+      <Glyph n="file"/><span><mark>[{number}]</mark> {documentTitle && <bdi>{documentTitle} · </bdi>}{sourceLabel(citation.page_or_section,t)}</span>
     </Action>
-    {trigger && <Reader {...{t,trigger,close,number}}>
+    {trigger && <Reader {...{t,trigger,close,number,modal}}>
+      {documentTitle && <p className="sc-v3-reader-file"><bdi>{documentTitle}</bdi></p>}
       {!result && <p role="status">{t('loading')}</p>}
       {result?.unavailable && <>
         <p role="alert">{t('chatSourceUnavailable')}</p>
@@ -198,9 +205,10 @@ function AddMaterial({t, upload, close, trigger}) {
 }
 
 export function CourseChat({client, courseId, requested, t, locale, draftRef, materials, ready,
-  upload, openMaterials, retryMaterials, setHasHistory}) {
+  upload, openMaterials, retryMaterials, setHasHistory, chatToolbar}) {
   const draft = useUploadDraft()
   const [history, setHistory] = useState([])
+  const [historyPhase,setHistoryPhase]=useState('loading')
   const [active, setActive] = useState(null)
   const transcript = useRef(null)
   const [messages, setMessages] = useState(null)
@@ -214,7 +222,9 @@ export function CourseChat({client, courseId, requested, t, locale, draftRef, ma
   const slot = useRef(null)
   const routeId = useRef()
   const menu = useRef(null)
-  const historyMenu = useRef(null)
+  const [sheet,setSheet] = useState('')
+  const sheetTrigger=useRef(null)
+  const openSheet=(name,event)=>{sheetTrigger.current=event.currentTarget;setSheet(name)}
   const addButton = useRef(null)
   const [options, setOptions] = useState(false)
   const keyFor = id => courseId + '/' + (id ?? 'new')
@@ -227,8 +237,6 @@ export function CourseChat({client, courseId, requested, t, locale, draftRef, ma
   useEffect(() => {
     function close(event) {
       if (options && !menu.current?.contains(event.target)) setOptions(false)
-      const panel = historyMenu.current
-      if (panel?.open && !panel.contains(event.target)) panel.open = false
     }
     document.addEventListener('pointerdown',close)
     document.addEventListener('focusin',close)
@@ -244,18 +252,17 @@ export function CourseChat({client, courseId, requested, t, locale, draftRef, ma
   const usedDrills = useRef(new Set())
   // The slot survives URL promotion but changes on a real conversation switch.
   const pending = slot.current?.intent
+  const titles=useMemo(()=>new Map(materials?.documents?.map(doc=>[doc.id,doc.title])),[materials?.documents])
   const readyVersion = JSON.stringify(ready.map(row=>[row.id,row.version]).sort())
-  const assistant = useAssistant({client,courseId,conversation:slot.current,readRows,readyVersion,
+  const assistant = useAssistant({client,courseId,conversation:slot.current,readRows,readyVersion,readyDocuments:ready,
     pendingSourceId:pending?.fullSyllabus ? pending.input.document_id : undefined,
     pendingOrdinary:pending?.fullSyllabus===false})
-  const localDocument = assistant.localSelected!==undefined ? assistant.localSelected :
-    (ready.find(row=>row.id===assistant.selectedDoc?.id && row.version===assistant.selectedDoc?.version)?.id ??
-      (ready.length===1 ? ready[0].id : ''))
-
+  const localDocument=localChoice(ready,assistant.localSelected,assistant.selectedDoc)
 
   // Follow replies only while the student is reading the end. A tab hidden
   // with display:none has no scroll geometry and must not reset the anchor.
   const follow = useRef(true)
+  const alignTranscript = useRef(null)
   const questionField = useRef(null)
   useEffect(() => {
     const viewport = window.visualViewport
@@ -268,6 +275,24 @@ export function CourseChat({client, courseId, requested, t, locale, draftRef, ma
     viewport?.addEventListener('resize', revealComposer)
     return () => viewport?.removeEventListener('resize', revealComposer)
   }, [])
+  useLayoutEffect(()=>{
+    const field=questionField.current
+    if (!field) return
+    let width
+    const fit=()=>{
+      field.style.height='auto'
+      field.style.height=Math.min(field.scrollHeight,104)+'px'
+      width=field.clientWidth
+      // The temporary auto height can clamp scrollTop even if the final
+      // transcript dimensions are unchanged (no ResizeObserver event).
+      // Record the final anchor in this layout pass, before scroll events.
+      alignTranscript.current?.()
+    }
+    fit()
+    const obs=new ResizeObserver(()=>{if (field.clientWidth!==width) fit()})
+    obs.observe(field)
+    return ()=>obs.disconnect()
+  }, [question,!!messages,materials?.documents?.length])
   const opened = useRef(false)
   useLayoutEffect(() => {
     const list = transcript.current
@@ -277,26 +302,52 @@ export function CourseChat({client, courseId, requested, t, locale, draftRef, ma
     }
     opened.current = true
     if (!list) return
+    const measure = () => ({width:list.clientWidth,height:list.clientHeight,
+      extent:list.scrollHeight,top:list.scrollTop})
+    let previous
     const align = () => {
-      if (!list.clientHeight || !follow.current) return
-      const latest = list.lastElementChild
-      // Keep the beginning of long explanations visible above the source links.
-      if (latest?.querySelector('.sc-answer-status') && latest.offsetHeight>list.clientHeight) {
-        list.scrollTop += latest.getBoundingClientRect().top-list.getBoundingClientRect().top
-      } else list.scrollTop = list.scrollHeight
+      if (!list.clientHeight) return
+      // Let native anchoring preserve a manually selected passage, but avoid
+      // competing browser anchor adjustments while we own the follow position.
+      list.style.overflowAnchor = follow.current?'none':'auto'
+      if (follow.current) {
+        const latest = list.querySelector('.sc-chat-transcript > li:last-child')
+        // Keep the beginning of long explanations visible above the source links.
+        if (latest?.querySelector('.sc-answer-status') && latest.offsetHeight>list.clientHeight) {
+          list.scrollTop += latest.getBoundingClientRect().top-list.getBoundingClientRect().top
+        } else list.scrollTop = list.scrollHeight
+      }
+      // Store the actual, clamped position after the programmatic alignment.
+      // Its deferred scroll event must not count as a student's gesture.
+      previous = measure()
     }
     const track = () => {
-      if (list.clientHeight) follow.current = list.scrollHeight - list.clientHeight - list.scrollTop < 16
+      const now = measure()
+      if (!now.height) return
+      // Keyboard, composer and viewport reflow can move the browser's scroll
+      // anchor before ResizeObserver runs. Preserve the prior reading intent
+      // when geometry changes, including while intentionally reading history.
+      if (!previous || now.width!==previous.width || now.height!==previous.height || now.extent!==previous.extent) {
+        align()
+        return
+      }
+      if (Math.abs(now.top-previous.top)>1) {
+        follow.current = now.extent-now.height-now.top<16
+        list.style.overflowAnchor = follow.current?'none':'auto'
+      }
+      previous = now
     }
+    alignTranscript.current = align
     align()
     const size = new ResizeObserver(align)
     size.observe(list)
     list.addEventListener('scroll', track)
     return () => {
+      alignTranscript.current = null
       list.removeEventListener('scroll', track)
       size.disconnect()
     }
-  }, [messages])
+  }, [messages,provisional,problem,assistantProblem])
 
   async function loadMessages(id, signal, operation) {
     // A successful HTTP envelope is not a receipt. The key belongs to
@@ -338,6 +389,7 @@ export function CourseChat({client, courseId, requested, t, locale, draftRef, ma
   // A canonical URL promotion belongs to the running operation. Only a real
   // conversation switch should cancel it and read a different transcript.
   useEffect(()=>()=>controller.current?.abort(),[])
+  useEffect(()=>{setSheet('')},[courseId,requested])
   useEffect(() => {
     if (requested === routeId.current && controller.current && !controller.current.signal.aborted) return
     controller.current?.abort()
@@ -345,6 +397,8 @@ export function CourseChat({client, courseId, requested, t, locale, draftRef, ma
     const {signal} = scope
     controller.current = scope
     routeId.current = requested
+    setHistoryPhase('loading')
+    setHistory([])
     setMessages(null)
     setProvisional(null)
     setProblem('')
@@ -364,7 +418,7 @@ export function CourseChat({client, courseId, requested, t, locale, draftRef, ma
       const fallback = threads.every(row=>!Number.isFinite(row.rank)) && threads.find(row=>row.id===last)
       const id = requested ?? (fresh ? null : fallback?.id ?? threads[0]?.id ?? null)
       if (id && !threads.some(thread=>thread.id===id)) {
-        setProblem('chatMissing')
+        deny('chatMissing')
         return
       }
       const entry = draftRef.current.get(keyFor(id)) ?? {text:''}
@@ -382,9 +436,15 @@ export function CourseChat({client, courseId, requested, t, locale, draftRef, ma
       else if (entry.intent) setProblem(id?'chatRetryPending':'chatCreateFailed')
       setQuestion(entry.text)
       remember(result.rows,id)
+      setHistoryPhase('ready')
     }
     load().catch(error=>{
-      if (!signal.aborted) setProblem(accessProblem(error) || 'chatHistoryUnavailable')
+      if (signal.aborted) return
+      const access=accessProblem(error)
+      if (access) return deny(access)
+      setHistory([])
+      setHistoryPhase('error')
+      setProblem('chatHistoryUnavailable')
     })
   }, [client, courseId, requested, attempt])
 
@@ -395,10 +455,16 @@ export function CourseChat({client, courseId, requested, t, locale, draftRef, ma
 
   function deny(reason) {
     controller.current?.abort()
+    setHistory([])
+    setHasHistory(false)
+    setHistoryPhase('denied')
+    setActive(null)
+    setQuestion('')
     setProvisional(null)
     for (const [key,value] of draftRef.current) {
       if (value===slot.current) draftRef.current.delete(key)
     }
+    slot.current=null
     setMessages(null)
     setProblem(reason)
     setSending(false)
@@ -411,16 +477,18 @@ export function CourseChat({client, courseId, requested, t, locale, draftRef, ma
     const {signal} = controller.current
     entry.reading = true
     setRefreshing(true)
+    setHistoryPhase('loading')
     setProblem('')
     try {
       const {rows,confirmed} = await loadMessages(id, signal, entry.intent)
       if (confirmed) confirm(entry)
       remember(rows,id)
+      setHistoryPhase('ready')
     } catch (error) {
       if (signal.aborted) return
       const access = accessProblem(error)
       if (access) deny(access)
-      else setProblem('chatHistoryUnavailable')
+      else {setHistoryPhase('error');setProblem('chatHistoryUnavailable')}
     } finally {
       entry.reading = false
       if (!signal.aborted) setRefreshing(false)
@@ -677,9 +745,13 @@ export function CourseChat({client, courseId, requested, t, locale, draftRef, ma
     setOptions(false)
     draft.setExpanded('chat')
   }
+  function retryHistory(){
+    if (messages && slot.current) refreshHistory()
+    else {routeId.current=undefined;setAttempt(n=>n+1)}
+  }
   const historyUnavailable = problem==='chatHistoryUnavailable'
   const composerLocked = sending || refreshing || historyUnavailable
-  const selectedReady = ready.some(row=>row.id===assistant.selectedDoc?.id)
+  const selectedReady = ready.some(row=>row.id===assistant.selectedDoc?.id && row.version===assistant.selectedDoc?.version)
   const assistantRetryAllowed = !!pending?.fullSyllabus && !assistant.checking && !assistant.write.pending &&
     !assistant.write.revokedRequested && assistant.status?.available===true && assistant.status.consent.current===true &&
     assistant.status.noticeVersion===pending?.notice && assistant.selectedDoc?.status==='ready' &&
@@ -712,43 +784,29 @@ export function CourseChat({client, courseId, requested, t, locale, draftRef, ma
   const adding = !attaching && !!(draft.file || draft.problem || draft.automatic.current)
   const first = !!messages && (empty || (waiting.length > 0 && !processing && !ready.length && !active && !question))
   const showEditor = messages && materials && !empty && (!materials.error || !!active || !!question)
-  return <div className="sc-workspace-chat sc-thread">
-    {!!history.length && <div className="sc-history">
-      <details ref={historyMenu} onKeyDown={event=>{
-        if (event.key==='Escape') {
-          event.currentTarget.open=false
-          event.currentTarget.querySelector('summary').focus()
-        }
-      }}>
-        <summary><Glyph n="history"/>{t('savedChats')} ({history.length})</summary>
-        <nav aria-label={t('savedChats')}>
-          {history.map(row=><a key={row.id} href={threadHref(courseId,row.id)} aria-current={active===row.id?'page':undefined}
-            onClick={event=>{
-              if (event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return
-              event.preventDefault()
-              event.currentTarget.closest('details').open=false
-              navigate(threadHref(courseId,row.id))
-            }}>{row.title || shortTitle(row.preview) || t('emptyTitle')}</a>)}
-        </nav>
-      </details>
-      {active && <Action disabled={sending} onClick={()=>navigate(courseHref(courseId),false,true)}>
-        <Glyph n="plus"/>{t('newChat')}
-      </Action>}
-    </div>}
-    <Card aria-busy={refreshing || undefined}>
+  const v=key=>v3text(locale,key)
+  const statusKey=statusFor(assistant,{pending,sending,error:assistantProblem,readyCount:ready.length})
+  const sheetTitle=sheet==='history' ? t('savedChats') : v('settings')
+  const toolbar=<div className="sc-v3-toolbar">
+    <Action className="sc-v3-history" aria-label={t('savedChats')} title={t('savedChats')} onClick={event=>openSheet('history',event)}
+      aria-haspopup="dialog"><Glyph n="history"/><span className="sc-v3-toolbar-label">{t('savedChats')}</span></Action>
+    <Action aria-label={t('newChat')} title={t('newChat')} disabled={sending || !active} onClick={()=>navigate(courseHref(courseId),false,true)}>
+      <Glyph n="plus"/><span className="sc-v3-toolbar-label">{t('newChat')}</span></Action>
+  </div>
+  return <div className="sc-workspace-chat sc-thread sc-chat-v3">
+    {chatToolbar ? createPortal(toolbar,chatToolbar) : toolbar}
+    <section className="sc-conversation-body" aria-busy={refreshing || undefined}>
+      <div className="sc-conversation-scroll" ref={transcript} tabIndex={0} role="region" aria-label={t('chatTranscript')}>
       {!messages && problem && <p role="alert" className="sc-error">{t(problem)}</p>}
       {(!messages && !problem || !materials) && <Loading>{t('loading')}</Loading>}
-      {historyUnavailable && <Action onClick={() => {
-        if (messages) refreshHistory()
-        else {routeId.current=undefined; setAttempt(n=>n+1)}
-      }}>{t('retry')}</Action>}
+      {historyUnavailable && <Action onClick={retryHistory}>{t('retry')}</Action>}
       {materials?.error && <div role="alert" className="sc-error">
         {t('serviceDocumentsError')} <Action onClick={retryMaterials}>{t('retry')}</Action>
       </div>}
       {first && <div className="sc-first-material"><h2>{t('firstMaterial')}</h2><p>{t('introFile')}</p></div>}
       {attaching && upload && <AddMaterial t={t} upload={upload} trigger={addButton} close={draft.clear}/>}
       {!attaching && (first || adding) && upload}
-      {materials && !materials.error && !empty && <div className="sc-availability" role="status" id="sc-chat-status">
+      {materials && !materials.error && !empty && (waiting.length>0 || processing || !ready.length || materials.paused) && <div className="sc-availability" role="status" id="sc-chat-status">
         {!!ready.length && <Action onClick={openMaterials}><Glyph n="check"/>
           <bdi>{ready.length===1 ? ready[0].title : t('documents')+' ('+ready.length+')'}</bdi>
         </Action>}
@@ -758,55 +816,33 @@ export function CourseChat({client, courseId, requested, t, locale, draftRef, ma
         {!ready.length && <span>{t(processing?'draftNow':'needReady')}</span>}
         {!!waiting.length && !ready.length && <Action onClick={openMaterials}>{t('viewFiles')}</Action>}
       </div>}
-      {!showEditor && messages && assistant.status?.consent.hasUnrevoked &&
-        <AssistantPanel value={assistant} locale={locale} locked/>}
       {showEditor && <>
-        {!!messages.length && <ol ref={transcript} className="sc-chat-transcript" tabIndex="0" role="list" aria-label={t('chatTranscript')}>
+        {!!messages.length && <ol className="sc-chat-transcript" role="list" aria-label={t('chatTranscript')}>
           {messages.map(message => <li key={message.id} data-role={message.role}>
             <strong>{t(message.role === 'user' ? 'chatYou' : 'chatAssistant')}</strong>
             {/* The API supplies citations but no answer offsets. Preserve
                 literal brackets and number only verified source controls. */}
-            <p lang={message.locale} dir="auto">{message.text}</p>
+            {message.role==='assistant' ? <AnswerText text={message.text} lang={message.locale}/> : <p dir="auto">{message.text}</p>}
             {message.assistant && <div className="sc-answer-status">
               <span>{a('explanation')}</span> · <span>{a(`outcome_${message.assistant.outcome}`)}</span>
             </div>}
-            {message.assistant && <details className="sc-assistant-receipt">
-              <summary>{a('details')}</summary>
-              <span>{providerLabel[message.assistant.provider]} · </span><code>{message.assistant.model}</code>
-            </details>}
             {!!message.citations?.length && <div className="sc-chat-sources" role="group" aria-label={t('chatOpenSource')}>
               {message.citations.map((citation, index) => <VerifiedSource key={citation.chunk_id + ':' + index}
-                client={client} citation={citation} t={t} number={index+1} multiple={message.citations.length > 1}
+                client={client} citation={citation} t={t} number={index+1}
+                documentTitle={titles.get(citation.document_id)}
                 onDenied={() => deny('denied')} />)}
             </div>}
+            {message.role==='assistant' && <div className="sc-v3-meta"><CopyAnswer text={message.text} locale={locale}/>
+              {message.assistant && <details className="sc-assistant-receipt"><summary>{a('details')}</summary>
+                <span>{providerLabel[message.assistant.provider]} · </span><code>{message.assistant.model}</code>
+              </details>}</div>}
           </li>)}
         </ol>}
-        {!messages.length && !!ready.length && !adding && <div className="sc-prompts">
+        {!messages.length && !!ready.length && !adding && <div className="sc-prompts sc-v3-prompts">
           <h2>{t('promptTitle')}</h2>
           {['gradePrompt','topicPrompt','taskPrompt'].map(key=>
             <Action key={key} disabled={composerLocked || retrying} onClick={()=>choosePrompt(key)}>{t(key)}</Action>)}
         </div>}
-        <div className="sc-dock" data-sending={sending}>
-        <AssistantPanel value={assistant} locale={locale} locked={composerLocked || retrying}/>
-        {publicAxForgeEnabled && active && <AxForgePublicPanel key={active} client={client} thread={active}
-          readyDocuments={ready}
-          selectedDocumentId={selectedReady && assistant.selectedDoc?.status==='ready' ? assistant.selectedDoc.id : null}
-          locale={locale} locked={composerLocked || retrying}
-          renderSource={(citation,index)=><VerifiedSource client={client} citation={citation} t={t} number={index+1}
-            multiple={false} onDenied={()=>deny('denied')}/>}
-          onReceipt={async (operation, receipt, signal)=>{
-            const verified = await loadMessages(active, signal, {key:operation,receipt})
-            signal.throwIfAborted()
-            if (!verified.confirmed) throw new Error('Missing public assistant history receipt')
-            remember(verified.rows,active)
-          }}
-          onCheck={async (operation,signal)=>{
-            const verified=await loadMessages(active,signal,{key:operation})
-            signal.throwIfAborted()
-            if (!verified.confirmed) return false
-            remember(verified.rows,active)
-            return true
-          }} />}
         {assistant.status?.qaOnly && <section aria-label="Protected no-transport rehearsal">
           <p>Protected Preview rehearsal. No request goes to any AI provider.</p>
           {scopedDrill && Object.entries(scopedDrill.operations).map(([mode,key])=>
@@ -818,11 +854,6 @@ export function CourseChat({client, courseId, requested, t, locale, draftRef, ma
                 editQuestion(scopedDrill.question)
               }}>{probeLabels[mode]}</Action>)}
         </section>}
-        {!assistant.status?.qaOnly && assistant.active && assistant.selectedDoc?.status==='ready' && assistant.status?.recipients.length>0 &&
-          <p className="sc-assistant-dispatch" dir="auto">
-            {a('dispatch')}{' '}
-            {assistant.status.recipients.map(({provider,operator})=>providerLabel[provider]+' · '+operator).join(' → ')}
-          </p>}
         {showProvisional && <section role="status" className="sc-provisional-excerpt" aria-label={a('temporaryExcerpt')}>
           <strong>{a('temporaryExcerpt')}</strong>
           <p>{a(provisional.status==='no_matching_excerpt'?'temporaryMissing':'temporaryDetail')}</p>
@@ -830,7 +861,7 @@ export function CourseChat({client, courseId, requested, t, locale, draftRef, ma
             <div key={citation.chunk_id+':'+index}>
               <blockquote dir="auto">{citation.quote}</blockquote>
               <VerifiedSource client={client} citation={citation} t={t} onDenied={()=>deny('denied')}
-                number={index+1} multiple={provisional.citations.length>1}/>
+                number={index+1} documentTitle={titles.get(citation.document_id)}/>
             </div>)}
         </section>}
         {localFallback && !composerLocked && !pending.receipt && <>
@@ -855,14 +886,30 @@ export function CourseChat({client, courseId, requested, t, locale, draftRef, ma
           {['closed','unverified','unavailable','uncertain'].includes(assistantProblem) && a('technical')+' '}
           {a(assistantProblem)}
         </p>}
-        {assistant.localOnly && !pending && <>
-          <p role="status">{a('offlineLocalMode')}</p>
-          <label>{a('localSource')} <select value={localDocument} onChange={event=>assistant.choose({localSelected:event.target.value})}>
+      </>}
+      </div>
+      {(showEditor || messages && assistant.status?.consent.hasUnrevoked) && <div className="sc-dock sc-v3-footer" data-sending={sending}>
+        <div className="sc-v3-context">
+          <Action className="sc-v3-status" aria-haspopup="dialog" data-state={statusKey}
+            title={v('settings')} onClick={event=>openSheet('settings',event)}>
+            <Glyph n="settings"/><span>{v(statusKey)}</span>
+            {statusKey==='active' && <small>{assistant.status.used}/{assistant.status.limit}</small>}
+          </Action>
+          {!!ready.length && !(assistant.active && selectedReady) && <button type="button" className="sc-v3-document" onClick={openMaterials}
+            title={ready.length===1 ? ready[0].title : v('courseMaterials')}><Glyph n="file"/><bdi>
+              {ready.length===1 ? ready[0].title : t('documents')+' ('+ready.length+')'}</bdi></button>}
+          {assistant.active && selectedReady && <button type="button" className="sc-v3-document"
+            onClick={event=>openSheet('settings',event)} title={assistant.selectedDoc.title}><Glyph n="file"/><bdi>{assistant.selectedDoc.title}</bdi></button>}
+        </div>
+        {showEditor && assistant.localOnly && !pending && ready.length>1 && <label className="sc-v3-source-choice">
+          <span>{a('localSource')}</span><select value={localDocument} onChange={event=>{
+            const row=ready.find(item=>item.id===event.target.value)
+            assistant.choose({localSelected:row?{id:row.id,version:row.version}:null})
+          }}>
             <option value="">{a('localSourceChoose')}</option>
             {ready.map(row=><option key={row.id} value={row.id}>{row.title}</option>)}
-          </select></label>
-        </>}
-        <form className="sc-chat-composer" onSubmit={send}>
+          </select></label>}
+        {showEditor && <form className="sc-chat-composer" onSubmit={send}>
           <div ref={menu} className="sc-attach" onKeyDown={event=>{
             if (event.key==='Escape' && options) {
               setOptions(false)
@@ -878,7 +925,7 @@ export function CourseChat({client, courseId, requested, t, locale, draftRef, ma
             </div>}
           </div>
           <label className="sc-sr" htmlFor="sc-chat-question">{t('chatQuestion')}</label>
-          <textarea ref={questionField} id="sc-chat-question" rows="2" aria-describedby={ready.length || materials.error ? undefined : 'sc-chat-status'} placeholder={t('askCourse')} value={question}
+          <textarea ref={questionField} id="sc-chat-question" rows="1" aria-describedby={ready.length || materials.error ? undefined : 'sc-chat-status'} placeholder={t('askCourse')} value={question}
             onKeyDown={event=>{
               if (event.key==='Enter' && !event.shiftKey && !event.nativeEvent.isComposing && event.keyCode !== 229 &&
                   matchMedia('(pointer:fine)').matches && !submitBlocked && question.trim()) {
@@ -891,9 +938,53 @@ export function CourseChat({client, courseId, requested, t, locale, draftRef, ma
             aria-label={t(retrying ? 'retry' : 'send')}>
             <Glyph n={retrying?'replay':'send'}/>{retrying && t('retry')}
           </Action>
-        </form>
-        {assistant.active ? sending && <span role="status">{t('chatSending')}</span>
-          : <>
+        </form>}
+        {sending && <span className="sc-sr" role="status">{t('chatSending')}</span>}
+      </div>}
+    </section>
+    <ChatSheet open={!!sheet} close={()=>setSheet('')} title={sheetTitle} closeLabel={t('close')} kind={sheet} trigger={sheetTrigger}>
+      <div hidden={sheet!=='history'} className="sc-v3-history-state" data-state={historyPhase}>
+        {historyPhase==='loading' ? <p role="status">{t('loading')}</p> :
+         historyPhase==='denied' ? <p role="alert">{t(problem==='chatMissing'?'chatMissing':'denied')}</p> :
+         historyPhase==='error' ? <><p role="alert">{t('chatHistoryUnavailable')}</p><Action onClick={retryHistory}>{t('retry')}</Action></> :
+         history.length ? <nav aria-label={t('savedChats')} className="sc-v3-history-list">{history.map(row=>
+          <a key={row.id} href={threadHref(courseId,row.id)} aria-current={active===row.id?'page':undefined}
+            onClick={event=>{
+              if (event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return
+              event.preventDefault();setSheet('');navigate(threadHref(courseId,row.id))
+            }}><Glyph n="chat"/><bdi>{row.title || shortTitle(row.preview) || t('emptyTitle')}</bdi></a>)}</nav> :
+          <p>{v('historyEmpty')}</p>}
+      </div>
+      <div className="sc-v3-settings-content" hidden={sheet==='history'}>
+        {assistant.localOnly && <p role="status">{a('offlineLocalMode')}</p>}
+        {!assistant.status && !assistant.checking && <p role="status">{v('unknownDetail')}</p>}
+        <Action disabled={assistant.checking || assistant.write.pending || sending} onClick={assistant.recheck}>{v('refresh')}</Action>
+        {(showEditor || messages && assistant.status?.consent.hasUnrevoked) && <AssistantPanel value={assistant} locale={locale} locked={!showEditor || composerLocked || retrying}/>}
+        {!assistant.status?.qaOnly && assistant.active && selectedReady && assistant.selectedDoc?.status==='ready' && assistant.status?.recipients.length>0 &&
+          <p className="sc-assistant-dispatch" dir="auto">
+            {a('dispatch')}{' '}
+            {assistant.status.recipients.map(({provider,operator})=>providerLabel[provider]+' · '+operator).join(' → ')}
+          </p>}
+        {showEditor && publicAxForgeEnabled && active && <AxForgePublicPanel key={active} client={client} thread={active}
+          readyDocuments={ready}
+          selectedDocumentId={selectedReady && assistant.selectedDoc?.status==='ready' ? assistant.selectedDoc.id : null}
+          locale={locale} locked={composerLocked || retrying}
+          renderSource={(citation,index)=><VerifiedSource client={client} citation={citation} t={t} number={index+1}
+            documentTitle={titles.get(citation.document_id)} modal onDenied={()=>deny('denied')}/>}
+          onReceipt={async (operation, receipt, signal)=>{
+            const verified = await loadMessages(active, signal, {key:operation,receipt})
+            signal.throwIfAborted()
+            if (!verified.confirmed) throw new Error('Missing public assistant history receipt')
+            remember(verified.rows,active)
+          }}
+          onCheck={async (operation,signal)=>{
+            const verified=await loadMessages(active,signal,{key:operation})
+            signal.throwIfAborted()
+            if (!verified.confirmed) return false
+            remember(verified.rows,active)
+            return true
+          }} />}
+        {showEditor && !assistant.active && <>
             {upload && <Usage client={client} t={t} sending={sending}/>}
             <GroqPrivacy client={client} locale={locale} courseId={courseId} readyVersion={readyVersion} localOnly={assistant.localOnly}
               draftLocked={submitBlocked || retrying || !!pending || !!question.trim()}
@@ -901,11 +992,11 @@ export function CourseChat({client, courseId, requested, t, locale, draftRef, ma
                 if (!slot.current || slot.current.intent || slot.current.text?.trim() ||
                     assistant.active || submitBlocked || retrying) return
                 editQuestion(value)
-                questionField.current?.focus()
+                setSheet('')
+                requestAnimationFrame(()=>questionField.current?.focus())
               }}/>
-          </>}
-        </div>
-      </>}
-    </Card>
+        </>}
+      </div>
+    </ChatSheet>
   </div>
 }
