@@ -7,7 +7,7 @@ from threading import RLock
 from types import SimpleNamespace
 from unittest.mock import patch
 from uuid import UUID
-import json,os,re,socket,subprocess,sys,tempfile,time
+import json,os,re,select,socket,subprocess,sys,tempfile,time
 
 import httpcore,jwt
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
@@ -96,6 +96,16 @@ class Standalone:
             stdin=subprocess.PIPE,stdout=subprocess.PIPE,stderr=subprocess.STDOUT,text=True,bufsize=1,
             env={"PATH":"/usr/bin:/bin","TZ":"UTC"})
         self.n=0
+        self.pending=b""
+    def stop_on_fixture_error(self, message):
+        # A failed SQL statement can abort BEGIN, so its next SELECT marker
+        # cannot execute. Stop this disposable child rather than await forever.
+        print(message,flush=True)
+        self.process.terminate()
+        try: self.process.wait(timeout=10)
+        except subprocess.TimeoutExpired:
+            self.process.kill(); self.process.wait(timeout=10)
+        raise AssertionError(message)
     def command(self,stmt):
         self.n+=1
         marker=f"AXLAB_END_{self.n:08}"
@@ -103,16 +113,25 @@ class Standalone:
         self.process.stdin.write(f"{stmt};\n\nSELECT '{marker}' AS axlab_mark;\n\n")
         self.process.stdin.flush()
         lines=[]
-        for line in self.process.stdout:
-            if f'axlab_mark = "{marker}"' in line:
-                break
-            lines.append(line)
-        else:
-            raise AssertionError("PostgreSQL stopped")
-        bad=[line for line in lines if any(x in line for x in ("ERROR:","FATAL:","PANIC:"))]
-        if bad:
-            raise AssertionError("".join(bad)+"SCOPE_SQL "+stmt[:350])
-        return lines
+        # 30 s is above the native install's 20 s statement limit. This
+        # caps only a broken test-process pipe; never reports an unchecked pass.
+        deadline=time.monotonic()+30
+        while True:
+            while b"\n" in self.pending:
+                raw,self.pending=self.pending.split(b"\n",1)
+                line=raw.decode("utf-8",errors="replace")+"\n"
+                if any(x in line for x in ("ERROR:","FATAL:","PANIC:")):
+                    self.stop_on_fixture_error(line+"SCOPE_SQL "+stmt[:350])
+                if f'axlab_mark = "{marker}"' in line:
+                    return lines
+                lines.append(line)
+            remaining=deadline-time.monotonic()
+            if remaining<=0 or not select.select([self.process.stdout],[],[],remaining)[0]:
+                self.stop_on_fixture_error("PostgreSQL fixture marker timeout; SCOPE_SQL "+stmt[:350])
+            block=os.read(self.process.stdout.fileno(),65536)
+            if not block:
+                self.stop_on_fixture_error("PostgreSQL fixture stopped before marker; SCOPE_SQL "+stmt[:350])
+            self.pending+=block
     def execute(self,query,args=()):
         it=iter(args)
         sql=re.sub(r"%s",lambda _:literal(next(it)),query.strip()).rstrip(";")
@@ -135,7 +154,7 @@ class Standalone:
             return Result(arr)
         return Result([]) if self.command(sql) is not None else None
     def close(self):
-        self.process.stdin.close()
+        if self.process.poll() is None: self.process.stdin.close()
         self.process.wait(timeout=10)
 
 
@@ -145,13 +164,27 @@ def seed(pgfile):
     g={"__file__":str(SOURCE)}
     exec(compile(SOURCE.read_text().split("\nG=",1)[0],str(SOURCE),"exec"),g)
     sys.argv=saved
-    parts=g["parts"]
-    parts[-2]=parts[-2].replace("'paragraph:1'","'page:1'")
-    parts[-1]=parts[-1].replace("repeat('a',64)",literal(HASH(QUOTE))).replace("repeat('f',64)",literal(DOC_SOURCE.fingerprint))
-    parts[-1]=parts[-1].replace("repeat('d',64)",literal(HASH(ACCOUNT)))
-    if OVERLAY_RUN:
-        new=ROOT/"database/supabase/operations/axforge_public_bounded_nonrenewing_candidate.sql"
-        parts[len(parts)-3:len(parts)-3]=[f"set smartcampus.axforge_bounded_install_ref='{PROJECT_REF}';",new.read_text()]
+    # The current application calls the native consent-revision API even in
+    # V1. Install its exact reviewed production-compatible prerequisites in
+    # this disposable database, with the standing selector still unmounted.
+    # The six historical native single suites retain pre-overlay R5 coverage;
+    # every joint application variant must test the current real schema.
+    from tools.full_syllabus.check_axforge_standing_v2_postgres import installation
+    seed_rows=g["parts"][-2].replace("'paragraph:1'","'page:1'")
+    # Real production admission requires the launch participant before the
+    # fixture profile's verified-consent update, not the former fake table.
+    profile=re.search(r"update public.auth_profiles .*?;",seed_rows,re.S).group()
+    seed_rows=seed_rows.replace(profile,"")
+    position=seed_rows.index("insert into auth.sessions")
+    seed_rows=seed_rows[:position]+profile+"\n"+seed_rows[position:]
+    edition=g["parts"][-1].replace("repeat('a',64)",literal(HASH(QUOTE))).replace("repeat('f',64)",literal(DOC_SOURCE.fingerprint))
+    edition=edition.replace("repeat('d',64)",literal(HASH(ACCOUNT)))
+    parts=installation()+[
+        f"set smartcampus.axforge_standing_install_ref='{PROJECT_REF}';",
+        (ROOT/"database/supabase/operations/axforge_public_standing_base_v2_candidate.sql").read_text(),
+        "update smartcampus_private.production_admission set mode='open';",
+        seed_rows,edition,
+    ]
     input_sql=[]
     for part in parts:
         p2=re.sub(r"^[ \t]*(?:begin|commit)[ \t]*;[ \t]*$","",part,flags=re.MULTILINE|re.IGNORECASE)
@@ -264,14 +297,22 @@ def native_app(db,expected,keys,*,interrupt=False):
     assert first.status_code==200,first.json()
     assert first.json()["data"]["available"] and not first.json()["data"]["accepted"]
     assert first.json()["data"]["document_id"]==DOC
+    revision=first.json()["data"]["consent_revision"]
+    assert revision==0
     wrong=str(UUID(int=9901))
     wrong_consent=client.post(route+"/consent",headers={"idempotency-key":str(UUID(int=998))},
-                      json={"accepted":True,"notice":p.NOTICE,"notice_sha":boot.DIGEST,"document_id":wrong})
+                      json={"accepted":True,"notice":p.NOTICE,"notice_sha":boot.DIGEST,"document_id":wrong,"expected_revision":revision})
     assert wrong_consent.status_code==404,wrong_consent.json()
-    assert client.get(route).json()["data"]["accepted"] is False
+    current=client.get(route).json()["data"]
+    assert current["accepted"] is False and current["consent_revision"]==revision
     agree=client.post(route+"/consent",headers={"idempotency-key":str(UUID(int=100))},
-                      json={"accepted":True,"notice":p.NOTICE,"notice_sha":boot.DIGEST,"document_id":DOC})
+                      json={"accepted":True,"notice":p.NOTICE,"notice_sha":boot.DIGEST,"document_id":DOC,"expected_revision":current["consent_revision"]})
     assert agree.status_code==200,agree.json()
+    latest=client.get(route).json()["data"]
+    assert latest["accepted"] is True and latest["consent_revision"]==revision+1
+    stale=client.post(route+"/consent",headers={"idempotency-key":str(UUID(int=997))},
+                     json={"accepted":True,"notice":p.NOTICE,"notice_sha":boot.DIGEST,"document_id":DOC,"expected_revision":revision})
+    assert stale.status_code==409 and stale.json()["error"]["code"]=="operation_conflict"
     wrong_source=client.post(route,headers={"idempotency-key":str(UUID(int=999))},
                       json={"intent":"objective","language":"en","document_id":wrong})
     assert wrong_source.status_code==404,wrong_source.json()
@@ -335,7 +376,8 @@ def native_app(db,expected,keys,*,interrupt=False):
         assert db.execute("SELECT state FROM smartcampus_personal.attempt").fetchone()=={"state":"terminal"}
         assert db.execute("SELECT count(*) AS n FROM public.messages").fetchone()=={"n":0}
         removed=client.post(route+"/consent",headers={"idempotency-key":str(UUID(int=102))},
-                       json={"accepted":False,"notice":p.NOTICE,"notice_sha":boot.DIGEST})
+                       json={"accepted":False,"notice":p.NOTICE,"notice_sha":boot.DIGEST,
+                             "expected_revision":client.get(route+"/privacy").json()["data"]["consent_revision"]})
         assert removed.status_code==200
         no=client.post(route,headers=ops,json={"intent":"objective","language":"en","document_id":DOC})
         assert no.status_code==404 and state["calls"]==1
@@ -412,7 +454,8 @@ def native_app(db,expected,keys,*,interrupt=False):
         "accounted":181,"actual_input":140,"actual_output":41}
     assert db.execute("SELECT paused FROM smartcampus_personal.lane_control WHERE provider='cloudflare'").fetchone()=={"paused":False}
     removed=client.post(route+"/consent",headers={"idempotency-key":str(UUID(int=102))},
-        json={"accepted":False,"notice":p.NOTICE,"notice_sha":boot.DIGEST})
+        json={"accepted":False,"notice":p.NOTICE,"notice_sha":boot.DIGEST,
+                             "expected_revision":client.get(route+"/privacy").json()["data"]["consent_revision"]})
     assert removed.status_code==200 and removed.json()["data"]["accepted"] is False
     denied=client.post(route,headers={"idempotency-key":str(UUID(int=103))},json={"intent":"objective","language":"en","document_id":DOC})
     assert denied.status_code==404 and state["calls"]==1
