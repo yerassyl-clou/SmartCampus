@@ -46,6 +46,19 @@ class _Answer(BaseModel):
     note: Annotated[str, StringConstraints(max_length=650)]
 
 
+# Private delivery-only tolerance for the reviewed compact Cloudflare route.
+# Do not change the advertised response schema or the strict/offline decoder.
+_MAX_COMPACT_CLAIM_QUOTES = 6
+
+
+class _CompactOverflowClaim(_Claim):
+    quotes: Annotated[list[QuoteText], Field(min_length=1, max_length=_MAX_COMPACT_CLAIM_QUOTES)]
+
+
+class _CompactOverflowAnswer(_Answer):
+    claims: Annotated[list[_CompactOverflowClaim], Field(max_length=12)]
+
+
 class AnswerRejection(Enum):
     DEFAULT = "answer_rejected"
     JSON = "answer_json_invalid"
@@ -1249,18 +1262,33 @@ def _relevant_excerpt(
     return source
 
 
-def _delivery_claims(content: str, snapshot: FullSyllabusContext) -> tuple[_Answer, AnswerSchemaDetail | None]:
-    """Discard only an entire incomplete item, never repair its evidence.
+def _delivery_claims(
+    content: str, snapshot: FullSyllabusContext, *, allow_compact_quote_overflow: bool = False,
+) -> tuple[_Answer, AnswerSchemaDetail | None]:
+    """Validate strict JSON first; permit only the narrow bounded delivery recoveries.
 
-    Upper bounds, keys, types and source boundaries remain hard errors.
-    Validate the original JSON strictly first. Only the three lower bounds
-    inside a grounded/partial claims list can trigger a second local check.
+    Ordinary delivery can discard an entire incomplete item, never repair its
+    evidence. Compact Cloudflare alone can retain up to six exact quotes in a
+    claim; all other schema bounds, keys, types and provenance remain strict.
+    No truncation or replacement of evidence, and no combination of recoveries.
     """
     data = _decode_json(content)
     try:
         return _strict_answer(data), None
     except ValidationError as exc:
         detail = exc.schema_detail
+        if (detail is AnswerSchemaDetail.QUOTES_LONG
+                and allow_compact_quote_overflow is True and snapshot.coverage == "manifest_verified"
+                and type(data) is dict and data.get("status") in ("grounded", "partial")):
+            try:
+                # All original items, including every overflow quote, must
+                # pass the same strict schema except for this one count.
+                # The normal evidence loop below locates and verifies every
+                # quote; a useful claim needing four citations is not chopped.
+                recovered = _CompactOverflowAnswer.model_validate(data)
+            except (PydanticValidationError, ValueError, RecursionError):
+                raise exc from None
+            return recovered, detail
         if (detail not in (AnswerSchemaDetail.TEXT_EMPTY, AnswerSchemaDetail.QUOTES_EMPTY,
                            AnswerSchemaDetail.QUOTE_EMPTY)
                 or type(data) is not dict or data.get("status") not in ("grounded", "partial")
@@ -1299,11 +1327,14 @@ def _validate(
     locale: Locale,
     question: str,
     delivery: bool,
+    allow_compact_quote_overflow: bool = False,
 ) -> ValidatedAnswer:
     """Return only verified text and stable citation offsets; ignore all model notes."""
     if locale not in _NOTES:
         raise ValidationError()
-    result, dropped = _delivery_claims(content, snapshot) if delivery else (_decode(content), None)
+    result, dropped = (_delivery_claims(content, snapshot,
+                                        allow_compact_quote_overflow=allow_compact_quote_overflow)
+                       if delivery else (_decode(content), None))
     if result.note.strip() and not _safe_quote_for_text(result.note):
         raise ValidationError()
     notes = _NOTES[locale]
@@ -1362,6 +1393,12 @@ def _validate(
             text = excerpt
             render_text = notes["quote"] + ": «" + excerpt + "»"
         else:
+            if (dropped is AnswerSchemaDetail.QUOTES_LONG and len(claim.quotes) > 3
+                    and (excerpt_only or not assertion_verified)):
+                # A surplus quote shape is not permission to publish a loose
+                # overview or substitute original-language excerpts. Keep only
+                # positive provider assertions with every quoted fact proven.
+                continue
             if excerpt_only:
                 # The claim and citations passed the same-source proof, but
                 # the requested language did not. Publish only cited originals.
@@ -1387,7 +1424,8 @@ def _validate(
         texts.append(text)
         rendered.append(render_text + " " + "".join(f"[{index}]" for index in sorted(used)))
 
-    if dropped and not verified:
+    if dropped and (not verified or (dropped is AnswerSchemaDetail.QUOTES_LONG
+                                     and not verified_provider_assertion)):
         raise ValidationError(AnswerRejection.SCHEMA, schema_detail=dropped)
     if not texts:
         if delivery:
@@ -1416,7 +1454,8 @@ def _validate(
         # selected PDF and at least one independently verified surviving
         # claim before offering the same bounded source-only supplement.
         # All other shape errors still leave before this branch.
-        recovered_pdf = (dropped is not None and verified_provider_assertion and snapshot.coverage == "manifest_verified"
+        recovered_pdf = (dropped is not None and dropped is not AnswerSchemaDetail.QUOTES_LONG
+                         and verified_provider_assertion and snapshot.coverage == "manifest_verified"
                          and snapshot.extraction_proof is not None)
         if delivery and verified and (dropped is None or recovered_pdf) and locale=="en" and not requested_week:
             try:
@@ -2112,10 +2151,12 @@ def _local_missing_deadline(
 def validate_for_delivery(
     content: str, snapshot: FullSyllabusContext, *, locale: Locale, question: str,
     allow_focused_original_partial: bool = False,
+    allow_compact_quote_overflow: bool = False,
 ) -> ValidatedAnswer:
     """Server delivery may also return a labelled excerpt or a local missing notice."""
     try:
-        return _validate(content, snapshot, locale=locale, question=question, delivery=True)
+        return _validate(content, snapshot, locale=locale, question=question, delivery=True,
+                         allow_compact_quote_overflow=allow_compact_quote_overflow)
     except ValidationError as rejected:
         if allow_focused_original_partial is True and rejected.reason is AnswerRejection.QUOTE:
             try:

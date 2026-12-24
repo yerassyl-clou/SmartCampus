@@ -16,7 +16,7 @@ from .assistant_pg import (ExistingOperation, PreparedRequest, _consent_state, _
                            _hash, _notice, _receipt, _synthetic_allowed, matches_prepared_source,
                            require_pinned_preview_fixture)
 from .assistant_publish_pg import _fresh_source, _load_saved
-from .assistant_release_pg import lock_production_release
+from .assistant_release_pg import lock_production_release, bind_standing_pin
 from .workspace_pg import transaction
 from ..routes.v2.assistant import AssistantFailure, AssistantQuestion
 from ..services.assistant.contracts import PERSONAL_MARK_MIN_REMAINING_SECONDS, ProviderResult, WireRequest, require_policy
@@ -246,6 +246,9 @@ class ExternalRuntime:
                 self._wire_day(db, prompt_day)
                 self._check_current(db, provider=request.provider, model=request.model,
                                     operator=request.policy.operator)
+                pin = self.prepared.release_pin
+                if pin is not None and pin.standing_generation is not None:
+                    bind_standing_pin(db,pin)
                 result = db.execute("""
                     WITH quota_reasons AS MATERIALIZED (
                         SELECT set_config('smartcampus.assistant_quota_result_version','2',true) AS version,
@@ -345,6 +348,9 @@ class ExternalRuntime:
                 self._wire_day(db, self._check_wire(request))
                 self._check_current(db, provider=request.provider, model=request.model,
                                     operator=request.policy.operator)
+                pin = self.prepared.release_pin
+                if pin is not None and pin.standing_generation is not None:
+                    bind_standing_pin(db,pin)
                 result = db.execute("""
                     SELECT smartcampus_private.assistant_check_personal_launch(
                       %s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s) AS permitted

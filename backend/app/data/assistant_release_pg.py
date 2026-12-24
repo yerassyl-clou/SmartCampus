@@ -14,6 +14,9 @@ class ReleaseSequencePin:
     issue_sequence: int
     revoke_sequence: int
     expires_at: int
+    standing_generation: int | None = None
+    standing_sha: str | None = None
+    standing_ref: str | None = None
 
     def __post_init__(self):
         if (type(self.deployment_id) is not str or not _DEPLOYMENT_ID.fullmatch(self.deployment_id)
@@ -21,6 +24,32 @@ class ReleaseSequencePin:
                        for sequence in (self.issue_sequence, self.revoke_sequence))
                 or type(self.expires_at) is not int or not 0 < self.expires_at <= 4_102_444_800):
             raise ValueError("invalid release sequence pin")
+        if self.standing_generation is None:
+            if self.standing_sha is not None or self.standing_ref is not None:
+                raise ValueError("invalid standing pin")
+        elif (type(self.standing_generation) is not int or not 0 < self.standing_generation < 2**63
+              or type(self.standing_sha) is not str or not re.fullmatch(r"[a-f0-9]{40}", self.standing_sha)
+              or self.standing_ref != "xfixvobhhzdvxajjwjlj"):
+            raise ValueError("invalid standing pin")
+
+
+def bind_standing_pin(db, pin):
+    """Exact current native guard and verified generation, one transaction.
+
+    The GUC carries only a selector, never authority. Native reserve, mark
+    and near-wire independently require the owner scope and daily lease.
+    """
+    if type(pin) is not ReleaseSequencePin or pin.standing_generation is None:
+        raise AssistantFailure("assistant_disabled")
+    db.execute("SELECT pg_advisory_xact_lock(11706031,1)")
+    row = db.execute("""
+        SELECT smartcampus_private.standing_cf_day_v2_current(%s,%s,%s,%s,%s,%s,%s) AS admitted
+        """, (pin.deployment_id,pin.standing_sha,pin.standing_ref,pin.issue_sequence,
+              pin.revoke_sequence,pin.expires_at,pin.standing_generation)).fetchone()
+    if not row or row.get("admitted") is not True:
+        raise AssistantFailure("assistant_disabled")
+    db.execute("SELECT set_config('smartcampus.standing_cf_v2_generation',%s,true)",
+               (str(pin.standing_generation),))
 
 
 def lock_production_release(db, prepared):
@@ -41,6 +70,9 @@ def lock_release_pin(db, pin):
     """
     if type(pin) is not ReleaseSequencePin:
         raise AssistantFailure("assistant_disabled")
+    if pin.standing_generation is not None:
+        bind_standing_pin(db, pin)
+        return
     row = db.execute("""
         WITH locked AS MATERIALIZED (
           SELECT smartcampus_private.assistant_lock_release_approvals(%s,%s,%s) AS admitted

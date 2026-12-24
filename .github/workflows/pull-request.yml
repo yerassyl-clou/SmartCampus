@@ -204,6 +204,18 @@ jobs:
           print(f"Verified {len(native)} Auto native cases.")
           PYTHON
           .venv/bin/python -B tools/full_syllabus/check_cf_fair_share_postgres.py "$PG_BIN"
+      - name: Verify standing CF and composed fair-share native gates without provider traffic
+        env:
+          PYTHON_DOTENV_DISABLED: '1'
+          OPENAI_API_KEY: ''
+          GROQ_API_KEY: ''
+          CLOUDFLARE_API_TOKEN: ''
+          AXFORGE_API_KEY: ''
+          GEMINI_API_KEY: ''
+        run: |
+          PG_BIN="$(pg_config --bindir)"
+          .venv/bin/python -B tools/full_syllabus/check_standing_cf_runtime_v2_postgres.py "$PG_BIN"
+          .venv/bin/python -B tools/full_syllabus/check_standing_cf_runtime_v2_postgres.py "$PG_BIN" --with-fairshare
       - working-directory: frontend
         run: |
           npm ci

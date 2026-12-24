@@ -121,6 +121,12 @@ def resolve_production(env, actor, *, ordinary_only=False):
         if not re.fullmatch(r"dpl_[A-Za-z0-9]{8,64}", deployment_id):
             return None
         platform_keys, release_keys = _public_keys(_PINS)
+        if env.get("SMARTCAMPUS_ASSISTANT_PRODUCTION_GATE") == "reviewed-ordinary-v2-standing-cf":
+            from .standing_runtime_v2 import resolve_standing_production
+            return resolve_standing_production(env, actor, deployment_id=deployment_id,
+                platform_keys=platform_keys, release_keys=release_keys, platform_tokens=_TOKENS.get,
+                token_bounds={"cloudflare.utf8.v1": TokenBound(
+                    "cloudflare",cloudflare.MODEL,"cloudflare",cloudflare.utf8_token_bound)})
         current = read_latest_release_approval(actor=actor, deployment_id=deployment_id, purpose="revoke")
         expected = _deployment(current, deployment_id, release_keys)
         if not expected:

@@ -127,7 +127,7 @@ def test_reserve_denial_commits_only_reviewed_snapshot(monkeypatch,meter_marker,
     model=object.__new__(runtime.ExternalRuntime)
     model.actor="fixture"
     model.operation="fixture"
-    model.prepared=NS(production_scope=production,notice_version="fixture",source=NS(fingerprint="fixture"))
+    model.prepared=NS(production_scope=production,notice_version="fixture",source=NS(fingerprint="fixture"),release_pin=None)
     model._check_wire=lambda request: "fixture"
     model._configure_timeout=lambda db: None
     model._lock=lambda db: None
@@ -137,3 +137,48 @@ def test_reserve_denial_commits_only_reviewed_snapshot(monkeypatch,meter_marker,
     with pytest.raises((RoutingStop,RoutingSkip)):
         model.begin(request)
     assert events == ["commit" if committed else "rollback"]
+
+
+@pytest.mark.parametrize("guard_current",[True,False])
+def test_standing_generation_checked_before_fair_share_reservation(monkeypatch,guard_current):
+    from types import SimpleNamespace as NS
+    from backend.app.data import assistant_runtime_pg as runtime
+    from backend.app.data.assistant_release_pg import ReleaseSequencePin
+    events=[]
+    pin=ReleaseSequencePin("dpl_fixture123",1,1,1799000000,4,"a"*40,"xfixvobhhzdvxajjwjlj")
+    class OutcomeDB:
+        def execute(self,query,*args):
+            assert "assistant_reserve_external" in query and "cf_fair_share_v1_observed" in query
+            events.append("native")
+            return self
+        def fetchone(self):
+            return {"outcome":CODE,"fair_share_observed":True}
+    @contextmanager
+    def tx(*args,**kwargs):
+        try:
+            yield OutcomeDB()
+        except Exception:
+            events.append("rollback")
+            raise
+        else:
+            events.append("commit")
+    def bind(db,current):
+        assert current is pin
+        events.append("standing")
+        if not guard_current:
+            raise AssistantFailure("assistant_disabled")
+    monkeypatch.setattr(runtime,"transaction",tx)
+    monkeypatch.setattr(runtime,"bind_standing_pin",bind)
+    model=object.__new__(runtime.ExternalRuntime)
+    model.actor="fixture";model.operation="fixture"
+    model.prepared=NS(production_scope=True,notice_version="fixture",source=NS(fingerprint="fixture"),release_pin=pin)
+    model._check_wire=lambda request:"fixture"
+    model._configure_timeout=lambda db:None
+    model._lock=lambda db:None
+    model._wire_day=lambda db,day:None
+    model._check_current=lambda *a,**kw:None
+    request=NS(provider="cloudflare",model="fixture",policy=NS(operator="fixture"),prompt=NS(input_tokens=1,max_output_tokens=1))
+    with pytest.raises(RoutingStop) as e:
+        model.begin(request)
+    assert str(e.value)==(CODE if guard_current else "assistant_disabled")
+    assert events==(["standing","native","commit"] if guard_current else ["standing","rollback"])

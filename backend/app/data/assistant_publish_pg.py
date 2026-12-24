@@ -40,7 +40,8 @@ def _axforge_lane_valid(lane, prepared, payload, provider, model):
             and lane._approved_prepared(prepared,payload))
 
 
-def validate_delivery(source: PreparedRequest, payload, result: ProviderResult, *, axforge_lane=None) -> CheckedDelivery:
+def validate_delivery(source: PreparedRequest, payload, result: ProviderResult, *, axforge_lane=None,
+                      allow_compact_quote_overflow: bool = False) -> CheckedDelivery:
     axforge_ok = _axforge_lane_valid(axforge_lane, source, payload, result.provider, result.model)
     if ((not axforge_ok and result.provider not in ("openrouter", "gemini", "cloudflare"))
             or axforge_ok and result.usage_known is not True
@@ -60,8 +61,24 @@ def validate_delivery(source: PreparedRequest, payload, result: ProviderResult, 
         and result.provider == "cloudflare" and result.model == CLOUDFLARE_MODEL
         and result.finish_reason == "stop" and result.usage_known is True
     )
+    compact_overflow = False
+    if allow_compact_quote_overflow is True and result.provider == "cloudflare" and result.model == CLOUDFLARE_MODEL:
+        from ..services.assistant.preview_fixture_v2 import PreviewV2FixtureGuard
+
+        # Either the canonical signed production lane, or its exact isolated
+        # synthetic compact Preview counterpart; not a client option.
+        compact_preview = (not source.production_scope
+                           and type(source.preview_fixture_guard) is PreviewV2FixtureGuard
+                           and source.preview_fixture_guard.compact_cloudflare is True
+                           and source.declared_syllabus is True and source.source.coverage == "manifest_verified"
+                           and source.source.document_id == payload.document_id
+                           and source.follow_up_refs is None and not source.include_recent_context
+                           and not source.include_tasks and result.usage_known is True)
+        compact_overflow = ((focused_partial or compact_preview)
+                            and source.source.document_id == payload.document_id)
     body = validate_for_delivery(result.content, source.source, locale=payload.locale, question=payload.question,
-                                 allow_focused_original_partial=focused_partial)
+                                 allow_focused_original_partial=focused_partial,
+                                 allow_compact_quote_overflow=compact_overflow)
     # This is not a second inference or a repair of an invalid provider
     # answer. Only a metered, valid explicit missing result on the existing
     # exact production lane may add one independently verified local line.

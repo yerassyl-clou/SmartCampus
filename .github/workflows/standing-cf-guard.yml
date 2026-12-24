@@ -1,0 +1,50 @@
+name: Standing Cloudflare daily guard (disabled until reviewed)
+
+on:
+  schedule:
+    - cron: '2-57/5 * * * *'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: smartcampus-standing-cf-operator-v2
+  cancel-in-progress: false
+
+jobs:
+  guard:
+    # Public standard runner only; no private repository paid-minute risk.
+    # Owner must explicitly enable reviewed protected environment. A skipped
+    # job never reads secrets, signs, calls inference, or extends a permit.
+    if: github.repository == 'yerassyl-clou/SmartCampus' && github.ref == 'refs/heads/main' && github.event.repository.visibility == 'public' && toJSON(github.event.repository.private) == 'false' && vars.SMARTCAMPUS_STANDING_CF_OPERATOR_ENABLED == 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 4
+    environment: smartcampus-standing-cf-operator-v2
+    steps:
+      - name: Checkout immutable public main revision (no secret)
+        shell: bash
+        run: |
+          set -eu
+          git init .
+          git remote add origin https://github.com/yerassyl-clou/SmartCampus.git
+          git fetch --no-tags --depth=1 origin "$GITHUB_SHA"
+          git checkout --detach FETCH_HEAD
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+      - name: Install pinned minimal dependencies (no machine secret)
+        shell: bash
+        run: |
+          set -eu
+          python3.12 -m venv "$RUNNER_TEMP/sc-standing-venv"
+          "$RUNNER_TEMP/sc-standing-venv/bin/python" -m pip install --no-input --disable-pip-version-check -r backend/requirements-standing-operator.txt
+      - name: Actual current-day read and guarded native update
+        shell: bash
+        env:
+          SMARTCAMPUS_STANDING_CF_OPERATOR_MODE: protected-github-actions-v2
+          STANDING_CF_PROD_DSN: ${{ secrets.STANDING_CF_PROD_DSN }}
+          STANDING_CF_PREVIEW_DSN: ${{ secrets.STANDING_CF_PREVIEW_DSN }}
+          STANDING_CF_BILLING_READ_TOKEN: ${{ secrets.STANDING_CF_BILLING_READ_TOKEN }}
+          STANDING_CF_BILLING_READ_FINGERPRINT: ${{ vars.STANDING_CF_BILLING_READ_FINGERPRINT }}
+        run: |
+          set -eu
+          "$RUNNER_TEMP/sc-standing-venv/bin/python" -B -m tools.full_syllabus.standing_cf_operator_v2

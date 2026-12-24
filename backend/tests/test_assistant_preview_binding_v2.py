@@ -222,17 +222,22 @@ def lab(monkeypatch, request):
             return WireReply(200, {"success": True, "result": {"model": row["model"],
                 "usage":{"prompt_tokens":1000,"completion_tokens":2000},
                 "choices":[{"finish_reason":"length","message":{"role":"assistant","content":'{"status":"partial"'}}]}})
+        claims = [{"text": text, "quotes": [proof]} for text, proof in PROOFS]
+        if state.get("quote_overflow"):
+            claims = [{"text": " ".join(text.rstrip(".") + "." for text, _ in PROOFS[:4]),
+                       "quotes": [proof for _, proof in PROOFS[:4]]}, *claims[4:]]
         return WireReply(200, {"success": True, "result": {"model": row["model"],
             "usage": {"prompt_tokens": 1000, "completion_tokens": 140},
             "choices": [{"finish_reason": "stop", "message": {"role": "assistant", "content": json.dumps({
                 "status": "grounded", "note": "",
-                "claims": [{"text": text, "quotes": [proof]} for text, proof in PROOFS],
+                "claims": claims,
             })}}]}})
 
     def mock_publish(**kw):
         checked = kw["checked"]
         assert checked.input_tokens == 1000 and checked.output_tokens == 140
-        assert checked.body.status == "grounded" and len(checked.body.citations) == len(PROOFS)
+        expected_status = "partial" if state.get("quote_overflow") else "grounded"
+        assert checked.body.status == expected_status and len(checked.body.citations) == len(PROOFS)
         events.append("publish")
         citations = []
         for citation in checked.body.citations:
@@ -242,7 +247,7 @@ def lab(monkeypatch, request):
                               "page_or_section": citation.locator, "quote": value})
         result = AssistantMessage(id=MESSAGE, role="assistant", text=checked.body.text,
                                   locale="en", kind="grounded", citations=citations,
-                                  outcome="grounded", provider="cloudflare", model=row["model"])
+                                  outcome=checked.body.status, provider="cloudflare", model=row["model"])
         state["result"] = result
         return result
 
@@ -330,6 +335,22 @@ def test_existing_catalog_adapter_validator_and_held_wiring_publish_one_grounded
     assert ask(assistant, payload) == result
     assert events == ["prepare", "read_policy", "claim", "hold", "mark", "send", "publish", "prepare", "replay"]
     assert env.secret_reads == ["CLOUDFLARE_ACCOUNT_ID", "CLOUDFLARE_API_TOKEN"]
+
+
+def test_only_exact_compact_preview_recovers_bounded_quote_overflow(lab):
+    _,row,_,state,events,_,assistant,payload=lab
+    state["quote_overflow"]=True
+    if "prompt_version" in row:
+        result=ask(assistant,payload)
+        assert result.provider=="cloudflare" and result.outcome=="partial" and len(result.citations)==6
+        assert ask(assistant,payload)==result
+        assert events.count("publish")==events.count("replay")==1
+        assert not any(isinstance(event,tuple) and event[0]=="settle" for event in events)
+    else:
+        with pytest.raises(AssistantFailure,match="assistant_invalid_output"):
+            ask(assistant,payload)
+        assert ("settle","invalid_output") in events and "publish" not in events
+    assert events.count("send")==events.count("mark")==1
 
 
 def test_known_rate_limit_has_one_attempt_and_no_legacy_fallback(lab):

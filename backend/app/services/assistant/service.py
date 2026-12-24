@@ -312,7 +312,10 @@ class SynchronousAssistant:
             if entry is None:
                 raise RoutingStop("operation_pending")
             try:
-                checked = validate_delivery(prepared, payload, result)
+                compact = (result.provider == "cloudflare" and set(routes) == {"cloudflare"}
+                           and (self._canonical_cf_long_read or self._preview_cf_compact))
+                checked = validate_delivery(prepared, payload, result,
+                                            **({"allow_compact_quote_overflow": True} if compact else {}))
             except ValidationError as exc:
                 diagnostic(result.provider, "validation", exc.reason.value, usage_known=result.usage_known)
                 if exc.schema_detail is not None:
