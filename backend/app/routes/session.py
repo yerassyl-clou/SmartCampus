@@ -15,10 +15,13 @@ from uuid import UUID
 import httpx
 from fastapi import APIRouter, Header, HTTPException, Response
 from fastapi.responses import JSONResponse
+from pydantic import BaseModel, ConfigDict, StrictBool
+from typing import Literal
 
 
 router = APIRouter(prefix="/api/v2/session")
 PRIVATE_HEADERS = {"Cache-Control": "private, no-store", "Vary": "Authorization"}
+ADULT_NOTICE_VERSION = "workspace-adult-v1"
 BEARER = re.compile(r"Bearer ([\w-]+\.[\w-]+\.[\w-]+)", re.ASCII | re.IGNORECASE)
 
 
@@ -142,7 +145,8 @@ def supabase_error_code(response: httpx.Response) -> str | None:
 verified_claims = ContextVar("verified_claims", default=None)
 
 
-async def verified_user(authorization: str | None) -> tuple[str, dict]:
+async def _verified_identity_access(authorization: str | None) -> tuple[str, dict, str]:
+    verified_claims.set(None)
     origin, publishable_key = auth_settings()
     token, subject = session_credentials(authorization, origin + "/auth/v1")
     try:
@@ -169,17 +173,107 @@ async def verified_user(authorization: str | None) -> tuple[str, dict]:
         raise unauthenticated()
     if access == "denied":
         raise workspace_denied()
-    if access != "active":
+    if access not in ("active", "adult_required"):
         raise unavailable()
 
-    payload = token.split(".")[1]
-    verified_claims.set(json.loads(base64.urlsafe_b64decode(payload + "=" * (-len(payload) % 4))))
+    if access == "active":
+        payload = token.split(".")[1]
+        verified_claims.set(json.loads(base64.urlsafe_b64decode(payload + "=" * (-len(payload) % 4))))
+    return subject, user, access
+
+
+async def verified_user(authorization: str | None) -> tuple[str, dict]:
+    subject, user, access = await _verified_identity_access(authorization)
+    if access != "active":
+        raise HTTPException(403, "adult_attestation_required", PRIVATE_HEADERS)
     return subject, user
+
+
+class AdultAttestation(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    notice_version: Literal["workspace-adult-v1"]
+    attested_adult: StrictBool
+    terms_accepted: StrictBool
+
+
+@router.post("/adult-attestation")
+async def accept_adult_attestation(
+    body: AdultAttestation, authorization: Annotated[str | None, Header()] = None
+) -> JSONResponse:
+    if body.attested_adult is not True or body.terms_accepted is not True:
+        raise HTTPException(422, "adult_attestation_required", PRIVATE_HEADERS)
+    # The base verified identity authorizes only this exact own-subject RPC,
+    # not a private route or any AI call. Native policy/session is reread at
+    # commit; the client cannot choose its subject or a different version.
+    await _verified_identity_access(authorization)
+    origin, publishable_key = auth_settings()
+    token, _ = session_credentials(authorization, origin + "/auth/v1")
+    try:
+        async with supabase_client(origin, publishable_key, token) as client:
+            response = await client.post("/rest/v1/rpc/accept_workspace_adult_attestation", json={
+                "p_version": body.notice_version, "p_attested_adult": True,
+                "p_terms_accepted": True,
+            })
+    except httpx.RequestError:
+        raise unavailable() from None
+    if response.status_code == 401:
+        raise unauthenticated()
+    if response.status_code == 403:
+        raise workspace_denied()
+    if response.status_code != 200 or response_json(response) != "accepted":
+        raise unavailable()
+    return JSONResponse({"data":{"accepted": True}}, headers=PRIVATE_HEADERS)
+
+
+class AdultPrivacyAction(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    action: Literal["withdraw","request_delete","request_data"]
+    confirm: StrictBool
+
+
+@router.post("/adult-privacy")
+async def adult_privacy_action(
+    body: AdultPrivacyAction, authorization: Annotated[str | None, Header()] = None
+) -> JSONResponse:
+    if body.confirm is not True:
+        raise HTTPException(422, "confirmation_required", PRIVATE_HEADERS)
+    _, _, access = await _verified_identity_access(authorization)
+    if access != "adult_required":
+        raise workspace_denied()
+    origin, publishable_key = auth_settings()
+    token, _ = session_credentials(authorization, origin + "/auth/v1")
+    try:
+        async with supabase_client(origin,publishable_key,token) as client:
+            response=await client.post("/rest/v1/rpc/workspace_adult_privacy_action",
+                                       json={"p_action":body.action})
+    except httpx.RequestError:
+        raise unavailable() from None
+    if response.status_code==401:
+        raise unauthenticated()
+    if response.status_code==403:
+        raise workspace_denied()
+    if response.status_code!=200:
+        raise unavailable()
+    data=response_json(response)
+    if body.action=="withdraw":
+        if data!={"status":"withdrawn"}:
+            raise unavailable()
+    else:
+        try:
+            if (type(data) is not dict or set(data)!={"status","receipt_id"} or data["status"]!="pending"
+                or str(UUID(data["receipt_id"]))!=data["receipt_id"] or not UUID(data["receipt_id"]).int):
+                raise ValueError("receipt")
+        except (TypeError,ValueError,AttributeError):
+            raise unavailable() from None
+    return JSONResponse({"data":data},headers=PRIVATE_HEADERS)
 
 
 @router.get("")
 async def get_session(authorization: Annotated[str | None, Header()] = None) -> JSONResponse:
-    subject, user = await verified_user(authorization)
+    subject, user, access = await _verified_identity_access(authorization)
+    if access == "adult_required":
+        return JSONResponse({"data":{"verified":True,"allowed_mode":"adult_attestation",
+                                    "notice_version":ADULT_NOTICE_VERSION}},headers=PRIVATE_HEADERS)
     email = user.get("email")
     if not isinstance(email, str) or not email:
         raise unavailable()

@@ -42,14 +42,22 @@ class _Consent(BaseModel):
     accepted: StrictBool
     notice_sha: Annotated[str, Field(strict=True, min_length=64, max_length=64, pattern=r"^[a-f0-9]+$")]
     document_id: UUID | None = None
+    expected_revision: Annotated[int, Field(strict=True, ge=0, le=9007199254740991)] | None = None
 
     _check_doc = field_validator("document_id", mode="before")(_document)
 
     @model_validator(mode="after")
     def selected_only_for_accept(self):
+        if self.accepted and self.expected_revision is None:
+            raise ValueError("Current observed consent revision required")
         if self.accepted != (self.document_id is not None):
             raise ValueError("Select the reviewed public document before accepting")
         return self
+
+
+class _PrivacyWithdrawal(BaseModel):
+    model_config=ConfigDict(extra="forbid",frozen=True)
+    expected_revision: Annotated[int,Field(strict=True,ge=0,le=9007199254740991)]
 
 
 class _Question(BaseModel):
@@ -61,8 +69,10 @@ class _Question(BaseModel):
 
 
 class ActivatedPublicService(Protocol):
-    async def scope_status(self,actor: str,thread_id: UUID) -> tuple[bool,bool,bool,str,UUID | None] | None: ...
-    async def save_consent(self,actor: str,thread_id: UUID,key: UUID,accepted: bool,document_id: UUID | None) -> bool: ...
+    async def scope_status(self,actor: str,thread_id: UUID) -> tuple[bool,bool,bool,str,UUID | None,int] | None: ...
+    async def save_consent(self,actor: str,thread_id: UUID,key: UUID,accepted: bool,document_id: UUID | None,expected_revision: int | None) -> bool | Literal["operation_conflict"]: ...
+    async def privacy_status(self,actor: str,thread_id: UUID) -> tuple[bool,int] | None: ...
+    async def privacy_withdraw(self,actor: str,thread_id: UUID,key: UUID,expected_revision: int) -> bool | Literal["operation_conflict"]: ...
     async def public_message(self,actor: str,thread_id: UUID,key: UUID,intent: str,language: str,document_id: UUID) -> PublicOutcome | LocalPublicExcerpt: ...
 
 
@@ -81,14 +91,23 @@ def install_public_axforge_router(api,env,service: ActivatedPublicService | None
     This function never interprets the runtime feature switch as authorization.
     All handler operations are separately gated by the supplied native service.
     """
-    if (env.get("SMARTCAMPUS_ASSISTANT_AXFORGE_PUBLIC_GATE")!="signed-public-edition-v1"
-        or env.get("VERCEL")!="1" or env.get("VERCEL_ENV")!=env.get("VERCEL_TARGET_ENV")
-        or env.get("VERCEL_ENV")!="production"
-        or env.get("SMARTCAMPUS_ASSISTANT_PERSONAL_METER_GATE")!="personal-canonical-v1"
-        or service is None or not all(callable(getattr(service,n,None)) for n in ("scope_status","save_consent","public_message"))
+    # Mount a minimal privacy-only router under the exact production reference.
+    # The service independently verifies the current platform-signed host,
+    # actor, static revoke and ownership before every privacy request.
+    if (env.get("VERCEL")!="1" or env.get("VERCEL_ENV")!="production"
+        or env.get("VERCEL_TARGET_ENV")!="production"
+        or env.get("SMARTCAMPUS_PRODUCTION_SUPABASE_REF")!="xfixvobhhzdvxajjwjlj"
+        or service is None or not all(callable(getattr(service,n,None)) for n in ("privacy_status","privacy_withdraw","scope_status","save_consent","public_message"))
         or getattr(api.state,"public_axforge_installed",False)):
         return False
 
+    def wire_enabled():
+        return (env.get("SMARTCAMPUS_ASSISTANT_AXFORGE_PUBLIC_GATE")=="signed-public-edition-v1"
+                and env.get("SMARTCAMPUS_ASSISTANT_PERSONAL_METER_GATE")=="personal-canonical-v1"
+                and (env.get("SMARTCAMPUS_ASSISTANT_PRODUCTION_GATE")!="reviewed-ordinary-v2-standing-cf"
+                     or env.get("SMARTCAMPUS_ASSISTANT_AXFORGE_STANDING_GATE")=="reviewed-ax-public-standing-static-v2"))
+
+    privacy=APIRouter()
     router=APIRouter()
 
     def reply(request,data,code=200):
@@ -96,40 +115,75 @@ def install_public_axforge_router(api,env,service: ActivatedPublicService | None
         return JSONResponse({"request_id":request_id,**({"data":data} if code==200 else {"error":{"code":data}})},status_code=code,
                             headers={"Cache-Control":"no-store"})
 
+    @privacy.get(_PATH+"/privacy",include_in_schema=False)
+    async def privacy_status(thread_id: UUID,request: Request,actor: str=Depends(require_actor)):
+        if thread_id.int==0 or request.url.query:
+            return reply(request,"invalid_request",422)
+        try:
+            status=await service.privacy_status(actor,thread_id)
+            if (type(status) is tuple and len(status)==2 and type(status[0]) is bool
+                and type(status[1]) is int and 0<=status[1]<=9007199254740991):
+                return reply(request,{"withdrawable":status[0],"consent_revision":status[1]})
+        except Exception:
+            pass
+        return reply(request,"disabled",404)
+
+    @privacy.post(_PATH+"/privacy",include_in_schema=False)
+    async def privacy_withdraw(thread_id: UUID,body: _PrivacyWithdrawal,request: Request,actor: str=Depends(require_actor)):
+        key=_idempotency(request)
+        if thread_id.int==0 or request.url.query or key is None:
+            return reply(request,"invalid_request",422)
+        try:
+            outcome=await service.privacy_withdraw(actor,thread_id,key,body.expected_revision)
+            if outcome is True:
+                return reply(request,{"withdrawn":True})
+            if outcome=="operation_conflict":
+                return reply(request,"operation_conflict",409)
+        except Exception:
+            pass
+        return reply(request,"disabled",404)
+
     @router.get(_PATH,include_in_schema=False)
     async def offer(thread_id: UUID,request: Request,actor: str=Depends(require_actor)):
+        if not wire_enabled(): return reply(request,"disabled",404)
         if thread_id.int==0 or request.url.query:
             return reply(request,"invalid_request",422)
         try:
             state=await service.scope_status(actor,thread_id)
-            if (type(state) is tuple and len(state)==5 and all(type(v) is bool for v in state[:3])
+            if (type(state) is tuple and len(state)==6 and all(type(v) is bool for v in state[:3])
                 and state[3] in (ONE_SHOT,BOUNDED,"closed")
                 and (state[4] is None or (type(state[4]) is UUID and state[4].int))
                 and (not (state[0] or state[1]) or state[4] is not None)
+                and type(state[5]) is int and 0<=state[5]<=9007199254740991
                 and (state[0] or state[2]) and (not state[0] or state[3]!="closed")):
-                ready,accepted,withdrawable,mode,doc=state
+                ready,accepted,withdrawable,mode,doc,revision=state
                 return reply(request,{"available":ready,"accepted":accepted,"withdrawable":withdrawable,
-                                      "capacity_mode":mode,"document_id":str(doc) if doc else None,"notice":_NOTICE})
+                                      "capacity_mode":mode,"document_id":str(doc) if doc else None,"consent_revision":revision,"notice":_NOTICE})
         except Exception:
             pass
         return reply(request,"disabled",404)
 
     @router.post(_PATH+"/consent",include_in_schema=False)
     async def consent(thread_id: UUID,body: _Consent,request: Request,actor: str=Depends(require_actor)):
+        if body.accepted and not wire_enabled(): return reply(request,"disabled",404)
         key=_idempotency(request)
         current=(body.notice,body.notice_sha)==(NOTICE,DIGEST)
         legacy_withdrawal=(not body.accepted and (body.notice,body.notice_sha)==(LEGACY_VERSION,LEGACY_DIGEST))
         if thread_id.int==0 or request.url.query or key is None or not (current or legacy_withdrawal):
             return reply(request,"invalid_request",422)
         try:
-            if await service.save_consent(actor,thread_id,key,body.accepted,body.document_id) is True:
+            outcome=await service.save_consent(actor,thread_id,key,body.accepted,body.document_id,body.expected_revision)
+            if outcome is True:
                 return reply(request,{"accepted":body.accepted})
+            if outcome=="operation_conflict":
+                return reply(request,"operation_conflict",409)
         except Exception:
             pass
         return reply(request,"disabled",404)
 
     @router.post(_PATH,include_in_schema=False)
     async def message(thread_id: UUID,body: _Question,request: Request,actor: str=Depends(require_actor)):
+        if not wire_enabled(): return reply(request,"disabled",404)
         key=_idempotency(request)
         if thread_id.int==0 or request.url.query or key is None:
             return reply(request,"invalid_request",422)
@@ -155,6 +209,7 @@ def install_public_axforge_router(api,env,service: ActivatedPublicService | None
         except Exception:
             return reply(request,"send_pending",409)
 
-    api.include_router(router)
+    api.include_router(privacy)
+    if wire_enabled(): api.include_router(router)
     api.state.public_axforge_installed=True
     return True

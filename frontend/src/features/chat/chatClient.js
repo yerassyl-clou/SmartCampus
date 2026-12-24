@@ -259,6 +259,15 @@ function pageQuery({ cursor, limit }) {
 }
 
 // The caller supplies a verified, session-scoped workspace transport.
+export function geminiNotice(data) {
+  if (!data || data.notice!=='workspace-gemini-free-v1' || typeof data.ready!=='boolean' ||
+      typeof data.accepted!=='boolean' || !Number.isSafeInteger(data.revision) || data.revision<0 || !data.text || typeof data.text!=='object' ||
+      Object.keys(data.text).sort().join(',')!=='en,kk,ru' ||
+      !['en','ru','kk'].every(l=>typeof data.text[l]==='string' && data.text[l].trim().length>=80 && data.text[l].length<=1600))
+    throw new ChatApiError()
+  return {ready:data.ready,accepted:data.accepted,notice:data.notice,revision:data.revision,text:{...data.text}}
+}
+
 export function createChatClient(call) {
   if (typeof call !== 'function') throw new TypeError('A verified workspace call is required')
   return {
@@ -294,6 +303,17 @@ export function createChatClient(call) {
       })
     },
 
+    async geminiPrivacy({signal}={}) {
+      const {data}=await call('GET','/assistant/gemini-consent',{signal})
+      return geminiNotice(data)
+    },
+    async geminiConsent(accepted,{idempotencyKey,expectedRevision,signal}={}) {
+      if (typeof accepted!=='boolean' || !Number.isSafeInteger(expectedRevision) || expectedRevision<0 ||
+          expectedRevision>=Number.MAX_SAFE_INTEGER) throw new ChatApiError()
+      const {data}=await call('POST','/assistant/gemini-consent',
+        {body:{notice:'workspace-gemini-free-v1',accepted,expected_revision:expectedRevision},idempotencyKey:requireUuid(idempotencyKey),signal})
+      return geminiNotice(data)
+    },
     async listAutoTurns(threadId,{signal}={}) {
       const {data}=await call('GET',turnPath(threadId),{signal})
       if (typeof data?.enabled!=='boolean' || !Array.isArray(data.items) || data.items.length>10) throw new ChatApiError()
@@ -368,10 +388,26 @@ export function createChatClient(call) {
         body:accepted ? {accepted,notice_version,notice_sha256} : {accepted}})
     },
 
+    async publicAxPrivacyStatus(thread,{signal}={}) {
+      const {data} = await call('GET',publicPath(thread)+'/privacy',{signal})
+      if (!data || Object.keys(data).sort().join(',')!=='consent_revision,withdrawable' ||
+          typeof data.withdrawable!=='boolean' || !Number.isSafeInteger(data.consent_revision) ||
+          data.consent_revision<0) throw new ChatApiError()
+      return data
+    },
+    async publicAxWithdraw(thread,expected_revision,{idempotencyKey,signal}={}) {
+      if (!Number.isSafeInteger(expected_revision) || expected_revision<0) throw new ChatApiError()
+      const {data}=await call('POST',publicPath(thread)+'/privacy',{
+        body:{expected_revision},idempotencyKey:requireUuid(idempotencyKey),signal})
+      if (!data || Object.keys(data).join(',')!=='withdrawn' || data.withdrawn!==true) throw new ChatApiError()
+      return data
+    },
+
     async publicAxStatus(thread,{signal}={}) {
       const {data} = await call('GET',publicPath(thread),{signal})
       const n = data?.notice
       if (typeof data?.available!=='boolean' || typeof data?.accepted!=='boolean' || typeof data?.withdrawable!=='boolean' ||
+          !Number.isSafeInteger(data?.consent_revision) || data.consent_revision<0 ||
           !['single_use_no_rollover','bounded_nonrenewing','closed'].includes(data?.capacity_mode) ||
           (data.available && data.capacity_mode==='closed') ||
           ((data.available || data.accepted) && !data.document_id) ||
@@ -381,11 +417,12 @@ export function createChatClient(call) {
           [...locales].some(lang=>!textValue(n.disclosure?.[lang],1400))) throw new ChatApiError()
       return data
     },
-    async publicAxConsent(thread,{accepted,notice_sha,document_id},{idempotencyKey,signal}={}) {
-      if (typeof accepted!=='boolean' || notice_sha!==publicAxNoticeSha || (!accepted && document_id!==undefined))
+    async publicAxConsent(thread,{accepted,notice_sha,document_id,expected_revision},{idempotencyKey,signal}={}) {
+      if (typeof accepted!=='boolean' || notice_sha!==publicAxNoticeSha || (!accepted && document_id!==undefined) ||
+          !Number.isSafeInteger(expected_revision) || expected_revision<0)
         throw new ChatApiError()
       const {data} = await call('POST', publicPath(thread) + '/consent', {
-        body:{accepted,notice:publicAxNotice,notice_sha,...(accepted?{document_id:requireUuid(document_id)}:{})},
+        body:{accepted,notice:publicAxNotice,notice_sha,expected_revision,...(accepted?{document_id:requireUuid(document_id)}:{})},
         idempotencyKey:requireUuid(idempotencyKey),signal,
       })
       if (data?.accepted!==accepted) throw new ChatApiError()

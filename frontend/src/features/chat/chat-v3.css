@@ -534,6 +534,19 @@
   min-height: 44px;
   text-overflow: ellipsis;
 }
+.sc-chat-v3 .sc-v3-route-choice {
+  margin: 0 4px 5px;
+  min-width: 0;
+  color: var(--sc-muted);
+}
+.sc-chat-v3 .sc-v3-route-choice .sc-v3-source-choice { margin-inline: 0; }
+.sc-chat-v3 .sc-v3-route-choice small,
+.sc-chat-v3 .sc-v3-route-choice > [role=status] {
+  display: block;
+  font-size: .75rem;
+  line-height: 1.35;
+  overflow-wrap: anywhere;
+}
 .sc-chat-v3 .sc-v3-answer {
   font-size: clamp(.97rem,1.05vw,1.06rem);
   line-height: 1.62;

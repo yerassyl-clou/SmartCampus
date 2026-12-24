@@ -28,24 +28,48 @@ def make_bound(source,grant,env):
     revoke={k:guard[k] for k in ("dpl","sha","ref","base_revoke")}
     row={k:getattr(source,k) for k in ("source_fingerprint","canonical_sections")}
     row.update(document_id=source.document,edition_id=source.edition,consent_epoch=source.accept_epoch,
-               consent_notice_sha=DIGEST,withdrawable=True)
+               consent_notice_sha=DIGEST,withdrawable=True,consent_revision=3)
     return b.Bound(revoke,guard,row,grant,object())
 
 
-def test_shipped_production_mount_default_off_and_empty_keyring_revocation_isolated():
-    assert b.public_pins()=={}
+def test_shipped_public_pins_are_distinct_and_do_not_enable_default_mount():
+    pins=b.public_pins()
+    assert len(pins)==2 and {p.purpose for p in pins.values()}=={"issue","revoke"}
+    assert len({p.public_key.public_bytes_raw() for p in pins.values()})==2
+    env,source,_=case()
+    env.pop(d.GATE)
+    app=FastAPI()
+    assert b.bind_public_axforge(app,env) is True
+    app.dependency_overrides[require_actor]=lambda:str(source.actor)
+    assert TestClient(app).get(f"/threads/{source.thread}/assistant/public-material").status_code==404
+
+
+def test_shipped_production_mount_default_off_and_empty_keyring_revocation_isolated(tmp_path,monkeypatch):
+    empty=tmp_path/"empty.json"
+    empty.write_text('{"schema":"axforge-public-production-review-v1","keys":[]}')
+    assert b.public_pins(empty)=={}
+    read_pins=b.public_pins
+    monkeypatch.setattr(b,"public_pins",lambda:read_pins(empty))
     env,source,grant=case()
     env.pop(d.GATE)
     app=FastAPI()
-    assert b.bind_public_axforge(app,env) is False
-    assert all("public-material" not in route.path for route in app.routes)
-    env[d.GATE]=d.MODE
     assert b.bind_public_axforge(app,env) is True
     app.dependency_overrides[require_actor]=lambda:str(source.actor)
     c=TestClient(app)
-    assert c.get(f"/threads/{source.thread}/assistant/public-material").status_code==404
+    path=f"/threads/{source.thread}/assistant/public-material"
+    assert c.get(path).status_code==404
+    privacy=c.get(path+"/privacy")
+    assert privacy.status_code==404 and privacy.json()["error"]["code"]=="disabled"
     assert b.bind_public_axforge(app,env) is False
-    assert c.get(f"/threads/{source.thread}/assistant/public-material?url=bad").status_code==422
+    assert not b.bind_public_axforge(FastAPI(),env|{"SMARTCAMPUS_PRODUCTION_SUPABASE_REF":"tuzspnktaesibhpecrzo"})
+    env[d.GATE]=d.MODE
+    app=FastAPI()
+    assert b.bind_public_axforge(app,env) is True
+    app.dependency_overrides[require_actor]=lambda:str(source.actor)
+    c=TestClient(app)
+    assert c.get(path).status_code==404
+    assert b.bind_public_axforge(app,env) is False
+    assert c.get(path+"?url=bad").status_code==422
 
 
 def test_native_write_uses_exact_accept_and_revocation_guard_and_literals(monkeypatch):
@@ -59,7 +83,8 @@ def test_native_write_uses_exact_accept_and_revocation_guard_and_literals(monkey
             assert consent is True and params[0]==source.thread and params[1].obj==assembled.guard
             return {"available":True}
         assert "write_axforge_public_consent" in sql
-        thread,_,accepted,seal=params
+        thread,_,accepted,seal,revision=params
+        assert revision==(3 if accepted else 0)
         assert thread==source.thread and seal.obj==(assembled.guard if accepted else assembled.revoke_guard)
         assert consent is accepted
         seen.append((accepted,consent))
@@ -67,11 +92,11 @@ def test_native_write_uses_exact_accept_and_revocation_guard_and_literals(monkey
     monkeypatch.setattr(svc,"current",lambda *_:assembled)
     monkeypatch.setattr(svc,"one",query)
     key=UUID(int=55)
-    assert run(svc.save_consent(str(source.actor),source.thread,key,True,source.document))
+    assert run(svc.save_consent(str(source.actor),source.thread,key,True,source.document,3))
     disabled=replace(assembled,guard=None,grant=None)
     monkeypatch.setattr(svc,"current",lambda *_:disabled)
-    assert not run(svc.save_consent(str(source.actor),source.thread,key,True,source.document))
-    assert run(svc.scope_status(str(source.actor),source.thread))==(False,False,True,"closed",None)
+    assert not run(svc.save_consent(str(source.actor),source.thread,key,True,source.document,3))
+    assert run(svc.scope_status(str(source.actor),source.thread))==(False,False,True,"closed",None,3)
     assert run(svc.save_consent(str(source.actor),source.thread,key,False))
     assert seen==[(True,True),(False,False)]
 
@@ -250,8 +275,8 @@ def test_consumed_account_hides_new_offer_without_revoke_or_same_key_replay_loss
         pytest.fail(sql)
     monkeypatch.setattr(service,"one",query)
     monkeypatch.setattr(service,"replay",lambda *_:d.PublicOutcome("grounded"))
-    assert run(service.scope_status(str(source.actor),source.thread))==(False,True,True,"single_use_no_rollover",source.document)
-    assert not run(service.save_consent(str(source.actor),source.thread,UUID(int=23),True,source.document))
+    assert run(service.scope_status(str(source.actor),source.thread))==(False,True,True,"single_use_no_rollover",source.document,3)
+    assert not run(service.save_consent(str(source.actor),source.thread,UUID(int=23),True,source.document,3))
     assert run(service.public_message(str(source.actor),source.thread,UUID(int=25),"assessment","en",source.document)).result=="grounded"
     assert run(service.save_consent(str(source.actor),source.thread,UUID(int=26),False))
 
@@ -275,7 +300,7 @@ def test_bounded_read_only_ui_projection_exposes_mode_not_account_or_budget(monk
     data=TestClient(api).get(f"/threads/{source.thread}/assistant/public-material").json()["data"]
     assert data["available"] and data["accepted"] and data["withdrawable"]
     assert data["capacity_mode"]=="bounded_nonrenewing"
-    assert set(data)=={"available","accepted","withdrawable","capacity_mode","notice","document_id"}
+    assert set(data)=={"available","accepted","withdrawable","capacity_mode","notice","document_id","consent_revision"}
     assert data["document_id"]==str(source.document)
     assert "admission_available" in called[0] and len(called)==1
 
@@ -290,8 +315,8 @@ def test_real_user_explicit_selection_required_before_consent_claim_or_wire(monk
     def denied(*_a,**_kw):
         pytest.fail("Wrong selected source must never reach a native claim or send")
     monkeypatch.setattr(svc,"one",denied)
-    assert not run(svc.save_consent(str(source.actor),source.thread,UUID(int=19),True,wrong))
-    assert not run(svc.save_consent(str(source.actor),source.thread,UUID(int=19),True,None))
+    assert not run(svc.save_consent(str(source.actor),source.thread,UUID(int=19),True,wrong,3))
+    assert not run(svc.save_consent(str(source.actor),source.thread,UUID(int=19),True,None,3))
     assert run(svc.public_message(str(source.actor),source.thread,UUID(int=19),"assessment","en",wrong)).result=="disabled"
     assert run(svc.public_message(str(source.actor),source.thread,UUID(int=19),"assessment","en",None)).result=="disabled"
     app=FastAPI()
@@ -302,7 +327,7 @@ def test_real_user_explicit_selection_required_before_consent_claim_or_wire(monk
     hdr={"idempotency-key":str(UUID(int=19))}
     body={"document_id":str(wrong),"intent":"assessment","language":"en"}
     assert http.post(path,json=body,headers=hdr).status_code==404
-    vote={"notice":d.NOTICE,"notice_sha":DIGEST,"accepted":True}
+    vote={"notice":d.NOTICE,"notice_sha":DIGEST,"accepted":True,"expected_revision":3}
     assert http.post(path+"/consent",json=vote|{"document_id":str(wrong)},headers=hdr).status_code==404
     assert http.post(path+"/consent",json=vote,headers=hdr).status_code==422
     assert http.post(path,json={"intent":"assessment","language":"en"},headers=hdr).status_code==422
@@ -338,8 +363,82 @@ def test_stale_or_unknown_consent_digest_never_claims_or_looks_accepted(monkeypa
         seen.append(sql)
         return {"result":"revoked"}
     monkeypatch.setattr(svc,"one",query)
-    assert run(svc.scope_status(str(source.actor),source.thread))==(True,False,True,grant.funding_mode,source.document)
+    assert run(svc.scope_status(str(source.actor),source.thread))==(True,False,True,grant.funding_mode,source.document,3)
     result=run(svc.public_message(str(source.actor),source.thread,UUID(int=7),"summary","en",source.document))
     assert result.result=="disabled" and not seen
     assert run(svc.save_consent(str(source.actor),source.thread,UUID(int=8),False))
     assert len(seen)==1
+
+
+def test_public_consent_revision_required_and_native_conflict_no_retry(monkeypatch):
+    from backend.app.routes.v2.assistant_public_axforge import install_public_axforge_router
+    env,src,grant=case()
+    bound=make_bound(src,grant,env)
+    svc=b.ProductionPublicService(env,{})
+    monkeypatch.setattr(svc,"current",lambda *_:bound)
+    writes=[]
+    def native(actor,sql,args,*,consent):
+        if "admission_available" in sql: return {"available":True}
+        assert "write_axforge_public_consent_revision" in sql and consent
+        writes.append(args[-1])
+        return {"result":"operation_conflict"}
+    monkeypatch.setattr(svc,"one",native)
+    app=FastAPI()
+    app.dependency_overrides[require_actor]=lambda:str(src.actor)
+    assert install_public_axforge_router(app,env,svc)
+    client=TestClient(app)
+    path=f"/threads/{src.thread}/assistant/public-material/consent"
+    headers={"idempotency-key":str(src.operation)}
+    vote={"accepted":True,"notice":d.NOTICE,"notice_sha":DIGEST,"document_id":str(src.document)}
+    assert client.post(path,json=vote,headers=headers).status_code==422
+    for revision in (True,-1,"3",9007199254740992):
+        assert client.post(path,json=vote|{"expected_revision":revision},headers=headers).status_code==422
+    assert writes==[]
+    res=client.post(path,json=vote|{"expected_revision":2},headers=headers)
+    assert res.status_code==409 and res.json()["error"]["code"]=="operation_conflict"
+    assert writes==[2]
+
+
+def test_emergency_gate_off_privacy_only_does_not_offer_claim_or_mark(monkeypatch):
+    from backend.app.routes.v2.assistant_public_axforge import install_public_axforge_router
+    env,src,grant=case()
+    bound=make_bound(src,grant,env)
+    svc=b.ProductionPublicService(env,{})
+    calls=[]
+    monkeypatch.setattr(svc,"revoke_authority",lambda actor:(object(),bound.identity,bound.revoke_guard,False,None))
+    def native(actor,sql,args,*,consent):
+        assert actor==str(src.actor) and not consent
+        calls.append((sql,args))
+        if "axforge_public_privacy_status" in sql:
+            return {"withdrawable":True,"consent_revision":3}
+        assert "write_axforge_public_consent_revision" in sql and ",false," in sql
+        return {"result":"revoked"}
+    monkeypatch.setattr(svc,"one",native)
+    app=FastAPI()
+    app.dependency_overrides[require_actor]=lambda:str(src.actor)
+    assert install_public_axforge_router(app,env,svc)  # mounted while wire on
+    env.pop(d.GATE)
+    client=TestClient(app)
+    path=f"/threads/{src.thread}/assistant/public-material"
+    hdr={"idempotency-key":str(src.operation)}
+    vote={"accepted":True,"notice":d.NOTICE,"notice_sha":DIGEST,"expected_revision":3,"document_id":str(src.document)}
+    assert client.get(path).status_code==404
+    assert client.post(path+"/consent",json=vote,headers=hdr).status_code==404
+    assert client.post(path,json={"intent":"assessment","language":"en","document_id":str(src.document)},headers=hdr).status_code==404
+    assert client.post(path+"/privacy",json={"expected_revision":3,"accepted":True},headers=hdr).status_code==422
+    assert client.post(path+"/privacy",json={"expected_revision":"3"},headers=hdr).status_code==422
+    assert calls==[]
+    q=client.get(path+"/privacy")
+    assert q.headers["Cache-Control"]=="no-store" and q.json()["data"]=={"withdrawable":True,"consent_revision":3}
+    assert client.post(path+"/privacy",json={"expected_revision":3},headers=hdr).json()["data"]=={"withdrawn":True}
+    assert len(calls)==2
+    assert calls[0][1][1].obj==bound.revoke_guard
+    assert calls[1][1][-1]==3 and calls[1][1][2].obj==bound.revoke_guard
+    assert run(svc.save_consent(str(src.actor),src.thread,src.operation,True,src.document,3)) is False
+    assert run(svc.public_message(str(src.actor),src.thread,src.operation,"assessment","en",src.document)).result=="disabled"
+    # Direct stale writer object cannot obtain a positive mark after OFF.
+    wire=d.compile_public_wire(grant,src,intent="assessment",language="en")
+    writer=b.PGPublicWriter(svc,str(src.actor),src.operation,src,bound,wire,"assessment","en",svc.mono()+24)
+    assert run(writer.mark_public(src,grant,wire))=="route_unverified"
+    assert run(writer.live_public(src,grant,object())) is False
+    assert len(calls)==2

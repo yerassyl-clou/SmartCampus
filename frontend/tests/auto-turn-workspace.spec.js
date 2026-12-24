@@ -12,17 +12,27 @@ const path='/app/courses/'+course+'/chats/'+thread
 const turnsPath='/api/v2/threads/'+thread+'/turns'
 const citation={document_id:doc,chunk_id:chunk,page_or_section:'page:2',quote:'The exam counts for 40%.'}
 const localReply={id:assistant,role:'assistant',text:'The exam counts for 40% [1].',citations:[citation],kind:'grounded',locale:'en'}
+const fullUser='aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa'
+const fullAssistant='bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb'
+const fullReply={...localReply,id:fullAssistant,text:'Full syllabus AI fixture answer [1].',outcome:'partial',
+  provider:'cloudflare',model:'@cf/zai-org/glm-4.7-flash'}
+const canonical='Please summarize the syllabus: course objective, grading breakdown, submission cutoff, and closing deliverable.'
+const canonicalRu='Кратко изложи силлабус: цель курса, распределение баллов, срок сдачи и итоговое задание.'
+const canonicalKk='Осы силлабусты қысқаша сипатта: пәннің мақсаты, ұпайлардың бөлінуі, тапсыру мерзімі және қорытынды тапсырма.'
 const accepted={turn_id:turn,state:'generating',route:'external',error_code:null,next_action:'check_status',
   question,locale:'en',document_id:doc,user_message_id:null,assistant_message_id:null,budget:'unknown'}
 const finished={...accepted,state:'completed',error_code:null,next_action:null,
   question:null,user_message_id:user,assistant_message_id:assistant}
 
-async function fixture(page,{outcome='success',off=false,unsupported=false,first=false,consent=true,gate}={}) {
-  let created=!first, receipt, rows=[], currentConsent=consent
+async function fixture(page,{outcome='success',off=false,unsupported=false,first=false,consent=true,gate,
+  allowFull=false,probeFailure=false}={}) {
+  let created=!first, receipt, rows=[], currentConsent=consent, probeFailed=probeFailure, fullKey
   const calls={auto:[],local:[],get:[],threads:[],external:[],consent:[],source:0}
+  calls.allowProbe=()=>{probeFailed=false}
   calls.settle=(route='external')=>{
     receipt={...finished,route,budget:route==='local'?'local_zero':'external_metered'}
-    rows=[{id:user,role:'user',text:question},localReply]
+    rows=[...rows.filter(row=>row.id!==user && row.id!==assistant),
+      {id:user,role:'user',text:calls.auto[0]?.body.question??question},localReply]
   }
   calls.removePair=()=>{
     receipt={...finished,state:'rejected',route:'none',error_code:'resource_missing',next_action:'new_question',
@@ -56,7 +66,13 @@ async function fixture(page,{outcome='success',off=false,unsupported=false,first
     }
     if (url.pathname.endsWith('/assistant/messages')) {
       calls.external.push([req.postDataJSON(),key])
-      return error(503,'unexpected_legacy_external')
+      if (!allowFull) return error(503,'unexpected_legacy_external')
+      expect(currentConsent).toBe(true)
+      expect(req.postDataJSON().document_id).toBe(doc)
+      expect(calls.external).toHaveLength(1)
+      fullKey=key
+      rows=[...rows,{id:fullUser,role:'user',text:req.postDataJSON().question},fullReply]
+      return reply(fullReply)
     }
     if (url.pathname.endsWith('/threads')) {
       if (get) return reply({items:created?[{id:thread,course_id:course}]:[],next_cursor:null})
@@ -68,6 +84,7 @@ async function fixture(page,{outcome='success',off=false,unsupported=false,first
     if (url.pathname===turnsPath || url.pathname===turnsPath+'/'+turn) {
       if (get) {
         calls.get.push({path:url.pathname,key})
+        if (probeFailed) return error(503,'assistant_unavailable')
         if (unsupported) return error(404,'resource_missing')
         if (url.pathname.endsWith('/'+turn) || key) {
           if (!receipt || key && key!==calls.auto[0]?.key) return error(404,'resource_missing')
@@ -91,19 +108,24 @@ async function fixture(page,{outcome='success',off=false,unsupported=false,first
         rows[1]={...localReply,text:localReply.text+'\n\nUpload the original again for AI answers.'}
         return reply(receipt)
       }
+      if (outcome==='no-evidence') {
+        receipt={...accepted,question:req.postDataJSON().question,state:'needs_input',route:'none',
+          error_code:'auto_no_evidence',next_action:'new_question',budget:'none'}
+        return reply(receipt)
+      }
       if (outcome==='needs-consent') {
         receipt={...accepted,state:'needs_input',route:'none',error_code:'assistant_consent_required',
           next_action:'grant_consent',budget:'none'}
         return reply(receipt)
       }
-      receipt=accepted
+      receipt={...accepted,question:req.postDataJSON().question}
       if (outcome==='lost') return route.abort('failed')
       return reply(receipt,202)
     }
     if (url.pathname.endsWith('/messages')) {
       if (get) {
         if (key && key===calls.auto[0]?.key) throw new Error('Auto parent key used in legacy namespace')
-        return reply({items:rows,next_cursor:null})
+        return reply({items:rows,next_cursor:null,...(key && key===fullKey?{acknowledged_id:fullAssistant}:{})})
       }
       calls.local.push({body:req.postDataJSON(),key})
       expect(req.postDataJSON().local_only).toBe(true)
@@ -126,8 +148,9 @@ async function fixture(page,{outcome='success',off=false,unsupported=false,first
 
 const bubble=page=>page.locator('.sc-chat-transcript > li[data-turn-state]')
 const editor=page=>page.getByRole('textbox',{name:'Question'})
-async function ask(page) {
-  await editor(page).fill(question)
+const answerMode=page=>page.getByRole('combobox',{name:'Answer mode'})
+async function ask(page,text=question) {
+  await editor(page).fill(text)
   await page.getByRole('button',{name:'Send',exact:true}).click()
 }
 
@@ -158,6 +181,7 @@ test('lost Auto response uses exact-key GET and restores the durable turn on har
   const calls=await fixture(page,{outcome:'lost'})
   await ask(page)
   await expect(bubble(page).getByRole('alert')).toContainText('may still be processing')
+  await expect(answerMode(page)).toBeDisabled()
   await expect(editor(page)).toHaveValue('')
   await editor(page).fill('A separate draft')
   const check=bubble(page).getByRole('button',{name:'Check status'})
@@ -168,6 +192,7 @@ test('lost Auto response uses exact-key GET and restores the durable turn on har
   await page.reload()
   await expect(bubble(page)).toContainText(question)
   await expect(bubble(page)).toContainText('Preparing an AI answer')
+  await expect(answerMode(page)).toBeDisabled()
   await expect(editor(page)).toHaveValue('')
   const storage=await page.evaluate(()=>JSON.stringify({...localStorage,...sessionStorage}))
   expect(storage).not.toContain(question)
@@ -299,6 +324,165 @@ test('a removed canonical pair redacts the pending question and rechecks exact s
   expect(calls.get.some(req=>req.path===turnsPath+'/'+turn && !req.key)).toBe(true)
   expect(calls.auto).toHaveLength(1)
   expect(calls.legacy).toBeUndefined()
+  expect(calls.local).toHaveLength(0)
+  expect(calls.external).toHaveLength(0)
+})
+
+
+for (const q of [canonical,canonicalRu,canonicalKk]) {
+  test('Auto selection sends the original closed intent to authoritative Auto only: '+q,async({page})=>{
+    const calls=await fixture(page,{allowFull:true})
+    await expect(answerMode(page)).toHaveValue('auto')
+    await ask(page,q)
+    await expect(page.locator('.sc-chat-transcript').getByText(q,{exact:true})).toHaveCount(1)
+    await expect(page.getByText(localReply.text,{exact:true})).toBeVisible()
+    await expect(bubble(page)).toHaveCount(0)
+    expect(calls.auto).toHaveLength(1)
+    expect(calls.auto[0].body.question).toBe(q)
+    expect(calls.external).toHaveLength(0)
+    expect(calls.local).toHaveLength(0)
+  })
+}
+
+for (const q of ['Explain population density in plain language.','Please translate the project deadline into Russian.',canonical]) {
+  test('Explicit full syllabus mode sends original broad question once, not Auto: '+q,async({page})=>{
+    const calls=await fixture(page,{allowFull:true})
+    await expect(answerMode(page)).toHaveValue('auto')
+    await answerMode(page).selectOption('full')
+    await expect(answerMode(page)).toHaveValue('full')
+    await expect(page.getByRole('button',{name:'Send',exact:true})).toBeDisabled()
+    expect(calls.external).toHaveLength(0)
+    await ask(page,q)
+    await expect(page.locator('.sc-chat-transcript').getByText(q,{exact:true})).toHaveCount(1)
+    await expect(page.getByText(fullReply.text,{exact:true})).toBeVisible()
+    await expect(bubble(page)).toHaveCount(0)
+    expect(calls.external).toHaveLength(1)
+    expect(calls.external[0][0]).toMatchObject({question:q,document_id:doc,locale:'en',include_recent_context:false})
+    expect(calls.auto).toHaveLength(0)
+    expect(calls.local).toHaveLength(0)
+    await page.reload()
+    await expect(page.locator('.sc-chat-transcript').getByText(q,{exact:true})).toHaveCount(1)
+    await expect(page.getByText(fullReply.text,{exact:true})).toBeVisible()
+    expect(calls.external).toHaveLength(1)
+  })
+}
+
+test('Verified Auto capability off does not block a deliberate new full-syllabus question',async({page})=>{
+  const calls=await fixture(page,{off:true,allowFull:true})
+  await expect(answerMode(page)).toHaveValue('auto')
+  await expect(page.getByText('Auto is unavailable; this choice uses local search only.',{exact:false})).toBeVisible()
+  await answerMode(page).selectOption('full')
+  await ask(page,'Explain the grading policy in plain language.')
+  await expect(page.getByText(fullReply.text,{exact:true})).toBeVisible()
+  expect(calls.external).toHaveLength(1)
+  expect(calls.auto).toHaveLength(0)
+  expect(calls.local).toHaveLength(0)
+})
+
+test('Explicit mode switch affects only a new draft after canonical Auto history',async({page})=>{
+  const calls=await fixture(page,{allowFull:true})
+  await ask(page,canonical)
+  await expect(bubble(page)).toHaveCount(0)
+  await expect(page.getByText(localReply.text,{exact:true})).toBeVisible()
+  const broad='Explain the grading policy in plain language.'
+  await editor(page).fill(broad)
+  await answerMode(page).selectOption('full')
+  await expect(editor(page)).toHaveValue(broad)
+  expect(calls.auto).toHaveLength(1)
+  expect(calls.external).toHaveLength(0)
+  await page.getByRole('button',{name:'Send',exact:true}).click()
+  await expect(page.getByText(fullReply.text,{exact:true})).toBeVisible()
+  const transcript=page.locator('.sc-chat-transcript')
+  await expect(transcript.getByText(canonical,{exact:true})).toHaveCount(1)
+  await expect(transcript.getByText(broad,{exact:true})).toHaveCount(1)
+  await expect(transcript.getByText(localReply.text,{exact:true})).toHaveCount(1)
+  await expect(transcript.getByText(fullReply.text,{exact:true})).toHaveCount(1)
+  expect(calls.auto).toHaveLength(1)
+  expect(calls.external).toHaveLength(1)
+  expect(calls.external[0][1]).not.toBe(calls.auto[0].key)
+  expect(calls.local).toHaveLength(0)
+})
+
+test('Server Auto no evidence never tries full AI until a separate explicit new question',async({page})=>{
+  const calls=await fixture(page,{outcome:'no-evidence',allowFull:true})
+  const broad='Explain something in plain language.'
+  await ask(page,broad)
+  await expect(bubble(page).getByRole('alert')).toContainText('not enough evidence')
+  expect(calls.auto).toHaveLength(1)
+  expect(calls.external).toHaveLength(0)
+  expect(calls.local).toHaveLength(0)
+  await answerMode(page).selectOption('full')
+  expect(calls.external).toHaveLength(0)
+  await expect(editor(page)).toHaveValue('')
+  await editor(page).fill('Explain population density in plain language.')
+  await page.getByRole('button',{name:'Send',exact:true}).click()
+  await expect(page.getByText(fullReply.text,{exact:true})).toBeVisible()
+  expect(calls.external).toHaveLength(1)
+  expect(calls.external[0][1]).not.toBe(calls.auto[0].key)
+  expect(calls.external[0][0].question).toBe('Explain population density in plain language.')
+  expect(calls.auto).toHaveLength(1)
+  expect(calls.local).toHaveLength(0)
+})
+
+test('Explicit full syllabus mode cannot send without current consent and never downgrades',async({page})=>{
+  const calls=await fixture(page,{consent:false,allowFull:true})
+  await expect(answerMode(page)).toHaveValue('auto')
+  await answerMode(page).selectOption('full')
+  await editor(page).fill('Explain population density.')
+  await expect(page.getByRole('button',{name:'Send',exact:true})).toBeDisabled()
+  await editor(page).evaluate(el=>el.form.requestSubmit())
+  expect(calls.external).toHaveLength(0)
+  expect(calls.auto).toHaveLength(0)
+  expect(calls.local).toHaveLength(0)
+  await page.locator('.sc-v3-status').click()
+  await page.getByRole('button',{name:'Agree to external processing'}).click()
+  await expect.poll(()=>calls.consent.length).toBe(1)
+  await page.keyboard.press('Escape')
+  await expect(page.getByRole('button',{name:'Send',exact:true})).toBeEnabled()
+  await expect(answerMode(page)).toHaveValue('full')
+  await page.getByRole('button',{name:'Send',exact:true}).click()
+  await expect(page.getByText(fullReply.text,{exact:true})).toBeVisible()
+  expect(calls.external).toHaveLength(1)
+  expect(calls.auto).toHaveLength(0)
+  expect(calls.local).toHaveLength(0)
+})
+
+test('Explicit full mode does not bypass failed earlier Auto receipt readback',async({page})=>{
+  const calls=await fixture(page,{probeFailure:true,allowFull:true})
+  await expect(page.getByText('Could not check earlier Auto requests.',{exact:false})).toBeVisible()
+  await answerMode(page).selectOption('full')
+  await editor(page).fill('Please translate the project deadline into Russian.')
+  await expect(page.getByRole('button',{name:'Send',exact:true})).toBeDisabled()
+  await editor(page).evaluate(el=>el.form.requestSubmit())
+  expect(calls.auto).toHaveLength(0)
+  expect(calls.external).toHaveLength(0)
+  calls.allowProbe()
+  await page.getByRole('button',{name:'Check status'}).click()
+  await expect(page.getByRole('button',{name:'Send',exact:true})).toBeEnabled()
+  await page.getByRole('button',{name:'Send',exact:true}).click()
+  await expect(page.getByText(fullReply.text,{exact:true})).toBeVisible()
+  expect(calls.external).toHaveLength(1)
+  expect(calls.auto).toHaveLength(0)
+  expect(calls.local).toHaveLength(0)
+})
+
+test('Explicit full mode still respects withdrawal while creating a new thread',async({page})=>{
+  let release
+  const gate=new Promise(resolve=>{release=resolve})
+  const calls=await fixture(page,{first:true,gate,allowFull:true})
+  try {
+    await answerMode(page).selectOption('full')
+    await ask(page,'Explain population density.')
+    await expect(bubble(page)).toContainText('Explain population density.')
+    await expect(answerMode(page)).toBeDisabled()
+    await page.locator('.sc-v3-status').click()
+    await page.getByRole('button',{name:'Revoke AI consent'}).click()
+    await expect.poll(()=>calls.consent.length).toBe(1)
+    await page.keyboard.press('Escape')
+  } finally {release()}
+  await expect(bubble(page).getByRole('alert')).toContainText('Separate consent')
+  expect(calls.threads).toHaveLength(1)
+  expect(calls.auto).toHaveLength(0)
   expect(calls.local).toHaveLength(0)
   expect(calls.external).toHaveLength(0)
 })

@@ -18,6 +18,7 @@ function Landing({ t, locale }) {
     <section className="sc-intro">
       <h1>{t('headline')}</h1>
       <p>{t('intro')}</p>
+      <p className="sc-adult-audience">{t('adultAudience')}</p>
       <Action primary href="/demo"><Glyph n="book"/>{t('tryGuest')}</Action>
     </section>
     <section className="sc-scene" aria-label={t('exampleQuestion')}>
@@ -43,6 +44,7 @@ function Page({ route, locale, t, callback }) {
     case 'privacy': return <Card narrow className="sc-privacy">
       <h1>{t('privacy')}</h1><p>{t('privacyText')}</p>
       <p>{t('publicTraffic')}</p>
+      <h2>{t('adultServiceTerms')}</h2><p>{t('adultAudience')}</p><p>{t('adultDataNotice')}</p>
       <h2>{t('documents')}</h2><p>{t('consentInfo')}</p>
       <h2>{t('accountData')}</h2><p>{t('dataControls')}</p>
       <h2>{t('demo')}</h2><p>{t('guestReadOnly')}</p>

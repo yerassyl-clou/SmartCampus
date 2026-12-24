@@ -64,7 +64,7 @@ def lab(monkeypatch):
         "SMARTCAMPUS_ASSISTANT_PRODUCTION_ORIGIN":"https://smartcampus.live",
         "SMARTCAMPUS_ASSISTANT_PRODUCTION_GATE":rt.MODE,"SMARTCAMPUS_ASSISTANT_PRODUCTION_REVOCATION_GATE":"host-pinned-revocation-v1",
         "SMARTCAMPUS_ASSISTANT_PERSONAL_METER_GATE":"personal-canonical-v1"}
-    controls={"native":True,"issue":True,"revoke":True,"raw":raw}
+    controls={"static_native":True,"native":True,"issue":True,"revoke":True,"raw":raw}
     seen=[]
     class DB:
         def execute(self,query,params=None):
@@ -74,6 +74,9 @@ def lab(monkeypatch):
                     "disabled":False,"capsule":tokens[purpose]}
             elif "assistant_read_attestation" in query:value={"proof":controls["raw"]}
             elif "read_standing_cf_day_v2" in query:value={"day":dict(day)}
+            elif "axp_static_pair_current" in query:
+                [guard]=params
+                value={"admitted":controls["static_native"] and guard.obj["base_issue_sha"]==s["issue_capsule_sha256"] and guard.obj["base_revoke_sha"]==s["revoke_capsule_sha256"]}
             elif "standing_cf_day_v2_current" in query:
                 seen.append(tuple(params));value={"admitted":controls["native"] and params[-1]==day["generation"]}
             else:value=None

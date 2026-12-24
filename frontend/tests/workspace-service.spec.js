@@ -1322,3 +1322,71 @@ for (const readingEarlier of [false,true]) {
     }finally{releaseReply()}
   })
 }
+
+
+
+test('adult attestation is separately affirmative and no private requests happen before native acknowledgement', async ({page}) => {
+  let accepted=false, writes=0
+  const paths=[]
+  await page.route('**/api/v2/**', async route=>{
+    const request=route.request()
+    const path=new URL(request.url()).pathname
+    paths.push(path)
+    expect(request.headers().authorization).toBe('Bearer test-access')
+    if(path==='/api/v2/session') return route.fulfill({json:{data:accepted ? {
+      verified:true,allowed_mode:'workspace',role:'student',current_notice_version:'v1',
+      notice_version:'v1',consent_state:'accepted'
+    }:{verified:true,allowed_mode:'adult_attestation',notice_version:'workspace-adult-v1'}}})
+    if(path==='/api/v2/session/adult-attestation') {
+      expect(request.postDataJSON()).toEqual({notice_version:'workspace-adult-v1',
+        attested_adult:true,terms_accepted:true})
+      writes++
+      accepted=true
+      return route.fulfill({json:{data:{accepted:true}}})
+    }
+    expect(accepted).toBe(true)
+    return route.fulfill({json:{request_id:'test',data:{items:[{id:course,name:'Verified course'}],next_cursor:null}}})
+  })
+  await page.goto('/app/courses')
+  await expect(page.getByRole('heading',{name:'Confirm adult access'})).toBeVisible()
+  let affirm=page.getByRole('button',{name:'Accept and continue'})
+  await expect(affirm).toBeDisabled()
+  await expect(page.getByRole('link',{name:'Verified course'})).toHaveCount(0)
+  await page.getByRole('checkbox',{name:'I am 18 years old or older.'}).check()
+  await expect(affirm).toBeDisabled()
+  expect(paths.every(p=>p==='/api/v2/session')).toBe(true)
+  await page.getByRole('checkbox',{name:'I accept the adult workspace terms and understand the privacy notice.'}).check()
+  await expect(affirm).toBeEnabled()
+  await affirm.click()
+  await expect(page.getByRole('link',{name:'Verified course'})).toBeVisible()
+  expect(writes).toBe(1)
+  await page.reload()
+  await expect(page.getByRole('link',{name:'Verified course'})).toBeVisible()
+  expect(writes).toBe(1)
+})
+
+
+
+test('pending adult user can request verified privacy action without course access or acceptance', async({page})=>{
+  const paths=[]
+  const id='4b6a9d78-b0ba-45bf-8676-07ea8251cda6'
+  await page.route('**/api/v2/**',async route=>{
+    const request=route.request(), path=new URL(request.url()).pathname
+    paths.push(path)
+    expect(request.headers().authorization).toBe('Bearer test-access')
+    if(path==='/api/v2/session') return route.fulfill({json:{data:{
+      verified:true,allowed_mode:'adult_attestation',notice_version:'workspace-adult-v1'}}})
+    expect(path).toBe('/api/v2/session/adult-privacy')
+    expect(request.postDataJSON()).toEqual({action:'request_delete',confirm:true})
+    return route.fulfill({json:{data:{status:'pending',receipt_id:id}}})
+  })
+  await page.goto('/app/courses')
+  await expect(page.getByRole('heading',{name:'Confirm adult access'})).toBeVisible()
+  await page.getByRole('button',{name:'Request account removal'}).click()
+  expect(paths.every(p=>p==='/api/v2/session')).toBe(true)
+  await page.getByRole('button',{name:'Confirm',exact:true}).click()
+  await expect(page.getByText('Request recorded for operator review (not completed). Receipt:',{exact:false})).toBeVisible()
+  await expect(page.getByText(id)).toBeVisible()
+  await expect(page.getByRole('heading',{name:'Confirm adult access'})).toBeVisible()
+  expect(paths.filter(p=>p==='/api/v2/session/adult-privacy').length).toBe(1)
+})

@@ -1,11 +1,13 @@
 import { authState } from './config.js'
 
 // Internal transport for code-owned V2 paths and the server-verified session.
-export function requestWorkspaceApi(apiOrigin, path, { accessToken, method, body, idempotencyKey, signal }) {
+export function requestWorkspaceApi(apiOrigin, path, { accessToken, method, body, idempotencyKey, regionProof, signal }) {
   const sameOrigin = apiOrigin === '' || (typeof location !== 'undefined' && apiOrigin === location.origin)
   const headers = { Authorization: `Bearer ${accessToken}` }
   if (body !== undefined) headers['Content-Type'] = 'application/json'
   if (idempotencyKey !== undefined) headers['Idempotency-Key'] = idempotencyKey
+  if (typeof regionProof==='string' && /^[A-Za-z0-9_-]+\.[A-Za-z0-9_-]{43}$/.test(regionProof) && regionProof.length<=2500)
+    headers['X-SmartCampus-Gemini-Region'] = regionProof
   return fetch(apiOrigin + '/api/v2' + path, {
     method,
     headers,
@@ -28,6 +30,10 @@ export async function verifySession(config, session, signal) {
     if ([401,403].includes(response.status)) return {state:authState.denied}
     if (!response.ok) return {state:authState.unavailable}
     const {data} = await response.json()
+    if (data?.verified === true && data.allowed_mode === 'adult_attestation' &&
+        data.notice_version === 'workspace-adult-v1') {
+      return {state:authState.adultPending, adultNoticeVersion:data.notice_version}
+    }
     if (data?.verified !== true || data.allowed_mode !== 'workspace' ||
       !['student', 'admin'].includes(data.role)) return {state:authState.denied}
     return {

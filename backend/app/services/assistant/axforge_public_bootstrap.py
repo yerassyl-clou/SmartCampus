@@ -1,8 +1,8 @@
 """Exact production public AxForge composer and native transaction adapter.
 
 No override of the Cloudflare resolver, native quota/wakeup, or Groq writer.
-The bundled AxForge-public keys are empty until separately authorized. A
-mounted route can read/revoke a prior scope while positive issuance is closed.
+Bundled owner-authorized AxForge-public keys are public verification pins only.
+A mounted route can read/revoke a prior scope while positive issuance is closed.
 """
 from collections.abc import Mapping
 from dataclasses import dataclass, field, replace
@@ -21,6 +21,8 @@ from ...routes.v2.assistant import AssistantFailure, AssistantQuestion, Assistan
 from .axforge_public_delivery import (GATE, MODE, MODEL, Marked, PriorAdmission, PublicOutcome, ReviewedSource,
     compile_public_wire, deliver_public, prepare_public_history)
 from .axforge_public_notice import DIGEST, VERSION
+from .axforge_standing_base import AxStandingBase, AxStandingRevoke, GATE as STANDING_GATE, GATE_VALUE
+from .standing_runtime_v2 import StandingProductionResolver, MODE as STANDING_MODE
 from .axforge_public_local_excerpt import KNOWN_CANCELLED, KNOWN_INVALID, select_public_local_excerpt
 from .axforge_public_policy import BOUNDED, ONE_SHOT, DIRECT, RECIPIENT, _digest, ready as public_policy_ready, verify_public_policy
 from .phase2_axforge_authority import load_public_review_pins as load_preview_pins
@@ -115,24 +117,93 @@ class ProductionPublicService:
             db.execute("SET LOCAL statement_timeout='1400ms'")
             return db.execute(sql,args).fetchone()
 
-    def current(self,actor,thread):
+    def positive_enabled(self):
+        return (self.env.get(GATE)==MODE
+                and self.env.get("VERCEL")=="1"
+                and self.env.get("VERCEL_ENV")==self.env.get("VERCEL_TARGET_ENV")=="production"
+                and self.env.get("SMARTCAMPUS_PRODUCTION_SUPABASE_REF")=="xfixvobhhzdvxajjwjlj"
+                and self.env.get("SMARTCAMPUS_ASSISTANT_PERSONAL_METER_GATE")=="personal-canonical-v1"
+                and (self.env.get("SMARTCAMPUS_ASSISTANT_PRODUCTION_GATE")!=STANDING_MODE
+                     or self.env.get(STANDING_GATE)==GATE_VALUE))
+
+    def revoke_authority(self,actor):
         try:
             resolver=self.resolver(self.env,actor,ordinary_only=True)
             if resolver is None or resolver._verified_host() is None:
                 return None
             expected=resolver._expected
-            revoke=resolver._current(actor,"revoke")
-            if revoke is None:
+            standing=self.env.get("SMARTCAMPUS_ASSISTANT_PRODUCTION_GATE")==STANDING_MODE
+            if standing:
+                if type(resolver) is not StandingProductionResolver:
+                    return None
+                revocation=resolver.axforge_public_revocation(actor)
+                if type(revocation) is not AxStandingRevoke:
+                    return None
+                rev=revocation.guard()
+            else:
+                # No standing-to-v1 fallback, and no widening the general resolver.
+                if isinstance(resolver,StandingProductionResolver):
+                    return None
+                revoke=resolver._current(actor,"revoke")
+                if revoke is None:
+                    return None
+                rev=dict(dpl=expected.vercel_deployment_id,sha=expected.git_sha,ref=expected.production_supabase_ref,
+                         base_revoke=revoke.capsule.sequence)
+            return resolver,expected,rev,standing,revocation if standing else None
+        except Exception:
+            return None
+
+    async def privacy_status(self,actor,thread):
+        current=await run_in_threadpool(self.revoke_authority,actor)
+        if current is None:
+            return None
+        row=await run_in_threadpool(self.one,actor,
+            "SELECT * FROM smartcampus_private.axforge_public_privacy_status(%s,%s)",
+            (thread,Jsonb(current[2])),consent=False)
+        if (type(_value(row,"withdrawable")) is not bool or type(_value(row,"consent_revision")) is not int
+                or not 0<=row["consent_revision"]<=9007199254740991):
+            return None
+        return row["withdrawable"],row["consent_revision"]
+
+    async def privacy_withdraw(self,actor,thread,key,expected_revision):
+        if type(expected_revision) is not int or not 0<=expected_revision<=9007199254740991:
+            return False
+        current=await run_in_threadpool(self.revoke_authority,actor)
+        if current is None:
+            return False
+        row=await run_in_threadpool(self.one,actor,
+            "SELECT smartcampus_private.write_axforge_public_consent_revision(%s,%s,false,%s,%s) AS result",
+            (thread,key,Jsonb(current[2]),expected_revision),consent=False)
+        result=_value(row,"result")
+        return result if result=="operation_conflict" else result=="revoked"
+
+    def current(self,actor,thread):
+        if not self.positive_enabled():
+            return None
+        try:
+            current=self.revoke_authority(actor)
+            if current is None:
                 return None
-            rev=dict(dpl=expected.vercel_deployment_id,sha=expected.git_sha,ref=expected.production_supabase_ref,
-                     base_revoke=revoke.capsule.sequence)
-            row=self.one(actor,"""SELECT * FROM smartcampus_private.read_axforge_public_scope(%s,%s,%s,%s)""",
-                         (thread,rev["dpl"],rev["sha"],rev["ref"]),consent=False)
+            resolver,expected,rev,standing,revocation=current
+            row=self.one(actor,"""SELECT q.*,smartcampus_private.axforge_public_consent_revision(%s) AS consent_revision
+                         FROM smartcampus_private.read_axforge_public_scope(%s,%s,%s,%s) q""",
+                         (thread,thread,rev["dpl"],rev["sha"],rev["ref"]),consent=False)
             if not row or not self.pins:
                 return Bound(rev,None,row,None,expected)
-            base=resolver.personal_marker_pin(actor)
-            if base is None or base.revoke_sequence!=rev["base_revoke"]:
-                return Bound(rev,None,row,None,expected)
+            if standing:
+                # Positive-only, separately reviewed mount. Static withdrawal
+                # stays available even if this gate or the current day is off.
+                if self.env.get(STANDING_GATE)!=GATE_VALUE:
+                    return Bound(rev,None,row,None,expected)
+                base=resolver.axforge_public_base(actor,revocation)
+                if type(base) is not AxStandingBase or base.revocation!=revocation:
+                    return Bound(rev,None,row,None,expected)
+                base_guard=base.guard()
+            else:
+                base=resolver.personal_marker_pin(actor)
+                if base is None or base.revoke_sequence!=rev["base_revoke"]:
+                    return Bound(rev,None,row,None,expected)
+                base_guard=dict(rev,base_issue=base.issue_sequence,base_expires=base.expires_at)
             grant=verify_public_policy(self.env,expected=expected,public_policy_keys=self.pins,
                 manifest=_value(row,"manifest"),capsule=_value(row,"issue_capsule"),sequence=_value(row,"ax_issue"),
                 revoke_capsule=_value(row,"revoke_capsule"),revoke_sequence=_value(row,"ax_revoke"),now=self.now)
@@ -140,8 +211,10 @@ class ProductionPublicService:
                 or grant.notice_sha!=DIGEST or grant.wire_model!="qwen3.8-27b"
                 or _value(row,"edition_id")!=grant.edition or not _digest(_value(row,"source_fingerprint"))):
                 return Bound(rev,None,row,None,expected)
-            guard=dict(rev,base_issue=base.issue_sequence,base_expires=base.expires_at,ax_issue=grant.authority_sequence,
-                       ax_revoke=grant.revoke_sequence,ax_expires=grant.expires_at,approval_sha=grant.approval_sha,notice_sha=DIGEST)
+            if standing:
+                base_guard=dict(base_guard,base_expires=grant.expires_at)
+            guard=dict(base_guard,ax_issue=grant.authority_sequence,ax_revoke=grant.revoke_sequence,
+                       ax_expires=grant.expires_at,approval_sha=grant.approval_sha,notice_sha=DIGEST)
             if any(type(guard[k]) is not int for k in ("base_issue","base_expires","ax_issue","ax_revoke","ax_expires")):
                 return Bound(rev,None,row,None,expected)
             return Bound(rev,guard,row,grant,expected)
@@ -158,9 +231,13 @@ class ProductionPublicService:
         accepted=(safe_scope and type(_value(x.row,"consent_epoch")) is int
                   and _value(x.row,"consent_notice_sha")==DIGEST)
         mode=x.grant.funding_mode if safe_scope and x.grant.funding_mode in (ONE_SHOT,BOUNDED) else "closed"
-        return available,accepted,_value(x.row,"withdrawable") is True,mode,doc if safe_scope else None
+        revision=_value(x.row,"consent_revision")
+        if type(revision) is not int or not 0<=revision<=9007199254740991:
+            return None
+        return available,accepted,_value(x.row,"withdrawable") is True,mode,doc if safe_scope else None,revision
 
     async def positive_available(self,actor,thread,guard):
+        if not self.positive_enabled(): return False
         try:
             result=await run_in_threadpool(self.one,actor,
                 "SELECT smartcampus_private.axforge_public_admission_available(%s,%s) AS available",
@@ -169,7 +246,17 @@ class ProductionPublicService:
         except Exception:
             return False
 
-    async def save_consent(self,actor,thread,key,accepted,document_id=None):
+    async def save_consent(self,actor,thread,key,accepted,document_id=None,expected_revision=None):
+        if type(accepted) is not bool:
+            return False
+        if expected_revision is None and accepted is False:
+            expected_revision=0  # legacy withdrawal-only request
+        if type(expected_revision) is not int or not 0<=expected_revision<=9007199254740991:
+            return False
+        if not accepted and not self.positive_enabled():
+            return await self.privacy_withdraw(actor,thread,key,expected_revision) if document_id is None else False
+        if accepted and not self.positive_enabled():
+            return False
         x=await run_in_threadpool(self.current,actor,thread)
         # Positive votes bind the document the owner just selected. A changed
         # public edition cannot inherit a stale UI vote. Withdrawal needs no
@@ -180,12 +267,13 @@ class ProductionPublicService:
                 or not await self.positive_available(actor,thread,x.guard)))):
             return False
         guard=x.guard if accepted else x.revoke_guard
-        r=await run_in_threadpool(self.one,actor,"SELECT smartcampus_private.write_axforge_public_consent(%s,%s,%s,%s) AS result",
-                                 (thread,key,accepted,Jsonb(guard)),consent=accepted)
-        return _value(r,"result")==("accepted" if accepted else "revoked")
+        r=await run_in_threadpool(self.one,actor,"SELECT smartcampus_private.write_axforge_public_consent_revision(%s,%s,%s,%s,%s) AS result",
+                                 (thread,key,accepted,Jsonb(guard),expected_revision),consent=accepted)
+        native=_value(r,"result")
+        return native if native=="operation_conflict" else native==("accepted" if accepted else "revoked")
 
     async def public_message(self,actor,thread,key,intent,language,document_id=None):
-        if (language not in _LABELS or intent not in _LABELS[language]
+        if (not self.positive_enabled() or language not in _LABELS or intent not in _LABELS[language]
                 or type(document_id) is not UUID or not document_id.int):
             return PublicOutcome("disabled")
         started=self.mono()
@@ -204,6 +292,7 @@ class ProductionPublicService:
         wire=compile_public_wire(x.grant,preliminary,intent=intent,language=language,long_budget_verified=enable_long)
         if wire is None or deadline-self.mono()<wire.response_seconds+4:
             return PublicOutcome("unavailable_before_mark")
+        if not self.positive_enabled(): return PublicOutcome("disabled")
         row=await run_in_threadpool(self.one,actor,
             "SELECT * FROM smartcampus_private.claim_axforge_public_operation(%s,%s,%s,%s,%s)",
             (thread,key,intent,language,Jsonb(x.guard)))
@@ -275,8 +364,13 @@ class ProductionPublicService:
             if _value(lane,"ok") is not True:
                 return None
             db.execute("SELECT pg_advisory_xact_lock(11706031,1)")
-            base=db.execute("SELECT smartcampus_private.assistant_lock_release_approvals(%s,%s,%s) AS ok",
-                (x.guard["dpl"],x.guard["base_issue"],x.guard["base_revoke"])).fetchone()
+            def lock_base():
+                if x.guard.get("base_mode")=="standing-v2-static":
+                    return db.execute("SELECT smartcampus_private.axp_public_standing_local_base(%s,%s) AS ok",
+                        (source.operation,Jsonb(x.guard))).fetchone()
+                return db.execute("SELECT smartcampus_private.assistant_lock_release_approvals(%s,%s,%s) AS ok",
+                    (x.guard["dpl"],x.guard["base_issue"],x.guard["base_revoke"])).fetchone()
+            base=lock_base()
             if _value(base,"ok") is not True or not still_current():
                 return None
             row=db.execute("SELECT * FROM smartcampus_private.read_axforge_public_scope(%s,%s,%s,%s)",
@@ -305,8 +399,7 @@ class ProductionPublicService:
             if remaining<=0:
                 return None
             db.execute("SELECT set_config('statement_timeout',%s,true)",(str(remaining)+"ms",))
-            final_base=db.execute("SELECT smartcampus_private.assistant_lock_release_approvals(%s,%s,%s) AS ok",
-                (x.guard["dpl"],x.guard["base_issue"],x.guard["base_revoke"])).fetchone()
+            final_base=lock_base()
             if _value(final_base,"ok") is not True or not still_current():
                 return None
             final_scope=db.execute("SELECT * FROM smartcampus_private.read_axforge_public_scope(%s,%s,%s,%s)",
@@ -360,13 +453,14 @@ class PGPublicWriter:
         return state
 
     async def prior_admission(self,source):
+        if not self.s.positive_enabled(): return PriorAdmission("unavailable",source.operation)
         row=await run_in_threadpool(self.s.one,self.actor,
             "SELECT smartcampus_private.prior_axforge_public_admission(%s,%s) AS state",
             (source.operation,self.params))
         return PriorAdmission(_value(row,"state"),source.operation)
 
     async def mark_public(self,source,grant,wire):
-        if source is not self.source or grant is not self.x.grant or wire!=self.wire:
+        if not self.s.positive_enabled() or source is not self.source or grant is not self.x.grant or wire!=self.wire:
             return "route_unverified"
         r=await run_in_threadpool(self.s.one,self.actor,
             "SELECT * FROM smartcampus_private.mark_axforge_public(%s,%s,%s,%s,%s)",
@@ -377,6 +471,7 @@ class PGPublicWriter:
                       grant.approval_sha,r["launch_not_after"])
 
     async def live_public(self,source,grant,mark):
+        if not self.s.positive_enabled(): return False
         row=await run_in_threadpool(self.s.one,self.actor,
             "SELECT smartcampus_private.live_axforge_public(%s,%s,%s,%s) AS ok",
             (source.operation,mark.receipt,self.params,mark.wire_digest))
@@ -407,6 +502,7 @@ class PGPublicWriter:
         return await run_in_threadpool(self._account,source,mark,"discarded",result.input_tokens,result.output_tokens,latency)
 
     def _publish(self,source,mark,result,latency):
+        if not self.s.positive_enabled(): return None
         left=min(4000,int((self.deadline-self.s.mono())*1000))
         if left<=0:
             return None
@@ -449,11 +545,13 @@ class PGPublicWriter:
 
 def bind_public_axforge(api,env):
     """Optional production mount. Missing provider pins leave issue closed."""
-    if env.get(GATE)!=MODE:
-        return False
-    try:
-        picks=public_pins()
-    except Exception:
-        picks={}
+    # No provider public pins or credentials are needed for privacy-only
+    # mounting. Never open a positive route just because privacy is available.
+    picks={}
+    if env.get(GATE)==MODE:
+        try:
+            picks=public_pins()
+        except Exception:
+            picks={}
     from ...routes.v2.assistant_public_axforge import install_public_axforge_router
     return install_public_axforge_router(api,env,ProductionPublicService(env,picks))

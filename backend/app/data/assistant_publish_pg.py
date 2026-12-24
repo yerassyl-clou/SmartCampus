@@ -1,5 +1,5 @@
 """Unbound success-publication prerequisite; no network or route registration."""
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 import json
 
 from .activity import record
@@ -17,7 +17,7 @@ from ..services.assistant.context import ContextError, MAX_CHUNKS
 from ..services.assistant.contracts import ProviderResult
 from ..services.assistant.diagnostics import diagnostic
 from ..services.assistant.providers.cloudflare import MODEL as CLOUDFLARE_MODEL
-from ..services.assistant.validate import (ValidatedAnswer, ValidationError, _local_missing_deadline,
+from ..services.assistant.validate import (AnswerRejection, ValidatedAnswer, ValidationError, _local_missing_deadline,
                                           validate_for_delivery)
 
 
@@ -76,22 +76,74 @@ def validate_delivery(source: PreparedRequest, payload, result: ProviderResult, 
                            and not source.include_tasks and result.usage_known is True)
         compact_overflow = ((focused_partial or compact_preview)
                             and source.source.document_id == payload.document_id)
-    body = validate_for_delivery(result.content, source.source, locale=payload.locale, question=payload.question,
-                                 allow_focused_original_partial=focused_partial,
+    # Map only a server-admitted exact four-field Auto composition to the
+    # established outline relevance gate. Provider prompt, user history,
+    # locale, source/child fingerprints and citation checks remain verbatim.
+    # No new alias may widen the exceptional focused quote-salvage lane.
+    compose = None
+    common = None
+    validation_question = payload.question
+    if auto_source_pin.get() is not None:
+        from ..services.assistant.auto_compose import CANONICAL_OUTLINE_QUESTION, compose_intent
+        from ..services.assistant.auto_common_intents import common_intent
+
+        intent = compose_intent(payload.question)
+        if intent is not None and intent.valid:
+            compose = intent
+            validation_question = CANONICAL_OUTLINE_QUESTION
+        else:
+            selected = common_intent(payload.question)
+            if selected is not None and selected.language == payload.locale:
+                common = selected
+                validation_question = common.validation_question
+    body = validate_for_delivery(result.content, source.source, locale=payload.locale, question=validation_question,
+                                 allow_focused_original_partial=(focused_partial and validation_question == payload.question),
                                  allow_compact_quote_overflow=compact_overflow)
-    # This is not a second inference or a repair of an invalid provider
-    # answer. Only a metered, valid explicit missing result on the existing
-    # exact production lane may add one independently verified local line.
-    if (focused_partial and body.status == "missing" and body.withheld is None
+    # No second inference or repair of unsupported provider text. Only
+    # an exact metered known-stop CF result that the strict validator turns
+    # into missing may use independently verified local excerpts. Fatal
+    # JSON/schema/unsafe/quote-location/finish failures do not reach here.
+    if (focused_partial and body.status == "missing"
+            and body.withheld in (None,AnswerRejection.SEMANTIC,AnswerRejection.NUMERIC_DATE)
             and source.consent_epoch is not None and payload.include_recent_context is False
             and source.source.document_id == payload.document_id):
-        try:
-            supplement = _local_missing_deadline(result.content, source.source,
-                                                 locale=payload.locale, question=payload.question)
-        except ValidationError:
-            supplement = None
+        supplement=None
+        if body.withheld is None:
+            try:
+                supplement = _local_missing_deadline(result.content, source.source,
+                                                     locale=payload.locale, question=payload.question)
+            except ValidationError:
+                supplement = None
+        if supplement is None:
+            # The separate reviewed local-focus helper independently proves
+            # only exact requested fields in the same current manifest. This
+            # is a missing validated result, not quote repair, retry, or
+            # inference. Keep the existing explicit deadline precedence and
+            # preserve closed semantic/numeric withholding diagnostics.
+            try:
+                from ..services.assistant.local_focus import local_focused_answer
+                local = local_focused_answer(source.source,question=payload.question,locale=payload.locale)
+                if (type(local) is ValidatedAnswer and local.kind=="grounded"
+                        and local.status in ("grounded","partial") and local.citations
+                        and local.withheld is None):
+                    intro={
+                        "en":"The AI reply did not confirm this. Local exact excerpts from the selected syllabus (not AI-generated claims):",
+                        "ru":"ИИ не подтвердил ответ. Локальные точные выдержки из выбранного силлабуса (не утверждения ИИ):",
+                        "kk":"ЖИ жауапты растамады. Таңдалған силлабустан алынған жергілікті дәл үзінділер (ЖИ тұжырымдары емес):",
+                    }[payload.locale]
+                    supplement=replace(local,status="partial",text=intro+"\n"+local.text,withheld=body.withheld)
+            except (ImportError,ValidationError,ValueError,KeyError,TypeError,AttributeError):
+                supplement=None
         if supplement is not None:
             body = supplement
+    if (compose is not None or common is not None) and body.status == "grounded":
+        from ..services.assistant.validate import _NOTES
+
+        # A newly admitted outline could not prove the complete local
+        # result (or requested explanation). Retain only the already
+        # validated claims/citations and report partial rather than
+        # claiming multilingual field completeness not proven here.
+        body = replace(body, status="partial", text=body.text + "\n" + _NOTES[payload.locale]["partial"])
     if body.withheld:
         diagnostic(result.provider, "validation", body.withheld.value, usage_known=result.usage_known)
     return CheckedDelivery(

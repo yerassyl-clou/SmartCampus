@@ -43,7 +43,7 @@ def case(*,long=False,sections=None):
     content=encode_curated_edition(slots)
     source=d.ReviewedSource(UUID(int=1),UUID(int=2),UUID(int=3),UUID(int=4),sh("source"),POLICY_DOC,
         content,d.RECIPIENT,d.NOTICE,epoch,False,False)
-    proof=PublicPolicy("dpl_123456789","f"*40,"m"*20,1,1,POLICY_DOC,sh(content),sh("authority"),sh("approval"),
+    proof=PublicPolicy("dpl_123456789","f"*40,"xfixvobhhzdvxajjwjlj",1,1,POLICY_DOC,sh(content),sh("authority"),sh("approval"),
         sh("account"),sh(SECRET),None,None,54000,0,epoch-1,epoch+600,24000,sh("byte bound"),
         d.WIRE_ALIAS,sh("billing mapping"),"exact_utc_30d" if long else "single_use_no_rollover",long,DIGEST,d.DIRECT,
         region=REGION,terms_profile=TERMS_PROFILE,region_binding_sha=sh("fixture region binding"),
@@ -203,8 +203,10 @@ def test_actual_authenticated_route_rejects_free_fields_and_accepts_revoke_only(
     env,source,proof=case()
     class Service:
         def __init__(self): self.calls=[]
-        async def scope_status(self,a,t): return (False,False,True,"closed",None)
-        async def save_consent(self,a,t,k,accepted,doc): self.calls.append(("consent",accepted,doc));return not accepted
+        async def privacy_status(self,a,t): return (True,0)
+        async def privacy_withdraw(self,a,t,k,rev): self.calls.append(("privacy",rev));return True
+        async def scope_status(self,a,t): return (False,False,True,"closed",None,0)
+        async def save_consent(self,a,t,k,accepted,doc,expected_revision): self.calls.append(("consent",accepted,doc));return not accepted
         async def public_message(self,a,t,k,intent,language,doc):
             self.calls.append(("msg",intent,language,doc));return d.PublicOutcome("unavailable_before_mark")
     service=Service()

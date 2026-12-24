@@ -5,12 +5,23 @@ export const phase2GroqPreview = import.meta.env?.VITE_SMARTCAMPUS_PHASE2_GROQ_C
 export const phase2AxForgePreview = import.meta.env?.VITE_SMARTCAMPUS_PHASE2_AXFORGE_CANARY === '1' &&
   import.meta.env?.VITE_SUPABASE_URL === 'https://tuzspnktaesibhpecrzo.supabase.co'
 
+// Privacy controls are available on the canonical tenant independently of
+// the optional public Ax wire flag. Opening the privacy panel is lazy.
+export const publicAxForgePrivacyEnabled =
+  import.meta.env?.VITE_WORKSPACE_ORIGIN === 'https://smartcampus.live' &&
+  import.meta.env?.VITE_SUPABASE_URL === 'https://xfixvobhhzdvxajjwjlj.supabase.co'
+
 export const publicAxForgeEnabled = import.meta.env?.VITE_SMARTCAMPUS_PUBLIC_AXFORGE === '1' &&
   import.meta.env?.VITE_WORKSPACE_ORIGIN === 'https://smartcampus.live'
 
 // Frontend compatibility fence; the backend independently verifies its
 // own enabled capability, actor, document, consent and quotas.
 export const autoTurnsEnabled = import.meta.env?.VITE_SMARTCAMPUS_AUTO_TURNS === '1'
+// Recipient privacy controls remain available to an authenticated production
+// learner even when the provider or Auto wire flag is independently paused.
+export const geminiPrivacyEnabled = import.meta.env?.VITE_WORKSPACE_ORIGIN === 'https://smartcampus.live'
+export const geminiMainEnabled = geminiPrivacyEnabled && autoTurnsEnabled &&
+  import.meta.env?.VITE_SMARTCAMPUS_GEMINI_MAIN === '1'
 
 export const v2Routes = Object.freeze({
   landing: {path: '/', access: 'public'},
