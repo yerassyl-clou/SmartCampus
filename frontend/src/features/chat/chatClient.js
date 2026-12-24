@@ -434,6 +434,20 @@ export function createChatClient(call) {
       const {data} = await call('POST',publicPath(thread),{
         body:{intent,language,document_id:doc},idempotencyKey:requireUuid(idempotencyKey),signal,
       })
+      if (data?.kind==='local_public_saved') {
+        if (Object.keys(data).sort().join(',')!=='kind,message,reason,receipt_key' ||
+            data.reason!=='known_invalid' || !data.message ||
+            Object.keys(data.message).sort().join(',')!=='citations,id,kind,locale,role,text' ||
+            data.message.kind!=='grounded' || data.message.locale!==language ||
+            !Array.isArray(data.message.citations) || data.message.citations.some(c=>!c || typeof c!=='object' ||
+              Object.keys(c).sort().join(',')!=='chunk_id,document_id,page_or_section,quote')) throw new ChatApiError()
+        const receiptKey=requireUuid(data.receipt_key), message=messageRow(data.message)
+        if (receiptKey===idempotencyKey || message.role!=='assistant' || message.assistant ||
+            !message.citations.length || message.citations.length>4 ||
+            message.citations.some(c=>c.document_id!==doc || c.quote.length<12 || c.quote.length>350) ||
+            new Set(message.citations.map(c=>c.chunk_id)).size!==message.citations.length) throw new ChatApiError()
+        return {kind:data.kind,reason:data.reason,receiptKey,message}
+      }
       if (data?.kind==='local_public_excerpt') {
         if (Object.keys(data).sort().join(',')!=='citations,kind,reason' ||
             !['known_invalid','known_cancelled_before_mark'].includes(data.reason) ||

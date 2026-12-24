@@ -1,13 +1,13 @@
-"""Volatile exact local excerpts, never AxForge output or chat history."""
+"""Exact first-party public-source excerpts, never AxForge-generated content."""
 from dataclasses import dataclass, field
+from uuid import UUID
 from hashlib import sha256
 from hmac import compare_digest
 import json
-import re
 
 from ...routes.v2.assistant import Citation
 from .context import FullSyllabusContext, SourceSpan
-from .axforge_public_delivery import ReviewedSource
+from .axforge_public_delivery import ReviewedSource, literal_candidates
 from .axforge_public_policy import DIRECT, PublicPolicy, RECIPIENT, _INTENTS, _SLOTS, _digest, _pairs, encode_curated_edition
 from .axforge_public_notice import VERSION
 
@@ -20,6 +20,14 @@ class LocalPublicExcerpt:
     """Only a locally re-proven source view; no durable ID or provider."""
     reason: str
     citations: tuple[Citation, ...] = field(repr=False)
+
+
+@dataclass(frozen=True, slots=True)
+class LocalPublicSaved:
+    """Known accounted invalid Ax turn with a separate local history receipt."""
+    reason: str
+    receipt_key: UUID
+    message: dict = field(repr=False)
 
 
 def select_public_local_excerpt(source, grant, live, intent, reason):
@@ -47,13 +55,7 @@ def select_public_local_excerpt(source, grant, live, intent, reason):
         # Entire reviewed section, or whole literal line/sentence only.
         # Never repair paraphrases or take arbitrary partial words/offsets.
         text = sections[slot]
-        candidates = [text]
-        for line in text.splitlines():
-            candidates.append(line.strip())
-            candidates.extend(part.strip() for part in re.split(r"(?<=[.!?])\s+",line))
-        for quote in dict.fromkeys(candidates):
-            if not 12 <= len(quote) <= 350 or quote != quote.strip() or text.count(quote) != 1:
-                continue
+        for quote in literal_candidates(text):
             matched = [span for span in live.spans if type(span) is SourceSpan and quote in span.excerpt]
             if len(matched) != 1:
                 continue

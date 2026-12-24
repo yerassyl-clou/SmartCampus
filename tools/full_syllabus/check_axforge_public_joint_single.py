@@ -365,23 +365,52 @@ def native_app(db,expected,keys,*,interrupt=False):
             posted=client.post(route,headers=ops,json={"intent":"objective","language":"en","document_id":DOC})
             repeat=client.post(route,headers=ops,json={"intent":"objective","language":"en","document_id":DOC})
         assert posted.status_code==200,posted.json()
-        assert posted.json()["data"]=={"kind":"local_public_excerpt","reason":"known_invalid","citations":[
-            {"document_id":DOC,"chunk_id":CHUNK,"page_or_section":"page:1","quote":QUOTE}]},posted.json()
+        data=posted.json()["data"]
+        assert data["kind"]=="local_public_saved" and data["reason"]=="known_invalid",data
+        assert data["receipt_key"]!=ops["idempotency-key"]
+        local=data["message"]
+        assert local["kind"]=="grounded" and local["role"]=="assistant" and "provider" not in local
+        assert local["citations"]==[{"document_id":DOC,"chunk_id":CHUNK,"page_or_section":"page:1","quote":QUOTE}]
+        assert "Local excerpts" in local["text"] and "AxForge did not return a verified answer" in local["text"]
         assert repeat.status_code==409 and repeat.json()["error"]["code"]=="send_pending",repeat.json()
         assert state["calls"]==1
-        assert db.execute("SELECT state,error_class FROM smartcampus_private.assistant_operations WHERE operation_key=%s",
-            (UUID(int=101),)).fetchone()=={"state":"failed","error_class":"axforge_public_invalid"}
+        assert db.execute("SELECT state,error_class,message_id FROM smartcampus_private.assistant_operations WHERE operation_key=%s",
+            (UUID(int=101),)).fetchone()=={"state":"failed","error_class":"axforge_public_invalid","message_id":None}
         assert db.execute("SELECT state,outcome,actual_input,actual_output FROM smartcampus_private.axp_charge").fetchone()=={
             "state":"accounted","outcome":"invalid","actual_input":140,"actual_output":41}
         assert db.execute("SELECT state FROM smartcampus_personal.attempt").fetchone()=={"state":"terminal"}
-        assert db.execute("SELECT count(*) AS n FROM public.messages").fetchone()=={"n":0}
+        assert db.execute("SELECT count(*) AS n FROM public.messages").fetchone()=={"n":2}
+        assert db.execute("SELECT count(*) AS n FROM smartcampus_private.assistant_message_metadata").fetchone()=={"n":0}
+        old=db.execute("SELECT result FROM smartcampus_private.workspace_requests WHERE operation_id=%s",(UUID(int=101),)).fetchone()["result"]
+        assert old=={"assistant":True,"public_axforge":True,"state":"invalid","local_fallback":True,
+                     "id":local["id"],"local_receipt_key":data["receipt_key"]},old
+        receipt=db.execute("SELECT result FROM smartcampus_private.workspace_requests WHERE operation_id=%s",(UUID(data["receipt_key"]),)).fetchone()["result"]
+        assert receipt["id"]==local["id"] and receipt["local_axforge_fallback"] is True
+        from backend.app.routes.v2.pg_chat import messages
+        with tx(AUTHOR):
+            for receipt_key in (UUID(data["receipt_key"]),UUID(int=101)):
+                cold=messages(db,AUTHOR,UUID(THREAD),limit=10,receipt_key=receipt_key)
+                assert cold["acknowledged_id"]==local["id"] and cold["items"][-1]==local
+            foreign=str(UUID(int=977))
+            # Attached workspace role, foreign subject, only synthetic owner.
+            db.execute("SELECT set_config('request.jwt.claim.sub',%s,true),set_config('request.jwt.claims',%s,true)",
+                       (foreign,json.dumps(claims|{"sub":foreign})))
+            for receipt_key in (UUID(data["receipt_key"]),UUID(int=101)):
+                cold=messages(db,foreign,UUID(THREAD),limit=10,receipt_key=receipt_key)
+                assert cold=={"items":[],"next_cursor":None}
+            # Standalone postgres has row_security_active=false even with
+            # the restricted role; this is an application owner-scope check,
+            # not a direct RLS isolation test of the hosted database.
         removed=client.post(route+"/consent",headers={"idempotency-key":str(UUID(int=102))},
                        json={"accepted":False,"notice":p.NOTICE,"notice_sha":boot.DIGEST,
                              "expected_revision":client.get(route+"/privacy").json()["data"]["consent_revision"]})
         assert removed.status_code==200
+        with tx(AUTHOR):
+            historical=messages(db,AUTHOR,UUID(THREAD),limit=10,receipt_key=UUID(int=101))
+            assert historical["acknowledged_id"]==local["id"] and historical["items"][-1]==local
         no=client.post(route,headers=ops,json={"intent":"objective","language":"en","document_id":DOC})
         assert no.status_code==404 and state["calls"]==1
-        print("PASS local invalid/cancel: one native accounted physical mock; first-party exact temporary excerpts only, no history or second wire, revoked denies")
+        print("PASS local invalid/cancel: one native accounted physical mock; separate first-party history (no AI metadata), premark cancel temporary, original invalid retained, no second wire, revoked denies")
         return
     if BOUNDED_RUN:
         pending=None
