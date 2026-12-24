@@ -9,6 +9,7 @@ from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from enum import Enum
 from hashlib import sha256
+from hmac import compare_digest
 import json
 import math
 import re
@@ -24,14 +25,15 @@ from ...data.assistant_pg import _hash
 from ...data.assistant_publish_pg import CheckedDelivery, _fresh_source, _persist_verified
 from ...data.assistant_release_pg import ReleaseSequencePin
 from ...data.workspace_pg import transaction
-from ...routes.v2.pg_chat import digest, save_turn
+from ...routes.v2.pg_chat import digest, save_turn, thread
 from .contracts import AdmissionError, ProviderResult, RoutePolicy
-from .gemini_main_authority import (NOTICE,DISCLOSURE,Grant,Region,verify_grant,verify_region,verify_v1_host_release)
+from .gemini_main_authority import (NOTICE,DISCLOSURE,Grant,Region,StandingHostRelease,verify_grant,verify_region,verify_main_host_release)
 from .providers import gemini_interactions as gi
 from .providers._http import strict_json
 from .validate import Citation, ValidatedAnswer, _safe_quote_for_text
 
 GATE = "SMARTCAMPUS_GEMINI_MAIN_AUTO"
+KEY_ENV = "SMARTCAMPUS_GEMINI_MAIN_PRODUCTION_KEY"
 NOTICE_TEXT = DISCLOSURE['en']
 MODEL = gi.MODEL
 RPM, TPM, RPD = 13, 225_000, 450
@@ -95,6 +97,23 @@ def _pin(value):
     return type(value) is str and _DIGEST.fullmatch(value) is not None and value != "0"*64
 
 
+def credential_ready(env,grant):
+    """Exact dedicated Production Secret, not a legacy/synthetic key.
+
+    Compare inside the authenticated server process. Return only a bool;
+    never log/return the value or its digest, and do not fetch another key.
+    The adapter independently repeats its same-key check before physical wire.
+    """
+    try:
+        if type(grant) is not Grant:
+            return False
+        key=env.get(KEY_ENV);expected=grant.manifest.get("credential_pin")
+        return (type(key) is str and gi._KEY.fullmatch(key) is not None and _pin(expected)
+                and compare_digest(sha256(key.encode("ascii","strict")).hexdigest(),expected))
+    except (AttributeError,TypeError,ValueError,UnicodeError):
+        return False
+
+
 def _expiry(value):
     if type(value) is not str:
         raise ValueError("gemini_expiry")
@@ -135,7 +154,8 @@ class Plan:
 
 
 def prepare(scope, source, pin, payload, *, now, grant):
-    if (type(scope) is not dict or set(scope)!=_FIELDS or type(grant) is not Grant or not grant.authorizes(scope)
+    if (type(scope) is not dict or type(grant) is not Grant
+            or set(scope)!=(_FIELDS|{'standing'} if grant.standing is not None else _FIELDS) or not grant.authorizes(scope)
             or type(pin) is not AutoSourcePin
             or type(now) is not int or payload.include_recent_context is not False
             or source.coverage!="manifest_verified" or source.document_id!=pin.document
@@ -251,13 +271,28 @@ def quota_reference(marks, now, *, actor, input_tokens, opening_day=None, openin
     return "mark"
 
 
+def _body_matches(pin,payload,body,parent_key):
+    from ...routes.v2.auto_turns import AutoQuestion
+    from ...routes.v2.assistant import AssistantQuestion
+    from ...data.auto_chat_turns_pg import _child_fp,_child_payload
+    try:
+        return (type(pin) is AutoSourcePin and type(body) is AutoQuestion and type(payload) is AssistantQuestion
+                and type(parent_key) is UUID and bool(parent_key.int) and parent_key!=pin.child
+                and not body.local_only and not body.include_recent_context and body.document_id in (None,pin.document)
+                and _child_payload(body,pin.document)==payload and _child_fp(pin.thread,payload)==pin.child_fingerprint)
+    except (TypeError,ValueError,AttributeError):
+        return False
+
+
 class Repository:
     """All calls return only after an acknowledged fresh transaction commit."""
-    def __init__(self, actor,pin,payload,target,grant,region):
-        if (type(pin) is not AutoSourcePin or str(pin.owner)!=str(actor)
+    def __init__(self, actor,pin,payload,target,grant,region,*,body,parent_key):
+        from ...data.auto_chat_turns_pg import _fp
+        if (not _body_matches(pin,payload,body,parent_key) or str(pin.owner)!=str(actor)
                 or type(grant) is not Grant or type(region) is not Region):
             raise ValueError("gemini_parent")
         self.actor,self.pin,self.payload,self.target,self.grant,self.region=actor,pin,payload,target,grant,region
+        self.body,self.parent_key,self.parent_fp=body,parent_key,_fp(pin.thread,body)
 
     def _args(self):
         p=self.pin
@@ -343,34 +378,102 @@ class Repository:
         return UUID(saved["id"])
 
     def local(self):
-        from ...data.assistant_local_fallback import _local_answer
+        """One durable terminal Gemini receipt → exact same Auto assessment.
+
+        A marked/claimed in-flight row or unproved mark/settle ACK cannot
+        acquire the local publication fence. Settled unknown can show local
+        evidence, but never refunds usage or launches another provider.
+        """
+        from ...data.auto_chat_assessment_pg import evaluate_local
+        from ...data.auto_chat_turns_pg import _fp,_child_fp,_child_payload
+        from ...data.assistant_local_fallback import _LABEL as local_label
+        p=self.pin
+        if (_fp(p.thread,self.body)!=self.parent_fp or _child_payload(self.body,p.document)!=self.payload
+                or _child_fp(p.thread,self.payload)!=p.child_fingerprint):
+            raise ValueError("gemini_local_parent_changed")
         with transaction(self.actor,consent=True) as db:
-            row=db.execute("SELECT smartcampus_private.main_gemini_close_local(%s,%s,%s,%s,%s,%s) AS value",self._args()).fetchone()
-            budget=row["value"] if type(row) is dict else None
+            db.execute("SET LOCAL statement_timeout='4s'")
+            row=db.execute("SELECT smartcampus_private.main_gemini_close_local(%s,%s,%s,%s,%s,%s,%s,%s) AS value",
+                           (*self._args(),self.parent_key,self.parent_fp)).fetchone()
+            budget=row.get("value") if type(row) is dict and set(row)=={"value"} else None
             if budget not in ("external_metered","unknown"):
                 return False
             source=self._source(db)
-            if source.fingerprint!=self.pin.source_fingerprint or source.coverage!="manifest_verified":
+            if (source.document_id!=p.document or source.fingerprint!=p.source_fingerprint
+                    or source.coverage!="manifest_verified"):
                 raise RuntimeError("gemini_local_source_changed")  # roll back close fence
-            course=db.execute("SELECT c.title FROM public.threads t JOIN public.courses c ON (c.owner_key,c.id)=(t.owner_key,t.course_id) WHERE t.owner_key=%s AND t.id=%s AND t.deleted_at IS NULL AND c.deleted_at IS NULL FOR SHARE OF t,c",
-                              (self.actor,self.pin.thread)).fetchone()
-            if not course:
-                raise RuntimeError("gemini_local_scope")
-            result,rows=_local_answer(self.payload,source,course["title"])
-            saved=save_turn(db,self.actor,self.pin.thread,self.payload,result,rows,include_user_id=True)
-            p=self.pin
+            active=thread(db,self.actor,p.thread)
+            # Original requested locale/question/document, allowing an
+            # originally implicit document only if the same owned source
+            # is still the unique, positively scoped Auto selection.
+            assessed=evaluate_local(db,self.actor,active,self.body)
+            if (assessed.document_id!=p.document or assessed.source_fingerprint!=p.source_fingerprint
+                    or not assessed.external_eligible or assessed.outcome not in ("partial","not_found")):
+                raise RuntimeError("gemini_local_scope_changed")
+            if assessed.outcome=="not_found" and assessed.result is None and not assessed.rows:
+                # Positively re-assessed same source, genuinely no evidence.
+                # Terminal receipt only; original question remains visible in
+                # the parent and no empty/artificial history pair is saved.
+                changed=db.execute("""UPDATE smartcampus_private.auto_chat_turns
+                    SET state='rejected',error_code='auto_no_evidence',next_action='new_question',budget=%s
+                    WHERE owner_key=%s AND id=%s AND thread_id=%s AND child_key=%s AND document_id=%s
+                      AND child_fingerprint=%s AND source_fingerprint=%s AND fingerprint=%s AND request_key=%s
+                      AND state='generating' AND route='external' AND check_until>clock_timestamp()""",
+                    (budget,p.owner,p.turn,p.thread,p.child,p.document,p.child_fingerprint,p.source_fingerprint,self.parent_fp,self.parent_key))
+                if changed.rowcount!=1:
+                    raise RuntimeError("gemini_local_conflict")
+                return True
+            result,rows=_checked_local_assessment(assessed,source,self.payload.locale)
+            result={**result,"text":local_label[result["locale"]]+"\n"+result["text"]}
+            saved=save_turn(db,self.actor,p.thread,self.body,result,rows,include_user_id=True)
             changed=db.execute("""UPDATE smartcampus_private.auto_chat_turns
                 SET state='completed',route='local',budget=%s,question=NULL,error_code=NULL,next_action=NULL,
                     user_message_id=%s,assistant_message_id=%s
                 WHERE owner_key=%s AND id=%s AND thread_id=%s AND child_key=%s AND document_id=%s
-                    AND child_fingerprint=%s AND source_fingerprint=%s AND state='generating' AND route='external'
-                    AND check_until>clock_timestamp()""",
-                (budget,saved["user_id"],saved["id"],p.owner,p.turn,p.thread,p.child,p.document,p.child_fingerprint,p.source_fingerprint))
+                    AND child_fingerprint=%s AND source_fingerprint=%s AND fingerprint=%s AND request_key=%s
+                    AND state='generating' AND route='external' AND check_until>clock_timestamp()""",
+                (budget,saved["user_id"],saved["id"],p.owner,p.turn,p.thread,p.child,p.document,p.child_fingerprint,p.source_fingerprint,self.parent_fp,self.parent_key))
             if changed.rowcount!=1:
                 raise RuntimeError("gemini_local_conflict")
             record(db,self.actor,p.child,"user_messages"); record(db,self.actor,p.child,"assistant_messages")
             record(db,self.actor,saved["id"],"grounded_chat")
         return True
+
+
+def _checked_local_assessment(assessed,source,locale):
+    """Preserve the actual scoped Auto renderer, never lexical re-render.
+
+    Independently pin its complete rows to the same current manifest and
+    every literal citation to a unique exact span; no model prose/history.
+    """
+    from ...data.auto_chat_assessment_pg import LocalAssessment
+    if (type(assessed) is not LocalAssessment or assessed.outcome!="partial" or not assessed.external_eligible
+            or assessed.document_id!=source.document_id or assessed.source_fingerprint!=source.fingerprint
+            or source.coverage!="manifest_verified" or locale not in _LABEL):
+        raise ValueError("gemini_local_assessment")
+    r=assessed.result
+    rows=tuple(dict(document_id=str(source.document_id),chunk_id=str(span.chunk_id),
+                    page_or_section=span.locator,quote=span.excerpt) for span in source.spans)
+    if (type(r) is not dict or set(r)!={"kind","text","locale","citations"} or r["kind"]!="grounded"
+            or r["locale"]!=locale or type(r["text"]) is not str or not r["text"].strip()
+            or not _safe_quote_for_text(re.sub(r"\[\d+\]","",r["text"]))
+            or type(r["citations"]) not in (list,tuple) or not 1<=len(r["citations"])<=32
+            or assessed.rows!=rows):
+        raise ValueError("gemini_local_assessment")
+    by_chunk={x["chunk_id"]:x for x in rows};seen=set()
+    for citation in r["citations"]:
+        if type(citation) is not dict or set(citation)!={"document_id","chunk_id","page_or_section","quote"}:
+            raise ValueError("gemini_local_citation")
+        row=by_chunk.get(citation["chunk_id"]);quote=citation["quote"]
+        if (row is None or citation["document_id"]!=row["document_id"]
+                or citation["page_or_section"]!=row["page_or_section"] or type(quote) is not str
+                or not quote or not _safe_quote_for_text(quote) or quote not in row["quote"]
+                or row["quote"].index(quote)!=row["quote"].rfind(quote)):
+            raise ValueError("gemini_local_citation")
+        item=(citation["chunk_id"],quote)
+        if item in seen:raise ValueError("gemini_local_citation")
+        seen.add(item)
+    return r,rows
 
 
 def attempt(repo, payload, pin, *, still_current, key_get, send=gi.send_interactions, clock=time.time, monotone=time.monotonic):
@@ -463,7 +566,7 @@ def current_grant(resolver,actor,release,*,now):
     return verify_grant(row["value"],expected=resolver._expected,release=release,public_keys=resolver._keyring,now=now)
 
 
-def try_main_gemini(*, actor,pin,payload,request,parent_key,env=None):
+def try_main_gemini(*, actor,pin,payload,request,parent_key,body,env=None):
     """Real gated main Auto hook. Preview cannot dispatch; prior shared
     Preview usage must be carried by the signed single-project proof."""
     import os
@@ -473,7 +576,7 @@ def try_main_gemini(*, actor,pin,payload,request,parent_key,env=None):
     if (env.get(GATE)!="reviewed-public-excerpts-v1" or env.get("VERCEL")!="1"
             or env.get("VERCEL_ENV")!="production" or env.get("VERCEL_TARGET_ENV")!="production"):
         return Decision.CF_ALLOWED
-    if (type(pin) is not AutoSourcePin or str(pin.owner)!=str(actor) or pin.document!=payload.document_id
+    if (not _body_matches(pin,payload,body,parent_key) or str(pin.owner)!=str(actor) or pin.document!=payload.document_id
             or _hash(["POST",f"/api/v2/threads/{pin.thread}/assistant/messages",payload.model_dump(mode="json")])!=pin.child_fingerprint):
         return Decision.HELD
     # This entire setup happens BEFORE attempt()/mark(), and is entered only
@@ -483,11 +586,13 @@ def try_main_gemini(*, actor,pin,payload,request,parent_key,env=None):
         resolver=resolve_production(env,actor,ordinary_only=True)
         if resolver is None:
             return Decision.CF_ALLOWED
-        release=verify_v1_host_release(resolver,actor)
-        if type(release) is not ReleaseSequencePin:
+        release=verify_main_host_release(resolver,actor)
+        if type(release) not in (ReleaseSequencePin,StandingHostRelease):
             return Decision.CF_ALLOWED
         grant=current_grant(resolver,actor,release,now=int(time.time()))
-        if type(grant) is not Grant:
+        if not credential_ready(env,grant):
+            # Definite no mark/no wire. Missing or wrong production secret
+            # does not spend a student debit or a project reservation.
             return Decision.CF_ALLOWED
         expected=resolver._expected
         claims=verified_claims.get()
@@ -499,15 +604,19 @@ def try_main_gemini(*, actor,pin,payload,request,parent_key,env=None):
         if type(region) is not Region:
             return Decision.CF_ALLOWED
         target={"deployment":release.deployment_id,"sha":expected.git_sha,"db":expected.production_supabase_ref,
-                "issue":release.issue_sequence,"revoke":release.revoke_sequence,"expires":min(release.expires_at,grant.expires_at),
+                "issue":release.issue_sequence,"revoke":release.revoke_sequence,
+                "expires":grant.expires_at if type(release) is StandingHostRelease else min(release.expires_at,grant.expires_at),
                 "provider_seq":grant.sequence,"provider_manifest":grant.manifest_sha,"provider_capsule":grant.capsule_sha,
                 "region_proof":region.evidence_pin}
+        if type(release) is StandingHostRelease:
+            target["standing"]=release.native()
         def still_current():
             return (env.get(GATE)=="reviewed-public-excerpts-v1" and env.get("VERCEL_ENV")=="production"
                     and env.get("VERCEL_TARGET_ENV")=="production" and time.time()<region.expires_at
-                    and verify_v1_host_release(resolver,actor)==release
+                    and credential_ready(env,grant)
+                    and verify_main_host_release(resolver,actor)==release
                     and current_grant(resolver,actor,release,now=int(time.time()))==grant)
-        repo=Repository(actor,pin,payload,target,grant,region)
+        repo=Repository(actor,pin,payload,target,grant,region,body=body,parent_key=parent_key)
     except Exception:
         return Decision.CF_ALLOWED
-    return attempt(repo,payload,pin,still_current=still_current,key_get=lambda:env.get("GEMINI_API_KEY"))
+    return attempt(repo,payload,pin,still_current=still_current,key_get=lambda:env.get(KEY_ENV))

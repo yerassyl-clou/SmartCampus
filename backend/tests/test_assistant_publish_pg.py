@@ -558,3 +558,50 @@ def test_real_pg_success_atomic_rollback_and_duplicate(monkeypatch, synthetic_ch
             assert before_grant == [history[0],hidden,mixed[2]]
     finally:
         verified_claims.reset(token)
+
+
+@pytest.mark.parametrize("withheld",[False,True])
+def test_exact_metered_missing_local_focus_publication_guard(monkeypatch,withheld):
+    import json
+    import sys
+    import types
+    from datetime import datetime,timezone
+    from hashlib import sha256
+    from backend.app.data.assistant_release_pg import ReleaseSequencePin
+    from backend.app.services.assistant.providers.cloudflare import MODEL as CF
+    from backend.app.services.assistant.validate import AnswerRejection,ValidationError
+    body_text="Course description: This course introduces rainfall mapping."
+    doc=uuid4();chunk=uuid4();source=assemble_context(doc,[dict(chunk_id=chunk,chunk_index=0,locator="page:1",excerpt=body_text)],
+        expected_chunk_count=1,expected_text_sha256=sha256(body_text.encode()).hexdigest())
+    q="Привет, что ты можешь вкратце сказать о предмете?"
+    payload=AssistantQuestion(document_id=str(doc),question=q,locale="ru")
+    prep=PreparedRequest("fixture",("cf",),False,False,"f"*64,source,datetime.now(timezone.utc),
+                         declared_syllabus=True,production_scope=True,release_pin=ReleaseSequencePin("dpl_fixture123",1,1,2000000000))
+    candidate=ValidatedAnswer("grounded","grounded","«"+body_text+"» [1]",(Citation(chunk,"page:1",0,len(body_text),pub.digest("page:1",body_text)),))
+    calls=[];module=types.ModuleType("backend.app.services.assistant.local_focus")
+    def local_focus(s,*,question,locale):
+        assert s is source and question==q and locale=="ru"
+        calls.append(True);return candidate
+    module.local_focused_answer=local_focus
+    monkeypatch.setitem(sys.modules,module.__name__,module)
+    content=(json.dumps(dict(status="grounded",claims=[dict(text="Неподтверждённое объяснение.",quotes=[body_text])],note=""),ensure_ascii=False)
+             if withheld else '{"status":"missing","claims":[],"note":""}')
+    result=ProviderResult("cloudflare",CF,finish_reason="stop",content=content,input_tokens=100,output_tokens=20,usage_known=True)
+    verified=pub.validate_delivery(prep,payload,result)
+    assert len(calls)==1 and verified.body.status=="partial" and verified.body.citations==candidate.citations
+    assert verified.body.withheld==(AnswerRejection.SEMANTIC if withheld else None)
+    assert "Локальные точные выдержки" in verified.body.text and "Неподтверждённое" not in verified.body.text
+    assert verified.provider=="cloudflare" and verified.input_tokens==100 and verified.output_tokens==20
+    for wrong in (replace(prep,production_scope=False),replace(prep,release_pin=None),replace(prep,declared_syllabus=False),
+                  replace(prep,include_tasks=True),replace(prep,include_recent_context=True),replace(prep,consent_epoch=None)):
+        assert pub.validate_delivery(wrong,payload,result).body.status=="missing"
+    assert pub.validate_delivery(prep,payload,replace(result,provider="gemini",model="gemini-fixture")).body.status=="missing"
+    assert pub.validate_delivery(prep,payload,replace(result,usage_known=False)).body.status=="missing"
+    assert len(calls)==1
+    for broken in (replace(result,finish_reason="length"),replace(result,delivery_uncertain=True)):
+        with pytest.raises(AssistantFailure):pub.validate_delivery(prep,payload,broken)
+    for invalid in ('{"status":"grounded","claims":[{"text":"fabricated","quotes":["not found"]}],"note":""}',
+                    '{"status":"grounded","claims":[{"text":"bad","quotes":["one","two","three","four","five","six","seven"]}],"note":""}',
+                    '{"status":"grounded",'):
+        with pytest.raises(ValidationError):pub.validate_delivery(prep,payload,replace(result,content=invalid),allow_compact_quote_overflow=True)
+    assert len(calls)==1

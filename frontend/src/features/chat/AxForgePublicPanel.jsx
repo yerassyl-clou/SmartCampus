@@ -2,7 +2,7 @@ import React, {useEffect,useRef,useState} from 'react'
 import {publicAxIntents,publicAxQuestions} from './chatClient.js'
 
 const copy = {
-  en: {title:'Public syllabus excerpts',consent:'Allow AxForge for this public syllabus',revoke:'Withdraw AxForge consent',
+  en: {title:'Public syllabus excerpts',consent:'Allow AxForge for this public syllabus',revoke:'Withdraw AxForge consent',keepOff:'Keep AxForge off',
     closed:'AxForge is not available for this material.',send:'Find excerpts',intent:'Syllabus topic',
     pending:'Availability or delivery could not be confirmed. No request will be resent automatically.',
     check:'Check saved answer',saved:'Answer verified in course chat history.',limited:'The shared limit was reached.',
@@ -13,7 +13,7 @@ const copy = {
     localLabel:'Temporary local excerpts (not an AI reply or saved history).',localInvalid:'AxForge did not return a verified answer; that completed request may count.',
     localCancelled:'The external request was cancelled before dispatch.'},
   ru: {title:'Выдержки из открытого силлабуса',consent:'Разрешить AxForge для этого открытого силлабуса',
-    revoke:'Отозвать согласие на AxForge',closed:'AxForge недоступен для этого материала.',send:'Найти выдержки',
+    revoke:'Отозвать согласие на AxForge',keepOff:'Оставить AxForge выключенным',closed:'AxForge недоступен для этого материала.',send:'Найти выдержки',
     intent:'Раздел силлабуса',pending:'Не удалось подтвердить ответ. Запрос не будет отправлен повторно автоматически.',
     check:'Проверить сохранённый ответ',saved:'Ответ подтверждён в истории чата курса.',limited:'Общий лимит исчерпан.',
     one:'Для этого пилота разрешён один запрос.',repeated:'Новый запрос доступен только после учёта предыдущего.',
@@ -23,7 +23,7 @@ const copy = {
     localLabel:'Временные локальные выдержки (не ответ ИИ и не сохранённая история).',localInvalid:'AxForge не вернул проверенный ответ; завершённый запрос может учитываться.',
     localCancelled:'Внешний запрос отменён до отправки.'},
   kk: {title:'Ашық силлабустан үзінділер',consent:'Осы ашық силлабус үшін AxForge-қа рұқсат беру',
-    revoke:'AxForge келісімін қайтарып алу',closed:'AxForge бұл материал үшін қолжетімді емес.',send:'Үзінділерді табу',
+    revoke:'AxForge келісімін қайтарып алу',keepOff:'AxForge өшірулі қалсын',closed:'AxForge бұл материал үшін қолжетімді емес.',send:'Үзінділерді табу',
     intent:'Силлабус бөлімі',pending:'Жауап расталмады. Сұрау автоматты түрде қайталанбайды.',check:'Сақталған жауапты тексеру',
     saved:'Жауап курс чатының тарихында расталды.',limited:'Ортақ лимитке жеттіңіз.',
     one:'Осы сынаққа бір сұрауға рұқсат берілген.',repeated:'Алдыңғы сұрау есепке алынған соң ғана жаңа сұрау қолжетімді.',
@@ -83,12 +83,26 @@ export function AxForgePublicPanel({client,thread,locale,locked,selectedDocument
   function consent(accepted) {
     if (!scope || (accepted && (!scope.available || !exactSelection || scope.accepted || locked))) return
     if (!accepted) { setExplicitSource(null); setLocalExcerpt(null) }
+    const expected_revision=scope.consent_revision
+    if (!Number.isSafeInteger(expected_revision) || expected_revision<0) return
     perform(async signal=>{
-      await client.publicAxConsent(thread,{accepted,notice_sha:scope.notice.sha256,
-        ...(accepted?{document_id:scope.document_id}:{})},{idempotencyKey:crypto.randomUUID(),signal})
-      signal.throwIfAborted()
-      if (accepted) setScope(await client.publicAxStatus(thread,{signal}))
-      else setScope(old=>old && {...old,accepted:false,withdrawable:false})
+      // No automatic positive replay, even after a conflict or lost ACK.
+      // Refresh authoritative revision; only a new explicit click may accept.
+      try {
+        await client.publicAxConsent(thread,{accepted,notice_sha:scope.notice.sha256,expected_revision,
+          ...(accepted?{document_id:scope.document_id}:{})},{idempotencyKey:crypto.randomUUID(),signal})
+        signal.throwIfAborted()
+        if (!accepted) setScope(old=>old && {...old,accepted:false,available:false,withdrawable:false})
+      } catch (error) {
+        if (signal.aborted) return
+        setStatus('pending')
+      }
+      try {
+        const next=await client.publicAxStatus(thread,{signal})
+        if (!signal.aborted) setScope(next)
+      } catch {
+        if (!signal.aborted) setScope(old=>old && {...old,accepted:false,available:false,withdrawable:true})
+      }
     })
   }
 
@@ -163,7 +177,7 @@ export function AxForgePublicPanel({client,thread,locale,locked,selectedDocument
     <p lang={lang}>{scope.notice.disclosure[lang]}</p>
     {scope.capacity_mode==='bounded_nonrenewing' && <small>{t.repeated}</small>}
     {scope.capacity_mode==='single_use_no_rollover' && <small>{t.one}</small>}
-    {scope.withdrawable && <button type="button" className="sc-action" disabled={busy} onClick={()=>consent(false)}>{t.revoke}</button>}
+    {(scope.withdrawable || scope.available) && <button type="button" className="sc-action" disabled={busy} onClick={()=>consent(false)}>{scope.withdrawable?t.revoke:t.keepOff}</button>}
     {scope.available && reviewed && <>
       <p>{t.selectedSource}: <span dir="auto">{reviewed.title}</span></p>
       {!exactSelection && <button type="button" className="sc-action" disabled={busy || locked || !!pending.current}

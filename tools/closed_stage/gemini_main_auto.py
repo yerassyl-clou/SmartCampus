@@ -8,6 +8,7 @@ from pathlib import Path
 import subprocess
 import sys
 import time
+import base64
 from contextlib import contextmanager
 import tempfile
 from threading import Barrier
@@ -22,6 +23,8 @@ sys.path.insert(0,str(ROOT/"backend"))
 from app.data.assistant_auto_pin import AutoSourcePin
 from app.data.assistant_pg import _hash
 from app.routes.v2.assistant import AssistantQuestion
+from app.routes.v2.auto_turns import AutoQuestion
+from app.data.auto_chat_turns_pg import _fp
 from app.services.assistant.context import assemble_context
 from app.services.assistant.contracts import ProviderResult
 from app.services.assistant import gemini_main_auto as mainlane
@@ -58,8 +61,69 @@ def native(db,name,args):
     return one(db,"select smartcampus_private.main_gemini_"+name+"("+",".join(["%s"]*len(args))+")",args)
 
 
-def scenario(db,dsn):
-    global WIRE
+def standing_fixture(db,expected):
+    """Independent synthetic static registration + actual short CF day."""
+    from app.services.assistant import release_scope_v2 as v2
+    ops=DB/"operations"
+    db.execute("set smartcampus.personal_mark_lease_install_ref='xfixvobhhzdvxajjwjlj'")
+    db.execute((ops/"personal_external_mark_minimum_lease.sql").read_text())
+    db.execute("set smartcampus.standing_cf_v2_install_ref='xfixvobhhzdvxajjwjlj'")
+    db.execute((ops/"assistant_standing_cf_day_v2.sql").read_text())
+    db.execute((ops/"assistant_standing_cf_runtime_v2.sql").read_text())
+    proof='{"schema":"ordinary-v2-standing-cf","synthetic":true}'
+    digest=lambda v:sha256(v.encode()).hexdigest()
+    now=int(time.time())-1
+    issue=Ed25519PrivateKey.generate();revoke=Ed25519PrivateKey.generate()
+    keys={"fixture-issue":PinnedPublicKey("issue",issue.public_key(),now-20,now+1800),
+          "fixture-revoke":PinnedPublicKey("revoke",revoke.public_key(),now-20,now+1800)}
+    def signed(purpose,key):
+        claim=dict(schema=2,purpose=purpose,iss=v2.ISSUER,aud=v2._AUD[purpose],sub=expected.subject,
+                   sequence=1,iat=now,nbf=now,accept_by=now+500,jti=str(uuid4()),target=expected.target_claim(),review_ref="fixture")
+        if purpose=="issue":claim["attestation_sha256"]=digest(proof)
+        enc=lambda b:base64.urlsafe_b64encode(b).rstrip(b"=").decode("ascii")
+        header=dict(alg="EdDSA",typ=v2._TYP[purpose],kid="fixture-"+purpose)
+        body=enc(v2._canon(header))+"."+enc(v2._canon(claim))
+        return body+"."+enc(key.sign(body.encode("ascii")))
+    i,r=signed("issue",issue),signed("revoke",revoke)
+    static=ga.StandingHostRelease(DEPLOY,SRC,REF,1,1,digest(i),digest(r),digest(proof),"fixture-issue","fixture-revoke")
+    db.execute("update smartcampus_private.assistant_config set rollout='off'")
+    db.execute("insert into smartcampus_private.assistant_release_approvals(deployment_id,purpose,sequence,capsule) values(%s,'issue',1,%s),(%s,'revoke',1,%s)",(DEPLOY,i,DEPLOY,r))
+    db.execute("insert into smartcampus_private.assistant_release_evidence(deployment_id,sequence,proof) values(%s,1,%s)",(DEPLOY,proof))
+    assert one(db,"select smartcampus_personal.activate_first(%s,%s,%s,1,1,now()+interval '10 minutes',true,false)",(DEPLOY,SRC,REF))==0
+    db.execute("insert into smartcampus_private.standing_cf_v2_keys values('fixture-issue','issue','active'),('fixture-revoke','revoke','active')")
+    record=dict(deployment_id=DEPLOY,source_sha=SRC,prod_ref=REF,preview_ref=expected.preview_supabase_ref,
+        issue_sequence=1,revoke_sequence=1,account_id="b"*32,credential_fingerprint="c"*64,
+        static_proof_sha256=static.static_proof_sha,issue_capsule_sha256=static.issue_capsule_sha,revoke_capsule_sha256=static.revoke_capsule_sha,
+        issue_kid=static.issue_kid,revoke_kid=static.revoke_kid,issue_not_before=now,issue_accept_by=now+500,
+        revoke_not_before=now,revoke_accept_by=now+500,writer_fence_id="synthetic-gemini-cf-fence",
+        free_dashboard_sha256=digest("synthetic-free-fixture"),dashboard_checked_at=now-10,
+        exclusive_until=now+900,prior_prod_carry_floor=927,prior_preview_carry_floor=0)
+    one(db,"select smartcampus_private.register_standing_cf_v2(%s)",(Jsonb(record),))
+    one(db,"select smartcampus_private.bind_standing_cf_runtime_v2(%s,1,1)",(DEPLOY,))
+    db.execute("""insert into smartcampus_private.assistant_provider_policy
+        (provider,model,operator,recipient_id,approved,synthetic_only,verified_free,privacy_verified,account_verified,
+        valid_until,quota_scope,max_input_tokens,context_tokens,max_output_tokens,requests_minute,requests_day,input_tokens_minute,units_day)
+        values('cloudflare','@cf/zai-org/glm-4.7-flash','cloudflare','cloudflare.glm47.flash.production-v1',true,false,true,true,true,
+            now()+interval '30 minutes','cloudflare-free',80000,131072,2000,5,100,250000,7000)""")
+    observed=int(time.time())-1;expiry=observed+9
+    day={k:record[k] for k in ("deployment_id","source_sha","prod_ref","preview_ref","issue_sequence","revoke_sequence",
+         "account_id","credential_fingerprint","static_proof_sha256","writer_fence_id")}
+    day.update(utc_day=datetime.fromtimestamp(observed,timezone.utc).strftime("%Y-%m-%d"),observed_at=observed,expires_at=expiry,
+      proof_sha256=digest("synthetic-day"),subscriptions_sha256=digest("synthetic-no-subscriptions"),preview_receipt_sha256=digest("synthetic-no-preview"),
+      prod_gross=0,preview_gross=0,prod_carry=927,preview_carry=0,preview_total=0,external_upper=0,prod_total=7000,margin=300,generation=1,
+      preview_off_verified=True,preview_expired_verified=True,preview_drained_verified=True,subscriptions_complete_empty=True)
+    db.execute("set role smartcampus_cf_day_v2_writer")
+    assert one(db,"select smartcampus_private.apply_standing_cf_day_v2(%s)",(Jsonb(day),))==1
+    db.execute("reset role")
+    db.execute("update smartcampus_private.assistant_config set rollout='all'")
+    return static,issue,keys,expiry
+
+
+def scenario(db,dsn,standing=False):
+    global WIRE,REF,QUOTE,TEXT,QHASH
+    if standing:
+        QUOTE="COURSE ASSESSMENT CRITERIA\nQuizzes | 35%\nFinal examination: Project | 25%"
+        TEXT=sha256(QUOTE.encode()).hexdigest();QHASH=sha256((LOC+"\0"+QUOTE).encode()).hexdigest()
     adult.install(db)
     db.execute((DB/"operations/personal_external_meter_candidate.sql").read_text())
     users=[adult.account(db,f"gemini-main-{i}") for i in range(29)]
@@ -76,18 +140,62 @@ def scenario(db,dsn):
     cohort=sha256(",".join(sorted(c["sub"] for c in users)).encode()).hexdigest()
     db.execute((DB/"operations/workspace_adult_audience_v1.sql").read_text())
     db.execute("select smartcampus_private.activate_workspace_adult_audience(%s,29,%s,%s)",(cutoff,cohort,"e"*64))
-    db.execute("update smartcampus_private.assistant_config set rollout='all'")
-    db.execute("insert into smartcampus_private.assistant_release_approvals(deployment_id,purpose,sequence,capsule) values(%s,'issue',1,'aw.Yg.Yw'),(%s,'revoke',1,'aw.Yg.Yw')",(DEPLOY,DEPLOY))
-    assert one(db,"select smartcampus_personal.activate_first(%s,%s,%s,1,1,now()+interval '10 minutes',true,false)",(DEPLOY,SRC,REF))==0
+    static=None; signing_key=None; standing_keys=None; expected=None
+    if standing:
+        # Exact native Standing V2 installer requires production reference;
+        # this is a disposable Unix-only cluster with synthetic identities
+        # already seeded via the explicit fixture branch BEFORE changing it.
+        assert one(db,"select inet_server_addr() is null")
+        REF="xfixvobhhzdvxajjwjlj"; pre="tuzspnktaesibhpecrzo"
+        issuer=f"https://{REF}.supabase.co/auth/v1"
+        db.execute("update smartcampus_private.production_admission set issuer=%s",(issuer,))
+        for c in users:c["iss"]=issuer
+        expected=DeploymentIdentity("team_fixture123","prj_fixture123",DEPLOY,"smartcampus-backend-abcdefghi-yerassyl-clous-projects.vercel.app",
+            "1234567","main",SRC,REF,pre,str(uuid4()),"fixture")
+        static,signing_key,standing_keys,cf_expiry=standing_fixture(db,expected)
+    else:
+        db.execute("update smartcampus_private.assistant_config set rollout='all'")
+        db.execute("insert into smartcampus_private.assistant_release_approvals(deployment_id,purpose,sequence,capsule) values(%s,'issue',1,'aw.Yg.Yw'),(%s,'revoke',1,'aw.Yg.Yw')",(DEPLOY,DEPLOY))
+        assert one(db,"select smartcampus_personal.activate_first(%s,%s,%s,1,1,now()+interval '10 minutes',true,false)",(DEPLOY,SRC,REF))==0
     db.execute((DB/"operations/gemini_main_auto_held.sql").read_text())
+    if standing:
+        db.execute("set smartcampus.gemini_main_standing_v2_install_ref='xfixvobhhzdvxajjwjlj'")
+        db.execute((DB/"operations/gemini_main_standing_v2_held.sql").read_text())
+        time.sleep(max(0,cf_expiry-time.time()+0.1))
+        assert one(db,"select valid_until<=clock_timestamp() from smartcampus_personal.activation")
+        role(db,users[0])
+        assert not one(db,"select smartcampus_private.standing_cf_day_v2_current(%s,%s,%s,1,1,%s,1)",(DEPLOY,SRC,REF,cf_expiry))
+        assert native(db,"standing_base",(Jsonb(static.native()),))
+        assert not native(db,"standing_base",(Jsonb(dict(static.native(),static_proof="0"*64)),))
+        db.execute("reset role")
+        # Actual canonical registration signature verification and native
+        # exact static mount, with only synthetic host/DB transport stubs.
+        import app.data.workspace_pg as wsp
+        from app.services.assistant.standing_runtime_v2 import StandingProductionResolver
+        from psycopg.rows import dict_row
+        previous=wsp.transaction
+        @contextmanager
+        def tx(actor,consent=True):
+            assert actor==users[0]["sub"] and consent is True
+            with db.transaction():
+                role(db,users[0]); old=db.row_factory;db.row_factory=dict_row
+                try:yield db
+                finally:db.row_factory=old;db.execute("reset role")
+        r=object.__new__(StandingProductionResolver)
+        r._verified_host=lambda: True;r._expected=expected;r._keyring=standing_keys
+        r._env={"SMARTCAMPUS_ASSISTANT_PRODUCTION_GATE":ga.STANDING_MODE}
+        wsp.transaction=tx
+        try:assert ga.verify_main_host_release(r,users[0]["sub"])==static
+        finally:wsp.transaction=previous
+        print("PASS actual native expired CF day denies CF; independently signed static host scope remains eligible for separate Gemini; wrong static digest denied")
     assert one(db,"select count(*) from sc_gemini_main.project")==0
-    for ts,expected in (("2026-12-24T18:59:59Z","2026-12-24T19:00:00+00:00"),
+    for ts,expected_reset in (("2026-12-24T18:59:59Z","2026-12-24T19:00:00+00:00"),
                         ("2026-12-24T19:00:00Z","2026-12-25T19:00:00+00:00")):
-        assert one(db,"select smartcampus_personal.next_reset(%s::timestamptz)",(ts,)).astimezone(timezone.utc).isoformat()==expected
-    for ts,expected in (("2026-12-24T19:00:00Z","2026-12-25T08:00:00+00:00"),
+        assert one(db,"select smartcampus_personal.next_reset(%s::timestamptz)",(ts,)).astimezone(timezone.utc).isoformat()==expected_reset
+    for ts,expected_reset in (("2026-12-24T19:00:00Z","2026-12-25T08:00:00+00:00"),
                         ("2026-12-25T08:00:00Z","2026-12-26T08:00:00+00:00"),
                         ("2026-03-08T12:00:00Z","2026-03-09T07:00:00+00:00")):
-        assert one(db,"select ends_at from sc_gemini_main.pacific_window(%s::timestamptz)",(ts,)).astimezone(timezone.utc).isoformat()==expected
+        assert one(db,"select ends_at from sc_gemini_main.pacific_window(%s::timestamptz)",(ts,)).astimezone(timezone.utc).isoformat()==expected_reset
     print("PASS native independent Almaty/Pacific reset boundaries and DST")
     for r in ("anon","authenticated","service_role","smartcampus_workspace_api"):
         assert not one(db,"select has_table_privilege(%s,'sc_gemini_main.egress','SELECT,INSERT,UPDATE,DELETE,TRUNCATE')",(r,))
@@ -101,9 +209,9 @@ def scenario(db,dsn):
     frontend="dpl_GeminiFrontendFixture1"; frontend_sha="c"*40
     original_projection=[dict(ordinal=1,topic="grading",chunk_index=0,locator=LOC,start=0,end=len(QUOTE),hash=QHASH)]
     projection=ga.projection_pin(original_projection)
-    expected=DeploymentIdentity("team_fixture123","prj_fixture123",DEPLOY,"smartcampus-backend-abcdefghi-yerassyl-clous-projects.vercel.app",
+    expected=expected or DeploymentIdentity("team_fixture123","prj_fixture123",DEPLOY,"smartcampus-backend-abcdefghi-yerassyl-clous-projects.vercel.app",
         "1234567","main",SRC,REF,adult.PREVIEW.split("//")[1].split(".")[0],str(uuid4()),"fixture")
-    release=ReleaseSequencePin(DEPLOY,1,1,expiry)
+    release=static if standing else ReleaseSequencePin(DEPLOY,1,1,expiry)
     manifest={**ga.FIXED, "project_pin":"1"*64,"credential_pin":"2"*64,
         "eligibility_evidence_pin":"3"*64,"quota_evidence_pin":"4"*64,"preview_fence_evidence_pin":"5"*64,
         "region_edge_evidence_pin":"6"*64,"region_key_pin":"7"*64,"frontend_deployment":frontend,
@@ -111,11 +219,12 @@ def scenario(db,dsn):
         "opening_day":datetime.fromtimestamp(now,__import__("zoneinfo").ZoneInfo("America/Los_Angeles")).date().isoformat(),
         "opening_used_upper":0,"catalog":[dict(source_sha=ORIG,text_sha=TEXT,rights_pin="4"*64,projection_pin=projection)],
         "canonical_issue":1,"canonical_revoke":1}
+    if standing:manifest.update(schema="gemini-main-free-public-excerpts-v3-standing",**static.manifest_fields())
     raw=ga.canonical(manifest);manifest_sha=sha256(raw.encode("ascii")).hexdigest()
-    key=Ed25519PrivateKey.generate();keys={"fixture-issue":PinnedPublicKey("issue",key.public_key(),now-10,now+600)}
-    claims=dict(iss=ga.ISSUER,aud=ga.AUDIENCE,sub=expected.subject,iat=now,nbf=now,exp=expiry,jti=str(uuid4()),schema=1,
+    key=signing_key or Ed25519PrivateKey.generate();keys=standing_keys or {"fixture-issue":PinnedPublicKey("issue",key.public_key(),now-10,now+600)}
+    claims=dict(iss=ga.ISSUER,aud=ga.STANDING_AUDIENCE if standing else ga.AUDIENCE,sub=expected.subject,iat=now,nbf=now,exp=expiry,jti=str(uuid4()),schema=1,
         purpose=ga.PURPOSE,sequence=1,target=expected.target_claim(),review_ref="fixture",manifest_sha256=manifest_sha)
-    capsule=jwt.encode(claims,key,algorithm="EdDSA",headers={"typ":ga.TYPE,"kid":"fixture-issue"})
+    capsule=jwt.encode(claims,key,algorithm="EdDSA",headers={"typ":ga.STANDING_TYPE if standing else ga.TYPE,"kid":"fixture-issue"})
     capsule_sha=sha256(capsule.encode("ascii")).hexdigest()
     grant=ga.verify_grant(dict(sequence=1,disabled=False,capsule=capsule,manifest=raw),expected=expected,
                           release=release,public_keys=keys,now=now)
@@ -124,6 +233,7 @@ def scenario(db,dsn):
                (DEPLOY,capsule,raw,capsule_sha,manifest_sha,expiry))
     base_target=dict(deployment=DEPLOY,sha=SRC,db=REF,issue=1,revoke=1,expires=expiry,
                      provider_seq=1,provider_manifest=manifest_sha,provider_capsule=capsule_sha)
+    if standing:base_target["standing"]=static.native()
     db.execute("""insert into sc_gemini_main.project(singleton,project_pin,credential_pin,approval_pin,deployment,source_sha,db_ref,issue_seq,revoke_seq,enabled,
     whole_client_adult_professional_verified,free_unbilled_verified,single_project_writer_verified,prior_usage_reconciled,terms_version,
     checked_at,valid_until,opened_at,opening_day,opening_used_upper,opening_65s_quiet_verified)
@@ -132,14 +242,16 @@ def scenario(db,dsn):
     ("1"*64,"2"*64,manifest_sha,DEPLOY,SRC,REF,now,now))
     db.execute("insert into sc_gemini_main.edition values(%s,%s,%s,%s,true,now()+interval '9 minutes',null)",(ORIG,TEXT,"4"*64,projection))
     db.execute("insert into sc_gemini_main.fact values(%s,%s,1,'grading',0,%s,0,%s,%s)",(ORIG,TEXT,LOC,len(QUOTE),QHASH))
-    auth_proof=Jsonb({"sequence":grant.sequence,"manifest":grant.manifest_sha,"capsule":grant.capsule_sha})
+    auth={"sequence":grant.sequence,"manifest":grant.manifest_sha,"capsule":grant.capsule_sha}
+    if standing:auth["standing"]=static.native()
+    auth_proof=Jsonb(auth)
     def consent_args(accepted,key,rev,proof=True):
         return ("workspace-gemini-free-v1",accepted,key,rev,auth_proof if accepted and proof else None)
     def choose(accepted,key,rev,proof=True):
         return native(db,"consent",consent_args(accepted,key,rev,proof))
     def revision():
         return native(db,"consent_state",())["revision"]
-    requests=[]; payloads=[]; regions=[]; consent_keys=[]
+    requests=[]; payloads=[]; regions=[]; consent_keys=[]; auto_bodies=[]; parent_keys=[]; parent_fps=[]
     for c in users:
         actor=c["sub"]
         course,thread,doc,chunk,turn,key,child=[uuid4() for _ in range(7)]
@@ -152,10 +264,12 @@ def scenario(db,dsn):
                                 source_sha256=ORIG,expected_text_sha256=TEXT,expected_chunk_count=1)
         payload=AssistantQuestion(question="What is the grading breakdown?",locale="en",document_id=str(doc))
         fp=_hash(["POST",f"/api/v2/threads/{thread}/assistant/messages",payload.model_dump(mode="json")])
+        body=AutoQuestion(question=payload.question,locale="en",document_id=None if len(requests)%2==0 else str(doc))
+        parent_fp=_fp(thread,body)
         db.execute("""insert into smartcampus_private.auto_chat_turns(id,owner_key,thread_id,request_key,child_key,fingerprint,child_fingerprint,document_id,
           source_fingerprint,question,locale,state,route,next_action,budget) values(%s,%s,%s,%s,%s,%s,%s,%s,%s,
           'What is the grading breakdown?','en','generating','external','check_status','unknown')""",
-          (turn,actor,thread,key,child,"6"*64,fp,doc,source.fingerprint))
+          (turn,actor,thread,key,child,parent_fp,fp,doc,source.fingerprint))
         region=ga.Region(UUID(c["session_id"]),sha256(uuid4().bytes).hexdigest(),frontend,frontend_sha,"KZ",now,now+90)
         target=Jsonb({**base_target,"region_proof":region.evidence_pin})
         role(db,c)
@@ -182,12 +296,29 @@ def scenario(db,dsn):
         assert native(db,"scope",args)==scope
         db.execute("reset role")
         requests.append((c,args,scope,sha256(uuid4().bytes).hexdigest()))
-        payloads.append(payload);regions.append(region)
+        payloads.append(payload);regions.append(region);auto_bodies.append(body);parent_keys.append(key);parent_fps.append(parent_fp)
     # Exact foreign parent, revoked Google notice, stale region, mismatched
     # target and wrong quote rights denied; no marker created.
     c,args,s,cap=requests[0]
     role(db,users[1]); assert native(db,"scope",args) is None
     role(db,c); assert native(db,"scope",(*args[:-1],Jsonb(dict(args[-1].obj,sha="0"*40)))) is None
+    if standing:
+        wrong=dict(args[-1].obj);wrong["standing"]=dict(static.native(),issue_capsule="0"*64)
+        assert native(db,"scope",(*args[:-1],Jsonb(wrong))) is None
+        unst=dict(args[-1].obj);del unst["standing"]
+        assert native(db,"scope",(*args[:-1],Jsonb(unst))) is None
+        db.execute("reset role");db.execute("begin")
+        db.execute("select smartcampus_personal.pause()")
+        role(db,c);assert native(db,"scope",args) is None
+        db.execute("reset role");db.execute("rollback")
+        db.execute("begin");db.execute("update smartcampus_private.assistant_config set rollout='off'")
+        role(db,c);assert native(db,"scope",args) is None
+        db.execute("reset role");db.execute("rollback")
+        db.execute("begin");db.execute("update smartcampus_private.standing_cf_v2_keys set key_state='revoked' where kid='fixture-issue'")
+        role(db,c);assert native(db,"scope",args) is None
+        db.execute("reset role");db.execute("rollback");role(db,c)
+        assert native(db,"scope",args)==s
+        print("PASS native wrong static pin, absent V2 target, global pause, rollout OFF and revoked static key denied")
     withdrawal_key=uuid4()
     result=choose(False,withdrawal_key,1)
     assert result["result"]=="applied" and result["state"]["accepted"] is False and result["state"]["revision"]==2
@@ -253,6 +384,8 @@ def scenario(db,dsn):
     for pos,i in enumerate(accepted):
         c,args,s,cap=requests[i];receipt=results[i][1]
         role(db,c)
+        local_args=(*args[:-1],parent_keys[i],parent_fps[i])
+        assert native(db,"close_local",local_args) is None  # marked, not settled
         if pos==1:
             assert choose(False,uuid4(),revision())["result"]=="applied"
             assert native(db,"claim",(*args,Jsonb(s),receipt,cap,WIRE)) is None
@@ -261,6 +394,7 @@ def scenario(db,dsn):
             claim=native(db,"claim",(*args,Jsonb(s),receipt,cap,WIRE))
             assert claim is not None
             assert native(db,"live",(*args,Jsonb(s),receipt,cap,WIRE))
+            assert native(db,"close_local",local_args) is None  # claimed, not settled
             phase="unknown" if pos==2 else "known"
             assert native(db,"settle",(args[0],receipt,cap,WIRE,phase,"a"*64))
         db.execute("reset role")
@@ -272,22 +406,57 @@ def scenario(db,dsn):
     c,args,s,cap=requests[not_marked]; role(db,c)
     assert native(db,"mark",(*args,Jsonb(s),cap,WIRE,input_bound,512))[0]=="project_unresolved"
     db.execute("reset role")
-    i=accepted[2]; c,args,s,cap=requests[i];receipt=results[i][1]
-    role(db,c)
-    assert not native(db,"publishable",(*args,Jsonb(s),receipt,cap,WIRE))
-    assert native(db,"close_local",args[:-1])=="unknown"
-    assert native(db,"close_local",args[:-1]) is None
-    db.execute("reset role")
-    i=accepted[0]; c,args,s,cap=requests[i];receipt=results[i][1]
-    role(db,c)
-    assert native(db,"mark",(*args,Jsonb(s),cap,WIRE,input_bound,512))[0]=="already_marked"
-    assert native(db,"claim",(*args,Jsonb(s),receipt,cap,WIRE)) is None
-    assert native(db,"publishable",(*args,Jsonb(s),receipt,cap,WIRE))
-    assert native(db,"close_local",args[:-1])=="external_metered"
-    assert not native(db,"publishable",(*args,Jsonb(s),receipt,cap,WIRE))
-    assert native(db,"close_local",args[:-1]) is None
-    db.execute("reset role")
-    print("PASS 29 concurrent local native markers: 13 admitted, 16 project-limit, 13 shared personal debits; revoke-before-claim not_sent retained, unknown freeze/local-only, duplicate claim denied, local fence closes publisher")
+    # Actual same-source marked local publication, known and settled unknown
+    # budget distinct. Wrong actor, parent key/fp, changed source and replay
+    # cannot create a message or reopen the external child.
+    from psycopg.rows import dict_row
+    previous_transaction=mainlane.transaction
+    for i,budget in ((accepted[2],"unknown"),(accepted[0],"external_metered")):
+        c,args,s,cap=requests[i];receipt=results[i][1];payload=payloads[i]
+        pin=AutoSourcePin(UUID(c["sub"]),args[0],args[1],args[2],args[3],args[4],args[5])
+        close_args=(*args[:-1],parent_keys[i],parent_fps[i])
+        role(db,next(u for u in users if u is not c));assert native(db,"close_local",close_args) is None
+        role(db,c)
+        assert native(db,"close_local",(*args[:-1],uuid4(),parent_fps[i])) is None
+        assert native(db,"close_local",(*args[:-1],parent_keys[i],"0"*64)) is None
+        assert native(db,"mark",(*args,Jsonb(s),cap,WIRE,input_bound,512))[0]=="already_marked"
+        assert native(db,"claim",(*args,Jsonb(s),receipt,cap,WIRE)) is None
+        assert bool(native(db,"publishable",(*args,Jsonb(s),receipt,cap,WIRE)))==(budget=="external_metered")
+        db.execute("reset role")
+        @contextmanager
+        def marked_tx(actor,consent=True):
+            assert str(actor)==c["sub"] and consent is True
+            with psycopg.connect(**dsn,autocommit=True,row_factory=dict_row) as b:
+                with b.transaction():
+                    role(b,c);yield b
+        mainlane.transaction=marked_tx
+        try:
+            repo=mainlane.Repository(c["sub"],pin,payload,args[-1].obj,grant,regions[i],body=auto_bodies[i],parent_key=parent_keys[i])
+            # Source origin drift: exact locked fresh fingerprint no longer
+            # matches and close fence rolls back. Only disposable fixture data.
+            db.execute("update public.documents set source_sha256=%s where id=%s",("f"*64,args[3]))
+            try:repo.local()
+            except RuntimeError as exc:assert str(exc)=="gemini_local_source_changed"
+            else:raise AssertionError("source drift accepted")
+            assert not one(db,"select local_closed from sc_gemini_main.egress where turn=%s",(args[0],))
+            db.execute("update public.documents set source_sha256=%s where id=%s",(ORIG,args[3]))
+            assert repo.local() is True
+            assert repo.local() is False
+        finally:mainlane.transaction=previous_transaction
+        row=db.execute("select state,route,budget,error_code,assistant_message_id from smartcampus_private.auto_chat_turns where id=%s",(args[0],)).fetchone()
+        assert row[:4]==(("completed","local",budget,None) if standing else ("rejected","external",budget,"auto_no_evidence")),row
+        assert one(db,"select local_closed from sc_gemini_main.egress where turn=%s",(args[0],))
+        assert one(db,"select count(*) from public.messages where owner_key=%s and thread_id=%s",(c["sub"],args[1]))==(2 if standing else 0)
+        if standing:
+            msg=row[4];answer_text=one(db,"select content from public.messages where id=%s",(msg,))
+            assert "local search, no new AI request" in answer_text and "35%" in answer_text and "25%" in answer_text and "full breakdown" in answer_text
+            assert one(db,"select count(*) from public.message_citations where message_id=%s and document_id=%s",(msg,args[3]))==1
+            assert one(db,"select count(*) from smartcampus_private.assistant_message_metadata where message_id=%s",(msg,))==0
+        role(db,c);assert native(db,"close_local",close_args) is None
+        assert not native(db,"publishable",(*args,Jsonb(s),receipt,cap,WIRE));db.execute("reset role")
+    assert one(db,"select count(*) from smartcampus_personal.attempt where provider='gemini'")==13
+    assert one(db,"select count(*) from sc_gemini_main.egress where phase='unknown'")==1
+    print("PASS actual marked same-parent local"+(" partial history/strict citation" if standing else " no-evidence terminal without fabricated history")+"; known/settled unknown retain budget, wrong actor/key/fp/source denied, in-flight deny, replay no duplicate/second sender")
     # Real existing runtime canonical message writer, native publishable guard
     # and exact parent binding in one transaction, only the provider response
     # is a synthetic typed result. No hosted DSN or provider transport.
@@ -305,7 +474,7 @@ def scenario(db,dsn):
     previous_transaction=mainlane.transaction
     mainlane.transaction=local_transaction
     try:
-        repo=mainlane.Repository(c["sub"],pin,payload,args[-1].obj,grant,regions[i])
+        repo=mainlane.Repository(c["sub"],pin,payload,args[-1].obj,grant,regions[i],body=auto_bodies[i],parent_key=parent_keys[i])
         current,source=repo.current()
         plan=mainlane.prepare(current,source,pin,payload,now=int(time.time()),grant=grant)
         assert plan and current==s
@@ -372,7 +541,7 @@ def main():
             with psycopg.connect(**dsn,autocommit=True) as db:
                 assert one(db,"select inet_server_addr() is null")
                 assert Path(one(db,"show data_directory")).resolve()==data.resolve()
-                scenario(db,dsn)
+                scenario(db,dsn,standing="--standing" in sys.argv[1:])
         finally: cmd("pg_ctl","-D",data,"-m","fast","-w","stop")
     print("PASS disposable socket-only cleanup")
 if __name__=="__main__":main()

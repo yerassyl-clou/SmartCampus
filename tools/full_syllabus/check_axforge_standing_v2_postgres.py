@@ -130,6 +130,8 @@ def fixture_parts():
       update smartcampus_private.axp_account set paused=true;""")
     parts.append("set smartcampus.axforge_standing_install_ref='xfixvobhhzdvxajjwjlj';"+(DB/"operations/axforge_public_standing_base_v2_candidate.sql").read_text())
     parts.append(check("not (select standing_mode from smartcampus_private.axp_consent) and not exists(select from smartcampus_private.axp_charge)","forward mount preserves old V1 consent and zero charging"))
+    parts.append(check("not has_function_privilege('smartcampus_workspace_api','smartcampus_private.axp_write_consent_internal(uuid,uuid,boolean,jsonb)','EXECUTE') and not has_table_privilege('smartcampus_workspace_api','smartcampus_private.axp_consent_cursor','INSERT,UPDATE,DELETE') and not has_table_privilege('smartcampus_workspace_api','smartcampus_private.axp_consent_revision_event','INSERT,UPDATE,DELETE')","internal legacy positive and native cursor/receipt DML inaccessible"))
+
     nd="dpl_SyntheticAxStanding42"; issue="aw.Yg.Yw"; rev="YQ.Yg.Yw"
     proof='{"schema":"ordinary-v2-standing-cf","synthetic":true}'
     digest=lambda x:sha256(x.encode()).hexdigest()
@@ -169,23 +171,40 @@ def fixture_parts():
         select '{nd}',purpose,sequence,disabled,capsule,manifest from smartcampus_private.axp_authorization
         where dpl='{dp}' and ((purpose='issue' and sequence=2) or (purpose='revoke' and sequence=1));
       select set_config('fixture.standing_guard',({g}||jsonb_build_object(
-        'dpl','{nd}','base_mode','standing-v2','base_generation',1,'base_revoke_sha','{digest(rev)}',
-        'base_expires',floor(extract(epoch from now()))::bigint+600))::text,false);
+        'dpl','{nd}','base_mode','standing-v2-static','base_issue_sha','{digest(issue)}','base_revoke_sha','{digest(rev)}',
+        'base_expires',(select (manifest::jsonb->>'expires_at')::bigint from smartcampus_private.axp_authorization where (dpl,purpose,sequence)=('{nd}','issue',2)),
+        'ax_expires',(select (manifest::jsonb->>'expires_at')::bigint from smartcampus_private.axp_authorization where (dpl,purpose,sequence)=('{nd}','issue',2))))::text,false);
       select set_config('fixture.day',({js(day)}||jsonb_build_object('utc_day',to_char(now() at time zone 'UTC','YYYY-MM-DD'),
         'observed_at',floor(extract(epoch from now()))::bigint-1,
-        'expires_at',(current_setting('fixture.standing_guard')::jsonb->>'base_expires')::bigint))::text,false);""")
+        'expires_at',floor(extract(epoch from now()))::bigint+600))::text,false);""")
     sg="current_setting('fixture.standing_guard')::jsonb"
-    rg=f"({sg}-array['base_issue','base_expires','ax_issue','ax_revoke','ax_expires','approval_sha','notice_sha','base_generation'])"
-    parts.append(role+check(f"not smartcampus_private.axforge_public_admission_available('{t}',{sg})","cold standing day denies positive Ax admission"))
+    rg=f"({sg}-array['base_issue','base_expires','ax_issue','ax_revoke','ax_expires','approval_sha','notice_sha','base_issue_sha'])"
+    parts.append(role+check(f"not smartcampus_private.axforge_public_admission_available('{t}',{sg})","cold paused Ax lane denies positive admission"))
     parts.append(role+check(f"smartcampus_private.write_axforge_public_consent('{t}','09819623-8e9e-4ed9-9f54-a389716d1ab1',false,{rg})='revoked'","cold standing static revoke independent of day and positive gate"))
+    parts.append("""update smartcampus_private.assistant_config set rollout='all';
+       update smartcampus_private.axp_account set paused=false;
+       update smartcampus_personal.lane_control set paused=false where provider='axforge';""")
+    parts.append(role+check(f"smartcampus_private.axforge_public_admission_available('{t}',{sg})","independently signed Ax available before any Cloudflare daily proof"))
+    parts.append("update smartcampus_private.assistant_config set rollout='off'")
     parts.append("""set local role smartcampus_cf_day_v2_writer;
        select smartcampus_private.apply_standing_cf_day_v2(current_setting('fixture.day')::jsonb);""")
     parts.append("""update smartcampus_private.assistant_config set rollout='all';
        update smartcampus_private.axp_account set paused=false;
        update smartcampus_personal.lane_control set paused=false where provider='axforge';""")
     parts.append(role+check(f"smartcampus_private.axforge_public_admission_available('{t}',{sg})","fresh standing base and independent native Ax grant"))
-    parts.append(role+check(f"not smartcampus_private.axforge_public_admission_available('{t}',{sg}||jsonb_build_object('base_generation',2)) and not smartcampus_private.axforge_public_admission_available('{t}',{sg}-array['base_mode','base_generation','base_revoke_sha']) and not smartcampus_private.axforge_public_admission_available('{t}',{sg}||jsonb_build_object('base_revoke_sha',repeat('0',64)))","wrong mode, generation, digest deny"))
-    parts.append(role+check(f"smartcampus_private.write_axforge_public_consent('{t}','09819623-8e9e-4ed9-9f54-a389716d1ab2',true,{sg})='accepted'","fresh explicit Ax consent"))
+    parts.append(role+check(f"not smartcampus_private.axforge_public_admission_available('{t}',{sg}||jsonb_build_object('base_generation',2)) and not smartcampus_private.axforge_public_admission_available('{t}',{sg}-array['base_mode','base_issue_sha','base_revoke_sha']) and not smartcampus_private.axforge_public_admission_available('{t}',{sg}||jsonb_build_object('base_revoke_sha',repeat('0',64)))","wrong mode, injected CF generation, digest deny"))
+    parts.append("set local role smartcampus_cf_day_v2_writer; select smartcampus_private.invalidate_standing_cf_day_v2(repeat('b',32),1,'evidence_unavailable',repeat('f',64));")
+    parts.append(role+check(f"smartcampus_private.axforge_public_admission_available('{t}',{sg}) and (select document_id is not null from smartcampus_private.read_axforge_public_scope('{t}','{nd}','{sha}','{REF}'))","CF invalidated/expired independent Ax admission and own source remain available"))
+    parts.append(role+check(f"smartcampus_private.axforge_public_consent_revision('{t}')=1","cold withdrawal advanced owner-thread durable revision"))
+    parts.append(role+check(f"smartcampus_private.write_axforge_public_consent_revision('{t}','09819623-8e9e-4ed9-9f54-a389716d1aa0',true,{sg},0)='operation_conflict' and smartcampus_private.axforge_public_consent_revision('{t}')=1","delayed unseen accept after newer withdrawal denied"))
+    parts.append(role+check(f"smartcampus_private.write_axforge_public_consent('{t}','09819623-8e9e-4ed9-9f54-a389716d1aa1',true,{sg})='route_unverified'","old direct positive signature denied"))
+    parts.append(role+check(f"smartcampus_private.write_axforge_public_consent_revision('{t}','09819623-8e9e-4ed9-9f54-a389716d1ab2',true,{sg},1)='accepted' and smartcampus_private.axforge_public_consent_revision('{t}')=2","fresh explicit Ax consent with latest observed revision"))
+    parts.append(role+check(f"smartcampus_private.write_axforge_public_consent_revision('{t}','09819623-8e9e-4ed9-9f54-a389716d1ab2',true,{sg},1)='accepted' and smartcampus_private.axforge_public_consent_revision('{t}')=2","exact acceptance replay does not reapply"))
+    parts.append(role+check(f"smartcampus_private.write_axforge_public_consent('{t}','09819623-8e9e-4ed9-9f54-a389716d1ab1',false,{rg})='operation_conflict' and smartcampus_private.axforge_public_consent_revision('{t}')=2","old withdrawal replay cannot overwrite newer explicit consent"))
+    parts.append("insert into public.threads(id,owner_key,course_id,title) values('1242d338-b9d1-446b-aafb-fe295729cc72','b4f00ec9-00c7-46e2-9101-e07bf540851d','69377b6d-eb5d-4e2d-807d-b57439bf15df','Synthetic blank thread')")
+    parts.append(role+check(f"smartcampus_private.write_axforge_public_consent_revision('1242d338-b9d1-446b-aafb-fe295729cc72','09819623-8e9e-4ed9-9f54-a389716d1ac1',false,{rg},0)='revoked' and smartcampus_private.axforge_public_consent_revision('1242d338-b9d1-446b-aafb-fe295729cc72')=1 and smartcampus_private.axforge_public_consent_revision('{t}')=2","withdrawal with no existing vote fences empty owner-thread independently"))
+    parts.append(role+check(f"smartcampus_private.write_axforge_public_consent_revision('1242d338-b9d1-446b-aafb-fe295729cc72','09819623-8e9e-4ed9-9f54-a389716d1ac2',true,{sg},0)='operation_conflict'","empty-thread delayed accept denied by cursor"))
+
     parts.append(role+f"""do $c$ declare r record; begin
       select * into r from smartcampus_private.claim_axforge_public_operation('{t}','3537c6e5-0b97-4834-98d6-3464a10260cf','objective','en',{sg});
       if r.result<>'newly_claimed' then raise exception 'standing claim %',r.result;end if;
@@ -193,7 +212,7 @@ def fixture_parts():
     parts.append(check("standing_base is not null" .replace("standing_base","(select standing_base from smartcampus_private.axp_turn where operation_id=current_setting('fixture.op')::uuid)"),"operation frozen binding"))
     op="current_setting('fixture.op')::uuid"
     parts.append(role+check(f"smartcampus_private.prior_axforge_public_admission({op},{sg})='explicit_public_route_before_any_mark'","exact prior admission"))
-    parts.append(role+check(f"(select result from smartcampus_private.mark_axforge_public({op},{sg}||jsonb_build_object('base_generation',2),repeat('c',64),1012,384))<>'newly_marked'","wrong generation cannot mark"))
+    parts.append(role+check(f"(select result from smartcampus_private.mark_axforge_public({op},{sg}||jsonb_build_object('base_generation',2),repeat('c',64),1012,384))<>'newly_marked'","injected CF generation cannot mark"))
     parts.append(check("not exists(select from smartcampus_private.axp_charge) and not exists(select from smartcampus_personal.attempt)","zero charge after rejected mark"))
     # Remaining serialized mark/revoke stages are also usable as a real two-
     # session race when the disposable socket capability is available.
@@ -208,10 +227,16 @@ def final_parts():
       if not smartcampus_private.live_axforge_public({op},r.receipt,{sg},repeat('c',64)) then raise exception 'wire grant absent'; end if;
       end $mark$;""")
     parts.append(check("(select count(*) from smartcampus_private.axp_charge)=1 and (select count(*) from smartcampus_personal.attempt)=1 and not exists(select from smartcampus_private.assistant_attempts)","one shared personal and separate Ax charge, no generic attempt"))
-    parts.append("set local role smartcampus_cf_day_v2_writer; select smartcampus_private.invalidate_standing_cf_day_v2(repeat('b',32),1,'evidence_unavailable',repeat('f',64));")
-    parts.append(role+check(f"not smartcampus_private.live_axforge_public({op},current_setting('fixture.receipt')::uuid,{sg},repeat('c',64))","invalidated current day blocks marked wire"))
-    parts.append(role+check(f"smartcampus_private.write_axforge_public_consent('{t}','09819623-8e9e-4ed9-9f54-a389716d1ab3',false,{rg})='revoked'","withdrawal after mark"))
+    parts.append(role+check(f"smartcampus_private.live_axforge_public({op},current_setting('fixture.receipt')::uuid,{sg},repeat('c',64))","invalidated CF day does not block independently marked Ax wire"))
+    parts.append("select smartcampus_personal.pause()")
+    parts.append(role+check(f"not smartcampus_private.live_axforge_public({op},current_setting('fixture.receipt')::uuid,{sg},repeat('c',64))","global owner pause blocks marked Ax wire"))
+    parts.append(role+check(f"(select withdrawable and consent_revision=2 from smartcampus_private.axforge_public_privacy_status('{t}',{rg}))","privacy-only read remains live with global pause and expired CF day"))
+    parts.append(role+check(f"not exists(select from smartcampus_private.axforge_public_privacy_status('55555555-5555-4555-8555-555555555555',{rg})) and not exists(select from smartcampus_private.axforge_public_privacy_status('{t}',{rg}||jsonb_build_object('base_revoke_sha',repeat('0',64))))","privacy unknown thread and invalid static revoke denied"))
+
+    parts.append(role+check(f"smartcampus_private.write_axforge_public_consent_revision('{t}','09819623-8e9e-4ed9-9f54-a389716d1ab3',false,{rg},2)='revoked'","withdrawal after mark"))
     parts.append(role+check(f"not smartcampus_private.live_axforge_public({op},current_setting('fixture.receipt')::uuid,{sg},repeat('c',64))","revocation blocks wire"))
+    parts.append(role+check(f"(select not withdrawable and consent_revision=3 from smartcampus_private.axforge_public_privacy_status('{t}',{rg}))","cold privacy status confirms revocation and latest durable revision"))
+
     parts.append(check("(select count(*) from smartcampus_private.axp_charge)=1 and (select count(*) from smartcampus_personal.attempt)=1","withdrawal preserves charge"))
     return parts
 
@@ -232,7 +257,7 @@ def race(db,connect):
                 if kind=="mark":
                     return conn.execute("select result,receipt from smartcampus_private.mark_axforge_public(%s,%s::jsonb,repeat('c',64),1012,384)",
                          (operation,json.dumps(guard))).fetchone()
-                return val(conn,"select smartcampus_private.write_axforge_public_consent(%s,'09819623-8e9e-4ed9-9f54-a389716d1ab3',false,%s::jsonb)",
+                return val(conn,"select smartcampus_private.write_axforge_public_consent_revision(%s,'09819623-8e9e-4ed9-9f54-a389716d1ab3',false,%s::jsonb,2)",
                           (t,json.dumps(revoke)))
     with ThreadPoolExecutor(max_workers=2) as pool:
         marked,withdrawn=list(pool.map(actor_worker,("mark","withdraw")))

@@ -51,9 +51,10 @@ if service:
         # Gemini runtime flag/provider policy is disabled. No API sender here.
         from .gemini_main_consent import router as gemini_main_consent_router
         api.include_router(gemini_main_consent_router)
-        if os.getenv("SMARTCAMPUS_ASSISTANT_AXFORGE_PUBLIC_GATE") == "signed-public-edition-v1":
-            from ...services.assistant.axforge_public_bootstrap import bind_public_axforge
-            bind_public_axforge(api,os.environ)
+        # Canonical privacy-only route remains mounted across an Ax wire OFF.
+        # The binder independently verifies the exact production tenant/host.
+        from ...services.assistant.axforge_public_bootstrap import bind_public_axforge
+        bind_public_axforge(api,os.environ)
     elif (os.getenv("VERCEL_ENV") == "preview" and os.getenv("VERCEL_TARGET_ENV") == "preview"
           and os.getenv("VERCEL_GIT_COMMIT_REF") != "integration/smartcampus-assistant-local-recovery"):
         # All dedicated canary routers must share this single trusted request

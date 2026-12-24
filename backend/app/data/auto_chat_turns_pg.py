@@ -44,8 +44,11 @@ def _fp(ident, body):
 
 
 def _child_payload(body, document):
-    return AssistantQuestion(question=body.question, locale=resolve_effective_locale(body.question, body.locale),
-                             document_id=str(document), include_recent_context=body.include_recent_context)
+    from ..services.assistant.auto_common_intents import common_intent
+    common = common_intent(body.question)
+    locale = common.language if common is not None else resolve_effective_locale(body.question, body.locale)
+    return AssistantQuestion(question=body.question,locale=locale,
+                             document_id=str(document),include_recent_context=body.include_recent_context)
 
 
 def _child_fp(ident, payload):
@@ -195,7 +198,7 @@ def open_turn(actor, ident, key, body):
             """, (turn, actor, ident, key, fingerprint, _child_fp(ident, child) if child else None,
                    assessment.document_id, source_pin, question, body.locale, state, route, code,
                    action, budget, user_id, message_id)).fetchone()
-        return _outward(row), ((row["child_key"], child, source_pin, row["child_fingerprint"]) if child else None)
+        return _outward(row), ((row["child_key"], child, source_pin, row["child_fingerprint"], assessment.broad_cf_only) if child else None)
 
 
 _BEFORE_SEND = {

@@ -33,7 +33,7 @@ create table sc_gemini_main.project(
  check(project_pin<>repeat('0',64) and credential_pin<>repeat('0',64) and approval_pin<>repeat('0',64))
 );
 -- Latest separate signed Gemini provider manifest. The application
--- verifies the owner EdDSA signature/type/audience and exact canonical V1
+-- verifies the owner EdDSA signature/type/audience and exact canonical V1 or separately verified V2 static
 -- host before using it; the native boundary pins the exact newest row and
 -- both digests, preventing mutable approval text from inheriting authority.
 create table sc_gemini_main.provider_authority(
@@ -193,6 +193,37 @@ begin
  return a;
 end
 $$;
+-- Separate native provider/base coupling. The optional Standing helper
+-- is installed only after exact shared static V2 mount code. V1 stays exact
+-- and cannot inherit a selected standing pair. No generic CF guard changes.
+create function sc_gemini_main.provider_base_current(p_standing jsonb,p_project sc_gemini_main.project,
+ p_authority sc_gemini_main.provider_authority) returns boolean
+language plpgsql volatile security invoker set search_path='' as $$
+declare m jsonb:=p_authority.manifest::jsonb; allowed boolean:=false; selected boolean:=false;
+begin
+ if p_standing is not null then
+  if m->>'schema' is distinct from 'gemini-main-free-public-excerpts-v3-standing'
+   or m->>'canonical_mode' is distinct from 'standing-v2'
+   or (p_standing->>'deployment',p_standing->>'sha',p_standing->>'db',p_standing->>'issue',p_standing->>'revoke')
+      is distinct from (p_project.deployment,p_project.source_sha,p_project.db_ref,p_project.issue_seq::text,p_project.revoke_seq::text)
+   or (p_standing->>'issue_capsule',p_standing->>'revoke_capsule',p_standing->>'static_proof',
+       p_standing->>'issue_kid',p_standing->>'revoke_kid')
+      is distinct from (m->>'standing_issue_capsule_sha',m->>'standing_revoke_capsule_sha',m->>'standing_static_proof_sha',
+                        m->>'standing_issue_kid',m->>'standing_revoke_kid')
+   or to_regprocedure('sc_gemini_main.standing_static_current(jsonb)') is null
+  then return false; end if;
+  execute 'select sc_gemini_main.standing_static_current($1)' into allowed using p_standing;
+  return allowed is true;
+ end if;
+ if m->>'schema' is distinct from 'gemini-main-free-public-excerpts-v2' then return false; end if;
+ if to_regprocedure('smartcampus_private.standing_cf_v2_selected(text,bigint,bigint)') is not null then
+  execute 'select smartcampus_private.standing_cf_v2_selected($1,$2,$3)' into selected
+   using p_project.deployment,p_project.issue_seq,p_project.revoke_seq;
+  if selected is distinct from false then return false; end if;
+ end if;
+ return true;
+end
+$$;
 create function sc_gemini_main.parent(p_turn uuid,p_thread uuid,p_child uuid,p_doc uuid,p_source text,p_request text)
 returns smartcampus_private.auto_chat_turns language plpgsql volatile security invoker set search_path='' as $$
 declare a uuid:=sc_gemini_main.actor(); o smartcampus_private.auto_chat_turns%rowtype;
@@ -254,6 +285,7 @@ begin
   or j.deployment is distinct from p_target->>'deployment'
   or p_region->>'frontend' is distinct from q.manifest::jsonb->>'frontend_deployment'
   or p_region->>'frontend_sha' is distinct from q.manifest::jsonb->>'frontend_sha'
+  or not sc_gemini_main.provider_base_current(p_target->'standing',j,q)
  then return false; end if;
  o:=sc_gemini_main.parent(p_turn,p_thread,p_child,p_doc,p_source,p_request);
  if o.id is null or not exists(select from auth.sessions x where x.id=sid and x.user_id=a) then return false; end if;
@@ -283,15 +315,17 @@ begin
    then return null; end if;
  select * into q from sc_gemini_main.provider_authority where singleton and not disabled and deployment=j.deployment
  and manifest_sha=j.approval_pin and valid_until>clock_timestamp() for share;
- if not found or p_target is distinct from jsonb_build_object('deployment',j.deployment,'sha',j.source_sha,'db',j.db_ref,
+ if not found or p_target is distinct from (jsonb_build_object('deployment',j.deployment,'sha',j.source_sha,'db',j.db_ref,
       'issue',j.issue_seq,'revoke',j.revoke_seq,'expires',p_target->'expires','provider_seq',q.sequence,
       'provider_manifest',q.manifest_sha,'provider_capsule',q.capsule_sha,'region_proof',p_target->'region_proof')
+      || case when p_target ? 'standing' then jsonb_build_object('standing',p_target->'standing') else '{}'::jsonb end)
+    or not sc_gemini_main.provider_base_current(p_target->'standing',j,q)
  then return null; end if;
  expiry:=least(to_timestamp((p_target->>'expires')::bigint),q.valid_until);
  if expiry<=t or not smartcampus_private.assistant_lock_release_approvals(j.deployment,j.issue_seq,j.revoke_seq)
  then return null; end if;
  select * into c from smartcampus_personal.activation where singleton for share;
- if not found or c.phase<>'active' or c.valid_until<=t or (c.deployment,c.source_sha,c.db_ref,c.issue_seq,c.revoke_seq)
+ if not found or c.phase<>'active' or (not(p_target ? 'standing') and c.valid_until<=t) or (c.deployment,c.source_sha,c.db_ref,c.issue_seq,c.revoke_seq)
     is distinct from (j.deployment,j.source_sha,j.db_ref,j.issue_seq,j.revoke_seq) then return null; end if;
  -- Existing held synthetic/private ledgers using the same stable vendor
  -- project must be retired/reconciled before this writer can ever open.
@@ -349,13 +383,14 @@ begin
  and x.locator=f.locator and f.quote_end<=char_length(x.excerpt)
  and f.quote_hash=encode(sha256(convert_to(f.locator,'UTF8')||decode('00','hex')||convert_to(substring(x.excerpt from f.quote_start+1 for f.quote_end-f.quote_start),'UTF8')),'hex');
  if counts not between 1 and 24 or counts<>matched then return null; end if;
- expiry:=least(expiry,c.valid_until,j.valid_until,r.valid_until,v.valid_until,o.check_until);
+ expiry:=least(expiry,case when p_target ? 'standing' then j.valid_until else c.valid_until end,j.valid_until,r.valid_until,v.valid_until,o.check_until);
  if expiry<=clock_timestamp() then return null; end if;
  return jsonb_build_object('project',j.project_pin,'credential',j.credential_pin,'approval',j.approval_pin,
   'adult_basis',ad.basis,'adult_epoch',ad.affirmed_at,'cohort_authority',ad.authority_sha,'consent_epoch',g.epoch,
   'region_pin',r.evidence_pin,'source_sha',rev,'text_sha',txt,'rights',v.rights_pin,'edition',v.approval_pin,
   'expiry',expiry,'facts',fs,'rpm',j.rpm,'input_tpm',j.input_tpm,'rpd',j.rpd,
-  'opening_epoch',floor(extract(epoch from j.opened_at))::bigint,'opening_day',j.opening_day,'opening_used_upper',j.opening_used_upper);
+  'opening_epoch',floor(extract(epoch from j.opened_at))::bigint,'opening_day',j.opening_day,'opening_used_upper',j.opening_used_upper)
+  || case when p_target ? 'standing' then jsonb_build_object('standing',p_target->'standing') else '{}'::jsonb end;
 end
 $$;
 -- All consent reads/writes are own-subject via the verified workspace
@@ -443,6 +478,9 @@ begin
  if rec->>'result' is distinct from 'unseen' then return rec; end if;
  current_revision:=(rec->'state'->>'revision')::bigint;
  if p_accept then
+  -- Consistent common lock order, before project/provider rows. The
+  -- optional static helper re-enters this lock but never reads a CF day.
+  perform pg_advisory_xact_lock(11706031,1);
   if public.current_user_has_active_consent() is not true
   or not exists(select from smartcampus_private.workspace_adult_audience aa join smartcampus_private.workspace_adult_attestation m
    on m.notice_version=aa.notice_version where aa.singleton and aa.enabled and m.actor=a and m.revoked_at is null)
@@ -452,7 +490,9 @@ begin
   if not found then return jsonb_build_object('result','denied'); end if;
   select * into q from sc_gemini_main.provider_authority where singleton and not disabled
    and deployment=j.deployment and manifest_sha=j.approval_pin and valid_until>clock_timestamp() for share;
-  if not found or p_authority is distinct from jsonb_build_object('sequence',q.sequence,'manifest',q.manifest_sha,'capsule',q.capsule_sha)
+  if not found or p_authority is distinct from (jsonb_build_object('sequence',q.sequence,'manifest',q.manifest_sha,'capsule',q.capsule_sha)
+      || case when p_authority ? 'standing' then jsonb_build_object('standing',p_authority->'standing') else '{}'::jsonb end)
+    or not sc_gemini_main.provider_base_current(p_authority->'standing',j,q)
   then return jsonb_build_object('result','denied'); end if;
   select consent_accepted_at into base from public.auth_profiles where owner_key=a and account_status='active' for share;
   if base is null then return jsonb_build_object('result','denied'); end if;
@@ -610,15 +650,20 @@ end
 $$;
 -- A marked child can make a local history pair, but never another provider.
 -- Must run in the SAME transaction as local pair and parent completion.
-create function smartcampus_private.main_gemini_close_local(p_turn uuid,p_thread uuid,p_child uuid,p_doc uuid,p_source text,p_request text)
+create function smartcampus_private.main_gemini_close_local(p_turn uuid,p_thread uuid,p_child uuid,p_doc uuid,p_source text,p_request text,
+ p_parent_key uuid,p_parent_fp text)
 returns text language plpgsql volatile security definer set search_path='' as $$
 declare o smartcampus_private.auto_chat_turns%rowtype; e sc_gemini_main.egress%rowtype;
 begin
  perform pg_advisory_xact_lock(11706031,1);
  o:=sc_gemini_main.parent(p_turn,p_thread,p_child,p_doc,p_source,p_request);
- if o.id is null then return null; end if;
+ if o.id is null or o.request_key is distinct from p_parent_key or o.fingerprint is distinct from p_parent_fp
+ then return null; end if;
  select * into e from sc_gemini_main.egress x where x.turn=p_turn for update;
- if not found or e.local_closed then return null; end if;
+ -- Never turn mere marked/claimed or ambiguous in-flight ACK into a
+ -- second authoritative message. Explicit settled unknown remains held
+ -- externally but may publish exactly one first-party local assessment.
+ if not found or e.local_closed or e.phase not in ('known','not_sent','unknown','reconciled') then return null; end if;
  update sc_gemini_main.egress set local_closed=true where turn=p_turn;
  return case when e.phase in ('known','not_sent','reconciled') then 'external_metered' else 'unknown' end;
 end

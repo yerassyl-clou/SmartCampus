@@ -42,17 +42,17 @@ begin
 end $preimage$;
 
 -- Existing consent remains V1-only. A mode change cannot silently admit an old
--- vote, and standing-day renewal alone does NOT change consent or its epoch.
+-- vote, and standing-day changes do NOT change consent or its epoch.
 alter table smartcampus_private.axp_consent add column standing_mode boolean not null default false;
 -- Existing V1 turns stay NULL; the standing-only subset is immutable to the API
--- actor and includes exact target, both watermarks, generation, expiry and
--- independent revoke digest. The charge table/holds are unchanged.
+-- actor and includes exact target, both watermarks, own expiry and
+-- independent static signature digests. The charge table/holds are unchanged.
 alter table smartcampus_private.axp_turn add column standing_base jsonb,
  add constraint axp_standing_base_shape check(standing_base is null or (
    jsonb_typeof(standing_base)='object'
-   and standing_base ?& array['dpl','sha','ref','base_issue','base_revoke','base_expires','base_mode','base_generation','base_revoke_sha']
-   and (standing_base-array['dpl','sha','ref','base_issue','base_revoke','base_expires','base_mode','base_generation','base_revoke_sha'])='{}'::jsonb
-   and standing_base->>'base_mode'='standing-v2'));
+   and standing_base ?& array['dpl','sha','ref','base_issue','base_revoke','base_expires','base_mode','base_issue_sha','base_revoke_sha']
+   and (standing_base-array['dpl','sha','ref','base_issue','base_revoke','base_expires','base_mode','base_issue_sha','base_revoke_sha'])='{}'::jsonb
+   and standing_base->>'base_mode'='standing-v2-static'));
 
 create function smartcampus_private.axp_current_standing_mode()
 returns boolean language sql stable security invoker set search_path='' as $$
@@ -64,24 +64,22 @@ $$;
 -- Cloudflare lane authority can be created here.
 create function smartcampus_private.axp_standing_binding(p jsonb)
 returns jsonb language sql immutable security invoker set search_path='' as $$
- select case when p->>'base_mode'='standing-v2' then jsonb_build_object(
+ select case when p->>'base_mode'='standing-v2-static' then jsonb_build_object(
    'dpl',p->'dpl','sha',p->'sha','ref',p->'ref','base_issue',p->'base_issue',
    'base_revoke',p->'base_revoke','base_expires',p->'base_expires','base_mode',p->'base_mode',
-   'base_generation',p->'base_generation','base_revoke_sha',p->'base_revoke_sha') end
+   'base_issue_sha',p->'base_issue_sha','base_revoke_sha',p->'base_revoke_sha') end
 $$;
 create function smartcampus_private.axp_binding_matches(frozen jsonb,p jsonb)
 returns boolean language sql immutable security invoker set search_path='' as $$
  select coalesce(case when frozen is null then
-    not (p ?| array['base_mode','base_generation','base_revoke_sha'])
+    not (p ?| array['base_mode','base_issue_sha','base_revoke_sha'])
  else frozen=smartcampus_private.axp_standing_binding(p) end,false)
 $$;
--- Saved history only: same immutable static base and existing result, never a
--- second dispatch after day renewal. Pending/marked operations require exact.
+-- Saved history compares the exact static release binding; Cloudflare
+-- day/generation is not included and cannot invalidate existing history.
 create function smartcampus_private.axp_saved_binding_matches(frozen jsonb,p jsonb)
 returns boolean language sql immutable security invoker set search_path='' as $$
- select coalesce(case when frozen is null then smartcampus_private.axp_binding_matches(frozen,p)
- else (frozen-array['base_generation','base_expires'])=
-      (smartcampus_private.axp_standing_binding(p)-array['base_generation','base_expires']) end,false)
+ select smartcampus_private.axp_binding_matches(frozen,p)
 $$;
 
 -- This purpose-independent reader deliberately does not seek an issue/daily
@@ -91,7 +89,7 @@ create function smartcampus_private.axp_standing_revoke_current(p jsonb)
 returns boolean language plpgsql volatile security invoker set search_path='' as $$
 declare s jsonb; seq bigint;
 begin
- if jsonb_typeof(p) is distinct from 'object' or p->>'base_mode' is distinct from 'standing-v2'
+ if jsonb_typeof(p) is distinct from 'object' or p->>'base_mode' is distinct from 'standing-v2-static'
     or p->>'ref' is distinct from 'xfixvobhhzdvxajjwjlj' or p->>'sha' !~ '^[a-f0-9]{40}$'
     or p->>'dpl' !~ '^dpl_[A-Za-z0-9]{8,64}$'
     or jsonb_typeof(p->'base_revoke') is distinct from 'number' or p->>'base_revoke' !~ '^[1-9][0-9]{0,17}$'
@@ -111,33 +109,79 @@ begin
         and encode(sha256(convert_to(a.capsule,'UTF8')),'hex')=p->>'base_revoke_sha'),false);
 end $$;
 
--- The base authority mode is picked natively, not from the request/GUC.
--- Standing day/generation is a base-release fence ONLY. The existing Ax
--- signed grant, independent funding, source, consent, mark and lane checks
--- remain mandatory and no CF meter or provider call is consumed.
+-- Exact static current mounted release pair, not a CF provider admission.
+-- The owner's global phase and current key heads still fence all egress, but
+-- a CF daily budget expiry, invalidation, lane pause or wallet observation
+-- cannot by itself grant or deny an independently signed, bounded Ax lane.
+create function smartcampus_private.axp_static_pair_current(p jsonb)
+returns boolean language plpgsql volatile security definer set search_path='' as $$
+declare f smartcampus_personal.activation%rowtype;
+ b smartcampus_private.standing_cf_v2_binding%rowtype;
+ s smartcampus_private.standing_cf_v2_scope%rowtype;
+ keys constant text[]:=array['dpl','sha','ref','base_issue','base_revoke','base_mode','base_issue_sha','base_revoke_sha'];
+begin
+ if smartcampus_private.axp_actor(true) is null or current_setting('role',true) is distinct from 'smartcampus_workspace_api'
+    or current_setting('transaction_isolation',true)<>'read committed'
+    or jsonb_typeof(p) is distinct from 'object'
+    or not (p ?& keys) or (p-keys)<>'{}'::jsonb or p->>'base_mode' is distinct from 'standing-v2-static'
+    or exists(select from unnest(array['base_issue','base_revoke']) k where jsonb_typeof(p->k) is distinct from 'number'
+         or p->>k !~ '^[1-9][0-9]{0,17}$')
+    or p->>'ref' is distinct from 'xfixvobhhzdvxajjwjlj'
+    or p->>'sha' !~ '^[a-f0-9]{40}$' or p->>'dpl' !~ '^dpl_[A-Za-z0-9]{8,64}$'
+    or exists(select from unnest(array['base_issue_sha','base_revoke_sha']) k where jsonb_typeof(p->k) is distinct from 'string'
+          or p->>k !~ '^[a-f0-9]{64}$' or p->>k=repeat('0',64))
+ then return false; end if;
+ perform pg_catalog.pg_advisory_xact_lock(11706031,1);
+ select * into f from smartcampus_personal.activation a where singleton for share;
+ if not found or f.phase is distinct from 'active'
+    or not f.allow_cloudflare or f.allow_groq
+    or (f.deployment,f.source_sha,f.db_ref,f.issue_seq,f.revoke_seq) is distinct from
+       (p->>'dpl',p->>'sha',p->>'ref',(p->>'base_issue')::bigint,(p->>'base_revoke')::bigint)
+ then return false; end if;
+ select * into b from smartcampus_private.standing_cf_v2_binding where singleton for share;
+ if not found or (b.deployment_id,b.issue_sequence,b.revoke_sequence) is distinct from
+    (f.deployment,f.issue_seq,f.revoke_seq) or not smartcampus_private.standing_cf_v2_mounted(b)
+ then return false; end if;
+ select * into s from smartcampus_private.standing_cf_v2_scope q where
+    (q.deployment_id,q.issue_sequence,q.revoke_sequence)=(f.deployment,f.issue_seq,f.revoke_seq);
+ if not found or (s.source_sha,s.prod_ref,s.issue_capsule_sha256,s.revoke_capsule_sha256) is distinct from
+    (f.source_sha,f.db_ref,p->>'base_issue_sha',p->>'base_revoke_sha')
+    or not smartcampus_private.standing_cf_v2_heads(f.deployment,f.issue_seq,f.revoke_seq,
+         s.issue_capsule_sha256,s.revoke_capsule_sha256,s.static_proof_sha256)
+ then return false; end if;
+ perform 1 from smartcampus_private.standing_cf_v2_keys k where k.kid=s.issue_kid and k.purpose='issue'
+    and k.key_state in ('active','retired') for share;
+ if not found then return false; end if;
+ perform 1 from smartcampus_private.standing_cf_v2_keys k where k.kid=s.revoke_kid and k.purpose='revoke'
+    and k.key_state in ('active','retired') for share;
+ return found;
+exception when invalid_text_representation or numeric_value_out_of_range then return false;
+end $$;
+
+-- Native selection cannot be overridden by request/GUC. An Ax standing base
+-- carries the exact static issue+revoke hashes plus independent Ax expiry,
+-- never a CF daily generation. Legacy path retains its original strict guard.
 create function smartcampus_private.axp_base_authorized(p jsonb)
 returns boolean language plpgsql volatile security invoker set search_path='' as $$
 declare f smartcampus_personal.activation%rowtype; selected boolean;
- extra constant text[]:=array['base_mode','base_generation','base_revoke_sha'];
+ extra constant text[]:=array['base_mode','base_issue_sha','base_revoke_sha'];
  keys constant text[]:=array['dpl','sha','ref','base_issue','base_revoke','base_expires','ax_issue','ax_revoke','ax_expires','approval_sha','notice_sha'];
 begin
  if jsonb_typeof(p) is distinct from 'object' then return false; end if;
+ -- Caller acquires the same lock before all state/mark operations. Static
+ -- pair readers also take it, prior to row locks, to preserve lock ordering.
+ if p ? 'base_mode' then perform pg_catalog.pg_advisory_xact_lock(11706031,1); end if;
  select * into f from smartcampus_personal.activation a where singleton for share;
  if not found then return false; end if;
  selected:=smartcampus_private.standing_cf_v2_selected(f.deployment,f.issue_seq,f.revoke_seq);
  if not selected then return not (p ?| extra); end if;
  if not (p ?& (keys||extra)) or (p-(keys||extra))<>'{}'::jsonb
-    or p->>'base_mode' is distinct from 'standing-v2'
-    or exists(select from unnest(array['base_issue','base_revoke','base_expires','base_generation']) k
-       where jsonb_typeof(p->k) is distinct from 'number' or p->>k !~ '^[1-9][0-9]{0,17}$')
+    or jsonb_typeof(p->'base_expires') is distinct from 'number' or p->>'base_expires' !~ '^[1-9][0-9]{0,9}$'
+    or p->'base_expires' is distinct from p->'ax_expires'
     or (p->>'base_expires')::bigint not between 1 and 4102444800
-    or (f.deployment,f.source_sha,f.db_ref,f.issue_seq,f.revoke_seq) is distinct from
-       (p->>'dpl',p->>'sha',p->>'ref',(p->>'base_issue')::bigint,(p->>'base_revoke')::bigint)
-    or not smartcampus_private.axp_standing_revoke_current(p)
  then return false; end if;
- return smartcampus_private.standing_cf_day_v2_current(p->>'dpl',p->>'sha',p->>'ref',
-       (p->>'base_issue')::bigint,(p->>'base_revoke')::bigint,(p->>'base_expires')::bigint,
-       (p->>'base_generation')::bigint) is true;
+ return smartcampus_private.axp_static_pair_current(
+    p-array['base_expires','ax_issue','ax_revoke','ax_expires','approval_sha','notice_sha']);
 end $$;
 
 -- Called only to verify an already-owned, frozen, temporary local excerpt
@@ -162,12 +206,44 @@ declare x record; d text;
 begin
  for x in select * from (values
  ('axp_guard(jsonb,smartcampus_private.axp_edition)',
+  $a$ d jsonb; funding jsonb; i bigint;$a$,
+  $b$ d jsonb; funding jsonb; i bigint; standing_static boolean:=false;$b$),
+ ('axp_guard(jsonb,smartcampus_private.axp_edition)',
   $a$begin
  if p_edition.edition_id is null or jsonb_typeof(p_guard) is distinct from 'object'$a$,
   $b$begin
  if not smartcampus_private.axp_base_authorized(p_guard) then return null; end if;
- p_guard:=p_guard-array['base_mode','base_generation','base_revoke_sha'];
+ standing_static:=coalesce(p_guard->>'base_mode'='standing-v2-static',false);
+ p_guard:=p_guard-array['base_mode','base_issue_sha','base_revoke_sha'];
  if p_edition.edition_id is null or jsonb_typeof(p_guard) is distinct from 'object'$b$),
+ ('axp_guard(jsonb,smartcampus_private.axp_edition)',
+  $a$ select * into f from smartcampus_personal.activation where singleton for share;
+ if f.phase$a$,
+  $b$ select * into f from smartcampus_personal.activation where singleton for share;
+ -- This is a local copy, never modify the global/CF activation. The bound
+ -- Ax expiry is checked against its native signed manifest below.
+ if standing_static then f.valid_until:=to_timestamp((p_guard->>'ax_expires')::bigint); end if;
+ if f.phase$b$),
+ ('axp_guard(jsonb,smartcampus_private.axp_edition)',
+  $a$ d:=g.manifest::jsonb;
+ select * into a$a$,
+  $b$ d:=g.manifest::jsonb;
+ if standing_static and d->'expires_at' is distinct from p_guard->'ax_expires' then return null; end if;
+ select * into a$b$),
+ ('read_axforge_public_scope(uuid,text,text,text)',
+  $a$ select n.* into c from smartcampus_private.axp_consent$a$,
+  $b$ perform pg_catalog.pg_advisory_xact_lock(11706031,1);
+ select n.* into c from smartcampus_private.axp_consent$b$),
+ ('read_axforge_public_scope(uuid,text,text,text)',
+  $a$       and (a.deployment,a.source_sha,a.db_ref)=(p_dpl,p_sha,p_ref) and a.valid_until>clock_timestamp() for share)$a$,
+  $b$       and (a.deployment,a.source_sha,a.db_ref)=(p_dpl,p_sha,p_ref)
+       and (case when smartcampus_private.axp_current_standing_mode() then exists(
+         select from smartcampus_private.standing_cf_v2_scope z
+         where (z.deployment_id,z.issue_sequence,z.revoke_sequence)=(a.deployment,a.issue_seq,a.revoke_seq)
+            and smartcampus_private.axp_static_pair_current(jsonb_build_object(
+             'dpl',p_dpl,'sha',p_sha,'ref',p_ref,'base_issue',a.issue_seq,'base_revoke',a.revoke_seq,
+             'base_mode','standing-v2-static','base_issue_sha',z.issue_capsule_sha256,'base_revoke_sha',z.revoke_capsule_sha256)))
+         else a.valid_until>clock_timestamp() end) for share)$b$),
  ('read_axforge_public_scope(uuid,text,text,text)',
   $a$            and c.base_epoch=(select p.consent_accepted_at from public.auth_profiles p where p.owner_key=who)$a$,
   $b$            and c.standing_mode=smartcampus_private.axp_current_standing_mode()
@@ -272,11 +348,165 @@ begin
  end loop;
 end $overlay$;
 
+-- Durable observed ordering for explicit public-Ax consent. The previous
+-- four-argument mutation remains withdrawal-only so an older app/runtime
+-- can still reduce permission but cannot submit an unseen stale positive.
+-- All cursor/receipt state is owner+thread or owner+key, with no API DML.
+create table smartcampus_private.axp_consent_cursor(
+ actor uuid not null, thread_id uuid not null,
+ revision bigint not null check(revision between 0 and 9007199254740991),
+ primary key(actor,thread_id),
+ foreign key(actor,thread_id) references public.threads(owner_key,id) on delete cascade);
+create table smartcampus_private.axp_consent_revision_event(
+ actor uuid not null references public.auth_profiles(owner_key) on delete cascade,
+ nonce uuid not null, thread_id uuid not null, accepted boolean not null,
+ expected_revision bigint not null check(expected_revision between 0 and 9007199254740991),
+ applied_revision bigint not null check(applied_revision between 1 and 9007199254740991),
+ primary key(actor,nonce));
+alter table smartcampus_private.axp_consent_cursor enable row level security;
+alter table smartcampus_private.axp_consent_revision_event enable row level security;
+revoke all on table smartcampus_private.axp_consent_cursor,smartcampus_private.axp_consent_revision_event
+ from public,anon,authenticated,service_role,smartcampus_workspace_api;
+
+create function smartcampus_private.axforge_public_consent_revision(p_thread uuid)
+returns bigint language plpgsql volatile security definer set search_path='' as $$
+declare who uuid:=smartcampus_private.axp_actor(false); v bigint;
+begin
+ if who is null or p_thread is null then return null; end if;
+ perform pg_catalog.pg_advisory_xact_lock(11706031,1);
+ if not exists(select from public.threads where (owner_key,id)=(who,p_thread) for share) then return null; end if;
+ select revision into v from smartcampus_private.axp_consent_cursor where (actor,thread_id)=(who,p_thread) for share;
+ return coalesce(v,0);
+end $$;
+
+alter function smartcampus_private.write_axforge_public_consent(uuid,uuid,boolean,jsonb)
+ rename to axp_write_consent_internal;
+revoke all on function smartcampus_private.axp_write_consent_internal(uuid,uuid,boolean,jsonb)
+ from public,anon,authenticated,service_role,smartcampus_workspace_api;
+
+-- A withdrawal with no accepted consent still has to advance the durable
+-- cursor, to invalidate an already-in-flight older positive. Validate the
+-- same native purpose-independent release guard as real withdrawal.
+create function smartcampus_private.axp_empty_withdrawal_guard(p jsonb)
+returns boolean language plpgsql volatile security invoker set search_path='' as $$
+declare seq bigint;
+begin
+ if jsonb_typeof(p) is distinct from 'object' then return false; end if;
+ if p ? 'base_mode' then
+   return (p ?& array['dpl','sha','ref','base_revoke','base_mode','base_revoke_sha'])
+    and (p-array['dpl','sha','ref','base_revoke','base_mode','base_revoke_sha'])='{}'::jsonb
+    and smartcampus_private.axp_standing_revoke_current(p);
+ end if;
+ if not (p ?& array['dpl','sha','ref','base_revoke'])
+   or (p-array['dpl','sha','ref','base_revoke'])<>'{}'::jsonb
+   or p->>'ref' is distinct from 'xfixvobhhzdvxajjwjlj'
+   or p->>'dpl' !~ '^dpl_[A-Za-z0-9]{8,64}$' or p->>'sha' !~ '^[a-f0-9]{40}$'
+   or p->>'base_revoke' !~ '^[1-9][0-9]{0,17}$'
+   or exists(select from smartcampus_private.standing_cf_v2_scope z
+       where z.deployment_id=p->>'dpl' and z.revoke_sequence::text=p->>'base_revoke')
+ then return false; end if;
+ select latest_sequence into seq from smartcampus_private.assistant_release_approval_watermarks
+   where deployment_id=p->>'dpl' and purpose='revoke' for share;
+ return coalesce(seq=(p->>'base_revoke')::bigint and exists(select from smartcampus_private.assistant_release_approvals a
+   where (a.deployment_id,a.purpose,a.sequence)=(p->>'dpl','revoke',seq) and not a.disabled and a.capsule is not null),false);
+exception when invalid_text_representation or numeric_value_out_of_range then return false;
+end $$;
+
+create function smartcampus_private.write_axforge_public_consent_revision(
+ p_thread uuid,p_key uuid,p_accepted boolean,p_guard jsonb,p_expected bigint)
+returns text language plpgsql volatile security definer set search_path='' as $$
+declare who uuid:=smartcampus_private.axp_actor(false); rev bigint; applied bigint; outcome text;
+ old smartcampus_private.axp_consent_revision_event%rowtype;
+ legacy smartcampus_private.axp_consent_event%rowtype; c smartcampus_private.axp_consent%rowtype;
+begin
+ if who is null or p_thread is null or p_key is null or p_accepted is null
+    or p_key='00000000-0000-0000-0000-000000000000' or p_expected is null
+    or p_expected not between 0 and 9007199254740991
+ then return 'route_unverified'; end if;
+ perform pg_catalog.pg_advisory_xact_lock(11706031,1);
+ rev:=smartcampus_private.axforge_public_consent_revision(p_thread);
+ if rev is null then return 'route_unverified'; end if;
+ select * into old from smartcampus_private.axp_consent_revision_event
+   where (actor,nonce)=(who,p_key) for share;
+ if found then
+   if (old.thread_id,old.accepted,old.expected_revision,old.applied_revision) is distinct from
+      (p_thread,p_accepted,p_expected,rev) then return 'operation_conflict'; end if;
+   if p_accepted then
+     -- Legacy internal replay checks current owner, source, notice, scope and
+     -- exact epoch, never reapplies the stored accepted event.
+     return smartcampus_private.axp_write_consent_internal(p_thread,p_key,true,p_guard);
+   end if;
+   return case when smartcampus_private.axp_empty_withdrawal_guard(p_guard) and not exists(
+     select from smartcampus_private.axp_consent where (actor,thread_id)=(who,p_thread) and not revoked)
+     then 'revoked' else 'operation_conflict' end;
+ end if;
+ -- A pre-overlay nonce can be recognized but can never become a fresh vote.
+ select * into legacy from smartcampus_private.axp_consent_event where (actor,nonce)=(who,p_key) for share;
+ if found then
+   if legacy.thread_id=p_thread and not legacy.accepted and not p_accepted
+       and smartcampus_private.axp_empty_withdrawal_guard(p_guard)
+       and exists(select from smartcampus_private.axp_consent x where (x.actor,x.thread_id,x.epoch)=(who,p_thread,legacy.epoch)
+            and x.revoked)
+    then return 'revoked'; end if;
+   return 'operation_conflict';
+ end if;
+ if p_accepted and p_expected<>rev then return 'operation_conflict'; end if;
+ if rev=9007199254740991 then return 'operation_conflict'; end if;
+ select * into c from smartcampus_private.axp_consent where (actor,thread_id)=(who,p_thread) for share;
+ if not p_accepted and c.epoch is null then
+   if not smartcampus_private.axp_empty_withdrawal_guard(p_guard) then return 'route_unverified';end if;
+   outcome:='revoked';
+ else
+   outcome:=smartcampus_private.axp_write_consent_internal(p_thread,p_key,p_accepted,p_guard);
+ end if;
+ if outcome is distinct from (case when p_accepted then 'accepted' else 'revoked' end) then return outcome;end if;
+ applied:=rev+1;
+ insert into smartcampus_private.axp_consent_cursor values(who,p_thread,applied)
+ on conflict(actor,thread_id) do update set revision=excluded.revision;
+ insert into smartcampus_private.axp_consent_revision_event
+ values(who,p_key,p_thread,p_accepted,p_expected,applied);
+ return outcome;
+end $$;
+
+-- Preserve cold withdrawal compatibility, never legacy positive acceptance.
+create function smartcampus_private.write_axforge_public_consent(
+ p_thread uuid,p_key uuid,p_accepted boolean,p_guard jsonb)
+returns text language sql volatile security definer set search_path='' as $$
+ select case when p_accepted is false then
+    smartcampus_private.write_axforge_public_consent_revision(p_thread,p_key,false,p_guard,0)
+    else 'route_unverified' end
+$$;
+-- Narrow owner-only privacy read: no provider, document, edition, manifest,
+-- account, quota or positive marker access. Valid cold static revoke is
+-- independently checked regardless of provider/lane or CF-day availability.
+create function smartcampus_private.axforge_public_privacy_status(p_thread uuid,p_guard jsonb)
+returns table(withdrawable boolean,consent_revision bigint)
+language plpgsql volatile security definer set search_path='' as $$
+declare who uuid:=smartcampus_private.axp_actor(false); revision bigint;
+begin
+ if who is null or p_thread is null then return;end if;
+ perform pg_catalog.pg_advisory_xact_lock(11706031,1);
+ if smartcampus_private.axp_empty_withdrawal_guard(p_guard) is not true then return;end if;
+ revision:=smartcampus_private.axforge_public_consent_revision(p_thread);
+ if revision is null then return;end if;
+ return query select exists(select from smartcampus_private.axp_consent c
+    where (c.actor,c.thread_id)=(who,p_thread) and not c.revoked),revision;
+end $$;
+
+revoke all on function smartcampus_private.axp_empty_withdrawal_guard(jsonb),
+ smartcampus_private.axforge_public_consent_revision(uuid),smartcampus_private.axforge_public_privacy_status(uuid,jsonb),
+ smartcampus_private.write_axforge_public_consent_revision(uuid,uuid,boolean,jsonb,bigint),
+ smartcampus_private.write_axforge_public_consent(uuid,uuid,boolean,jsonb)
+ from public,anon,authenticated,service_role,smartcampus_workspace_api;
+grant execute on function smartcampus_private.axforge_public_consent_revision(uuid),smartcampus_private.axforge_public_privacy_status(uuid,jsonb),
+ smartcampus_private.write_axforge_public_consent_revision(uuid,uuid,boolean,jsonb,bigint),
+ smartcampus_private.write_axforge_public_consent(uuid,uuid,boolean,jsonb) to smartcampus_workspace_api;
+
 revoke all on function smartcampus_private.axp_current_standing_mode(),
  smartcampus_private.axp_standing_binding(jsonb),smartcampus_private.axp_binding_matches(jsonb,jsonb),
  smartcampus_private.axp_saved_binding_matches(jsonb,jsonb),smartcampus_private.axp_standing_revoke_current(jsonb),
- smartcampus_private.axp_base_authorized(jsonb),smartcampus_private.axp_public_standing_local_base(uuid,jsonb)
+ smartcampus_private.axp_base_authorized(jsonb),smartcampus_private.axp_static_pair_current(jsonb),smartcampus_private.axp_public_standing_local_base(uuid,jsonb)
  from public,anon,authenticated,service_role,smartcampus_workspace_api;
-grant execute on function smartcampus_private.axp_public_standing_local_base(uuid,jsonb)
+grant execute on function smartcampus_private.axp_static_pair_current(jsonb),smartcampus_private.axp_public_standing_local_base(uuid,jsonb)
  to smartcampus_workspace_api;
 commit;

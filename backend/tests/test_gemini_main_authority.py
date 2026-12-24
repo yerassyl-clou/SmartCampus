@@ -110,3 +110,44 @@ def test_region_proof_bearer_parent_frontend_backend_and_expiry():
     assert check(req(make(c),extra=[(b"authorization",bearer.encode())])) is None
     for k,v in (("country","US"),("frontend","dpl_staleFrontend"),("frontend_sha","a"*40),("backend","evil.example"),("exp",now+121)):
         assert check(req(make(dict(c,**{k:v})))) is None
+
+
+def test_standing_grant_is_independent_distinct_domain_exact_static_and_own_expiry():
+    from dataclasses import replace
+    now,expected,_,_,m,_,_,_,facts=fixture()
+    expected=replace(expected,production_supabase_ref="xfixvobhhzdvxajjwjlj",preview_supabase_ref="tuzspnktaesibhpecrzo")
+    base=ga.StandingHostRelease(expected.vercel_deployment_id,expected.git_sha,expected.production_supabase_ref,
+      1,1,"1"*64,"2"*64,"3"*64,"standing-issue","standing-revoke")
+    key,other=Ed25519PrivateKey.generate(),Ed25519PrivateKey.generate()
+    keys={"standing-issue":PinnedPublicKey("issue",key.public_key(),now-30,now+1200),
+          "other-issue":PinnedPublicKey("issue",other.public_key(),now-30,now+1200)}
+    manifest={**m,"schema":"gemini-main-free-public-excerpts-v3-standing",**base.manifest_fields()}
+    def signed(data=manifest,*,typ=ga.STANDING_TYPE,aud=ga.STANDING_AUDIENCE,k=key,kid="standing-issue",expires=now+700):
+        raw=ga.canonical(data)
+        claims=dict(iss=ga.ISSUER,aud=aud,sub=expected.subject,iat=now-20,nbf=now-20,exp=expires,
+             jti=str(uuid4()),schema=1,purpose=ga.PURPOSE,sequence=1,target=expected.target_claim(),
+             review_ref="fixture",manifest_sha256=sha256(raw.encode("ascii")).hexdigest())
+        return dict(sequence=1,disabled=False,capsule=jwt.encode(claims,k,algorithm="EdDSA",headers={"typ":typ,"kid":kid}),manifest=raw)
+    def check(row,release=base):return ga.verify_grant(row,expected=expected,release=release,public_keys=keys,now=now)
+    row=signed();g=check(row)
+    assert g and g.standing==base and g.expires_at==now+700
+    scope=dict(project=m["project_pin"],credential=m["credential_pin"],approval=g.manifest_sha,cohort_authority=m["cohort_authority"],
+      rpm=13,input_tpm=225000,rpd=450,opening_epoch=m["opening_epoch"],opening_day=m["opening_day"],opening_used_upper=3,
+      source_sha=m["catalog"][0]["source_sha"],text_sha=m["catalog"][0]["text_sha"],rights=m["catalog"][0]["rights_pin"],
+      edition=m["catalog"][0]["projection_pin"],facts=facts,standing=base.native())
+    assert g.authorizes(scope)
+    assert not g.authorizes(dict(scope,standing=dict(base.native(),issue=2)))
+    del scope["standing"];assert not g.authorizes(scope)
+    assert check(signed(m,typ=ga.TYPE,aud=ga.AUDIENCE)) is None
+    assert check(signed(typ=ga.TYPE)) is None and check(signed(aud=ga.AUDIENCE)) is None
+    assert check(signed(k=other,kid="other-issue")) is None
+    assert check(signed(expires=now-1)) is None
+    assert check(signed(dict(manifest,standing_static_proof_sha="a"*64))) is None
+    assert check(row,replace(base,revoke_sequence=2)) is None
+    assert check(row,replace(base,db_ref="p"*20)) is None
+    assert check(row,ReleaseSequencePin(expected.vercel_deployment_id,1,1,now+800)) is None
+    # Existing signed V1 still bounded by its own V1 release and cannot be
+    # implicitly upgraded to V2 after a selected standing host rotation.
+    v1=signed(m,typ=ga.TYPE,aud=ga.AUDIENCE)
+    assert check(v1,ReleaseSequencePin(expected.vercel_deployment_id,1,1,now+800))
+    assert check(v1,ReleaseSequencePin(expected.vercel_deployment_id,1,1,now+1)) is None

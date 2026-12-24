@@ -1,4 +1,4 @@
-# Held main Gemini Free Auto lane, R3
+# Held main Gemini Free Auto lane, R6
 
 Additive main SmartCampus backend/Auto route; not old owner-only, synthetic
 or separate private runtime. No hosted application, signing, deployment,
@@ -16,8 +16,8 @@ ordinary migration runner or enable flags until independent review.
   malformed/ambiguous marker ACK and all postmark outcomes cannot invoke
   another sender. Native competing canonical-child trigger provides a
   second durable fence. Unknown or invalid output may use exact current
-  first-party local recovery, retaining unknown/metered budget and no refund;
-  no evidence means honest pending/uncertain, no invented reply.
+  first-party local recovery only after exact durable settled Gemini proof, retaining unknown/metered budget and no refund;
+  exact settled no-evidence records terminal no-evidence; unproved or in-flight remains held. No invented reply.
 - Four canonical intent families and exact reviewed P1 compound aliases.
   Current #130/P1 R2 actual upstream supports standalone EN/RU/KK grading
   and overview phrases. The reviewed P1 R2 four-field composition supports
@@ -35,14 +35,73 @@ ordinary migration runner or enable flags until independent review.
   model-generated prose displayed. Same canonical message/citation/provider
   history and Auto parent completion transaction; no duplicate writes.
 
+## R5 exact marked local closure (held)
+
+Original committed AutoQuestion, its exact `request_key`/parent fingerprint,
+child payload/fingerprint, owner/thread/document and full current verified
+manifest remain fixed. The native close fence acquires the common lock and
+exact parent/egress row; only explicit settled `known`, `not_sent`,
+`unknown` or `reconciled` phases qualify. Merely marked/claimed or
+ambiguous in-flight delivery/ACK remains held without a second authoritative
+message. A settled `unknown` may show local evidence, retaining unknown
+external budget and unresolved project freeze; no refund, repeat, new
+provider or new student debit. Native close, local history and parent
+terminal receipt commit atomically; any source/scope mismatch rolls back.
+
+Re-assess the original AutoQuestion using the existing positive local
+assessment (including reviewed P1 and closed common-intent result). Require
+same document, source fingerprint, effective locale and eligibility. Never
+call legacy lexical `_local_answer` or reinterpret a compound question.
+Save the exact real `partial` assessment with local label and each literal
+citation verified to a unique exact current source span. If same selected
+manifest yields a definite eligible `not_found` with no evidence, record
+terminal `auto_no_evidence` parent (known or unknown budget preserved),
+without fabricated history or model answer. Different/ambiguous selection,
+changed source, invalid assessment or nonterminal mark remains held; never
+open a second sender. Original user question and locale remain intact.
+Google privacy withdrawal panel remains reachable when a QA/no-wire state
+is active, with consent enablement/suggestions disabled.
+
+Actual isolated PG16 V1 and composed Standing V2 fixtures verify the two
+terminal branches for both known and settled unknown, strict local citations,
+wrong actor/parent key/fingerprint/source, marked/claimed denial and replay,
+unchanged 13 personal and project debits, retained unknown. Actual combined
+P1/common source Python tests additionally preserve exact EN/RU/KK compound
+and common local renderer output/citations, reject foreign/forged citations,
+wrong source/locale and invalid body, no legacy rerender. No live calls.
+
+## R6 production-only credential fence (held)
+
+Use only the backend Production Secret `SMARTCAMPUS_GEMINI_MAIN_PRODUCTION_KEY`
+for this Main lane. No fallback to the old `GEMINI_API_KEY` variable or
+synthetic/Preview/owner-private keys. Same existing Google Free project and
+stable project meter; a new Vercel Secret does not create a new Google key,
+account or quota. Exact reviewed AI Studio key-row and actual unbilled Free
+usage/sole-writer evidence are distinct from a model catalog authentication
+GET. Sensitive Vercel metadata does not expose or prove the old value;
+prefer user direct hidden input/create-only exact Production scope if the
+previous credential receipt is not independently verifiable.
+
+Before region binding or any native mark the real server checks dedicated
+Secret shape and constant-time SHA256 equality against the current signed
+provider credential pin. Missing/mismatch is a definitive no-Gemini-mark
+skip to existing eligible help, not a student/project debit. Consent
+`ready` is false while the key mismatches (existing withdrawal unaffected).
+The same check repeats across current authorization and the physical adapter
+independently verifies the digest before wire. No raw key, digest endpoint,
+exception text, or credential value in diagnostics/response. Provider flag
+and independent signed/native admission remain closed until release review.
+
 ## Provider-specific owner proof
 
 R2 separately requires an exact EdDSA JWS signed by the already reviewed
 owner inference issue key, with NEW domain-separated typ, audience, purpose
 and canonical provider-specific manifest, not the CF V1 issue/revoke
 signature or an arbitrary mutable DB approval pin. Core signed V1 current
-issue/revoke is independently re-read and reverified; standing V2 is held
-until compatibility review. The separate manifest includes:
+issue/revoke is independently re-read and reverified. R4 additionally
+supports an exact separate signed Standing V2 provider scope (below),
+without inheriting Cloudflare day budgets or permitting broad release
+selection. The separate V1 manifest includes:
 
 - JWS typ smartcampus-gemini-main-free+jwt, audience
   https://smartcampus.live/assistant-authority/gemini-main, purpose
@@ -70,7 +129,49 @@ until compatibility review. The separate manifest includes:
   invalidates stale marks/claims/publish, rollback denied. The actual
   application verifies owner signature at every authorization boundary;
   native lock pins that exact current registry row. A real reviewed
-  owner proof and current V1 host admission are still required.
+  owner proof and current exact host admission are still required.
+
+### R4 Standing V2 static compatibility (held)
+
+A V1 Gemini proof never authorizes a newly selected Standing V2 host, and a
+Standing proof never admits a V1 host. The separate Gemini signed typ
+`smartcampus-gemini-main-free-standing+jwt`, audience
+`https://smartcampus.live/assistant-authority/gemini-main-standing-v2`,
+manifest schema `gemini-main-free-public-excerpts-v3-standing` includes
+`canonical_mode=standing-v2`, exact current accepted static issue/revoke
+capsule SHA256, static proof SHA256, both current key IDs and canonical
+issue/revoke sequences. Signing key must be the exact current static issue
+key and own provider grant retains its separate <=24h expiry, Google Free
+project, quotas, sole writer, rights and frontend-region pins above.
+
+The exact V2 native static helper installer is
+`gemini_main_standing_v2_held.sql`, AFTER adult, shared personal meter,
+canonical Standing V2 native day/runtime installers and the FRESH held
+`gemini_main_auto_held.sql` (R4 replaces the not-yet-installed R3 candidate;
+not a live upgrade). Operator must explicitly verify exact production
+issuer/ref and reviewed function preimages. No Preview install or wire,
+project/authority rows, keys, cohort or activation changes. If an earlier
+Gemini schema was installed, STOP and prepare a separately reviewed
+additive migration; do not reapply fresh SQL. The helper verifies current
+active global phase/current exact mounted binding, current issue/revoke
+heads, static capsule/proof digests, current key states, authenticated
+actor/base consent and rollout. It excludes CF-specific daily expiry,
+generation/budget/witness expiry, CF lane and CF credentials. Expired CF
+lease cannot itself deny or authorize Gemini; global pause/OFF does deny.
+Unknown marked usage and provider own expiry still hold independently.
+Own Google withdrawal remains independent of provider/CF-day expiry.
+Neither generic CF `require_release` nor any CF/Ax helper is changed.
+
+Native test: apply a genuine short synthetic CF day on an exact composed
+Standing installer, wait until it expires, verify CF native day false and
+actual signed canonical static registration true; run the same separate
+Gemini scope, 29-way mark, consent/region/rights, citation/history and
+unknown hold matrix. Wrong static digest, omitted standing target, global
+pause/OFF, revoked issue key, wrong JWS domain/key/manifest and own expiry
+deny. Old V1 native matrix also passes unchanged. Reproduce on disposable
+local PG16 using `tools/closed_stage/gemini_main_auto.py --standing` in a
+checkout with exact reviewed Standing V2 code/SQL; normal invocation
+retains V1 fixture. No provider/hosted checks included.
 
 ## One shared project and trusted region
 
@@ -118,7 +219,7 @@ until compatibility review. The separate manifest includes:
 
 Production /assistant/gemini-consent returns complete EN/RU/KK text and
 explicit independent affirmative choice. Ready requires actual current
-canonical V1 and provider-specific signed grant, the Auto/wire flags and
+canonical host and provider-specific signed grant, the Auto/wire flags and
 native whole-client adult gate; not merely a DB enabled row. Positive
 choice requires exact verified current provider registry pins in the write.
 False-only own authenticated current-session withdrawal works even if base
@@ -169,7 +270,7 @@ Actual activation evidence not provided:
    and citations. No default student document classification by filename,
    topic or checkbox. Independent course rights/purpose proof required.
 5. Deploy adult/UI/route/meter dormant, protected no-wire Preview proof.
-   Actual V1 and separate Gemini signer/registry/other proof must pass
+   Actual V1 or exact mounted Standing V2 plus separate Gemini signer/registry/other proof must pass
    independent review. Production flags only after actual eligibility,
    with SMARTCAMPUS_AUTO_TURNS and VITE_SMARTCAMPUS_AUTO_TURNS enabled
    only via reviewed P1/current Auto release; VITE_SMARTCAMPUS_GEMINI_MAIN=1
@@ -181,7 +282,7 @@ Actual activation evidence not provided:
 ## Reproducible tests (source only)
 
 Selected backend tests prove actual local EdDSA separated manifest,
-wrong/CF/V2 signature, rights/scope/caps/preview/region negatives, actual
+wrong/CF signature, separate V2 domain/static pins, rights/scope/caps/preview/region negatives, actual
 sealed Interactions projection, strict output, unknown/ACK no repeat,
 exact sole parent sender, localized consent, closed direct EN/RU/KK
 grading/overview and P1 R2 compound canonical mapping, injected personal

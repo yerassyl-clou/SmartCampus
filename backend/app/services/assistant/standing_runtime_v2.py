@@ -168,19 +168,29 @@ class StandingProductionResolver(ProductionApprovalResolver):
             return None
 
     def axforge_public_base(self,actor,revocation):
-        """Current base-release fence only, NOT permission to send to AxForge."""
+        """Current static base-release fence only, NOT permission for AxForge."""
         from .axforge_standing_base import AxStandingBase, AxStandingRevoke
-        if type(revocation) is not AxStandingRevoke:
-            return None
-        current=self._current_standing(actor)
-        if current is None:
-            return None
-        if (current.revoke.grant.sequence!=revocation.revoke_sequence
-                or current.revoke.scope.get("revoke_capsule_sha256")!=revocation.revoke_capsule_sha):
+        if type(revocation) is not AxStandingRevoke or not _actor_only(actor) or self._verified_host() is None:
             return None
         try:
-            return AxStandingBase(revocation,current.pin)
-        except (TypeError,ValueError):
+            from psycopg.types.json import Jsonb
+            with transaction(actor,consent=True,repeatable=False) as db:
+                db.execute("SELECT set_config('statement_timeout','1500ms',true)")
+                dpl=self._expected.vercel_deployment_id
+                revoke=_registration(db,dpl,"revoke",self._keyring,self._expected)
+                issue=_registration(db,dpl,"issue",self._keyring,self._expected)
+                if issue is None or revoke is None or issue.scope!=revoke.scope:
+                    return None
+                if ((dpl,self._expected.git_sha,self._expected.production_supabase_ref,
+                     revoke.grant.sequence,revoke.scope["revoke_capsule_sha256"])
+                    != (revocation.deployment_id,revocation.sha,revocation.ref,
+                        revocation.revoke_sequence,revocation.revoke_capsule_sha)):
+                    return None
+                base=AxStandingBase(revocation,issue.grant.sequence,issue.scope["issue_capsule_sha256"])
+                row=db.execute("SELECT smartcampus_private.axp_static_pair_current(%s) AS admitted",
+                               (Jsonb(base.guard()),)).fetchone()
+                return base if row and row["admitted"] is True else None
+        except Exception:
             return None
 
     def _current(self,actor,purpose):

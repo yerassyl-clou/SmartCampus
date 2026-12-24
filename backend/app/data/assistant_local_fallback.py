@@ -17,6 +17,7 @@ from ..services.assistant.validate import (
     local_course_overview_scope_quote_safe,
 )
 from ..services.syllabus_answers import plan, structured_answer
+from ..services.assistant.local_focus import focused_kind, local_focused_answer
 
 # Refusals, access/source/consent changes and ambiguous commits never create
 # this marker. These are SERVER failure codes, not caller-supplied values.
@@ -63,6 +64,21 @@ def _local_answer(payload, source, course_title):
     rows = [dict(document_id=str(source.document_id), chunk_id=str(span.chunk_id),
                  page_or_section=span.locator, quote=span.excerpt) for span in source.spans]
     by_chunk = {row["chunk_id"]: row for row in rows}
+    kind = focused_kind(payload.question, payload.locale)
+    def focused():
+        if source.document_id != payload.document_id:
+            return None
+        body=local_focused_answer(source,question=payload.question,locale=payload.locale)
+        if body is None:return None
+        return dict(kind=body.kind,locale=payload.locale,text=body.text,citations=[
+            dict(by_chunk[str(c.chunk_id)],quote=by_chunk[str(c.chunk_id)]["quote"][c.quote_start:c.quote_end])
+            for c in body.citations])
+    if kind is not None and not exact_generic_overview_request(payload.question,payload.locale):
+        # The new finite intents are handled ONLY by the source-scoped
+        # deterministic evidence helper, never a lexical guess.
+        selected=focused()
+        if selected is None:raise AssistantFailure("assistant_local_no_evidence")
+        return {**selected,"text":_LABEL[payload.locale]+"\n"+selected["text"]},rows
     request_plan = replace(plan(payload.question, payload.locale), locale=payload.locale)
     if not request_plan.fields and re.fullmatch(
         r"(?:(?:please )?summari[sz]e (?:the|this) (?:syllabus|course)|"
@@ -117,10 +133,12 @@ def _local_answer(payload, source, course_title):
             excerpt = (local_course_overview_excerpt(source)
                        if source.document_id == payload.document_id else None)
             if excerpt is None:
-                raise AssistantFailure("assistant_local_no_evidence")
-            index, quote = excerpt
-            result = dict(kind="grounded", locale=payload.locale, text=f"«{quote}» [1]",
-                          citations=[dict(rows[index], quote=quote)])
+                result=focused()
+                if result is None:raise AssistantFailure("assistant_local_no_evidence")
+            else:
+                index, quote = excerpt
+                result = dict(kind="grounded", locale=payload.locale, text=f"«{quote}» [1]",
+                              citations=[dict(rows[index], quote=quote)])
         else:
             result = extract_answer(payload, rows)
     if not safe(result):

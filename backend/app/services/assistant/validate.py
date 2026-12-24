@@ -165,7 +165,7 @@ _ROLES = {
     "assignment": r"\b(?:assignments?|задани\w*|тапсырма\w*)\b",
     "quiz": r"\b(?:quiz(?:zes)?|квиз\w*|тест\w*|tests?)\b",
     "exam": r"\b(?:exams?|examinations?|экзамен\w*|емтихан\w*)\b",
-    "attendance": r"\b(?:attendance|посеща\w*|қатысу\w*)\b",
+    "attendance": r"\b(?:attendance|посещ(?:а|ен)\w*|қатысу\w*)\b",
     "participation": r"\b(?:participation|участи\w*|белсенділік\w*)\b",
     "practice": r"\b(?:practice|практик\w*|тәжіриб\w*)\b",
     "presentation": r"\b(?:presentation\w*|презентаци\w*|таныстырылым\w*)\b",
@@ -792,7 +792,61 @@ def _qualitative_policy_requested(question: str, allowed_units: frozenset[str]) 
     return matching if len(matching) == 1 else frozenset()
 
 
+# Exact real user intents only. Preserve strict same-source verification
+# before this field-completeness check; neither rule authorizes a new quote,
+# fixes a bad number/condition, or makes weak source associations valid.
+_ATTENDANCE_COMPOUND_RU = "какие правила посещения и есть ли за это баллы"
+_MIDTERM_WEEK_RU = "на какой неделе будет мидтерм"
+_ATTENDANCE_CREDIT_WORD = re.compile(r"\b(?:points?|marks?|grad(?:e|ing)|балл\w*|оценк\w*)\b", re.I)
+_ATTENDANCE_RULE_FLAGS = frozenset({"mandatory","min","max","before","after","exception","optional","negated","penalty","pass"})
+
+
+def _closed_policy_fields(question: str, texts: list[str], status: Status) -> bool:
+    key=_key(question).rstrip(".?!")
+    if key==_ATTENDANCE_COMPOUND_RU:
+        found=set()
+        for text in texts:
+            labels=_labels(text)&_ASSESSMENTS
+            flags=_flags(text)
+            units={unit for _,unit in _values(text) if unit in _MEASUREMENTS}
+            if "attendance" not in labels:
+                raise _Unsupported(AnswerRejection.SEMANTIC)
+            # A 70% required attendance threshold is a rule, never the grade
+            # share. A jointly awarded 30 points cannot be assigned solely
+            # to attendance. Allow already supported qualitative policy or
+            # independent explicit attendance points/percent, no conversion.
+            if flags & _ATTENDANCE_RULE_FLAGS:
+                if (labels=={"attendance"} and not _values(text) and "negated" in flags
+                        and _ATTENDANCE_CREDIT_WORD.search(text)):
+                    # Negative grading evidence is not independently an
+                    # attendance requirement; don't mark both requested parts.
+                    found.add("credit")
+                else:
+                    found.add("rule")
+            elif labels=={"attendance"} and units and units<={"points","percent"}:
+                found.add("credit")
+            else:
+                raise _Unsupported(AnswerRejection.SEMANTIC)
+        if status=="grounded" and found!={"rule","credit"}:
+            raise _Unsupported(AnswerRejection.SEMANTIC)
+        return True
+    if key==_MIDTERM_WEEK_RU:
+        # Do not answer a week question with a grade percentage or other
+        # assessment. No new mapping from two intermediate attestations to
+        # a singular midterm is inferred here. The existing proof of an
+        # explicit week+midterm association must have already passed.
+        for text in texts:
+            weeks=_weeks(text)
+            if ("midterm" not in _labels(text) or len(weeks)!=1 or "last" in weeks
+                    or any(unit not in ("week","number") or number not in weeks for number,unit in _values(text))):
+                raise _Unsupported(AnswerRejection.SEMANTIC)
+        return True
+    return False
+
+
 def _require_requested_fields(question: str, texts: list[str], status: Status) -> None:
+    if _closed_policy_fields(question,texts,status):
+        return
     roles, allowed_units = _requested_fields(question)
     if not allowed_units:
         return

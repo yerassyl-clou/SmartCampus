@@ -7,11 +7,10 @@ edition, consent, wallet, account and native mark must still pass.
 from dataclasses import dataclass
 import re
 
-from ...data.assistant_release_pg import ReleaseSequencePin
 
-STANDING_MODE = "standing-v2"
+STANDING_MODE = "standing-v2-static"
 GATE = "SMARTCAMPUS_ASSISTANT_AXFORGE_STANDING_GATE"
-GATE_VALUE = "reviewed-ax-public-standing-v2"
+GATE_VALUE = "reviewed-ax-public-standing-static-v2"
 
 
 @dataclass(frozen=True, slots=True)
@@ -42,17 +41,19 @@ class AxStandingRevoke:
 @dataclass(frozen=True, slots=True)
 class AxStandingBase:
     revocation: AxStandingRevoke
-    pin: ReleaseSequencePin
+    issue_sequence: int
+    issue_capsule_sha: str
 
     def __post_init__(self):
-        r, p = self.revocation, self.pin
-        if (type(r) is not AxStandingRevoke or type(p) is not ReleaseSequencePin
-                or p.standing_generation is None
-                or (p.deployment_id, p.standing_sha, p.standing_ref, p.revoke_sequence)
-                   != (r.deployment_id, r.sha, r.ref, r.revoke_sequence)):
-            raise ValueError("invalid standing Ax base seal")
+        if (type(self.revocation) is not AxStandingRevoke
+                or type(self.issue_sequence) is not int or not 0 < self.issue_sequence < 2**63
+                or type(self.issue_capsule_sha) is not str
+                or not re.fullmatch(r"[a-f0-9]{64}", self.issue_capsule_sha)
+                or self.issue_capsule_sha == "0" * 64):
+            raise ValueError("invalid standing Ax static base seal")
 
     def guard(self):
-        return dict(self.revocation.guard(), base_issue=self.pin.issue_sequence,
-                    base_expires=self.pin.expires_at,
-                    base_generation=self.pin.standing_generation)
+        # No CF daily generation, quota window, wallet, proof or expiry.
+        # The independently signed Ax grant supplies its own hard expiry.
+        return dict(self.revocation.guard(), base_issue=self.issue_sequence,
+                    base_issue_sha=self.issue_capsule_sha)

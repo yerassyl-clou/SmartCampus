@@ -11,7 +11,7 @@ const path='/threads/'+thread+'/assistant/public-material'
 const digest='1074f446c6361287a021fb5c2c25b3ae6568c36c5f2fe990b8fef452fcfb6c94'
 const verified={verified:true,allowed_mode:'workspace',role:'student',consent_state:'accepted',
   current_notice_version:'test',notice_version:'test'}
-const scope={available:true,accepted:false,withdrawable:false,document_id:doc,capacity_mode:'single_use_no_rollover',notice:{provider:'axforge',operator:'AxForge',
+const scope={available:true,accepted:false,withdrawable:false,consent_revision:3,document_id:doc,capacity_mode:'single_use_no_rollover',notice:{provider:'axforge',operator:'AxForge',
   model:'qwen3.8-27b-nvfp4',version:'axforge-public-eea-pair-overnight-ram-v2',sha256:digest,
   disclosure:{en:'Exact terms',ru:'Точные условия',kk:'Нақты шарттар'}}}
 const saved={role:'assistant',id:key,provider:'axforge',model:'qwen3.8-27b-nvfp4',locale:'ru',kind:'grounded',outcome:'partial',
@@ -37,7 +37,7 @@ test('real verified workspace only sends exact finite selectors + separate diges
   const session=await open({apiOrigin:''},{access_token:'fixture-not-real'})
   const client=createChatClient(session.call)
   assert.deepEqual(await client.publicAxStatus(thread),scope)
-  assert.equal((await client.publicAxConsent(thread,{accepted:true,notice_sha:digest,document_id:doc},{idempotencyKey:key})).accepted,true)
+  assert.equal((await client.publicAxConsent(thread,{accepted:true,notice_sha:digest,expected_revision:3,document_id:doc},{idempotencyKey:key})).accepted,true)
   assert.equal((await client.publicAxSend(thread,{intent:'assessment',language:'ru',document_id:doc},{idempotencyKey:key})).assistant.outcome,'partial')
   await assert.rejects(client.publicAxSend(thread,{intent:'Student free text',language:'ru',document_id:doc},{idempotencyKey:key}))
   await assert.rejects(session.call('GET',path+'?q=external'))
@@ -47,7 +47,7 @@ test('real verified workspace only sends exact finite selectors + separate diges
   assert.deepEqual(requests,[
     ['/api/v2/session',undefined,undefined,undefined],
     ['/api/v2'+path,'GET',undefined,undefined],
-    ['/api/v2'+path+'/consent','POST',JSON.stringify({accepted:true,notice:'axforge-public-eea-pair-overnight-ram-v2',notice_sha:digest,document_id:doc}),key],
+    ['/api/v2'+path+'/consent','POST',JSON.stringify({accepted:true,notice:'axforge-public-eea-pair-overnight-ram-v2',notice_sha:digest,expected_revision:3,document_id:doc}),key],
     ['/api/v2'+path,'POST',JSON.stringify({intent:'assessment',language:'ru',document_id:doc}),key],
   ])
 })
@@ -80,7 +80,7 @@ test('selected public source must be bound in consent, FAQ and returned citation
   const calls=[]
   const other='44444444-4444-4444-8444-444444444444'
   const client=createChatClient(async(...args)=>{calls.push(args);return {data:saved}})
-  await assert.rejects(client.publicAxConsent(thread,{accepted:true,notice_sha:digest},{idempotencyKey:key}))
+  await assert.rejects(client.publicAxConsent(thread,{accepted:true,notice_sha:digest,expected_revision:3},{idempotencyKey:key}))
   await assert.rejects(client.publicAxSend(thread,{intent:'assessment',language:'ru'},{idempotencyKey:key}))
   await assert.rejects(client.publicAxSend(thread,{intent:'evaluate_student',language:'ru',document_id:doc},{idempotencyKey:key}))
   assert.equal(calls.length,0)
@@ -117,6 +117,50 @@ test('V1 or unrecognized public disclosure cannot be positively accepted',async(
   const calls=[]
   const client=createChatClient(async(...args)=>{calls.push(args);return {data:{...scope,notice:{...scope.notice,sha256:old}}}})
   await assert.rejects(client.publicAxStatus(thread))
-  await assert.rejects(client.publicAxConsent(thread,{accepted:true,notice_sha:old,document_id:doc},{idempotencyKey:key}))
+  await assert.rejects(client.publicAxConsent(thread,{accepted:true,notice_sha:old,expected_revision:3,document_id:doc},{idempotencyKey:key}))
   assert.equal(calls.length,1)
+})
+
+test('explicit positive requires observed safe revision; stale result never replays',async()=>{
+  const requests=[]
+  const client=createChatClient(async(method,url,options)=>{
+    requests.push([method,url,options])
+    throw new Error('fixture conflict')
+  })
+  const vote={accepted:true,notice_sha:digest,document_id:doc}
+  for (const rev of [undefined,-1,1.2,true,'3',Number.MAX_SAFE_INTEGER+1])
+    await assert.rejects(client.publicAxConsent(thread,{...vote,expected_revision:rev},{idempotencyKey:key}))
+  assert.equal(requests.length,0)
+  await assert.rejects(client.publicAxConsent(thread,{...vote,expected_revision:2},{idempotencyKey:key}))
+  assert.equal(requests.length,1)
+  assert.equal(requests[0][2].body.expected_revision,2)
+})
+
+
+test('canonical privacy-only transport with wire OFF exposes only withdrawal, no eager source call',async t=>{
+  const requests=[]
+  t.mock.method(globalThis,'fetch',async(url,options)=>{
+    requests.push([url,options.method,options.body,options.headers?.['Idempotency-Key']])
+    const data=url.endsWith('/session')?verified : options.method==='GET'?{withdrawable:true,consent_revision:3}:{withdrawn:true}
+    return new Response(JSON.stringify({request_id:'fixture',data}),{status:200})
+  })
+  const module=new URL('../src/features/auth/verifiedWorkspace.js',import.meta.url)
+  const raw=await readFile(module,'utf8')
+  const code=raw.replace(/import \{ publicAxForgeEnabled \} from '[^']+'/, 'const publicAxForgeEnabled=false')
+    .replace(/import \{ publicAxForgePrivacyEnabled \} from '[^']+'/, 'const publicAxForgePrivacyEnabled=true')
+    .replace(/from '([.][^']+)'/g,(_,relative)=>'from '+JSON.stringify(new URL(relative,module).href))
+  const {openWorkspaceSession}=await import('data:text/javascript;base64,'+Buffer.from(code).toString('base64'))
+  const session=await openWorkspaceSession({apiOrigin:''},{access_token:'fixture-not-real'})
+  const client=createChatClient(session.call)
+  assert.deepEqual(requests.map(x=>x[0]),['/api/v2/session'])
+  await assert.rejects(client.publicAxStatus(thread))
+  await assert.rejects(client.publicAxSend(thread,{intent:'objective',language:'en',document_id:doc},{idempotencyKey:key}))
+  await assert.rejects(client.publicAxConsent(thread,{accepted:true,notice_sha:digest,document_id:doc,expected_revision:3},{idempotencyKey:key}))
+  assert.deepEqual(await client.publicAxPrivacyStatus(thread),{withdrawable:true,consent_revision:3})
+  assert.deepEqual(await client.publicAxWithdraw(thread,3,{idempotencyKey:key}),{withdrawn:true})
+  assert.deepEqual(requests.slice(1),[
+    ['/api/v2'+path+'/privacy','GET',undefined,undefined],
+    ['/api/v2'+path+'/privacy','POST',JSON.stringify({expected_revision:3}),key]
+  ])
+  await assert.rejects(createChatClient(async()=>({data:{withdrawable:true,consent_revision:3,document_id:doc}})).publicAxPrivacyStatus(thread))
 })

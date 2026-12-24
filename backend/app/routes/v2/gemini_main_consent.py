@@ -6,8 +6,8 @@ from fastapi import APIRouter,Depends,HTTPException,Request
 from pydantic import Field,StrictBool
 from ...auth_v2 import require_actor
 from ...data.workspace_pg import transaction
-from ...services.assistant.gemini_main_auto import GATE,current_grant
-from ...services.assistant.gemini_main_authority import NOTICE,DISCLOSURE,Grant,verify_v1_host_release
+from ...services.assistant.gemini_main_auto import GATE,current_grant,credential_ready
+from ...services.assistant.gemini_main_authority import NOTICE,DISCLOSURE,Grant,verify_main_host_release
 from ...services.assistant.production_bootstrap import resolve_production
 from .workspace import Key,Payload,response
 
@@ -23,7 +23,7 @@ class Choice(Payload):
 
 def _grant(actor):
     # Ready must mean actual current provider-specific cryptographic authority,
-    # not a native row or environment flag alone. A missing/invalid V1 or
+    # not a native row or environment flag alone. A missing/invalid canonical host or
     # provider grant is closed, never disables an own-subject withdrawal.
     if os.getenv(GATE)!="reviewed-public-excerpts-v1" or os.getenv("SMARTCAMPUS_AUTO_TURNS")!="1":
         return None
@@ -31,11 +31,11 @@ def _grant(actor):
         resolver=resolve_production(os.environ,actor,ordinary_only=True)
         if resolver is None:
             return None
-        release=verify_v1_host_release(resolver,actor)
+        release=verify_main_host_release(resolver,actor)
         if release is None:
             return None
         g=current_grant(resolver,actor,release,now=int(time.time()))
-        return g if type(g) is Grant else None
+        return g if credential_ready(os.environ,g) else None
     except Exception:
         return None
 
@@ -113,7 +113,10 @@ def choice(request:Request,body:Choice,key:Key,actor=Depends(require_actor)):
         g=_grant(actor)
         if g is None:
             raise HTTPException(409,"gemini_not_available")
-        authority=Jsonb({"sequence":g.sequence,"manifest":g.manifest_sha,"capsule":g.capsule_sha})
+        pins={"sequence":g.sequence,"manifest":g.manifest_sha,"capsule":g.capsule_sha}
+        if g.standing is not None:
+            pins["standing"]=g.standing.native()
+        authority=Jsonb(pins)
     with transaction(actor,consent=body.accepted) as db:
         r=_result(db.execute("SELECT smartcampus_private.main_gemini_consent(%s,%s,%s,%s,%s) AS value",
                              (*args,authority)).fetchone())

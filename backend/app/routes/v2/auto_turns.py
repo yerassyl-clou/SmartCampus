@@ -74,7 +74,7 @@ def post_turn(request: Request, ident: UUID, body: AutoQuestion, key: Key, actor
     data, new_child = open_turn(actor, ident, key, body)
     if new_child is None:
         return _receipt_response(request, data)
-    child_key, payload, source_fp, child_fp = new_child
+    child_key, payload, source_fp, child_fp, broad_cf_only = new_child
     turn = UUID(data["turn_id"])
     pin = AutoSourcePin(UUID(str(actor)), turn, ident, child_key, payload.document_id, source_fp, child_fp)
 
@@ -83,21 +83,26 @@ def post_turn(request: Request, ident: UUID, body: AutoQuestion, key: Key, actor
     # Held same-client Gemini lane: only a definite premark skip may continue
     # to the existing canonical CF path. The runtime flag is absent by default;
     # actual adult-client/provider/source/region admission is independent.
-    if os.getenv("SMARTCAMPUS_GEMINI_MAIN_AUTO") == "reviewed-public-excerpts-v1":
+    if not broad_cf_only and os.getenv("SMARTCAMPUS_GEMINI_MAIN_AUTO") == "reviewed-public-excerpts-v1":
         from ...services.assistant.gemini_main_auto import Decision, try_main_gemini
 
-        selected = try_main_gemini(actor=actor, pin=pin, payload=payload, request=request, parent_key=key)
+        selected = try_main_gemini(actor=actor, pin=pin, payload=payload, request=request, parent_key=key, body=body)
         if selected is not Decision.CF_ALLOWED:
             return _receipt_response(request, read_turns(actor, ident, turn=turn))
     error = None
     try:
-        service = get_assistant_service(request, actor)
-        from ...services.assistant.preview_local_recovery import PreviewLocalRecovery
-
-        if type(service) is PreviewLocalRecovery:
-            raise AssistantFailure("assistant_disabled")
         with bind_auto_source(pin):
-            service.ask(actor=actor, key=child_key, thread_id=ident, payload=payload)
+            if broad_cf_only:
+                # Never resolve any optional sender for a broad raw question.
+                from ...services.assistant.auto_broad_cf import ask_auto_cf_only
+                ask_auto_cf_only(request,actor=actor,key=child_key,thread_id=ident,payload=payload)
+            else:
+                service = get_assistant_service(request, actor)
+                from ...services.assistant.preview_local_recovery import PreviewLocalRecovery
+
+                if type(service) is PreviewLocalRecovery:
+                    raise AssistantFailure("assistant_disabled")
+                service.ask(actor=actor, key=child_key, thread_id=ident, payload=payload)
         # The response itself is NOT a commit receipt. The native publisher
         # writes the parent/paired IDs atomically with its existing accounting.
     except AssistantFailure as exc:

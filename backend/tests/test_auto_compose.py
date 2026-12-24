@@ -327,7 +327,12 @@ def test_provider_grounded_response_uses_exact_existing_scope_only_in_new_auto_c
 
 
 @pytest.mark.parametrize("scenario",["published","uncertain"])
-def test_native_compose_partial_real_claim_reserve_mark_and_settle(monkeypatch,stage,scenario):
+@pytest.mark.parametrize("locale,question,expected",[
+    ("ru",QUESTIONS["ru"],FACTS),
+    ("ru","Привет, о чём этот курс?",FACTS),
+    ("kk","Осы пәннің бағалау жүйесін түсіндір.",ROWS[3:6]),
+])
+def test_native_compose_partial_real_claim_reserve_mark_and_settle(monkeypatch,stage,scenario,locale,question,expected):
     """Actual owner-scoped native lifecycle, one synthetic result, no HTTP."""
     import json
     from time import time
@@ -376,7 +381,7 @@ def test_native_compose_partial_real_claim_reserve_mark_and_settle(monkeypatch,s
             called.append(key)
             pin=auto_source_pin.get()
             assert pin is not None and pin.child==key and pin.thread==thread_id and pin.document==doc
-            assert payload.question==QUESTIONS["ru"] and payload.locale=="ru"
+            assert payload.question==question and payload.locale==locale
             prepared=prepare_request(actor=actor,key=key,thread_id=thread_id,payload=payload,
                                      approved_notices=notices,dispatch_ready=True)
             assert prepared.source.fingerprint==pin.source_fingerprint and prepared.request_fingerprint==pin.child_fingerprint
@@ -398,7 +403,7 @@ def test_native_compose_partial_real_claim_reserve_mark_and_settle(monkeypatch,s
                     ProviderResult("openrouter",model,error_class="uncertain",delivery_uncertain=True),latency_ms=50)
                 runtime.terminal("uncertain")
                 raise AssistantFailure("assistant_delivery_uncertain")
-            content=json.dumps(dict(status="grounded",note="",claims=[dict(text=line,quotes=[line]) for line in FACTS]))
+            content=json.dumps(dict(status="grounded",note="",claims=[dict(text=line,quotes=[line]) for line in expected]))
             checked=validate_delivery(prepared,payload,ProviderResult(
                 "openrouter",model,finish_reason="stop",content=content,input_tokens=190,output_tokens=40,usage_known=True))
             assert checked.body.status=="partial" and checked.body.citations
@@ -406,7 +411,7 @@ def test_native_compose_partial_real_claim_reserve_mark_and_settle(monkeypatch,s
                 prepared=prepared,checked=checked,approved_notices=notices,latency_ms=50,countdown_timeout_ms=3000)
 
     monkeypatch.setattr(auto_turns,"get_assistant_service",lambda *_:Sender())
-    result=_send(stage,"ru",QUESTIONS["ru"])
+    result=_send(stage,locale if question==QUESTIONS["ru"] else "en",question)
     assert len(called)==1
     history=_history(stage)
     with psycopg.connect(dsn) as db:
@@ -416,8 +421,8 @@ def test_native_compose_partial_real_claim_reserve_mark_and_settle(monkeypatch,s
         assert result["state"]=="completed" and result["route"]=="external" and result["budget"]=="external_metered",result
         assert attempts==[("succeeded",)]
         assert [row["id"] for row in history]==[result["user_message_id"],result["assistant_message_id"]]
-        assert history[0]["text"]==QUESTIONS["ru"]
-        assert history[-1]["outcome"]=="partial" and all(cite["quote"] in FACTS for cite in history[-1]["citations"])
+        assert history[0]["text"]==question and history[-1]["locale"]==locale
+        assert history[-1]["outcome"]=="partial" and all(cite["quote"] in expected for cite in history[-1]["citations"])
     else:
         assert result["state"]=="uncertain" and result["budget"]=="unknown",result
         assert attempts==[("uncertain",)] and not history

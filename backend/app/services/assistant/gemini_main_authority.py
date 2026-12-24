@@ -39,6 +39,9 @@ PURPOSE="gemini-main"
 AUDIENCE="https://smartcampus.live/assistant-authority/gemini-main"
 ISSUER="smartcampus-release-authority-v1"
 TYPE="smartcampus-gemini-main-free+jwt"
+STANDING_TYPE="smartcampus-gemini-main-free-standing+jwt"
+STANDING_AUDIENCE="https://smartcampus.live/assistant-authority/gemini-main-standing-v2"
+STANDING_MODE="reviewed-ordinary-v2-standing-cf"
 FIXED={
     "schema":"gemini-main-free-public-excerpts-v2","provider":"gemini","model":gi.MODEL,
     "surface":"interactions","endpoint":gi.URL,"terms":"google-gemini-api-2026-03-23",
@@ -68,12 +71,105 @@ def projection_pin(facts):
 
 
 @dataclass(frozen=True,slots=True)
+class StandingHostRelease:
+    """Verified static Standing V2 host lifecycle, never a CF daily permit.
+
+    Gemini has its own signed provider grant/expiry/quota. This contains
+    no CF day/generation, CF account, credential, budget or wire authority.
+    Native independently checks current exact mounted static binding,
+    global active phase (pause respected), current heads and key states.
+    """
+    deployment_id:str
+    source_sha:str
+    db_ref:str
+    issue_sequence:int
+    revoke_sequence:int
+    issue_capsule_sha:str=field(repr=False)
+    revoke_capsule_sha:str=field(repr=False)
+    static_proof_sha:str=field(repr=False)
+    issue_kid:str
+    revoke_kid:str
+
+    def native(self):
+        return {"mode":"standing-v2","deployment":self.deployment_id,"sha":self.source_sha,"db":self.db_ref,
+                "issue":self.issue_sequence,"revoke":self.revoke_sequence,"issue_capsule":self.issue_capsule_sha,
+                "revoke_capsule":self.revoke_capsule_sha,"static_proof":self.static_proof_sha,
+                "issue_kid":self.issue_kid,"revoke_kid":self.revoke_kid}
+
+    def manifest_fields(self):
+        return {"canonical_mode":"standing-v2","standing_issue_capsule_sha":self.issue_capsule_sha,
+                "standing_revoke_capsule_sha":self.revoke_capsule_sha,"standing_static_proof_sha":self.static_proof_sha,
+                "standing_issue_kid":self.issue_kid,"standing_revoke_kid":self.revoke_kid}
+
+    def valid(self,expected):
+        return (_expected_identity(expected) and (self.deployment_id,self.source_sha,self.db_ref)
+                ==(expected.vercel_deployment_id,expected.git_sha,expected.production_supabase_ref)
+                and self.db_ref=="xfixvobhhzdvxajjwjlj" and _sequence(self.issue_sequence) and _sequence(self.revoke_sequence)
+                and all(pin(v) for v in (self.issue_capsule_sha,self.revoke_capsule_sha,self.static_proof_sha))
+                and _match(_SAFE_ID,self.issue_kid) and _match(_SAFE_ID,self.revoke_kid) and self.issue_kid!=self.revoke_kid)
+
+
+def verify_standing_host_release(resolver,actor):
+    """Use the canonical runtime's exact static registration verifier only.
+    Deliberately never calls _current_standing(), bind_standing_pin(), reads
+    a CF day or claims its budget. V2 generic CF-only guard remains intact.
+    """
+    try:
+        from .standing_runtime_v2 import StandingProductionResolver,_registration
+        from .release_scope_v2 import StandingGrant
+        from ...data.workspace_pg import transaction
+        from psycopg.types.json import Jsonb
+        if type(resolver) is not StandingProductionResolver or not resolver._verified_host():
+            return None
+        expected=resolver._expected
+        if not _expected_identity(expected):
+            return None
+        with transaction(actor,consent=True) as db:
+            db.execute("SET LOCAL statement_timeout='1500ms'")
+            dpl=expected.vercel_deployment_id
+            issue=_registration(db,dpl,"issue",resolver._keyring,expected)
+            revoke=_registration(db,dpl,"revoke",resolver._keyring,expected)
+            if (issue is None or revoke is None or issue.scope!=revoke.scope
+                    or type(issue.grant) is not StandingGrant or type(revoke.grant) is not StandingGrant
+                    or (issue.grant.purpose,revoke.grant.purpose)!=("issue","revoke")
+                    or issue.grant.deployment!=expected or revoke.grant.deployment!=expected
+                    or revoke.grant.attestation_sha256 is not None):
+                return None
+            s=issue.scope
+            base=StandingHostRelease(dpl,expected.git_sha,expected.production_supabase_ref,
+                 issue.grant.sequence,revoke.grant.sequence,issue.grant.capsule_sha256,revoke.grant.capsule_sha256,
+                 issue.grant.attestation_sha256,issue.grant.kid,revoke.grant.kid)
+            if (not base.valid(expected) or s.get("format")!="standing-v2"
+                    or s.get("issue_capsule_sha256")!=base.issue_capsule_sha
+                    or s.get("revoke_capsule_sha256")!=base.revoke_capsule_sha
+                    or s.get("static_proof_sha256")!=base.static_proof_sha):
+                return None
+            row=db.execute("SELECT smartcampus_private.main_gemini_standing_base(%s) AS value",(Jsonb(base.native()),)).fetchone()
+            if type(row) is not dict or row!={"value":True}:
+                return None
+        return base
+    except Exception:
+        return None
+
+
+def verify_main_host_release(resolver,actor):
+    try:
+        # Explicit mode selection; a failed standing proof cannot select V1.
+        if resolver._env.get("SMARTCAMPUS_ASSISTANT_PRODUCTION_GATE")==STANDING_MODE:
+            return verify_standing_host_release(resolver,actor)
+        return verify_v1_host_release(resolver,actor)
+    except Exception:
+        return None
+
+
+@dataclass(frozen=True,slots=True)
 class Grant:
     sequence:int
     expires_at:int
     manifest_sha:str
     capsule_sha:str
     manifest:dict=field(repr=False)
+    standing:StandingHostRelease|None=field(default=None,repr=False)
 
     def authorizes(self,scope):
         try:
@@ -84,14 +180,15 @@ class Grant:
                     ==(m["project_pin"],m["credential_pin"],self.manifest_sha,m["cohort_authority"],
                        m["rpm"],m["input_tpm"],m["rpd"],m["opening_epoch"],m["opening_day"],m["opening_used_upper"])
                     and edition in {tuple(v[k] for k in ("source_sha","text_sha","rights_pin","projection_pin")) for v in m["catalog"]}
-                    and projection_pin(scope["facts"])==scope["edition"])
+                    and projection_pin(scope["facts"])==scope["edition"]
+                    and (scope.get("standing")==self.standing.native() if self.standing is not None else "standing" not in scope))
         except (TypeError,ValueError,KeyError,AttributeError):
             return False
 
 
 def verify_v1_host_release(resolver,actor):
     """Independently re-read and verify *ordinary V1* issue/revoke. V2/standing
-    is deliberately not accepted by this lane until its coupling is reviewed."""
+    selects the independently scoped Standing verifier instead."""
     try:
         if not resolver._verified_host() or not _expected_identity(resolver._expected):
             return None
@@ -121,17 +218,28 @@ def verify_grant(row,*,expected,release,public_keys,now):
     try:
         if (type(row) is not dict or set(row)!={"sequence","disabled","capsule","manifest"}
                 or row["disabled"] is not False or not _sequence(row["sequence"])
-                or not _expected_identity(expected) or type(release) is not ReleaseSequencePin
+                or not _expected_identity(expected) or type(release) not in (ReleaseSequencePin,StandingHostRelease)
                 or release.deployment_id!=expected.vercel_deployment_id or type(now) is not int):
             return None
+        standing=type(release) is StandingHostRelease
+        if standing and not release.valid(expected):
+            return None
+        if not standing and getattr(release,"standing_generation",None) is not None:
+            return None
+        fixed=dict(FIXED)
+        if standing:
+            fixed["schema"]="gemini-main-free-public-excerpts-v3-standing"
+            fixed.update(release.manifest_fields())
+        audience=STANDING_AUDIENCE if standing else AUDIENCE
+        typ=STANDING_TYPE if standing else TYPE
         raw,token=row["manifest"],row["capsule"]
         if type(raw) is not str or not raw.isascii() or not 0<len(raw)<=16000 or type(token) is not str or not token.isascii() or not 0<len(token)<=32768:
             return None
         from .release_capsule import _unique_pairs
         m=json.loads(raw,object_pairs_hook=_unique_pairs,parse_constant=lambda _:None)
-        if type(m) is not dict or set(m)!=set(FIXED)|_EXTRA or canonical(m)!=raw:
+        if type(m) is not dict or set(m)!=set(fixed)|_EXTRA or canonical(m)!=raw:
             return None
-        if any(type(m[k]) is not type(v) or m[k]!=v for k,v in FIXED.items()):
+        if any(type(m[k]) is not type(v) or m[k]!=v for k,v in fixed.items()):
             return None
         if not all(pin(m[k]) for k in ("project_pin","credential_pin","eligibility_evidence_pin","quota_evidence_pin",
                 "preview_fence_evidence_pin","region_edge_evidence_pin","region_key_pin","cohort_authority")):
@@ -156,13 +264,14 @@ def verify_grant(row,*,expected,release,public_keys,now):
             return None
         header,claims=(_json_segment(part,base64url_decode,base64url_encode) for part in (h,b))
         if (type(header) is not dict or set(header)!={"alg","typ","kid"} or
-                (header["alg"],header["typ"])!=("EdDSA",TYPE) or not _match(_SAFE_ID,header["kid"])):
+                (header["alg"],header["typ"])!=("EdDSA",typ) or not _match(_SAFE_ID,header["kid"])
+                or standing and header["kid"]!=release.issue_kid):
             return None
         # Same independent owner issue signer, DIFFERENT domain/type/purpose.
         # A CF issue JWS is cryptographically unusable for this provider.
         key=_lookup_key(public_keys,header["kid"],"issue",Ed25519PublicKey)
         digest=sha256(raw.encode("ascii")).hexdigest()
-        if (type(claims) is not dict or set(claims)!=_REQUIRED or claims["iss"]!=ISSUER or claims["aud"]!=AUDIENCE
+        if (type(claims) is not dict or set(claims)!=_REQUIRED or claims["iss"]!=ISSUER or claims["aud"]!=audience
                 or claims["sub"]!=expected.subject or type(claims["schema"]) is not int or claims["schema"]!=1
                 or claims["purpose"]!=PURPOSE or not _sequence(claims["sequence"]) or claims["sequence"]!=row["sequence"]
                 or claims["target"]!=expected.target_claim() or claims["manifest_sha256"]!=digest
@@ -170,11 +279,11 @@ def verify_grant(row,*,expected,release,public_keys,now):
             return None
         i,n,e=(claims[k] for k in ("iat","nbf","exp"))
         if (not all(_epoch(v) for v in (i,n,e)) or not key.valid_from<=i<=n<=now<e<=key.valid_until
-                or e-i>86400 or e>release.expires_at):
+                or e-i>86400 or not standing and e>release.expires_at):
             return None
-        verified=decode(token,key.public_key,algorithms=["EdDSA"],issuer=ISSUER,audience=AUDIENCE,subject=expected.subject,
+        verified=decode(token,key.public_key,algorithms=["EdDSA"],issuer=ISSUER,audience=audience,subject=expected.subject,
                         leeway=0,options={"require":sorted(_REQUIRED),"strict_aud":True})
-        return Grant(row["sequence"],e,digest,sha256(token.encode("ascii")).hexdigest(),m) if verified==claims else None
+        return Grant(row["sequence"],e,digest,sha256(token.encode("ascii")).hexdigest(),m,release if standing else None) if verified==claims else None
     except Exception:
         return None
 

@@ -4,12 +4,13 @@ import {AiBudget,AnswerText,ChatSheet,CopyAnswer,v3text} from './ChatV3.jsx'
 import {localChoice,statusFor} from './chatV3State.js'
 import { Glyph } from '../../app/Glyph.jsx'
 import { Action, Loading, Reader } from '../../app/components.jsx'
-import { autoTurnsEnabled, geminiMainEnabled, geminiPrivacyEnabled, publicAxForgeEnabled, v2Routes } from '../../app/v2Routes.js'
+import { autoTurnsEnabled, geminiMainEnabled, geminiPrivacyEnabled, publicAxForgeEnabled, publicAxForgePrivacyEnabled, v2Routes } from '../../app/v2Routes.js'
 import { assistantFailure, messageRow, sourceRow, threadRow } from './chatClient.js'
 import {AssistantPanel, useAssistant} from './AssistantPanel.jsx'
 import {GroqPrivacy} from './GroqPrivacy.jsx'
 import {GeminiPrivacy} from './GeminiPrivacy.jsx'
 import {AxForgePublicPanel} from './AxForgePublicPanel.jsx'
+import {AxForgePrivacyPanel} from './AxForgePrivacyPanel.jsx'
 import {assistantLabel,providerLabel} from './assistantCopy.js'
 import {useUploadDraft} from '../documents/UploadDraft.jsx'
 import './workspace-chat.css'
@@ -1220,12 +1221,12 @@ export function CourseChat({client, courseId, requested, t, locale, draftRef, ma
         <AiBudget budget={assistant.status?.budget} active={assistant.active && !assistant.checking} locale={locale}/>
         {(showEditor || messages && assistant.status?.consent.hasUnrevoked) && <AssistantPanel value={assistant} locale={locale} auto={autoCandidate && slot.current?.autoProbe?.enabled===true}
           autoAvailable={autoBuild} onChooseLocal={chooseLocalAnswerMode} locked={!showEditor || composerLocked || retrying}/>}
-        {geminiPrivacyEnabled && !assistant.status?.qaOnly && <GeminiPrivacy client={client} locale={locale}
-          wireEnabled={geminiMainEnabled && autoCandidate && slot.current?.autoProbe?.enabled===true}
+        {geminiPrivacyEnabled && <GeminiPrivacy client={client} locale={locale}
+          wireEnabled={geminiMainEnabled && !assistant.status?.qaOnly && autoCandidate && slot.current?.autoProbe?.enabled===true}
           locked={!showEditor || assistant.localOnly || composerLocked || retrying}
           draftLocked={submitBlocked || retrying || !!pending || !!question.trim()}
           onChooseQuestion={value => {
-            if (explicitFull || !autoCandidate || slot.current?.autoProbe?.enabled!==true ||
+            if (assistant.status?.qaOnly || explicitFull || !autoCandidate || slot.current?.autoProbe?.enabled!==true ||
                 !slot.current || slot.current.intent || slot.current.text?.trim() || submitBlocked || retrying) return
             editQuestion(value);setSheet('')
             requestAnimationFrame(()=>questionField.current?.focus())
@@ -1235,6 +1236,7 @@ export function CourseChat({client, courseId, requested, t, locale, draftRef, ma
             {a('dispatch')}{' '}
             {assistant.status.recipients.map(({provider,operator})=>providerLabel[provider]+' · '+operator).join(' → ')}
           </p>}
+        {publicAxForgePrivacyEnabled && active && <AxForgePrivacyPanel key={active} client={client} thread={active} locale={locale}/>}
         {showEditor && publicAxForgeEnabled && active && <AxForgePublicPanel key={active} client={client} thread={active}
           readyDocuments={ready}
           selectedDocumentId={selectedReady && assistant.selectedDoc?.status==='ready' ? assistant.selectedDoc.id : null}

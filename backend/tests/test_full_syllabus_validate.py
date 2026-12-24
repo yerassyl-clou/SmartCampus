@@ -342,3 +342,56 @@ def test_extractive_overview_and_grade_are_allowed_in_one_explicit_question():
                             locale="en", question="What is covered and what is the weight of the final exam?")
     assert certified.kind == "grounded"
     assert overview in certified.text and "Final exam: 40%" in certified.text
+
+
+_RU_ATTENDANCE="Какие правила посещения и есть ли за это баллы?"
+_RU_MIDTERM_WEEK="На какой неделе будет мидтерм?"
+
+
+def test_real_ru_attendance_separate_rule_and_weight_no_number_conversion():
+    from app.services.assistant.validate import validate_for_delivery
+    source=context(("table:3,row:1","Attendance | 7 %"),("table:4,row:3","Attendance is mandatory."),
+                   ("page:63","Intermediate attestations (on 7th and 15th week)"))
+    answer=validate_for_delivery(model(("Посещение — 7%",("Attendance | 7 %",)),
+        ("Attendance is mandatory.",("Attendance is mandatory.",))),source,locale="ru",question=_RU_ATTENDANCE)
+    assert answer.status=="grounded" and len(answer.citations)==2
+    assert "Посещение — 7%" in answer.text and "Attendance is mandatory." in answer.text
+    partial=validate_for_delivery(model(("Посещение — 7%",("Attendance | 7 %",))),source,locale="ru",question=_RU_ATTENDANCE)
+    assert partial.status=="partial" and len(partial.citations)==1
+    rule=validate_for_delivery(model(("Attendance is mandatory.",("Attendance is mandatory.",))),source,locale="ru",question=_RU_ATTENDANCE)
+    assert rule.status=="partial" and len(rule.citations)==1
+    bad=validate_for_delivery(model(("Посещение — 7 баллов",("Attendance | 7 %",))),source,locale="ru",question=_RU_ATTENDANCE)
+    assert bad.status=="partial" and bad.citations and "Attendance | 7 %" in bad.text
+    assert "Посещение — 7 баллов" not in bad.text
+
+
+def test_real_ru_attendance_threshold_and_joint_points_not_attendance_grade():
+    from app.services.assistant.validate import validate_for_delivery
+    source=context(("table:3,row:1","Attendance | 7 %"),
+                   ("table:4,row:3","1. | Attendance must be more than 70%"),
+                   ("page:63","Maximum number of points within attendance, activity, homework, quiz and laboratories for each attestation is 30 points."),
+                   ("paragraph:1","Attendance does not carry points."))
+    for text,quote in (("Посещение — 70%","1. | Attendance must be more than 70%"),
+                       ("Посещение — 30 баллов",source.spans[2].excerpt),
+                       ("Посещение — 7 баллов","Attendance | 7 %")):
+        out=validate_for_delivery(model((text,(quote,))),source,locale="ru",question=_RU_ATTENDANCE)
+        assert text not in out.text
+        if text=="Посещение — 7 баллов":
+            assert out.status=="partial" and len(out.citations)==1 and "Attendance | 7 %" in out.text
+        else:
+            assert out.status=="missing" and not out.citations
+    negative=validate_for_delivery(model(("Attendance does not carry points.",(source.spans[3].excerpt,))),source,locale="ru",question=_RU_ATTENDANCE)
+    assert negative.status=="partial" and negative.citations
+    # Bad quote remains a hard error even alongside a good independent fact.
+    with pytest.raises(ValidationError):validate_for_delivery(model(("Посещение — 7%",("Attendance | 7 %",)),
+        ("Unsafe fabricated",("No such source",))),source,locale="ru",question=_RU_ATTENDANCE)
+
+
+def test_real_ru_midterm_week_does_not_map_two_attestations_or_grade_percentage():
+    from app.services.assistant.validate import validate_for_delivery
+    source=context(("page:63","Intermediate attestations (on 7th and 15th week)"),
+                   ("table:4,row:3","Midterm exam | 20%"))
+    for text,quote in (("Мидтерм будет на 7-й неделе.",source.spans[0].excerpt),
+                       ("Мидтерм — 20%",source.spans[1].excerpt)):
+        answer=validate_for_delivery(model((text,(quote,))),source,locale="ru",question=_RU_MIDTERM_WEEK)
+        assert answer.status=="missing" and not answer.citations

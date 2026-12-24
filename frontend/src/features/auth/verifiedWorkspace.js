@@ -1,6 +1,7 @@
 import { authState, safeOrigin } from './config.js'
 import { phase2AxForgePreview, phase2GroqPreview } from '../../app/v2Routes.js'
 import { publicAxForgeEnabled } from '../../app/v2Routes.js'
+import { publicAxForgePrivacyEnabled } from '../../app/v2Routes.js'
 import { autoTurnsEnabled, geminiMainEnabled, geminiPrivacyEnabled } from '../../app/v2Routes.js'
 import { requestWorkspaceApi, verifySession } from './workspaceApi.js'
 
@@ -42,6 +43,7 @@ const routes = [
   ['/session/consent', ['POST']],
   ['/chat/usage', ['GET']],
   ['/chat/privacy/groq', ['GET', 'POST']],
+  ...(publicAxForgePrivacyEnabled ? [['/threads/' + uuidSegment + '/assistant/public-material/privacy', ['GET','POST']]] : []),
   ...(publicAxForgeEnabled ? [
     ['/threads/' + uuidSegment + '/assistant/public-material', ['GET','POST']],
     ['/threads/' + uuidSegment + '/assistant/public-material/consent', ['POST']],

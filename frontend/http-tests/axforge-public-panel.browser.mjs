@@ -4,6 +4,7 @@ import {chromium} from '@playwright/test'
 
 
 const bounded=process.argv.includes('--bounded')
+const stale=process.argv.includes('--stale-consent')
 const local=process.argv.includes('--local-invalid')?'known_invalid':
   process.argv.includes('--local-cancelled')?'known_cancelled_before_mark':null
 const pageSource=`<!doctype html><html><body><p id="core">Normal course Cloudflare works independently.</p>
@@ -15,13 +16,18 @@ import {createChatClient} from '/src/features/chat/chatClient.js';
 const thread='1242d338-b9d1-446b-aafb-fe295729cc71';
 const doc='11111111-1111-4111-8111-111111111111';
 const requests=[]; window.observed=requests;
-let accepted=false, sends=0; const bounded=${bounded}, local=${JSON.stringify(local)};
+let accepted=false, sends=0, revision=0; const bounded=${bounded}, local=${JSON.stringify(local)}, stale=${stale};
 const client=createChatClient(async(method,path,options={})=>{
  requests.push([method,path,options.body,options.idempotencyKey]);
- if(method==='GET') return {data:{available:true,accepted,withdrawable:accepted,document_id:doc,capacity_mode:bounded?'bounded_nonrenewing':'single_use_no_rollover',
+ if(method==='GET') return {data:{available:true,accepted,withdrawable:accepted,consent_revision:revision,document_id:doc,capacity_mode:bounded?'bounded_nonrenewing':'single_use_no_rollover',
  notice:{version:'axforge-public-eea-pair-overnight-ram-v2',provider:'axforge',operator:'AxForge',model:'qwen3.8-27b-nvfp4',
  sha256:'1074f446c6361287a021fb5c2c25b3ae6568c36c5f2fe990b8fef452fcfb6c94',disclosure:{en:'In-memory retention',ru:'Возможна остановка хранения после ночного перезапуска',kk:'Жедел жады'}}}};
- if(path.endsWith('/consent')) {accepted=options.body.accepted;return {data:{accepted}};}
+ if(path.endsWith('/consent')) {
+   const vote=options.body;
+   if(stale && vote.accepted && revision===0) {revision=1;throw Object.assign(new Error('stale observed revision'),{code:'operation_conflict'});}
+   if(vote.accepted && vote.expected_revision!==revision) throw new Error('stale vote');
+   revision+=1;accepted=vote.accepted;return {data:{accepted}};
+ }
  sends+=1;
  if(local && sends===1) return {data:{kind:'local_public_excerpt',reason:local,citations:[{
     document_id:doc,chunk_id:'33333333-3333-4333-8333-333333333333',page_or_section:'page:1',quote:'Exact local source fixture.'}]}};
@@ -65,6 +71,16 @@ try {
   assert.equal(await page.evaluate(()=>window.observed.filter(([m])=>m==='POST').length),0)
   assert.ok(await page.getByText('Published course fixture',{exact:true}).isVisible())
   await consent.click()
+  if (stale) {
+    await page.getByText('Не удалось подтвердить ответ. Запрос не будет отправлен повторно автоматически.').waitFor()
+    await page.waitForFunction(()=>window.observed.filter(([m])=>m==='GET').length>=2)
+    assert.equal(await page.evaluate(()=>window.observed.filter(([m,p])=>m==='POST'&&p.endsWith('/consent')).length),1)
+    await consent.click() // new explicit click after observing revision 1 only
+    await page.getByRole('combobox',{name:'Раздел силлабуса'}).waitFor()
+    const votes=await page.evaluate(()=>window.observed.filter(([m,p])=>m==='POST'&&p.endsWith('/consent')))
+    assert.deepEqual(votes.map(x=>x[2].expected_revision),[0,1])
+    assert.notEqual(votes[0][3],votes[1][3])
+  }
   const select=page.getByRole('combobox',{name:'Раздел силлабуса'})
   await select.selectOption('assessment')
   const send=page.getByRole('button',{name:'Найти выдержки'})
