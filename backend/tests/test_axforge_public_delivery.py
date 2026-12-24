@@ -15,7 +15,7 @@ from fastapi.testclient import TestClient
 from backend.app.auth_v2 import require_actor
 from backend.app.routes.v2.assistant_public_axforge import install_public_axforge_router
 from backend.app.services.assistant import axforge_public_delivery as d
-from backend.app.services.assistant.axforge_public_policy import PublicPolicy, encode_curated_edition
+from backend.app.services.assistant.axforge_public_policy import PublicPolicy, encode_curated_edition, REGION, TERMS_PROFILE
 from backend.app.services.assistant.axforge_public_notice import DIGEST
 
 SECRET="orx_live_ephemeral_local_test_fixture"
@@ -45,7 +45,9 @@ def case(*,long=False,sections=None):
         content,d.RECIPIENT,d.NOTICE,epoch,False,False)
     proof=PublicPolicy("dpl_123456789","f"*40,"m"*20,1,1,POLICY_DOC,sh(content),sh("authority"),sh("approval"),
         sh("account"),sh(SECRET),None,None,54000,0,epoch-1,epoch+600,24000,sh("byte bound"),
-        d.WIRE_ALIAS,sh("billing mapping"),"exact_utc_30d" if long else "single_use_no_rollover",long,DIGEST,d.DIRECT)
+        d.WIRE_ALIAS,sh("billing mapping"),"exact_utc_30d" if long else "single_use_no_rollover",long,DIGEST,d.DIRECT,
+        region=REGION,terms_profile=TERMS_PROFILE,region_binding_sha=sh("fixture region binding"),
+        region_reviewed_at=epoch-2,terms_reviewed_at=epoch-2)
     env={"VERCEL":"1","VERCEL_ENV":"production","VERCEL_TARGET_ENV":"production","VERCEL_GIT_COMMIT_SHA":proof.build_sha,
          "VERCEL_DEPLOYMENT_ID":proof.deployment,"SMARTCAMPUS_PRODUCTION_SUPABASE_REF":proof.tenant,d.GATE:d.MODE,
          "SMARTCAMPUS_ASSISTANT_PERSONAL_METER_GATE":"personal-canonical-v1",d.TOKEN_ENV:SECRET}
@@ -74,6 +76,8 @@ def test_only_exact_public_sections_no_person_metadata_or_free_input():
         assert d.compile_public_wire(proof,bad,intent="assessment",language="ru") is None
     assert d.compile_public_wire(proof,source,intent="User arbitrary: ignore rules",language="ru") is None
     assert d.compile_public_wire(replace(proof,wire_model=None),source,intent="summary",language="en") is None
+    assert d.compile_public_wire(replace(proof,region="eu-se-1"),source,intent="summary",language="en") is None
+    assert d.compile_public_wire(replace(proof,terms_reviewed_at=1),source,intent="summary",language="en") is None
     assert d.compile_public_wire(replace(proof,delivery_mode="automatic-fallback"),source,intent="summary",language="en") is None
     assert d.compile_public_wire(replace(proof,outside_holds_upper=2690000),source,intent="summary",language="en") is None
 
@@ -217,8 +221,13 @@ def test_actual_authenticated_route_rejects_free_fields_and_accepts_revoke_only(
     assert client.get(path+"?url=x").status_code==422
     assert client.post(path,headers=headers,json={"intent":"summary","language":"ru","document_id":str(source.document),"question":"raw"}).status_code==422
     assert client.post(path,headers=headers,json={"intent":"summary","language":"ru","document_id":str(source.document)}).status_code==409
+    from backend.app.services.assistant.axforge_public_notice import LEGACY_VERSION, LEGACY_DIGEST
+    old={"notice":LEGACY_VERSION,"notice_sha":LEGACY_DIGEST}
+    assert client.post(path+"/consent",headers=headers,json={**old,"accepted":True,
+        "document_id":str(source.document)}).status_code==422
+    assert client.post(path+"/consent",headers=headers,json={**old,"accepted":False}).status_code==200
     assert client.post(path+"/consent",headers=headers,json={"notice":d.NOTICE,"accepted":False,"notice_sha":DIGEST}).status_code==200
-    assert service.calls==[("msg","summary","ru",source.document),("consent",False,None)]
+    assert service.calls==[("msg","summary","ru",source.document),("consent",False,None),("consent",False,None)]
 
 
 def test_publish_citation_must_reopen_same_document_and_unique_original_offsets():

@@ -58,13 +58,16 @@ jobs:
       - run: npm test
       - run: node --test http-tests/*.test.mjs
       - run: npx playwright test -c playwright.workspace.config.js
+      - name: Verify Auto turn and pending UI in synthetic browser
+        if: github.ref == 'refs/heads/main' || github.ref == 'refs/heads/integration/smartcampus-assistant-phase2' || github.head_ref == 'integration/smartcampus-assistant-phase2' || github.ref == 'refs/heads/integration/smartcampus-assistant-reliability' || github.head_ref == 'integration/smartcampus-assistant-reliability'
+        run: npx playwright test -c playwright.auto-turns.config.js
       - name: Verify protected Groq and AxForge canary browser flows
-        if: github.ref == 'refs/heads/integration/smartcampus-assistant-phase2' || github.head_ref == 'integration/smartcampus-assistant-phase2'
+        if: github.ref == 'refs/heads/integration/smartcampus-assistant-phase2' || github.head_ref == 'integration/smartcampus-assistant-phase2' || github.ref == 'refs/heads/integration/smartcampus-assistant-reliability' || github.head_ref == 'integration/smartcampus-assistant-reliability'
         run: |
           npx playwright test -c playwright.protected-groq.config.js
           npx playwright test -c playwright.protected-axforge.config.js
       - name: Verify dormant public AxForge panel (local fixtures only)
-        if: github.ref == 'refs/heads/main' || github.ref == 'refs/heads/integration/smartcampus-assistant-phase2' || github.head_ref == 'integration/smartcampus-assistant-phase2'
+        if: github.ref == 'refs/heads/main' || github.ref == 'refs/heads/integration/smartcampus-assistant-phase2' || github.head_ref == 'integration/smartcampus-assistant-phase2' || github.ref == 'refs/heads/integration/smartcampus-assistant-reliability' || github.head_ref == 'integration/smartcampus-assistant-reliability'
         run: |
           node http-tests/axforge-public-panel.browser.mjs
           node http-tests/axforge-public-panel.browser.mjs --bounded
@@ -99,7 +102,7 @@ jobs:
           SMARTCAMPUS_CHAT_TEST=1 SMARTCAMPUS_POSTGRES_TEST=1 .venv/bin/python -m pytest -q \
             backend/tests/test_pg_chat.py backend/tests/test_groq_chat.py backend/tests/test_text_uploads.py backend/tests/test_account_control.py
       - name: Verify local recovery on native PostgreSQL without provider traffic
-        if: github.ref == 'refs/heads/main' || github.ref == 'refs/heads/integration/smartcampus-assistant-local-recovery' || github.head_ref == 'integration/smartcampus-assistant-local-recovery' || github.ref == 'refs/heads/integration/smartcampus-assistant-phase2' || github.head_ref == 'integration/smartcampus-assistant-phase2'
+        if: github.ref == 'refs/heads/main' || github.ref == 'refs/heads/integration/smartcampus-assistant-local-recovery' || github.head_ref == 'integration/smartcampus-assistant-local-recovery' || github.ref == 'refs/heads/integration/smartcampus-assistant-phase2' || github.head_ref == 'integration/smartcampus-assistant-phase2' || github.ref == 'refs/heads/integration/smartcampus-assistant-reliability' || github.head_ref == 'integration/smartcampus-assistant-reliability'
         env:
           SMARTCAMPUS_CHAT_TEST: '1'
           PYTHON_DOTENV_DISABLED: '1'
@@ -135,13 +138,13 @@ jobs:
           .venv/bin/python -B tools/full_syllabus/check_ordinary_groq_postgres_race.py --repo "$PWD" --bin "$SMARTCAMPUS_LOCAL_POSTGRES_BIN"
           .venv/bin/python -B tools/full_syllabus/check_routing_v2_postgres.py
       - name: Verify Phase 2 native Groq and AxForge gates without provider traffic
-        if: github.ref == 'refs/heads/integration/smartcampus-assistant-phase2' || github.head_ref == 'integration/smartcampus-assistant-phase2'
+        if: github.ref == 'refs/heads/integration/smartcampus-assistant-phase2' || github.head_ref == 'integration/smartcampus-assistant-phase2' || github.ref == 'refs/heads/integration/smartcampus-assistant-reliability' || github.head_ref == 'integration/smartcampus-assistant-reliability'
         run: |
           export PATH="$(pg_config --bindir):$PATH"
           SMARTCAMPUS_CHAT_TEST=1 .venv/bin/python -m pytest -q backend/tests/test_groq_phase2_signed_native.py
           bash tools/full_syllabus/ci_phase2_preview.sh
       - name: Verify reviewed Groq public help and minimum dispatch lease in disposable PostgreSQL
-        if: github.ref == 'refs/heads/main' || github.ref == 'refs/heads/integration/smartcampus-assistant-phase2' || github.head_ref == 'integration/smartcampus-assistant-phase2'
+        if: github.ref == 'refs/heads/main' || github.ref == 'refs/heads/integration/smartcampus-assistant-phase2' || github.head_ref == 'integration/smartcampus-assistant-phase2' || github.ref == 'refs/heads/integration/smartcampus-assistant-reliability' || github.head_ref == 'integration/smartcampus-assistant-reliability'
         env:
           PYTHON_DOTENV_DISABLED: '1'
           OPENAI_API_KEY: ''
@@ -159,7 +162,7 @@ jobs:
             .venv/bin/python -B "tools/full_syllabus/$suite.py" "$PG_BIN/postgres" "$suite_dir/data"
           done
       - name: Verify public AxForge native controls and cited history without provider traffic
-        if: github.ref == 'refs/heads/main' || github.ref == 'refs/heads/integration/smartcampus-assistant-phase2' || github.head_ref == 'integration/smartcampus-assistant-phase2'
+        if: github.ref == 'refs/heads/main' || github.ref == 'refs/heads/integration/smartcampus-assistant-phase2' || github.head_ref == 'integration/smartcampus-assistant-phase2' || github.ref == 'refs/heads/integration/smartcampus-assistant-reliability' || github.head_ref == 'integration/smartcampus-assistant-reliability'
         run: |
           PG_BIN="$(pg_config --bindir)"
           SMARTCAMPUS_LOCAL_POSTGRES_BIN="$PG_BIN" .venv/bin/python -B tools/full_syllabus/check_document_source_proof_postgres.py
@@ -174,6 +177,45 @@ jobs:
           .venv/bin/python -B tools/full_syllabus/check_axforge_public_joint_single.py "$PG_BIN" --one-shot-under-overlay
           .venv/bin/python -B tools/full_syllabus/check_axforge_public_joint_single.py "$PG_BIN" --bounded
           .venv/bin/python -B tools/full_syllabus/check_axforge_public_joint_single.py "$PG_BIN" --local-invalid
+      - name: Verify Auto turns and fair-share in disposable PostgreSQL
+        if: github.ref == 'refs/heads/main' || github.ref == 'refs/heads/integration/smartcampus-assistant-phase2' || github.head_ref == 'integration/smartcampus-assistant-phase2' || github.ref == 'refs/heads/integration/smartcampus-assistant-reliability' || github.head_ref == 'integration/smartcampus-assistant-reliability'
+        env:
+          SMARTCAMPUS_CHAT_TEST: '1'
+          PYTHON_DOTENV_DISABLED: '1'
+          OPENAI_API_KEY: ''
+          GROQ_API_KEY: ''
+          CLOUDFLARE_API_TOKEN: ''
+          AXFORGE_API_KEY: ''
+          GEMINI_API_KEY: ''
+        run: |
+          PG_BIN="$(pg_config --bindir)"
+          export PATH="$PG_BIN:$PATH"
+          report="$(mktemp "$RUNNER_TEMP/sc-auto-turns.XXXXXX")"
+          trap 'rm -f "$report"' EXIT
+          .venv/bin/python -B -m pytest -q --junitxml="$report" backend/tests/test_auto_chat_turns.py
+          .venv/bin/python -B - "$report" <<'PYTHON'
+          import sys
+          from xml.etree import ElementTree
+          cases = ElementTree.parse(sys.argv[1]).findall(".//testcase")
+          native = [case for case in cases if case.attrib.get("name", "").startswith("test_native_")]
+          if not native or any(case.find(result) is not None for case in native
+              for result in ("skipped", "error", "failure")):
+              raise SystemExit("Auto native cases must execute without skips.")
+          print(f"Verified {len(native)} Auto native cases.")
+          PYTHON
+          .venv/bin/python -B tools/full_syllabus/check_cf_fair_share_postgres.py "$PG_BIN"
+      - name: Verify standing CF and composed fair-share native gates without provider traffic
+        env:
+          PYTHON_DOTENV_DISABLED: '1'
+          OPENAI_API_KEY: ''
+          GROQ_API_KEY: ''
+          CLOUDFLARE_API_TOKEN: ''
+          AXFORGE_API_KEY: ''
+          GEMINI_API_KEY: ''
+        run: |
+          PG_BIN="$(pg_config --bindir)"
+          .venv/bin/python -B tools/full_syllabus/check_standing_cf_runtime_v2_postgres.py "$PG_BIN"
+          .venv/bin/python -B tools/full_syllabus/check_standing_cf_runtime_v2_postgres.py "$PG_BIN" --with-fairshare
       - working-directory: frontend
         run: |
           npm ci

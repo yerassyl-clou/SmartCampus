@@ -1,6 +1,7 @@
 import { authState, safeOrigin } from './config.js'
 import { phase2AxForgePreview, phase2GroqPreview } from '../../app/v2Routes.js'
 import { publicAxForgeEnabled } from '../../app/v2Routes.js'
+import { autoTurnsEnabled } from '../../app/v2Routes.js'
 import { requestWorkspaceApi, verifySession } from './workspaceApi.js'
 
 const uuidSegment = '[0-9a-fA-F]{8}-(?:[0-9a-fA-F]{4}-){3}[0-9a-fA-F]{12}'
@@ -9,6 +10,10 @@ const assistantMessagePath = '/threads/' + uuidSegment + '/assistant/messages'
 const assistantMessagePattern = new RegExp('^' + assistantMessagePath + '$')
 const assistantLocalAnswerPath = '/threads/' + uuidSegment + '/assistant/local-answer'
 const assistantLocalExcerptPath = '/threads/' + uuidSegment + '/assistant/local-excerpt'
+
+const autoTurnPath = '/threads/' + uuidSegment + '/turns'
+const autoTurnPattern = new RegExp('^' + autoTurnPath + '$')
+const autoTurnStatusPattern = new RegExp('^' + autoTurnPath + '(?:/' + uuidSegment + ')?$')
 
 export class WorkspaceApiError extends Error {
   constructor(code, { status, messageKey, requestId, retryAfterSeconds } = {}) {
@@ -68,6 +73,7 @@ const routes = [
   ['/documents/' + uuidSegment + '/(finalize|retry)', ['POST']],
   ['/candidates/' + uuidSegment + '/(confirm|reject)', ['POST']],
   ['/threads/' + uuidSegment + '/messages', ['GET', 'POST']],
+  ...(autoTurnsEnabled ? [[autoTurnPath,['GET','POST']],[autoTurnPath+'/'+uuidSegment,['GET']]] : []),
 ].map(([path, methods]) => [new RegExp('^' + path + '$'), methods])
 
 function requireOwnedPath(method, path) {
@@ -78,7 +84,7 @@ function requireOwnedPath(method, path) {
   if (pathname !== path && (pathname.startsWith('/assistant/') || pathname.endsWith('/assistant/messages') ||
       pathname.endsWith('/assistant/local-answer') || pathname.endsWith('/assistant/local-excerpt') ||
       pathname.includes('/assistant/public-material') || pathname==='/chat/privacy/groq' || pathname.startsWith('/_ops/phase2/') ||
-      pathname.endsWith('/chat/groq-questions') || pathname.endsWith('/chat/groq-public-help'))) {
+      pathname.endsWith('/chat/groq-questions') || pathname.endsWith('/chat/groq-public-help') || autoTurnStatusPattern.test(pathname))) {
     throw new WorkspaceApiError('invalid-input')
   }
   if (!routes.some(([route, methods]) => methods.includes(method) && route.test(pathname))) {
@@ -130,7 +136,8 @@ export async function openWorkspaceSession(config, session, { signal: lifetime, 
     // canonical Cloudflare lane. Give its 55s budget room to return.
     const canonicalAssistantWrite = method === 'POST' && assistantMessagePattern.test(path) &&
       globalThis.location?.origin === 'https://smartcampus.live'
-    const budget = canonicalAssistantWrite ? 70000 : publicWrite ? 67000 : longWrite ? 35000 : 15000
+    const autoWrite = autoTurnsEnabled && method==='POST' && autoTurnPattern.test(path)
+    const budget = canonicalAssistantWrite || autoWrite ? 70000 : publicWrite ? 67000 : longWrite ? 35000 : 15000
     const requestSignal = AbortSignal.any([lifetime, signal, AbortSignal.timeout(budget)].filter(Boolean))
     requestSignal.throwIfAborted()
     requireOwnedPath(method, path)

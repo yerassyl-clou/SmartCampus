@@ -19,8 +19,8 @@ let accepted=false, sends=0; const bounded=${bounded}, local=${JSON.stringify(lo
 const client=createChatClient(async(method,path,options={})=>{
  requests.push([method,path,options.body,options.idempotencyKey]);
  if(method==='GET') return {data:{available:true,accepted,withdrawable:accepted,document_id:doc,capacity_mode:bounded?'bounded_nonrenewing':'single_use_no_rollover',
- notice:{version:'axforge-public-eea-overnight-ram-v1',provider:'axforge',operator:'AxForge',model:'qwen3.8-27b-nvfp4',
- sha256:'465d22c360fe0c85e4d99d5684c28a53cbe5a431f927ba1d48fca0f868e21b1e',disclosure:{en:'In-memory retention',ru:'Возможна остановка хранения после ночного перезапуска',kk:'Жедел жады'}}}};
+ notice:{version:'axforge-public-eea-pair-overnight-ram-v2',provider:'axforge',operator:'AxForge',model:'qwen3.8-27b-nvfp4',
+ sha256:'1074f446c6361287a021fb5c2c25b3ae6568c36c5f2fe990b8fef452fcfb6c94',disclosure:{en:'In-memory retention',ru:'Возможна остановка хранения после ночного перезапуска',kk:'Жедел жады'}}}};
  if(path.endsWith('/consent')) {accepted=options.body.accepted;return {data:{accepted}};}
  sends+=1;
  if(local && sends===1) return {data:{kind:'local_public_excerpt',reason:local,citations:[{

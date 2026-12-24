@@ -172,6 +172,8 @@ def authentic_review(db):
     obj.update(reviewed_at=now-2,expires_at=now+300,delivery_mode=p.DIRECT,wire_binding_sha="1"*64,
                       catalog_sha="2"*64,actual_vendor_used=0,controller_approval_ref_sha="3"*64,
                vendor_terms_snapshot_sha="4"*64,account_evidence_sha="5"*64,token_bound_sha="6"*64)
+    obj.update(region_reviewed_at=now-3,terms_reviewed_at=now-3)
+    obj["region_binding_sha"]=p.region_binding_digest(obj)
     expected_fields=p._FIELDS|p._LIVE_FIELDS
     if BOUNDED_RUN:
         cutoff=int(time.time())+1800

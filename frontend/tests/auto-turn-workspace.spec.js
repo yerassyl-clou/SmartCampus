@@ -1,0 +1,304 @@
+import {test,expect} from '@playwright/test'
+
+const course='11111111-1111-4111-8111-111111111111'
+const thread='22222222-2222-4222-8222-222222222222'
+const doc='33333333-3333-4333-8333-333333333333'
+const turn='44444444-4444-4444-8444-444444444444'
+const user='55555555-5555-4555-8555-555555555555'
+const assistant='66666666-6666-4666-8666-666666666666'
+const chunk='77777777-7777-4777-8777-777777777777'
+const question='What is the exam weight?'
+const path='/app/courses/'+course+'/chats/'+thread
+const turnsPath='/api/v2/threads/'+thread+'/turns'
+const citation={document_id:doc,chunk_id:chunk,page_or_section:'page:2',quote:'The exam counts for 40%.'}
+const localReply={id:assistant,role:'assistant',text:'The exam counts for 40% [1].',citations:[citation],kind:'grounded',locale:'en'}
+const accepted={turn_id:turn,state:'generating',route:'external',error_code:null,next_action:'check_status',
+  question,locale:'en',document_id:doc,user_message_id:null,assistant_message_id:null,budget:'unknown'}
+const finished={...accepted,state:'completed',error_code:null,next_action:null,
+  question:null,user_message_id:user,assistant_message_id:assistant}
+
+async function fixture(page,{outcome='success',off=false,unsupported=false,first=false,consent=true,gate}={}) {
+  let created=!first, receipt, rows=[], currentConsent=consent
+  const calls={auto:[],local:[],get:[],threads:[],external:[],consent:[],source:0}
+  calls.settle=(route='external')=>{
+    receipt={...finished,route,budget:route==='local'?'local_zero':'external_metered'}
+    rows=[{id:user,role:'user',text:question},localReply]
+  }
+  calls.removePair=()=>{
+    receipt={...finished,state:'rejected',route:'none',error_code:'resource_missing',next_action:'new_question',
+      document_id:null,user_message_id:null,assistant_message_id:null,budget:'external_metered'}
+    rows=[]
+  }
+  const assistantStatus=()=>({
+    available:true,notice_version:'assistant-v1',used:0,daily_limit:15,
+    resets_at:'2026-12-23T00:00:00+05:00',server_time:'2026-12-22T19:00:00+05:00',
+    consent:{accepted:currentConsent,notice_version:currentConsent?'assistant-v1':null},
+    recipients:[{provider:'cloudflare',operator:'Cloudflare',model:'@cf/zai-org/glm-4.7-flash',privacy_summary:'Synthetic fixture.'}],
+  })
+  await page.addInitScript(()=>localStorage.setItem('sb-127-auth-token',JSON.stringify({
+    access_token:'auto-test',refresh_token:'auto-refresh',token_type:'bearer',
+    expires_at:Math.floor(Date.now()/1000)+3600,user:{id:'fixture'},
+  })))
+  await page.route('**/api/v2/**',async route=>{
+    const req=route.request()
+    const url=new URL(req.url())
+    const key=req.headers()['idempotency-key']
+    const get=req.method()==='GET'
+    const reply=(data,status=200)=>route.fulfill({status,json:{request_id:'local-fixture',data}})
+    const error=(status,code)=>route.fulfill({status,json:{request_id:'local-fixture',error:{code}}})
+    if (url.pathname.endsWith('/session')) return reply({verified:true,allowed_mode:'workspace',role:'student',
+      current_notice_version:'base-v1',notice_version:'base-v1',consent_state:'accepted'})
+    if (url.pathname.endsWith('/assistant/status')) return reply(assistantStatus())
+    if (url.pathname.endsWith('/assistant/consent')) {
+      calls.consent.push(req.postDataJSON())
+      currentConsent=req.postDataJSON().accepted
+      return reply(assistantStatus())
+    }
+    if (url.pathname.endsWith('/assistant/messages')) {
+      calls.external.push([req.postDataJSON(),key])
+      return error(503,'unexpected_legacy_external')
+    }
+    if (url.pathname.endsWith('/threads')) {
+      if (get) return reply({items:created?[{id:thread,course_id:course}]:[],next_cursor:null})
+      calls.threads.push(key)
+      if (gate) await gate
+      created=true
+      return reply({id:thread,course_id:course},201)
+    }
+    if (url.pathname===turnsPath || url.pathname===turnsPath+'/'+turn) {
+      if (get) {
+        calls.get.push({path:url.pathname,key})
+        if (unsupported) return error(404,'resource_missing')
+        if (url.pathname.endsWith('/'+turn) || key) {
+          if (!receipt || key && key!==calls.auto[0]?.key) return error(404,'resource_missing')
+          return reply(receipt,receipt.state==='generating'?202:200)
+        }
+        return reply({enabled:!off,items:receipt && receipt.state!=='completed'?[receipt]:[]})
+      }
+      calls.auto.push({body:req.postDataJSON(),key})
+      expect(url.pathname).toBe(turnsPath)
+      expect(off||unsupported).toBe(false)
+      if (outcome==='disabled-after-probe') return error(404,'auto_turns_disabled')
+      if (outcome==='success') {calls.settle('local'); return reply(receipt)}
+      if (outcome==='unseen-pair') {
+        calls.settle()
+        rows=[]
+        return reply(receipt)
+      }
+      if (outcome==='legacy-source-local') {
+        calls.settle('local')
+        receipt={...receipt,error_code:'text_incomplete',next_action:'upload_original'}
+        rows[1]={...localReply,text:localReply.text+'\n\nUpload the original again for AI answers.'}
+        return reply(receipt)
+      }
+      if (outcome==='needs-consent') {
+        receipt={...accepted,state:'needs_input',route:'none',error_code:'assistant_consent_required',
+          next_action:'grant_consent',budget:'none'}
+        return reply(receipt)
+      }
+      receipt=accepted
+      if (outcome==='lost') return route.abort('failed')
+      return reply(receipt,202)
+    }
+    if (url.pathname.endsWith('/messages')) {
+      if (get) {
+        if (key && key===calls.auto[0]?.key) throw new Error('Auto parent key used in legacy namespace')
+        return reply({items:rows,next_cursor:null})
+      }
+      calls.local.push({body:req.postDataJSON(),key})
+      expect(req.postDataJSON().local_only).toBe(true)
+      rows=[{id:user,role:'user',text:req.postDataJSON().question},localReply]
+      return reply(localReply)
+    }
+    if (url.pathname.endsWith('/documents')) return reply({items:[{id:doc,title:'One syllabus',
+      status:'ready',version:1,is_syllabus:true}],next_cursor:null})
+    if (url.pathname.endsWith('/source')) { calls.source++; return reply(citation) }
+    if (url.pathname.endsWith('/usage')) return reply({used:0,daily_limit:15,
+      resets_at:'2026-12-23T00:00:00+05:00',server_time:'2026-12-22T19:00:00+05:00'})
+    if (url.pathname.endsWith('/courses/'+course)) return reply({id:course,name:'Auto chat fixture'})
+    return reply({items:[],next_cursor:null})
+  })
+  await page.goto(first?'/app/courses/'+course:path)
+  await expect(page.getByRole('heading',{name:'Auto chat fixture'})).toBeVisible()
+  await expect(page.getByRole('textbox')).toBeVisible()
+  return calls
+}
+
+const bubble=page=>page.locator('.sc-chat-transcript > li[data-turn-state]')
+const editor=page=>page.getByRole('textbox',{name:'Question'})
+async function ask(page) {
+  await editor(page).fill(question)
+  await page.getByRole('button',{name:'Send',exact:true}).click()
+}
+
+for(const width of [375,1440]) {
+  test('one Auto submission yields a canonical local pair and opens its source · '+width,async({page})=>{
+    await page.setViewportSize({width,height:width===375?812:900})
+    const calls=await fixture(page)
+    await ask(page)
+    const transcript=page.locator('.sc-chat-transcript')
+    await expect(transcript.getByText(question,{exact:true})).toHaveCount(1)
+    await expect(transcript.getByText(localReply.text,{exact:true})).toBeVisible()
+    await expect(bubble(page)).toHaveCount(0)
+    expect(calls.auto).toHaveLength(1)
+    expect(calls.auto[0].body).toMatchObject({question,locale:'en',local_only:false,include_recent_context:false})
+    expect(calls.local).toHaveLength(0)
+    expect(calls.external).toHaveLength(0)
+    await page.getByRole('button',{name:'Open source'}).click()
+    await expect(page.getByRole('dialog')).toContainText(citation.quote)
+    expect(calls.source).toBe(1)
+    await page.reload()
+    await expect(transcript.getByText(question,{exact:true})).toHaveCount(1)
+    await expect(transcript.getByText(localReply.text,{exact:true})).toBeVisible()
+    expect(calls.auto).toHaveLength(1)
+  })
+}
+
+test('lost Auto response uses exact-key GET and restores the durable turn on hard reload',async({page})=>{
+  const calls=await fixture(page,{outcome:'lost'})
+  await ask(page)
+  await expect(bubble(page).getByRole('alert')).toContainText('may still be processing')
+  await expect(editor(page)).toHaveValue('')
+  await editor(page).fill('A separate draft')
+  const check=bubble(page).getByRole('button',{name:'Check status'})
+  await check.click()
+  await expect(bubble(page).getByRole('status')).toContainText('Preparing an AI answer')
+  await expect(editor(page)).toHaveValue('A separate draft')
+  expect(calls.get.filter(row=>row.key).map(row=>row.key)).toEqual([calls.auto[0].key])
+  await page.reload()
+  await expect(bubble(page)).toContainText(question)
+  await expect(bubble(page)).toContainText('Preparing an AI answer')
+  await expect(editor(page)).toHaveValue('')
+  const storage=await page.evaluate(()=>JSON.stringify({...localStorage,...sessionStorage}))
+  expect(storage).not.toContain(question)
+  expect(page.url()).not.toContain(encodeURIComponent(question))
+  calls.settle()
+  await bubble(page).getByRole('button',{name:'Check status'}).click()
+  await expect(bubble(page)).toHaveCount(0)
+  await expect(page.locator('.sc-chat-transcript').getByText(question,{exact:true})).toHaveCount(1)
+  expect(calls.get.some(row=>row.path===turnsPath+'/'+turn && !row.key)).toBe(true)
+  expect(calls.auto).toHaveLength(1)
+  expect(calls.local).toHaveLength(0)
+  expect(calls.external).toHaveLength(0)
+})
+
+test('same-key first thread creation retains pending bubble and drafts; Auto dispatch occurs only after capability',async({page})=>{
+  let release
+  const gate=new Promise(resolve=>{release=resolve})
+  const calls=await fixture(page,{first:true,gate})
+  try {
+    await ask(page)
+    await expect(bubble(page)).toContainText(question)
+    await expect(editor(page)).toHaveValue('')
+    await editor(page).fill('Next draft on the first thread')
+    await expect(page.getByRole('button',{name:'Send',exact:true})).toBeDisabled()
+    expect(calls.auto).toHaveLength(0)
+    expect(calls.threads).toHaveLength(1)
+  } finally {release()}
+  await expect(page).toHaveURL(path)
+  await expect(bubble(page)).toHaveCount(0)
+  await expect(editor(page)).toHaveValue('Next draft on the first thread')
+  expect(calls.auto).toHaveLength(1)
+  expect(calls.threads[0]).not.toBe(calls.auto[0].key)
+  expect(calls.local).toHaveLength(0)
+})
+
+for (const options of [{off:true},{unsupported:true}]) {
+  test('mixed versions verified before dispatch only use local-only legacy path '+JSON.stringify(options),async({page})=>{
+    const calls=await fixture(page,options)
+    await ask(page)
+    await expect(page.getByText(localReply.text,{exact:true})).toBeVisible()
+    expect(calls.auto).toHaveLength(0)
+    expect(calls.local).toHaveLength(1)
+    expect(calls.local[0].body).toMatchObject({question,local_only:true})
+    expect(calls.external).toHaveLength(0)
+  })
+}
+
+test('disabling Auto after capability never triggers a legacy or repeated question POST',async({page})=>{
+  const calls=await fixture(page,{outcome:'disabled-after-probe'})
+  await ask(page)
+  await expect(bubble(page).getByRole('alert')).toContainText('was not resent')
+  expect(calls.auto).toHaveLength(1)
+  expect(calls.local).toHaveLength(0)
+  expect(calls.external).toHaveLength(0)
+})
+
+test('consent absent permits server local evaluation and renders durable typed error without a resend',async({page})=>{
+  const calls=await fixture(page,{outcome:'needs-consent',consent:false})
+  await ask(page)
+  await expect(bubble(page).getByRole('alert')).toContainText('Separate consent')
+  expect(calls.auto).toHaveLength(1)
+  expect(calls.local).toHaveLength(0)
+  expect(calls.external).toHaveLength(0)
+  await page.reload()
+  await expect(bubble(page).getByRole('alert')).toContainText('Separate consent')
+  await expect(editor(page)).toBeEditable()
+  expect(calls.auto).toHaveLength(1)
+})
+
+test('explicit local-only preference is frozen in one Auto submission even when Cloudflare is available',async({page})=>{
+  const calls=await fixture(page)
+  await expect(page.locator('.sc-v3-status')).toContainText('Automatic search')
+  await page.locator('.sc-v3-status').click()
+  await page.getByRole('button',{name:'Use only local search'}).click()
+  await page.keyboard.press('Escape')
+  await ask(page)
+  await expect(page.getByText(localReply.text,{exact:true})).toBeVisible()
+  expect(calls.auto).toHaveLength(1)
+  expect(calls.auto[0].body).toMatchObject({question,local_only:true,include_recent_context:false})
+  expect(calls.local).toHaveLength(0)
+  expect(calls.external).toHaveLength(0)
+})
+
+test('withdrawal while the first thread is being created blocks the frozen Auto dispatch',async({page})=>{
+  let release
+  const gate=new Promise(resolve=>{release=resolve})
+  const calls=await fixture(page,{first:true,gate})
+  try {
+    await ask(page)
+    await expect(bubble(page)).toContainText(question)
+    await page.locator('.sc-v3-status').click()
+    await page.getByRole('button',{name:'Revoke AI consent'}).click()
+    await expect.poll(()=>calls.consent.length).toBe(1)
+    await page.keyboard.press('Escape')
+  } finally {release()}
+  await expect(bubble(page).getByRole('alert')).toContainText('Separate consent')
+  expect(calls.threads).toHaveLength(1)
+  expect(calls.auto).toHaveLength(0)
+  expect(calls.local).toHaveLength(0)
+  expect(calls.external).toHaveLength(0)
+})
+
+test('completed local legacy-source answer keeps its actionable advice in canonical history after reload',async({page})=>{
+  const calls=await fixture(page,{outcome:'legacy-source-local'})
+  await ask(page)
+  const transcript=page.locator('.sc-chat-transcript')
+  await expect(transcript.getByText(localReply.text,{exact:true})).toBeVisible()
+  await expect(transcript.getByText('Upload the original again for AI answers.',{exact:true})).toBeVisible()
+  await expect(bubble(page)).toHaveCount(0)
+  await page.reload()
+  await expect(transcript.getByText('Upload the original again for AI answers.',{exact:true})).toBeVisible()
+  await expect(transcript.getByText(question,{exact:true})).toHaveCount(1)
+  expect(calls.auto).toHaveLength(1)
+  expect(calls.local).toHaveLength(0)
+  expect(calls.external).toHaveLength(0)
+})
+
+test('a removed canonical pair redacts the pending question and rechecks exact status without a second send',async({page})=>{
+  const calls=await fixture(page,{outcome:'unseen-pair'})
+  await ask(page)
+  await expect(bubble(page).getByRole('button',{name:'Check status'})).toBeEnabled()
+  await expect(bubble(page)).toContainText(question)
+  await editor(page).fill('The next draft remains separate')
+  calls.removePair()
+  await bubble(page).getByRole('button',{name:'Check status'}).click()
+  await expect(bubble(page).getByRole('alert')).toContainText('The saved result is no longer available.')
+  await expect(bubble(page)).not.toContainText(question)
+  await expect(editor(page)).toHaveValue('The next draft remains separate')
+  expect(calls.get.some(req=>req.path===turnsPath+'/'+turn && !req.key)).toBe(true)
+  expect(calls.auto).toHaveLength(1)
+  expect(calls.legacy).toBeUndefined()
+  expect(calls.local).toHaveLength(0)
+  expect(calls.external).toHaveLength(0)
+})

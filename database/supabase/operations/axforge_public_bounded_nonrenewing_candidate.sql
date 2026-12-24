@@ -21,7 +21,7 @@ begin
                        and indisunique and indisvalid and indpred is null)
  then raise exception using errcode='42501',message='axforge_bounded_exact_r5_production_required'; end if;
  for q in select * from (values
-  ('smartcampus_private.axp_guard(jsonb,smartcampus_private.axp_edition)','5b4eded1761d00198263e0ba26d1aca19dca0bc9455ab347ea187166ee0ed08e'),
+  ('smartcampus_private.axp_guard(jsonb,smartcampus_private.axp_edition)','2272ea2a130f8bd3dd33a5d4773b9c661e73eb2f4691a462f56b3e1c03d65062'),
   ('smartcampus_private.axp_account_unused(text)','46a4912eb351d91795bfd4e674bc711e01fa37c617b9abbd820ede9c79ecd947'),
   ('smartcampus_private.mark_axforge_public(uuid,jsonb,text,int,int)','8e25aff751a2f4329c51565764b0a4a1cf76bd28cfb68e5ea8bafb61175e28ca')
  ) v(sig,sha)

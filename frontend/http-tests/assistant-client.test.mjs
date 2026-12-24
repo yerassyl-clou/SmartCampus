@@ -1,6 +1,6 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import {assistantStatusRow,createChatClient,assistantFailure,messageRow} from '../src/features/chat/chatClient.js'
+import {assistantStatusRow,createChatClient,assistantFailure,messageRow,autoTurnRow} from '../src/features/chat/chatClient.js'
 import {assistantLabel} from '../src/features/chat/assistantCopy.js'
 import {openWorkspaceTransport} from '../src/features/auth/verifiedWorkspace.js'
 
@@ -25,6 +25,34 @@ test('assistant status is fail-closed, while prior consent is revocable when off
   assert.throws(()=>assistantStatusRow({...snapshot,recipients:[{...recipient,model:'openrouter/free'}]}))
   assert.throws(()=>assistantStatusRow({...snapshot,recipients:[{...recipient,provider:'unknown'}]}))
   assert.throws(()=>assistantStatusRow({...snapshot,used:null}))
+})
+
+test('fair-share budget is additive and gated by current consent and actual provider availability',()=>{
+  const cloud={...recipient,provider:'cloudflare',model:'@cf/zai-org/glm-4.7-flash'}
+  const available={...snapshot,consent:{accepted:true,notice_version:'assistant-v1'},recipients:[cloud]}
+  const budget={version:1,provider:'cloudflare',resource:'neurons',state:'available',
+    remaining_percent:73,entitlement_units:100,accounted_units:12,held_units:15,
+    shared_burst_available:true,resets_at:'2026-12-23T00:00:00Z'}
+  const row=assistantStatusRow({...available,budget})
+  assert.deepEqual(row.budget,{state:'available',remainingPercent:73,entitlement:100,accounted:12,held:15,
+    burst:true,resetsAt:budget.resets_at})
+  assert.equal(row.used,0)
+  assert.equal(row.limit,15)
+  assert.equal(assistantStatusRow(available).budget,undefined)
+  assert.equal(assistantStatusRow({...available,budget:{...budget,state:'limited'}}).budget.state,'limited')
+  assert.deepEqual(assistantStatusRow({...available,consent:{accepted:false},budget}).budget,
+    {state:'unavailable',resetsAt:budget.resets_at})
+  assert.deepEqual(assistantStatusRow({...available,available:false,recipients:[],budget}).budget,
+    {state:'unavailable',resetsAt:budget.resets_at})
+  assert.deepEqual(assistantStatusRow({...available,budget:{...budget,state:'unavailable',
+    remaining_percent:null,entitlement_units:null,accounted_units:null,held_units:null,shared_burst_available:false}}).budget,
+    {state:'unavailable',resetsAt:budget.resets_at})
+  for(const wrong of [{...budget,resets_at:'2026-12-23T00:00:00+05:00'},{...budget,remaining_percent:101},
+    {...budget,version:2},{...budget,accounted_units:-1},{...budget,state:'unavailable'}]) {
+    const parsed=assistantStatusRow({...available,budget:wrong})
+    assert.equal(parsed.budget,null)
+    assert.equal(parsed.consent.current,true)
+  }
 })
 
 test('assistant requests serialize only owned fields and one UUID idempotency key',async()=>{
@@ -67,13 +95,14 @@ test('exact assistant routes allow no query, sibling path, or method broadening'
   assert.equal(paths.length,4)
 })
 
-test('ambiguous sends retry the existing intent; terminal errors remain separate from absent evidence',()=>{
+test('ambiguous sends require same-key readback; terminal errors remain separate from absent evidence',()=>{
   assert.deepEqual(assistantFailure({status:409,code:'send_pending'}),{key:'pending',retry:true})
   assert.deepEqual(assistantFailure({status:504,code:'assistant_timeout'}),{key:'pending',retry:true})
   assert.deepEqual(assistantFailure({status:409,code:'assistant_consent_required'}),{key:'needConsent',retry:false})
-  assert.deepEqual(assistantFailure({status:409,code:'text_incomplete'}),{key:'incomplete',retry:false})
+  assert.deepEqual(assistantFailure({status:409,code:'text_incomplete'}),{key:'unverifiedSource',retry:false})
   assert.deepEqual(assistantFailure({status:503,code:'assistant_validation_failed'}),{key:'unverified',retry:false})
   assert.deepEqual(assistantFailure({status:422,code:'context_too_large'}),{key:'oversize',retry:false})
+  assert.deepEqual(assistantFailure({status:429,code:'assistant_personal_budget_limit'}),{key:'personalBudgetLimit',retry:false})
   assert.deepEqual(assistantFailure({status:429,code:'assistant_provider_limit'}),{key:'globalLimit',retry:false})
   assert.deepEqual(assistantFailure({status:429,code:'assistant_provider_minute_limit'}),{key:'providerMinuteLimit',retry:false})
   assert.deepEqual(assistantFailure({status:429,code:'assistant_provider_daily_limit'}),{key:'providerDailyLimit',retry:false})
@@ -145,4 +174,63 @@ test('local source UUID is frozen in the ordinary payload and never sent with le
   for(const input of [{...body,local_only:false},{...body,local_document_id:''},{...body,local_document_id:null},{...body,local_document_id:'unknown'}])
     await assert.rejects(client.sendMessage(id,input,{idempotencyKey:id}))
   assert.equal(calls.length,2)
+})
+
+test('Auto transport freezes exact request fields and isolates POST, keyed readback and persisted-ID GET',async()=>{
+  const calls=[]
+  const resolved={turn_id:other,state:'generating',route:'external',error_code:null,next_action:'check_status',
+    question:'When is the exam?',locale:'en',document_id:id,user_message_id:null,assistant_message_id:null,budget:'unknown'}
+  const client=createChatClient(async(...args)=>{
+    calls.push(args)
+    return {data:resolved}
+  })
+  const path='/threads/'+id+'/turns'
+  const input=Object.freeze({question:'When is the exam?',locale:'en',document_id:id,local_only:false,include_recent_context:false,
+    provider:'not-permitted',model:'not-permitted'})
+  const row=await client.sendAutoTurn(id,input,{idempotencyKey:id})
+  assert.equal(row.id,other)
+  assert.equal(row.state,'generating')
+  assert.deepEqual(calls[0].slice(0,2),['POST',path])
+  assert.deepEqual(calls[0][2].body,{question:input.question,locale:'en',document_id:id,local_only:false,include_recent_context:false})
+  assert.equal(calls[0][2].idempotencyKey,id)
+  await client.readAutoTurn(id,{idempotencyKey:id})
+  await client.readAutoTurn(id,{turnId:other})
+  assert.deepEqual(calls[1].slice(0,2),['GET',path])
+  assert.equal(calls[1][2].idempotencyKey,id)
+  assert.deepEqual(calls[2].slice(0,2),['GET',path+'/'+other])
+  assert.equal(calls[2][2].idempotencyKey,undefined)
+  await assert.rejects(client.readAutoTurn(id,{idempotencyKey:id,turnId:other}))
+  await assert.rejects(client.readAutoTurn(id,{turnId:id}))
+  await assert.rejects(client.sendAutoTurn(id,{...input,local_only:true,include_recent_context:true},{idempotencyKey:id}))
+  for(const wrong of [
+    {...resolved,next_action:'invoke_provider'},
+    {...resolved,question:null},
+    {...resolved,state:'completed'},
+    {...resolved,user_message_id:id},
+    {...resolved,budget:'free_and_infinite'},
+  ]) assert.throws(()=>autoTurnRow(wrong))
+})
+
+test('Auto completion accepts only accounted canonical pairs and exact local legacy-source advice',()=>{
+  const completed={turn_id:id,state:'completed',route:'local',error_code:null,next_action:null,
+    question:null,locale:'en',document_id:id,user_message_id:id,assistant_message_id:other,budget:'local_zero'}
+  const advice={...completed,error_code:'text_incomplete',next_action:'upload_original'}
+  assert.equal(autoTurnRow(advice).nextAction,'upload_original')
+  assert.equal(autoTurnRow({...completed,budget:'external_metered'}).budget,'external_metered')
+  assert.equal(autoTurnRow({...completed,route:'external',budget:'external_metered'}).route,'external')
+  for(const wrong of [{...advice,error_code:'assistant_busy'},{...advice,budget:'external_metered'},
+    {...advice,next_action:null},{...advice,user_message_id:null},{...completed,budget:'unknown'},
+    {...completed,route:'external'},{...completed,route:'none',budget:'external_metered'}]) {
+    assert.throws(()=>autoTurnRow(wrong))
+  }
+})
+
+test('Auto tombstone accepts only redacted, previously metered deletion without either message ID',()=>{
+  const missing={turn_id:other,state:'rejected',route:'none',error_code:'resource_missing',next_action:'new_question',
+    question:null,locale:'en',document_id:null,user_message_id:null,assistant_message_id:null,budget:'external_metered'}
+  assert.equal(autoTurnRow(missing).question,null)
+  assert.equal(autoTurnRow({...missing,budget:'local_zero'}).state,'rejected')
+  for(const wrong of [{...missing,user_message_id:id},{...missing,assistant_message_id:other},
+    {...missing,budget:'unknown'},{...missing,route:'local'},{...missing,next_action:'check_status'},
+    {...missing,error_code:'auto_busy'},{...missing,state:'generating'}]) assert.throws(()=>autoTurnRow(wrong))
 })

@@ -34,6 +34,7 @@ api = FastAPI(docs_url=None, redoc_url=None, openapi_url=None)
 api.include_router(demo_router)
 if service:
     from .assistant import router as assistant_router
+    from .auto_turns import router as auto_turns_router
     from .pg_chat import router as pg_chat_router
     from .files import router as files_router
     from .reports import router as reports_router
@@ -42,6 +43,7 @@ if service:
     api.include_router(pg_router)
     api.include_router(pg_chat_router)
     api.include_router(assistant_router)
+    api.include_router(auto_turns_router)
     if os.getenv("VERCEL_ENV") == "production" and os.getenv("VERCEL_TARGET_ENV") == "production":
         from ...services.assistant.production_bootstrap import FunctionIdentityBoundary
         api.add_middleware(FunctionIdentityBoundary)
@@ -127,7 +129,7 @@ async def boundary(request: Request, call_next):
         if size and request.headers.get("content-type","").split(";")[0].strip() != "application/json":
             return problem(request,415,"json_required")
     if service and request.method == "POST" and re.fullmatch(
-        r"(?:/api/v2)?/threads/[^/]+/assistant/messages", request.url.path
+        r"(?:/api/v2)?/threads/[^/]+/(?:assistant/messages|turns)", request.url.path
     ):
         from .assistant import request_start_monotonic
         token = request_start_monotonic.set(assistant_started)

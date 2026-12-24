@@ -5,7 +5,7 @@ export function statusFor(value,{pending,sending,error,readyCount}) {
   if (checking) return 'checking'
   if (!status) return 'unknown'
   if (localOnly) return 'local'
-  if (['globalLimit','providerDailyLimit','dailyLimit'].includes(error) || active && status.used>=status.limit) return 'quota'
+  if (['globalLimit','providerDailyLimit','dailyLimit','personalBudgetLimit'].includes(error) || active && status.used>=status.limit) return 'quota'
   if (['quickLimit','busy','providerMinuteLimit'].includes(error)) return 'busy'
   if (!active) return 'ordinary'
   if (!status.available) return 'unknown'
@@ -16,6 +16,7 @@ export function statusFor(value,{pending,sending,error,readyCount}) {
   if (selectedDoc?.status!=='ready') return 'choose'
   if (value.eligible && !value.eligible(selectedDoc)) return 'changed'
   if (!status.consent.current) return 'consent'
+  if (status.budget?.state==='limited') return 'budgetLimited'
   return 'active'
 }
 

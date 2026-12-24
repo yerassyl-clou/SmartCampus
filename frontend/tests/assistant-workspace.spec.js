@@ -31,7 +31,7 @@ const result={id:message,role:'assistant',text:'The final exam is worth 40%.',lo
   outcome:'grounded',provider:'openrouter',model:'z-ai/glm-5.3:free'}
 const operatingFixture={provider:'openrouter',model:'z-ai/glm-5.3:free',operator:'Approved operator',privacy_summary:'Fixture data policy.'}
 
-async function setup(page,{multiple=false,staleInventory=false,off=false,legacy=false,accepted=false,stale=false,hiddenSource=false,followUp=true,first=false,gate,malformed=false,technical=false,terminal=null,opaqueFailure=null,qaProbe=null,loseLocal=false,localClosed=false,readyLocal=true,autoComplete=false,provisional=null,statusGate,statusFailsOnRefresh=false,pausedRevocation=false}={}) {
+async function setup(page,{multiple=false,staleInventory=false,off=false,legacy=false,accepted=false,stale=false,hiddenSource=false,followUp=true,first=false,gate,malformed=false,technical=false,terminal=null,opaqueFailure=null,qaProbe=null,loseLocal=false,localClosed=false,readyLocal=true,autoComplete=false,provisional=null,statusGate,statusFailsOnRefresh=false,pausedRevocation=false,budgetFixture}={}) {
   await page.addInitScript(()=>localStorage.setItem('sb-127-auth-token',JSON.stringify({
     access_token:'test-access',refresh_token:'test-refresh',token_type:'bearer',
     expires_at:Math.floor(Date.now()/1000)+3600,user:{id:'fake'},
@@ -51,6 +51,7 @@ async function setup(page,{multiple=false,staleInventory=false,off=false,legacy=
       include_recent_context:recentPermission,include_tasks:false},
     recipients:off?[]:[operatingFixture],
     ...(qaProbe?{qa_no_transport:true,qa_recovery:current?qaProbe:null}:{}),
+    ...(budgetFixture?budgetFixture():{}),
   })
   await page.route('**/api/v2/**',async route=>{
     const req=route.request()
@@ -79,8 +80,8 @@ async function setup(page,{multiple=false,staleInventory=false,off=false,legacy=
       if (opaqueFailure==='network') return route.abort('timedout')
       if (opaqueFailure==='http') return route.fulfill({status:503,json:{detail:'protected Preview fault simulation'}})
       if (technical) return error(503,'assistant_unavailable')
-      if (terminal) return error(({assistant_invalid_output:503,assistant_unavailable:503,
-        assistant_provider_limit:429,assistant_provider_minute_limit:429,assistant_timeout:504})[terminal]??409,terminal)
+      if (terminal) return error(({text_incomplete:409,assistant_invalid_output:503,assistant_unavailable:503,
+        assistant_provider_limit:429,assistant_personal_budget_limit:429,assistant_provider_minute_limit:429,assistant_timeout:504})[terminal]??409,terminal)
       if (malformed) {
         rows=[{...result,outcome:'partial',provider:'cloudflare',model:'@cf/zai-org/glm-4.7-flash'}]
         return reply({role:'assistant'})
@@ -428,23 +429,70 @@ test('first AI question with a damaged response recovers by keyed history only',
 
 test('pending first AI question survives Back without automatic resubmission',async({page})=>{
   const calls=await firstQuestion(page)
-  await expect(page.getByRole('button',{name:'Retry',exact:true})).toBeEnabled()
+  await expect(page.getByRole('button',{name:'Check status',exact:true})).toBeEnabled()
   await page.getByRole('button',{name:'New conversation'}).click()
   await expect(page.getByRole('textbox')).toHaveValue('')
   await settings(page)
   await expect(page.getByRole('checkbox',{name:'AI for syllabus',exact:true})).toBeChecked()
   await settings(page,false)
   await page.goBack()
-  await expect(page.getByRole('textbox')).toHaveValue('How much is the final exam worth?')
+  await expect(page.getByRole('textbox')).toHaveValue('')
+  await expect(page.locator('.sc-chat-transcript > li[data-turn-state]')).toContainText('How much is the final exam worth?')
   await settings(page)
   await singleSyllabus(page)
   await settings(page,false)
   expect(calls.assistant).toHaveLength(1)
   calls.complete()
-  await page.getByRole('button',{name:'Retry',exact:true}).click()
+  await page.getByRole('button',{name:'Check status',exact:true}).click()
   await expect(page.getByText(result.text)).toBeVisible()
   expect(calls.assistant).toHaveLength(1)
   expect(calls.threads).toHaveLength(1)
+  expect(calls.legacy).toHaveLength(0)
+})
+
+test('optimistic question appears before thread receipt; next draft survives canonical acknowledgement',async({page})=>{
+  let release
+  const gate=new Promise(resolve=>{release=resolve})
+  const calls=await firstQuestion(page,{gate,autoComplete:true})
+  const question='How much is the final exam worth?'
+  const field=page.getByRole('textbox'), send=page.getByRole('button',{name:'Send',exact:true})
+  try {
+    await expect(page.locator('.sc-chat-transcript > li[data-turn-state="sending"]')).toContainText(question)
+    await expect(field).toHaveValue('')
+    await expect(field).toBeEditable()
+    await expect(send).toBeDisabled()
+    expect(calls.assistant).toHaveLength(0)
+    await field.fill('Next draft typed while the first question is sending')
+    await field.evaluate(el=>el.form.requestSubmit())
+    expect(calls.threads).toHaveLength(1)
+    expect(calls.assistant).toHaveLength(0)
+  } finally { release() }
+  await expect(page).toHaveURL(path)
+  await expect(page.getByText(result.text,{exact:true})).toBeVisible()
+  await expect(page.locator('.sc-chat-transcript > li[data-turn-state]')).toHaveCount(0)
+  await expect(field).toHaveValue('Next draft typed while the first question is sending')
+  await expect(send).toBeEnabled()
+  expect(calls.assistant).toHaveLength(1)
+  expect(calls.assistant[0][0].question).toBe(question)
+  expect(calls.checks).toContain(calls.assistant[0][1])
+  expect(calls.local).toHaveLength(0)
+  expect(calls.legacy).toHaveLength(0)
+})
+
+test('unverified full source is a terminal error on the frozen question; next draft stays editable',async({page})=>{
+  const calls=await setup(page,{accepted:true,terminal:'text_incomplete'})
+  const field=page.getByRole('textbox')
+  await field.fill('Summarize the old syllabus')
+  await page.getByRole('button',{name:'Send',exact:true}).click()
+  const bubble=page.locator('.sc-chat-transcript > li[data-turn-state="rejected"]')
+  await expect(bubble).toContainText('Summarize the old syllabus')
+  await expect(bubble.getByRole('alert')).toContainText('Upload the original again')
+  await expect(field).toHaveValue('')
+  await field.fill('Next question remains a draft')
+  await bubble.getByRole('button',{name:'Start a different question'}).click()
+  await expect(field).toHaveValue('Next question remains a draft')
+  expect(calls.assistant).toHaveLength(1)
+  expect(calls.local).toHaveLength(0)
   expect(calls.legacy).toHaveLength(0)
 })
 
@@ -461,7 +509,8 @@ test('revoking consent while creating the first thread prevents AI dispatch',asy
   await settings(page)
   await expect(page.getByText('Separate consent is required for this AI mode.')).toBeVisible()
   await settings(page,false)
-  await expect(page.getByRole('textbox')).toHaveValue('How much is the final exam worth?')
+  await expect(page.getByRole('textbox')).toHaveValue('')
+  await expect(page.locator('.sc-chat-transcript > li[data-turn-state]')).toContainText('How much is the final exam worth?')
   expect(calls.assistant).toHaveLength(0)
   expect(calls.legacy).toHaveLength(0)
 })
@@ -469,7 +518,8 @@ test('revoking consent while creating the first thread prevents AI dispatch',asy
 test('unproven technical failure checks only the stable key and does not resend',async({page})=>{
   const calls=await firstQuestion(page,{technical:true})
   await expect(page.getByRole('alert')).toContainText('may still be processing')
-  await expect(page.getByRole('textbox')).toHaveValue('How much is the final exam worth?')
+  await expect(page.getByRole('textbox')).toHaveValue('')
+  await expect(page.locator('.sc-chat-transcript > li[data-turn-state]')).toContainText('How much is the final exam worth?')
   expect(calls.assistant).toHaveLength(1)
   expect(calls.local).toHaveLength(0)
   expect(calls.legacy).toHaveLength(0)
@@ -477,7 +527,7 @@ test('unproven technical failure checks only the stable key and does not resend'
 
 test('a new verified account and logout cannot recover the previous AI draft',async({page})=>{
   const calls=await firstQuestion(page)
-  await expect(page.getByRole('button',{name:'Retry',exact:true})).toBeEnabled()
+  await expect(page.getByRole('button',{name:'Check status',exact:true})).toBeEnabled()
   await page.route('**/auth/v1/token?**',route=>route.fulfill({json:{
     access_token:'second-fixture', refresh_token:'second-refresh', token_type:'bearer',
     expires_at:Math.floor(Date.now()/1000)+3600, expires_in:3600, user:{id:otherDoc},
@@ -493,6 +543,7 @@ test('a new verified account and logout cannot recover the previous AI draft',as
   })
   await checked
   await expect(page.getByRole('textbox')).toHaveValue('')
+  await expect(page.locator('.sc-chat-transcript > li[data-turn-state]')).toHaveCount(0)
   await settings(page)
   await expect(page.getByRole('checkbox',{name:'AI for syllabus',exact:true})).toBeChecked()
   await settings(page,false)
@@ -571,7 +622,7 @@ test('paused Groq cannot advertise or accept while earlier consent stays revocab
   expect(writes).toEqual([{accepted:false}])
 })
 
-test('late Groq withdrawal keeps the workspace and draft, with no automatic retry or history',async({page})=>{
+test('late Groq withdrawal keeps the workspace and shows a terminal question, with no automatic retry or history',async({page})=>{
   await setup(page,{accepted:true})
   let sends=0
   await page.route('**/api/v2/threads/'+thread+'/messages',async route=>{
@@ -586,7 +637,8 @@ test('late Groq withdrawal keeps the workspace and draft, with no automatic retr
   await page.getByRole('button',{name:'Send',exact:true}).click()
   await expect(page.getByRole('alert')).toHaveText('Groq permission changed. This answer was not saved. Local chat is still available.')
   await expect(page.getByRole('heading',{name:'Fixture Classroom'})).toBeVisible()
-  await expect(field).toHaveValue('What was covered?')
+  await expect(field).toHaveValue('')
+  await expect(page.locator('.sc-chat-transcript > li[data-turn-state="rejected"]')).toContainText('What was covered?')
   expect(sends).toBe(1)
   await expect(page.getByText('Ordinary response')).toHaveCount(0)
 })
@@ -634,7 +686,7 @@ test('approved public Groq questions are course scoped and only fill an empty or
 
 
 for (const terminal of ['assistant_delivery_uncertain','assistant_invalid_output',
-  'assistant_timeout','assistant_provider_limit','assistant_provider_minute_limit','assistant_unavailable']) {
+  'assistant_timeout','assistant_provider_limit','assistant_personal_budget_limit','assistant_provider_minute_limit','assistant_unavailable']) {
   test('terminal '+terminal+' automatically uses one authorized same-key local answer',async({page})=>{
     const calls=await setup(page,{accepted:true,terminal,loseLocal:true})
     const field=page.getByRole('textbox')
@@ -653,6 +705,44 @@ for (const terminal of ['assistant_delivery_uncertain','assistant_invalid_output
   })
 }
 
+test('fair-share meter refreshes at the actual 05:00 Almaty reset, not only the legacy request reset',async({page})=>{
+  await page.clock.install({time:new Date('2026-12-22T23:59:55Z')})
+  let next=false
+  const calls=await setup(page,{accepted:true,budgetFixture:()=>({
+    server_time:next?'2026-12-23T00:00:02Z':'2026-12-22T23:59:55Z',
+    resets_at:'2026-12-23T19:00:00Z',
+    recipients:[{provider:'cloudflare',model:'@cf/zai-org/glm-4.7-flash',operator:'Cloudflare',
+      privacy_summary:'Synthetic Cloudflare provider status fixture.'}],
+    budget:{version:1,provider:'cloudflare',resource:'neurons',state:'available',
+      remaining_percent:next?100:73,entitlement_units:100,accounted_units:next?0:12,held_units:next?0:15,
+      shared_burst_available:true,resets_at:next?'2026-12-24T00:00:00Z':'2026-12-23T00:00:00Z'},
+  })})
+  const status=page.locator('.sc-v3-status')
+  await expect(status).toContainText('73%')
+  const before=calls.reads
+  next=true
+  await page.clock.fastForward(7000)
+  await expect(status).toContainText('100%')
+  expect(calls.reads).toBeGreaterThan(before)
+  expect(calls.assistant).toHaveLength(0)
+  expect(calls.legacy).toHaveLength(0)
+})
+
+test('personal budget denial without approved local recovery is terminal, not an ambiguous send',async({page})=>{
+  const calls=await setup(page,{accepted:true,terminal:'assistant_personal_budget_limit',readyLocal:false})
+  const field=page.getByRole('textbox')
+  await field.fill('What is the final exam weight?')
+  await page.getByRole('button',{name:'Send',exact:true}).click()
+  const turn=page.locator('.sc-chat-transcript > li[data-turn-state="rejected"]')
+  await expect(turn.getByRole('alert')).toContainText('Your daily AI budget is used up.')
+  await expect(turn.getByRole('button',{name:'Check status',exact:true})).toHaveCount(0)
+  await expect(field).toBeEditable()
+  expect(calls.assistant).toHaveLength(1)
+  expect(calls.local).toHaveLength(0)
+  expect(calls.legacy).toHaveLength(0)
+  expect(calls.excerpts).toHaveLength(0)
+})
+
 test('a swept or unproven terminal failure never tries either external or local POST again',async({page})=>{
   const calls=await setup(page,{accepted:true,terminal:'assistant_delivery_uncertain',readyLocal:false,provisional:'shown'})
   const field=page.getByRole('textbox')
@@ -661,7 +751,7 @@ test('a swept or unproven terminal failure never tries either external or local 
   await expect(send).toBeEnabled()
   await send.click()
   await expect(page.getByRole('alert')).toContainText('may still be processing')
-  await page.getByRole('button',{name:'Retry',exact:true}).click()
+  await page.getByRole('button',{name:'Check status',exact:true}).click()
   await expect(page.getByRole('alert')).toContainText('may still be processing')
   expect(calls.assistant).toHaveLength(1)
   expect(calls.local).toHaveLength(0)
@@ -690,7 +780,8 @@ test('opaque 504 temporarily shows an excerpt, then replaces it with canonical h
   const excerpt=page.getByRole('status',{name:'Temporary excerpt from the syllabus'})
   await expect(excerpt).toContainText(citation.quote)
   await expect(excerpt).toContainText('Not saved.')
-  await expect(page.locator('.sc-chat-transcript')).toHaveCount(0)
+  await expect(page.locator('.sc-chat-transcript > li[data-role="assistant"]')).toHaveCount(0)
+  await expect(page.locator('.sc-chat-transcript > li[data-role="user"][data-turn-state]')).toHaveCount(1)
   expect(calls.excerpts).toEqual([[{...calls.assistant[0][0],notice_version:'assistant-v1'},calls.assistant[0][1]]])
   expect(calls.local).toHaveLength(0)
   calls.complete()
@@ -722,7 +813,8 @@ test('a matching excerpt can honestly be absent without adding assistant history
   await page.getByRole('textbox').fill('What is the final exam weight?')
   await page.getByRole('button',{name:'Send',exact:true}).click()
   await expect(page.getByRole('status',{name:'Temporary excerpt from the syllabus'})).toContainText('No matching excerpt was found.')
-  await expect(page.locator('.sc-chat-transcript')).toHaveCount(0)
+  await expect(page.locator('.sc-chat-transcript > li[data-role="assistant"]')).toHaveCount(0)
+  await expect(page.locator('.sc-chat-transcript > li[data-role="user"][data-turn-state]')).toHaveCount(1)
   expect(calls.assistant).toHaveLength(1)
   expect(calls.excerpts).toHaveLength(1)
   expect(calls.local).toHaveLength(0)
@@ -736,7 +828,8 @@ for (const opaqueFailure of ['http','network']) {
     const provisional=page.getByRole('status',{name:'Temporary excerpt from the syllabus'})
     await expect(provisional).toContainText(citation.quote)
     await expect(provisional).toContainText('Not saved.')
-    await expect(page.locator('.sc-chat-transcript')).toHaveCount(0)
+    await expect(page.locator('.sc-chat-transcript > li[data-role="assistant"]')).toHaveCount(0)
+  await expect(page.locator('.sc-chat-transcript > li[data-role="user"][data-turn-state]')).toHaveCount(1)
     expect(calls.assistant).toHaveLength(1)
     expect(calls.excerpts.map(([,key])=>key)).toEqual([calls.assistant[0][1]])
     expect(calls.checks.every(key=>key===calls.assistant[0][1])).toBe(true)
@@ -798,7 +891,8 @@ test('first-party rehearsal opaque case uses its own key only for one temporary 
   await page.getByRole('button',{name:'Prepare opaque 503 test',exact:true}).click()
   await page.getByRole('button',{name:'Send',exact:true}).click()
   await expect(page.getByRole('status',{name:'Temporary excerpt from the syllabus'})).toContainText('Not saved.')
-  await expect(page.locator('.sc-chat-transcript')).toHaveCount(0)
+  await expect(page.locator('.sc-chat-transcript > li[data-role="assistant"]')).toHaveCount(0)
+  await expect(page.locator('.sc-chat-transcript > li[data-role="user"][data-turn-state]')).toHaveCount(1)
   expect(calls.assistant.map(([,key])=>key)).toEqual([drillKeys.opaque])
   expect(calls.excerpts.map(([,key])=>key)).toEqual([drillKeys.opaque])
   expect(calls.local).toHaveLength(0)

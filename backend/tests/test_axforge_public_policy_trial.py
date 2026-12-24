@@ -26,11 +26,14 @@ def make(*, env_changes=None, changes=None, edition_raw=None, wrong_digest=False
     raw_edition=edition_raw or policy.encode_curated_edition(SECTIONS)
     fields=dict(schema=policy.MODE,model=policy.MODEL,operator=policy.OPERATOR,region=policy.REGION,
         notice=policy.NOTICE,recipient=policy.RECIPIENT,controller_approval_ref_sha="a"*64,
-        vendor_terms_snapshot_sha="b"*64,account_evidence_sha="c"*64,account_tag="d"*64,key_sha256="e"*64,
+        vendor_terms_snapshot_sha="b"*64,terms_profile=policy.TERMS_PROFILE,terms_reviewed_at=now-120,
+        region_evidence_sha="7"*64,region_reviewed_at=now-120,
+        account_evidence_sha="c"*64,account_tag="d"*64,key_sha256="e"*64,
         period_start=now-500,period_end=now-500+2592000,outside_used_upper=54_000,outside_holds_upper=12_000,
         grant_tokens=3_000_000,safe_cap=2_700_000,reviewed_at=now-100,expires_at=now+300,max_input=15_000,token_bound_sha="5"*64,
         edition=str(EDITION),edition_sha=digest(raw_edition),edition_authority_sha="9"*64)
     fields.update(dict.fromkeys(policy._POSITIVE,True))
+    fields["region_binding_sha"]=policy.region_binding_digest(fields)
     fields.update(changes or {})
     manifest=raw_override or policy._canonical(fields)
     priv=Ed25519PrivateKey.generate()
@@ -180,3 +183,34 @@ def test_recurring_cannot_be_encoded_as_manifest_without_signed_fields():
     missing=_mapped(single=True)|{"funding_mode":policy.BOUNDED}
     value,*_=make(changes=missing,env_changes={policy.BOUNDED_GATE:policy.BOUNDED_GATE_VALUE})
     assert value is None
+
+
+@pytest.mark.parametrize("changes",[
+    {"region":"eu-se-1"},
+    {"region":"eu-es-1"},
+    {"region":"eu-es-1+eu-se-1"},
+    {"region":"eu-se-1+eu-es-1+us-east-1"},
+    {"terms_profile":"unknown"},
+    {"region_evidence_sha":"0"*64},
+    {"region_binding_sha":"0"*64},
+    {"region_reviewed_at":1},
+    {"terms_reviewed_at":1},
+    {"key_sha256":"f"*64},
+    {"account_tag":"f"*64},
+    {"vendor_terms_snapshot_sha":"f"*64},
+    {"notice":"axforge-public-eea-overnight-ram-v1"},
+])
+def test_region_terms_pair_bound_evidence_denies_stale_or_unbound_signed_manifest(changes):
+    grant,*_=make(changes=_mapped(single=True)|changes)
+    assert grant is None
+
+
+def test_current_two_region_manifest_with_fresh_same_account_proof():
+    cap,env,args,_=make(changes=_mapped(single=True))
+    assert cap and cap.region=="eu-se-1+eu-es-1" and cap.terms_profile==policy.TERMS_PROFILE
+    assert cap.region_binding_sha==policy.region_binding_digest(json.loads(args["manifest"]))
+    assert policy.region_proof_current(cap,args["now"]())
+    assert policy.ready(env,args["expected"],cap,now=args["now"])
+    from dataclasses import replace
+    assert not policy.region_proof_current(replace(cap,region="eu-se-1"),args["now"]())
+    assert not policy.region_proof_current(replace(cap,region_reviewed_at=1),args["now"]())

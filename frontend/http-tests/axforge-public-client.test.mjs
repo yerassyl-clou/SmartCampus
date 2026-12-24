@@ -8,11 +8,11 @@ const thread='33333333-3333-4333-8333-333333333333'
 const key='22222222-2222-4222-8222-222222222222'
 const doc='11111111-1111-4111-8111-111111111111'
 const path='/threads/'+thread+'/assistant/public-material'
-const digest='465d22c360fe0c85e4d99d5684c28a53cbe5a431f927ba1d48fca0f868e21b1e'
+const digest='1074f446c6361287a021fb5c2c25b3ae6568c36c5f2fe990b8fef452fcfb6c94'
 const verified={verified:true,allowed_mode:'workspace',role:'student',consent_state:'accepted',
   current_notice_version:'test',notice_version:'test'}
 const scope={available:true,accepted:false,withdrawable:false,document_id:doc,capacity_mode:'single_use_no_rollover',notice:{provider:'axforge',operator:'AxForge',
-  model:'qwen3.8-27b-nvfp4',version:'axforge-public-eea-overnight-ram-v1',sha256:digest,
+  model:'qwen3.8-27b-nvfp4',version:'axforge-public-eea-pair-overnight-ram-v2',sha256:digest,
   disclosure:{en:'Exact terms',ru:'Точные условия',kk:'Нақты шарттар'}}}
 const saved={role:'assistant',id:key,provider:'axforge',model:'qwen3.8-27b-nvfp4',locale:'ru',kind:'grounded',outcome:'partial',
   text:'Only one fact is verifiable.',citations:[{document_id:doc,chunk_id:key,page_or_section:'page:1',quote:'A source line.'}]}
@@ -47,7 +47,7 @@ test('real verified workspace only sends exact finite selectors + separate diges
   assert.deepEqual(requests,[
     ['/api/v2/session',undefined,undefined,undefined],
     ['/api/v2'+path,'GET',undefined,undefined],
-    ['/api/v2'+path+'/consent','POST',JSON.stringify({accepted:true,notice:'axforge-public-eea-overnight-ram-v1',notice_sha:digest,document_id:doc}),key],
+    ['/api/v2'+path+'/consent','POST',JSON.stringify({accepted:true,notice:'axforge-public-eea-pair-overnight-ram-v2',notice_sha:digest,document_id:doc}),key],
     ['/api/v2'+path,'POST',JSON.stringify({intent:'assessment',language:'ru',document_id:doc}),key],
   ])
 })
@@ -109,4 +109,14 @@ test('known local public excerpt is distinct from provider history and strict so
   ]) {
     await assert.rejects(createChatClient(async()=>({data:wrong})).publicAxSend(thread,requested,{idempotencyKey:key}))
   }
+})
+
+
+test('V1 or unrecognized public disclosure cannot be positively accepted',async()=>{
+  const old='465d22c360fe0c85e4d99d5684c28a53cbe5a431f927ba1d48fca0f868e21b1e'
+  const calls=[]
+  const client=createChatClient(async(...args)=>{calls.push(args);return {data:{...scope,notice:{...scope.notice,sha256:old}}}})
+  await assert.rejects(client.publicAxStatus(thread))
+  await assert.rejects(client.publicAxConsent(thread,{accepted:true,notice_sha:old,document_id:doc},{idempotencyKey:key}))
+  assert.equal(calls.length,1)
 })

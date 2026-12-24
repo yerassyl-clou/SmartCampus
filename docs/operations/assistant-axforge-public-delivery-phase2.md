@@ -30,10 +30,22 @@ or active permit is included. Do not activate from an environment switch alone.
   partial, with certified source reopening through exact document hash,
   chunk offsets and locator hash. The publication service must repeat that
   check in the main history transaction; no generic direct metadata grant.
-- Germany edge / Sweden inference. [AxForge's DPA](https://axforge.ai/dpa/)
-  describes account-scoped RAM retaining recent material until overwrite or
-  restart, not strict ZDR. Confirm freshness and controller acceptance of
-  that and all metadata, region and transfer conditions for the exact scope.
+- Current R7 disclosure: Germany network edge and serverless inference
+  in Stockholm, Sweden or Málaga, Spain (the exact per-key region pair
+  `eu-se-1+eu-es-1`). No non-EEA failover. The [region documentation](https://dev.axforge.ai/docs/regions-data/)
+  and [DPA](https://axforge.ai/dpa/) were updated on 18 December 2026;
+  [terms](https://axforge.ai/terms.html) on 21 December and [privacy](https://axforge.ai/privacy.html)
+  and [retention](https://axforge.ai/trust/retention/) on 22 December.
+  Content may remain in account-isolated RAM until overwrite or the daily
+  restart window (05:00–08:15 UTC); it is not retained in disk/logs/backups
+  or used for training. Request metadata is retained for 90 days before
+  deletion/aggregation, billing aggregates for 24 months, anonymous
+  statistics without fixed expiry, security/access logs for 12 months,
+  and metadata-only backups rotate over 35 days. This is not strict ZDR.
+  Withdrawal stops subsequent transfers, not immediate deletion of vendor
+  RAM/metadata. Verify the precise vendor terms and current same-account,
+  same-key, billed/wire-model region policy independently; a generic
+  publicly accessible document cannot establish actual credential scope.
 - Server sets exact wire model qwen3.8-27b, billed model qwen3.8-27b-nvfp4
   and fixed official direct API after independently signed same-account
   model catalogue/usage mapping. Wrong served model, contradictory cash
@@ -154,9 +166,13 @@ approved institution edition, or hosted enablement was performed.
 Production build flag `VITE_SMARTCAMPUS_PUBLIC_AXFORGE=1` is permitted
 only on the canonical production target. Before consent, the server returns
 the exact three localized disclosures under SHA-256
-`465d22c360fe0c85e4d99d5684c28a53cbe5a431f927ba1d48fca0f868e21b1e`;
-the user's acceptance binds the same digest and thread, and the native API
-cannot substitute broad workspace or other-provider consent. Withdrawal is
+`1074f446c6361287a021fb5c2c25b3ae6568c36c5f2fe990b8fef452fcfb6c94`
+(`axforge-public-eea-pair-overnight-ram-v2`). The frontend pins that digest,
+and the authenticated positive acceptance binds the current document,
+thread, independent source review and new digest. The native API cannot
+substitute broad workspace, V1 or other-provider consent. The old V1 notice
+is recognized only for withdrawal; readback reports an old vote as
+withdrawable but not accepted, and its idempotent nonce cannot revive it. Withdrawal is
 a separate authenticated route and is checked under the existing signed
 revoke-only tuple even if issuance/capacity has been withdrawn. Existing
 normal Cloudflare/Groq views and client timeout are untouched.
@@ -334,3 +350,34 @@ is an exact approved citation, no saved messages, same-key replay cannot
 resend, and consent withdrawal denies. Existing successful, bounded,
 interrupted and overlay fixtures also preserve gross accounting and
 canonical history. No hosted call or public-provider activation evidence.
+
+
+## R7 review envelope and owner installation boundary
+
+The revised dormant R5 definitions and R6 preimage require the exact
+`region=eu-se-1+eu-es-1` and V2 disclosure hash. The signed policy also
+requires fresh `region_evidence_sha`, `vendor_terms_snapshot_sha`,
+`region_reviewed_at`, `terms_reviewed_at`, `terms_profile` and
+`region_binding_sha`. The canonical SHA-256 binds the fixed contract
+schema, existing account tag and key hash, billed and wire model names,
+region pair, terms profile, both evidence hashes and exact integral review
+timestamps. Both proofs must precede the manifest review and the signed
+grant expiry must fit within 900 seconds of each. The reviewer must
+independently verify those exact evidence artifacts; placeholder hashes
+or generic documentation are not production proof. Python and native
+SQL both verify the binding. No secret is copied into the manifest.
+
+This is an update to the previously uninstalled **dormant install
+candidate**, not a migration to re-run over existing public tables.
+Before any owner operation verify exact installed object identity. If a
+prior R5/R6 public schema is already installed, stop and produce a separate
+reviewed, preimage-checked, data-preserving in-place upgrade; never rerun
+CREATE DDL, reset consent history, charge holds, authority heads or account
+anchors. Existing spent synthetic protected Preview/production lane stays
+unchanged. New recipient, account, credit grant, card, payment, user
+allowlist or enabling feature flag is not authorized by this source patch.
+The R7 disposable PG16 tests demonstrate current evidence and re-consent,
+V1/wrong/unbound/stale region refusal, withdrawal and retained unknown
+holds with no extra wire, alongside verified one-shot and R6 bounded
+funding behavior. The tests are synthetic and provide no real public
+edition, credential, terms proof, hosted admission or provider approval.

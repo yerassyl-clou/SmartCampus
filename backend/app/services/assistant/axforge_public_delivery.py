@@ -19,7 +19,8 @@ import re
 import time
 
 from .axforge_public_policy import (DIRECT, GATE, MODE, MODEL, MAX_ACCOUNT, NOTICE, RECIPIENT, ONE_SHOT, BOUNDED, BOUNDED_GATE, BOUNDED_GATE_VALUE, PublicPolicy, _INTENTS,
-    _LANGUAGE, _SLOTS, _canonical, _digest, _pairs, encode_curated_edition)
+    _LANGUAGE, _SLOTS, _canonical, _digest, _pairs, encode_curated_edition, region_proof_current)
+from .axforge_public_notice import DIGEST as NOTICE_SHA
 from .contracts import WireReply
 from .axforge_response_format import closed_response_object, has_side_content
 from .phase2_axforge_preview import WIRE_ALIAS
@@ -131,7 +132,9 @@ def _hash(value):
 
 def compile_public_wire(grant,source,*,intent,language,long_budget_verified=False):
     if (type(grant) is not PublicPolicy or type(source) is not ReviewedSource or
-        grant.delivery_mode!=DIRECT or grant.wire_model!=WIRE_ALIAS or not _digest(grant.wire_binding_sha)
+        grant.delivery_mode!=DIRECT or grant.notice_sha!=NOTICE_SHA
+        or not region_proof_current(grant,grant.reviewed_at)
+        or grant.wire_model!=WIRE_ALIAS or not _digest(grant.wire_binding_sha)
         or grant.edition!=source.edition or not _digest(source.source_fingerprint)
         or source.recipient!=RECIPIENT or source.notice!=NOTICE or source.include_history is not False
         or source.include_tasks is not False or type(source.accept_epoch) is not int or source.accept_epoch<=0
@@ -295,7 +298,8 @@ async def deliver_public(env,source,grant,*,intent,language,native,platform_curr
                 and env.get("SMARTCAMPUS_ASSISTANT_PERSONAL_METER_GATE")=="personal-canonical-v1"
                 and (grant.funding_mode!=BOUNDED or env.get(BOUNDED_GATE)==BOUNDED_GATE_VALUE
                      and _digest(grant.aggregate_policy_sha))
-                and grant.reviewed_at<=clock()<grant.expires_at and platform_current(source,grant) is True)
+                and region_proof_current(grant,clock()) and grant.notice_sha==NOTICE_SHA
+                and platform_current(source,grant) is True)
     async def freshly_current():
         return active() and (refresh_authority is None or await refresh_authority() is True) and active()
     async def cancel_known(code):

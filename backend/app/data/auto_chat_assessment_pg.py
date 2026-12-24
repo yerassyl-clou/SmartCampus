@@ -1,0 +1,254 @@
+"""Bounded owner-scoped first-party assessment; no writer or transport."""
+from dataclasses import dataclass, field, replace
+import re
+from uuid import UUID
+
+from .assistant_pg import _assemble_locked_source
+from ..routes.v2.pg_chat import _file_references, _local_source, extract_answer
+from ..services.assistant.context import ContextError, MAX_CHUNKS
+from ..services.assistant.prompt import resolve_effective_locale
+from ..services.assistant.validate import (
+    _safe_quote_for_text, local_course_overview_excerpt, local_course_overview_scope_end,
+    local_course_overview_scope_quote_safe,
+)
+from ..services.syllabus_answers import plan, structured_assessment
+
+# New automatic course intents, not an ML classifier. Unrecognized text is
+# never sent automatically and a mere lexical hit never means complete.
+_COURSE_OVERVIEW = re.compile(
+    r"(?:"
+    r"(?:please\s+)?(?:summari[sz]e|describe|explain|outline)\s+(?:(?:this|the)\s+)?"
+    r"(?:syllabus|course(?:\s+structure)?)(?:\s*,?\s*(?:including|and)\s+"
+    r"(?:the\s+)?(?:main\s+)?(?:topics|learning outcomes)(?:\s+and\s+(?:what i(?:'ll| will) learn|learning outcomes))?)?"
+    r"|what (?:are|will we cover in) (?:the )?(?:main )?topics(?: in (?:this|the) course)?"
+    r"|(?:кратко\s+)?(?:опиши(?:те)?|расскажи(?:те)?|изложи(?:те)?|объясни(?:те)?)\s+"
+    r"(?:о\s+(?:содержании\s+)?курса?|содержание\s+курса|структуру\s+курса|(?:этот\s+)?силлабус)"
+    r"(?:,\s*(?:основные\s+)?темы(?:\s+и\s+(?:чему\s+научусь|результаты\s+обучения))?)?"
+    r"|(?:пәннің|курстың)\s+(?:мазмұнын|құрылымын)\s+(?:сипатта(?:ңыз)?|түсіндір(?:іңіз)?)"
+    r")", re.I,
+)
+# Positive whole-clause forms mapped to the fields the existing parser
+# proves. Broad prose remains partial even if one exact citation exists.
+_COMPLETE = {
+    "grading": re.compile(
+        r"(?:what is (?:the |this )?(?:course )?(?:grade|grading|assessment) breakdown"
+        r"|how are (?:the )?(?:points|grades) distributed|(?:the )?(?:grade|grading|assessment) breakdown"
+        r"|какая (?:у (?:этого )?курса )?разбалловка|разбалловка(?: по курсу)?"
+        r"|как распределяются баллы(?: по курсу)?|(?:пәннің )?бағалау(?: жүйесі)?)", re.I),
+    "credits": re.compile(
+        r"(?:how many (?:course )?credits(?: is (?:this|the) course(?: worth)?)?"
+        r"|сколько (?:обычных |учебных )?кредитов(?: у (?:этого )?курса| у дисциплины| на курсе)?"
+        r"|(?:бұл )?курста қанша кредит)", re.I),
+    "ects": re.compile(
+        r"(?:how many (?:ects credits|credits ects)(?: is (?:this|the) course(?: worth)?)?"
+        r"|сколько (?:кредитов ects|ects(?: кредитов)?)"
+        r"|(?:бұл )?курста қанша ects(?: кредиті)?)", re.I),
+    "instructor": re.compile(
+        r"(?:who (?:is (?:the |our )?(?:teacher|instructor|professor)|teaches (?:this|the) course)"
+        r"|кто (?:преподаватель|вед[её]т (?:этот )?курс)|(?:бұл )?пәннің оқытушысы кім)", re.I),
+    "contact": re.compile(
+        r"(?:what is (?:the |our )?(?:teacher|instructor|professor)(?:'s|’s) e-?mail(?: address)?"
+        r"|какая (?:почта|электронная почта) преподавателя|оқытушының (?:электрондық )?поштасы қандай)", re.I),
+    "exam_weight": re.compile(
+        r"(?:how (?:many (?:points|percent)|much) is the final exam worth"
+        r"|what is the (?:weight of the final exam|final exam weight)"
+        r"|сколько (?:процентов|баллов) (?:да[её]т|за) (?:итоговый|финальный) экзамен)", re.I),
+    "midterm_exam_weight": re.compile(
+        r"(?:how (?:many (?:points|percent)|much) is the midterm exam worth"
+        r"|what is the (?:weight of the midterm exam|midterm exam weight)"
+        r"|сколько (?:процентов|баллов) (?:да[её]т|за) промежуточный экзамен)", re.I),
+}
+_WEEK = re.compile(
+    r"(?:what (?:is|are) (?:the )?topics? (?:for|in) week (?P<en>[0-9]{1,2})"
+    r"|(?:какая )?тема недели (?P<ru>[0-9]{1,2})"
+    r"|(?P<kk>[0-9]{1,2})[- ]аптаның тақырыбы қандай)", re.I,
+)
+_CLAUSES = re.compile(
+    r"[?;!\n]+|(?:,|\s+and|\s+и|\s+және)\s+(?=what\b|how\b|who\b|which\b|"
+    r"что\b|как\b|сколько\b|кто\b|какая\b|қанша\b|қандай\b)", re.I,
+)
+
+
+@dataclass(frozen=True, slots=True)
+class LocalAssessment:
+    outcome: str
+    document_id: UUID | None = field(default=None, repr=False)
+    source_fingerprint: str | None = field(default=None, repr=False)
+    external_eligible: bool = False
+    requested: tuple[str, ...] = ()
+    covered: tuple[str, ...] = ()
+    missing: tuple[str, ...] = ()
+    result: dict | None = field(default=None, repr=False)
+    rows: tuple[dict, ...] = field(default=(), repr=False)
+    overview_scoped: bool = False
+
+
+def _exact_requirements(question):
+    required = []
+    for raw in _CLAUSES.split(question.strip()):
+        clause = raw.strip(" .,:")
+        if not clause:
+            continue
+        inferred = _WEEK.fullmatch(clause)
+        if inferred:
+            required.append(f"week:{int(next(n for n in inferred.groups() if n is not None))}")
+            continue
+        fields = [name for name, pattern in _COMPLETE.items() if pattern.fullmatch(clause)]
+        if len(fields) != 1:
+            return ()
+        required.extend(fields)
+    return tuple(dict.fromkeys(required))
+
+
+def _resolve_document(db, actor, course_id, body):
+    """Resolve one existing owned source, never substitute another one."""
+    docs = db.execute("""
+        SELECT id::text AS document_id,is_syllabus,ingestion_status,source_sha256
+        FROM public.documents WHERE owner_key=%s AND course_id=%s AND deleted_at IS NULL
+        ORDER BY id LIMIT 31 FOR SHARE
+        """, (actor, course_id)).fetchall()
+    if len(docs) > 30:
+        return None, body.question, "clarify"
+    by_id = {row["document_id"]: row for row in docs}
+    refs, _ = _file_references(body.question)
+    if refs is None:
+        return None, body.question, "clarify"
+    if body.document_id is not None:
+        selected = by_id.get(str(body.document_id))
+        if selected is None:
+            return None, body.question, "source_ineligible"
+        if selected["ingestion_status"] != "ready":
+            return selected, body.question, ("processing" if selected["ingestion_status"] in
+                                              {"pending", "processing", "uploading"} else "source_ineligible")
+    if refs:
+        source_id, clean = _local_source(db, actor, course_id, body.question, body.document_id)
+        return ((by_id[source_id], clean, None) if source_id in by_id else (None, body.question, "clarify"))
+    if body.document_id is not None:
+        return by_id[str(body.document_id)], body.question, None
+    if not docs:
+        return None, body.question, "missing_source"
+    syllabi = [row for row in docs if row["is_syllabus"]]
+    possible = syllabi or docs
+    if len(possible) != 1:
+        return None, body.question, "clarify"
+    current = possible[0]
+    if current["ingestion_status"] != "ready":
+        return current, body.question, ("processing" if current["ingestion_status"] in
+                                         {"pending", "processing", "uploading"} else "source_ineligible")
+    return current, body.question, None
+
+
+def _verified_local(result, rows, *, source=None, scope_end=None):
+    if not result or result.get("kind") != "grounded" or not 1 <= len(result.get("citations", ())) <= 32:
+        return False
+    if not isinstance(result.get("text"), str) or not _safe_quote_for_text(re.sub(r"\[\d+\]", "", result["text"])):
+        return False
+    by_id = {row["chunk_id"]: row for row in rows}
+    span_starts = {str(span.chunk_id): span.start for span in source.spans} if source else {}
+    if (source is None) != (scope_end is None):
+        return False
+    for item in result["citations"]:
+        row = by_id.get(item["chunk_id"])
+        quote = item["quote"]
+        if (row is None or row["document_id"] != item["document_id"] or row["page_or_section"] != item["page_or_section"]
+                or not _safe_quote_for_text(quote) or quote not in row["quote"]):
+            return False
+        if scope_end is not None:
+            # Same exact R4 front-matter and uniqueness guard as legacy
+            # recovery. A later/duplicate heading cannot reopen the scope.
+            offset = row["quote"].index(quote)
+            if (not local_course_overview_scope_quote_safe(quote)
+                    or offset != row["quote"].rfind(quote)
+                    or span_starts[item["chunk_id"]] + offset + len(quote) > scope_end):
+                return False
+    return True
+
+
+def evaluate_local(db, actor, active, body):
+    """Bounded read-only assessment; caller controls any later write or send."""
+    selected, clean, source_error = _resolve_document(db, actor, active["course_id"], body)
+    document = UUID(selected["document_id"]) if selected else None
+    if source_error:
+        return LocalAssessment(source_error, document)
+    records = db.execute("""
+        SELECT id::text AS chunk_id,document_id::text,chunk_index,locator,excerpt
+        FROM public.document_chunks WHERE owner_key=%s AND document_id=%s
+          AND deleted_at IS NULL ORDER BY chunk_index LIMIT %s FOR SHARE
+        """, (actor, document, MAX_CHUNKS + 1)).fetchall()
+    if not records or len(records) > MAX_CHUNKS:
+        return LocalAssessment("source_ineligible", document)
+    try:
+        source = _assemble_locked_source(db, actor, document, records, selected["source_sha256"])
+    except ContextError:
+        # Broken manifest is not silently reclassified as verified.
+        return LocalAssessment("source_ineligible", document)
+    rows = tuple(dict(document_id=selected["document_id"], chunk_id=str(span.chunk_id),
+                      page_or_section=span.locator, quote=span.excerpt) for span in source.spans)
+    locale = resolve_effective_locale(clean, body.locale)
+    local_body = body.model_copy(update={"locale": locale, "question": clean})
+    request = replace(plan(clean, locale), locale=locale)
+    required = _exact_requirements(clean)
+    if required and set(request.fields) <= set(required):
+        request = replace(request, fields=required)
+    from .assistant_local_fallback import exact_generic_overview_request
+
+    explicit_overview = bool(_COURSE_OVERVIEW.fullmatch(clean.strip(" ?.!")))
+    exact_generic = exact_generic_overview_request(clean, locale)
+    if (explicit_overview or exact_generic) and not request.fields:
+        request = replace(request, fields=("overview",))
+    is_overview = explicit_overview or exact_generic or "overview" in request.fields
+    scope_end = None
+    if is_overview:
+        # Use the already-reviewed R4 source scope before either renderer
+        # or external admission, not a second hierarchy/heading heuristic.
+        if not selected["is_syllabus"]:
+            return LocalAssessment("source_ineligible", document, requested=request.fields)
+        if source.coverage != "manifest_verified":
+            return LocalAssessment("legacy_source", document, requested=request.fields)
+        scope_end = local_course_overview_scope_end(source)
+        if scope_end is None:
+            return LocalAssessment("conflict", document, requested=request.fields)
+    typed, coverage = structured_assessment(request, rows, {"ready"}, course_title=active["course_title"],
+                                            syllabus_ids={selected["document_id"]} if selected["is_syllabus"] else set())
+    safe = _verified_local(typed, rows, source=source if is_overview else None, scope_end=scope_end)
+    if coverage.conflicts:
+        return LocalAssessment("conflict", document, requested=request.fields, covered=coverage.covered,
+                               missing=coverage.missing)
+    if (safe and selected["is_syllabus"] and required and set(required) == set(request.fields)
+            and set(coverage.covered) == set(required) and not coverage.incomplete and not coverage.overflow
+            and not coverage.missing):
+        return LocalAssessment("complete", document, requested=request.fields, covered=coverage.covered,
+                               result=typed, rows=rows)
+    if not safe and is_overview:
+        if (explicit_overview or exact_generic) and not request.target:
+            # R4 literal rescue only, never loose lexical hits for a
+            # generic course overview or an unproved selected course.
+            excerpt = local_course_overview_excerpt(source)
+            if excerpt is not None:
+                index, quote = excerpt
+                typed = dict(kind="grounded", locale=locale, text=f"«{quote}» [1]",
+                             citations=[dict(rows[index], quote=quote)])
+                safe = _verified_local(typed, rows, source=source, scope_end=scope_end)
+                if safe:
+                    # Literal rescue is useful partial evidence, not a
+                    # verified field/compound completeness assertion.
+                    coverage = replace(coverage, covered=(), missing=request.fields)
+        if not safe:
+            return LocalAssessment("not_found", document, requested=request.fields,
+                                   covered=(), missing=request.fields)
+    elif not safe and not request.fields:
+        typed = extract_answer(local_body, rows)
+        safe = _verified_local(typed, rows)
+
+    eligible = bool((required or explicit_overview) and request.fields and "other" not in request.fields
+                    and selected["is_syllabus"] and source.coverage == "manifest_verified" and not body.local_only)
+    if eligible:
+        return LocalAssessment("partial" if safe else "not_found", document, source.fingerprint,
+                               True, request.fields, coverage.covered, coverage.missing,
+                               typed if safe else None, rows if safe else (), overview_scoped=is_overview)
+    if request.fields and selected["is_syllabus"] and source.coverage != "manifest_verified" and not body.local_only:
+        return LocalAssessment("legacy_source", document, requested=request.fields, covered=coverage.covered,
+                               missing=coverage.missing, result=typed if safe else None, rows=rows if safe else ())
+    return LocalAssessment("partial" if safe else "not_found", document,
+                           requested=request.fields, covered=coverage.covered, missing=coverage.missing,
+                           result=typed if safe else None, rows=rows if safe else (), overview_scoped=is_overview)

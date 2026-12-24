@@ -5,27 +5,31 @@ import re
 from uuid import NAMESPACE_URL, uuid5
 
 from .activity import record
+from .assistant_auto_pin import AutoSourcePin, bind_local_recovery_pair
 from .assistant_pg import _hash
 from .assistant_publish_pg import _fresh_source
 from .workspace_pg import mutate, transaction
 from ..routes.v2.assistant import AssistantFailure
 from ..routes.v2.pg_chat import extract_answer, messages, save_turn, search_slot, thread
 from ..services.assistant.prompt import resolve_effective_locale
-from ..services.assistant.validate import _safe_quote_for_text
+from ..services.assistant.validate import (
+    _safe_quote_for_text, local_course_overview_excerpt, local_course_overview_scope_end,
+    local_course_overview_scope_quote_safe,
+)
 from ..services.syllabus_answers import plan, structured_answer
 
 # Refusals, access/source/consent changes and ambiguous commits never create
 # this marker. These are SERVER failure codes, not caller-supplied values.
 _PRE_SEND = frozenset({
     "assistant_unavailable", "assistant_timeout", "assistant_busy", "assistant_rate_limit",
-    "assistant_daily_limit", "assistant_provider_limit", "assistant_provider_minute_limit",
+    "assistant_daily_limit", "assistant_personal_budget_limit", "assistant_provider_limit", "assistant_provider_minute_limit",
     "assistant_provider_daily_limit",
 })
 _TERMINAL = {
     "uncertain": {"uncertain"},
     "failed": {"invalid_output", "adapter_invalid", "provider_unavailable", "deadline",
                "rate_limit", "provider_limit", "provider_minute_limit", "provider_daily_limit",
-               "assistant_rate_limit", "assistant_daily_limit", "skipped_billing"},
+               "assistant_rate_limit", "assistant_daily_limit", "assistant_personal_budget_limit", "skipped_billing"},
 }
 _PRE_SEND_MARKER = "assistant_local_pre_send_v1"
 _LABEL = {
@@ -33,6 +37,26 @@ _LABEL = {
     "ru": "Из выбранного силлабуса (локальный поиск без нового запроса к ИИ; ответ может быть неполным).",
     "kk": "Таңдалған силлабустан (жергілікті іздеу, ЖИ-ге жаңа сұрау жіберілген жоқ; жауап толық болмауы мүмкін).",
 }
+
+# A closed list of generic requests about the selected course only. Do
+# not interpret arbitrary titles, compound questions, or another file.
+_LOCAL_OVERVIEW_REQUEST = {
+    "en": frozenset((
+        "what is this course about", "what is the course about", "what is covered in this course",
+        "tell me about the content of this course", "summarize this course", "summarize the syllabus",
+    )),
+    "ru": frozenset((
+        "расскажи о содержании курса", "расскажите о содержании курса", "о чём этот курс", "о чем этот курс",
+        "привет, о чём этот курс", "привет, о чем этот курс", "сделай краткое содержание силлабуса",
+    )),
+    "kk": frozenset((
+        "бұл пән не туралы", "бұл курс не туралы", "бұл пәннің мазмұнын айтып бер", "пән не туралы",
+    )),
+}
+
+
+def exact_generic_overview_request(question, locale):
+    return " ".join(question.casefold().split()).rstrip(".?!") in _LOCAL_OVERVIEW_REQUEST[locale]
 
 
 def _local_answer(payload, source, course_title):
@@ -46,6 +70,20 @@ def _local_answer(payload, source, course_title):
     ):
         request_plan = replace(request_plan, fields=("overview",))
 
+    exact_generic_overview = exact_generic_overview_request(payload.question, payload.locale)
+    generic_overview = exact_generic_overview or (
+        request_plan.fields == ("overview",) and not request_plan.target
+    )
+    scope_end = None
+    if generic_overview:
+        scope_end = (local_course_overview_scope_end(source)
+                     if source.document_id == payload.document_id else None)
+        if scope_end is None:
+            # Both renderers must answer the selected current syllabus, not
+            # a later assignment, other course or stale section in the text.
+            raise AssistantFailure("assistant_local_no_evidence")
+    span_starts = {str(span.chunk_id): span.start for span in source.spans}
+
     def safe(result):
         if result["kind"] != "grounded" or not result["citations"]:
             return False
@@ -58,6 +96,12 @@ def _local_answer(payload, source, course_title):
                     or citation["page_or_section"] != row["page_or_section"]
                     or not _safe_quote_for_text(quote) or quote not in row["quote"]):
                 return False
+            if generic_overview:
+                offset = row["quote"].index(quote)
+                if (not local_course_overview_scope_quote_safe(quote)
+                        or offset != row["quote"].rfind(quote)
+                        or span_starts[citation["chunk_id"]] + offset + len(quote) > scope_end):
+                    return False
         return len(result["citations"]) <= 32
 
     # Existing structured local answers provide supported syllabus facts. KK
@@ -67,7 +111,18 @@ def _local_answer(payload, source, course_title):
         result = structured_answer(request_plan, rows, {"ready"}, course_title=course_title,
                                    syllabus_ids={str(source.document_id)})
     if result is None or not safe(result):
-        result = extract_answer(payload, rows)
+        if exact_generic_overview:
+            # Do not replace a failed overview proof with loose keyword hits
+            # (even an untrusted document could repeat the question).
+            excerpt = (local_course_overview_excerpt(source)
+                       if source.document_id == payload.document_id else None)
+            if excerpt is None:
+                raise AssistantFailure("assistant_local_no_evidence")
+            index, quote = excerpt
+            result = dict(kind="grounded", locale=payload.locale, text=f"«{quote}» [1]",
+                          citations=[dict(rows[index], quote=quote)])
+        else:
+            result = extract_answer(payload, rows)
     if not safe(result):
         raise AssistantFailure("assistant_local_no_evidence")
     return {**result, "text": _LABEL[payload.locale] + "\n" + result["text"]}, rows
@@ -85,9 +140,15 @@ def _local_key(actor, key):
     return uuid5(NAMESPACE_URL, f"smartcampus/assistant/local-answer-v1/{actor}/{key}")
 
 
-def close_before_dispatch(actor, thread_id, key, payload, code, *, qa_guard=None):
+_AUTO_PRE_SEND = _PRE_SEND | {"assistant_personal_budget_limit"}
+_AUTO_FAILURES = _AUTO_PRE_SEND | {"assistant_invalid_output"}
+
+
+def close_before_dispatch(actor, thread_id, key, payload, code, *, qa_guard=None, auto_pin=None):
     """Retire a never-claimed stable key following a server-classified failure."""
-    if code not in _PRE_SEND:
+    if auto_pin is not None and (type(auto_pin) is not AutoSourcePin or qa_guard is not None):
+        raise AssistantFailure("assistant_operation_closed")
+    if code not in (_AUTO_PRE_SEND if auto_pin is not None else _PRE_SEND):
         return
     payload, fingerprint = _canonical(thread_id, payload)
     with transaction(actor, consent=True) as db:
@@ -109,6 +170,10 @@ def close_before_dispatch(actor, thread_id, key, payload, code, *, qa_guard=None
             qa_guard(db, source)
         if seen or source.coverage != "manifest_verified":
             return
+        if auto_pin is not None and not auto_pin.matches(
+            actor, thread_id, key, payload.document_id, source.fingerprint, fingerprint
+        ):
+            raise AssistantFailure("text_incomplete")
         # Serialize with claim_prepared. Its first workspace receipt also has
         # this unique owner/key; neither side can win after the other commits.
         db.execute("SELECT pg_advisory_xact_lock(11706031,1)")
@@ -187,7 +252,65 @@ def recovery_status(actor, thread_id, key, *, qa_guard=None):
         return {"state":"ready"}
 
 
-def local_after_terminal(request, actor, thread_id, key, payload, *, qa_guard=None):
+def _auto_recovery_budget(db, actor, thread_id, key, origin, pin, body):
+    """Only fully retired, accounted origins are eligible to publish Auto local recovery.
+
+    Caller holds the existing dispatch advisory lock. _authorization already
+    checks the exact native terminal receipt, disallowed statuses and source.
+    An unmarked released hold or durable pre-send marker does not cost quota.
+    A marked attempt needs known accounting for *every* dispatched attempt;
+    no save for delivery uncertainty, provider refusal or unknown usage.
+    """
+    parent = db.execute("""
+        SELECT 1 FROM smartcampus_private.auto_chat_turns
+        WHERE owner_key=%s AND thread_id=%s AND id=%s AND child_key=%s AND document_id=%s
+          AND child_fingerprint=%s AND source_fingerprint=%s AND fingerprint=%s AND state='generating'
+          AND route='external' AND check_until>clock_timestamp() FOR UPDATE
+        """, (actor, thread_id, pin.turn, key, pin.document, pin.child_fingerprint,
+              pin.source_fingerprint,_hash(["smartcampus-auto-parent-v1",str(thread_id),
+                                            body.model_dump(mode="json")]))).fetchone()
+    if not parent:
+        raise AssistantFailure("assistant_operation_closed")
+    if origin["operation"] is None:
+        return "local_zero"  # _authorization confirmed the immutable pre-wire marker.
+    if origin["state"] != "failed":
+        raise AssistantFailure("assistant_operation_closed")
+    proof = db.execute("""
+        SELECT o.first_sent_at IS NOT NULL AS marked,
+          EXISTS (SELECT 1 FROM smartcampus_private.assistant_attempts a
+            WHERE a.operation_id=o.id AND NOT (
+              a.status='rejected' AND a.error_class IS NOT DISTINCT FROM 'not_dispatched')) AS attempted,
+          EXISTS (SELECT 1 FROM smartcampus_private.assistant_attempts a
+            WHERE a.operation_id=o.id AND NOT (
+              a.status='rejected' AND a.error_class IS NOT DISTINCT FROM 'not_dispatched')
+            AND (a.status NOT IN ('invalid','rejected') OR a.actual_units IS NULL)) AS unknown
+        FROM smartcampus_private.assistant_operations o
+        WHERE o.owner_key=%s AND o.id=%s AND o.thread_id=%s AND o.operation_key=%s
+          AND o.state='failed' AND o.message_id IS NULL FOR UPDATE OF o
+        """, (actor, origin["operation"], thread_id, key)).fetchone()
+    if proof and not proof["unknown"]:
+        if not proof["marked"] and not proof["attempted"]:
+            return "local_zero"
+        if proof["marked"] and proof["attempted"]:
+            return "external_metered"
+    raise AssistantFailure("assistant_operation_closed")
+
+
+def recover_auto_after_failure(request, actor, thread_id, payload, pin, body, code):
+    """Server-only, exactly one existing local recovery lane. No new dispatch."""
+    if type(pin) is not AutoSourcePin or code not in _AUTO_FAILURES:
+        return
+    close_before_dispatch(actor, thread_id, pin.child, payload, code, auto_pin=pin)
+    return local_after_terminal(request, actor, thread_id, pin.child, payload, auto_pin=pin, auto_body=body)
+
+
+def local_after_terminal(request, actor, thread_id, key, payload, *, qa_guard=None, auto_pin=None, auto_body=None):
+    if auto_pin is not None:
+        from ..routes.v2.auto_turns import AutoQuestion
+        if type(auto_pin) is not AutoSourcePin or type(auto_body) is not AutoQuestion or qa_guard is not None:
+            raise AssistantFailure("assistant_operation_closed")
+    elif auto_body is not None:
+        raise AssistantFailure("assistant_operation_closed")
     payload, fingerprint = _canonical(thread_id, payload)
     local_key = _local_key(actor, key)
     with transaction(actor, consent=True) as db:
@@ -196,6 +319,8 @@ def local_after_terminal(request, actor, thread_id, key, payload, *, qa_guard=No
         # Serialize only this fallback. Original operations and attempts
         # remain read-only; separate local receipt records one outcome.
         db.execute("SELECT pg_advisory_xact_lock(hashtextextended(%s, 810327))", (str(local_key),))
+        if auto_pin is not None:
+            db.execute("SELECT pg_advisory_xact_lock(11706031,1)")
         origin = _origin(db, actor, key)
         authorization = _authorization(origin, thread_id)
         if (not authorization or origin["fingerprint"] != fingerprint
@@ -210,16 +335,44 @@ def local_after_terminal(request, actor, thread_id, key, payload, *, qa_guard=No
             raise AssistantFailure("text_incomplete")
         if qa_guard:
             qa_guard(db, source)
+        auto_budget = None
+        assessed = None
+        if auto_pin is not None:
+            if not auto_pin.matches(actor, thread_id, key, payload.document_id, source.fingerprint, fingerprint):
+                raise AssistantFailure("text_incomplete")
+            auto_budget = _auto_recovery_budget(db, actor, thread_id, key, origin, auto_pin, auto_body)
+            # Only the original, still-useful partial assessment may reach
+            # this writer; never promote a fresh lexical guess/no-evidence
+            # search or replace the document after its scope has changed.
+            from .auto_chat_assessment_pg import evaluate_local
+            assessed = evaluate_local(db, actor, active, auto_body)
+            if not (assessed.outcome == "partial" and assessed.external_eligible and assessed.result
+                    and assessed.document_id == auto_pin.document
+                    and assessed.source_fingerprint == auto_pin.source_fingerprint):
+                raise AssistantFailure("assistant_local_no_evidence")
 
         def save():
             try:
-                result, rows = _local_answer(payload, source, active["course_title"])
+                if assessed is not None and assessed.overview_scoped:
+                    # Preserve the exact positively scoped Auto result.
+                    # Rerendering a broad recognized form could fall back
+                    # to lexical ranking that never proved course scope.
+                    result = {**assessed.result,
+                              "text": _LABEL[assessed.result["locale"]] + "\n" + assessed.result["text"]}
+                    rows = assessed.rows
+                else:
+                    result, rows = _local_answer(payload, source, active["course_title"])
             except AssistantFailure as exc:
                 if exc.code != "assistant_local_no_evidence":
                     raise
                 # This is a completed first-party search, not an AI attempt.
                 return {"local_source": True, "no_evidence": True}
-            saved = save_turn(db, actor, thread_id, payload, result, rows)
+            opts = {"include_user_id": True} if auto_pin is not None else {}
+            saved = save_turn(db, actor, thread_id, payload, result, rows, **opts)
+            if auto_pin is not None and not bind_local_recovery_pair(
+                db, auto_pin, saved["user_id"], saved["id"], auto_budget
+            ):
+                raise AssistantFailure("assistant_operation_closed")
             record(db, actor, local_key, "user_messages")
             record(db, actor, local_key, "assistant_messages")
             record(db, actor, saved["id"], "grounded_chat")
@@ -235,6 +388,13 @@ def local_after_terminal(request, actor, thread_id, key, payload, *, qa_guard=No
             if (len(items) != 1 or items[0].get("provider") or not items[0].get("citations")
                     or any(citation["document_id"] != str(payload.document_id) for citation in items[0]["citations"])):
                 raise AssistantFailure("text_incomplete")
+            if auto_pin is not None and not db.execute("""
+                SELECT 1 FROM smartcampus_private.auto_chat_turns
+                WHERE owner_key=%s AND id=%s AND thread_id=%s AND child_key=%s
+                  AND state='completed' AND route='local' AND user_message_id IS NOT NULL
+                  AND assistant_message_id=%s AND budget=%s
+                """, (actor, auto_pin.turn, thread_id, key, receipt["id"], auto_budget)).fetchone():
+                raise AssistantFailure("assistant_operation_closed")
             data = items[0]
         if qa_guard:
             qa_guard(db, source)

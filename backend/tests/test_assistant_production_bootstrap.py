@@ -127,6 +127,20 @@ def test_boot_requires_dual_proof_per_request_and_never_reuses_an_approval(mount
     assert m.seen == ["proof", "issue", "revoke"]
 
 
+def test_legacy_v1_does_not_import_optional_standing_runtime(mounted,monkeypatch):
+    import builtins
+    real_import=builtins.__import__
+    seen=[]
+    def guarded(name,*args,**kwargs):
+        if name.endswith("standing_runtime_v2"):
+            seen.append(name)
+            raise ImportError("fixture optional standing module unavailable")
+        return real_import(name,*args,**kwargs)
+    monkeypatch.setattr(builtins,"__import__",guarded)
+    response=mounted.client.get(STATUS,headers={OIDC:mounted.mint()})
+    assert response.json()["data"]["available"] is True and not seen
+
+
 def test_ambiguous_unknown_or_foreign_runtime_proof_never_authorizes(mounted, monkeypatch):
     m = mounted
     token = m.mint()

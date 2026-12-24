@@ -46,13 +46,13 @@ begin
  -- same original approved digest, and exact workspace pending record needed.
  if who is null or p_operation is null or jsonb_typeof(p_guard) is distinct from 'object'
     or p_guard->>'ref' is distinct from 'xfixvobhhzdvxajjwjlj'
-    or p_guard->>'notice_sha' is distinct from '465d22c360fe0c85e4d99d5684c28a53cbe5a431f927ba1d48fca0f868e21b1e'
+    or p_guard->>'notice_sha' is distinct from '1074f446c6361287a021fb5c2c25b3ae6568c36c5f2fe990b8fef452fcfb6c94'
  then return 'route_unverified'; end if;
  perform pg_advisory_xact_lock(11706031,1);
  select q.* into o from smartcampus_private.assistant_operations q where (q.id,q.owner_key)=(p_operation,who) for update;
  select q.* into x from smartcampus_private.axp_turn q where (q.operation_id,q.actor)=(p_operation,who) for share;
  if o.id is null or x.operation_id is null or x.approval_sha is distinct from p_guard->>'approval_sha'
-    or o.notice_version is distinct from 'axforge-public-eea-overnight-ram-v1'
+    or o.notice_version is distinct from 'axforge-public-eea-pair-overnight-ram-v2'
  then return 'route_unverified'; end if;
  if o.first_sent_at is not null or o.message_id is not null
     or not smartcampus_private.axp_never_marked(p_operation,who,o.operation_key)

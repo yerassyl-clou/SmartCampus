@@ -5,7 +5,8 @@ const publicGroqHelp = new Map([
   ['change-language','Where can I change language?'],
   ['switch-theme','Where can I switch the theme?'],
 ])
-export const publicAxNotice = 'axforge-public-eea-overnight-ram-v1'
+export const publicAxNotice = 'axforge-public-eea-pair-overnight-ram-v2'
+export const publicAxNoticeSha = '1074f446c6361287a021fb5c2c25b3ae6568c36c5f2fe990b8fef452fcfb6c94'
 export const publicAxIntents = Object.freeze(['summary','objective','assessment','submission','deliverable'])
 // Closed, project-authored FAQ topics. Values are UI copy only; the only
 // approved wire selector is the above enum and the exact selected public doc.
@@ -103,6 +104,31 @@ function qaDrill(data, consent) {
     document:requireUuid(plan.document_id),question:plan.question,operations:Object.fromEntries(entries)}
 }
 
+// Additive presentation contract. Unknown or malformed v1 data never
+// replaces the existing hard admission checks, or claims a fresh budget.
+function assistantBudgetRow(raw,data,consent,recipients) {
+  if (raw===undefined) return undefined // mixed-version legacy request meter
+  if (raw?.version!==1 || raw.provider!=='cloudflare' || raw.resource!=='neurons' ||
+      !['available','limited','unavailable'].includes(raw.state) ||
+      typeof raw.shared_burst_available!=='boolean' ||
+      typeof raw.resets_at!=='string' || !/(?:Z|[+]00:00)$/.test(raw.resets_at)) return null
+  const time=Date.parse(raw.resets_at)
+  const untilReset=time-Date.parse(data.server_time)
+  if (!Number.isFinite(untilReset) || untilReset<=0 || untilReset>86400000 ||
+      new Date(time).toISOString().slice(11)!=='00:00:00.000Z') return null
+  const {remaining_percent:percent, entitlement_units:entitlement,accounted_units:accounted,
+    held_units:held,shared_burst_available:burst}=raw
+  const fields=[percent,entitlement,accounted,held]
+  if (raw.state==='unavailable') {
+    if (fields.some(value=>value!==null) || burst) return null
+  } else if (fields.some(value=>!Number.isSafeInteger(value) || value<0) || percent>100) return null
+  if (raw.state==='unavailable' || !data.available || !consent.current ||
+      !recipients.some(item=>item.provider==='cloudflare')) {
+    return {state:'unavailable',resetsAt:raw.resets_at}
+  }
+  return {state:raw.state,remainingPercent:percent,entitlement,accounted,held,burst,resetsAt:raw.resets_at}
+}
+
 export function assistantStatusRow(data) {
   const resetIn = Date.parse(data?.resets_at) - Date.parse(data?.server_time)
   if (typeof data?.available !== 'boolean' || (data.notice_version !== null && !notice(data.notice_version)) ||
@@ -135,12 +161,14 @@ export function assistantStatusRow(data) {
     previous = index
     return {provider, operator, model, handling}
   })
+  const budget=assistantBudgetRow(data.budget,data,consent,recipients)
   return {
     available: data.available && recipients.length > 0,
     followUp: data.follow_up_references === true,
     noticeVersion: data.notice_version ?? inConsent.notice_version ?? null,
     consent, recipients, used:data.used, limit:data.daily_limit,
     resetsAt:data.resets_at,
+    ...(budget===undefined ? {} : {budget}),
     ...(data.qa_no_transport === undefined && data.qa_recovery === undefined ? {} : {
       qaOnly:data.qa_no_transport === true, qaRecovery:qaDrill(data,consent),
     }),
@@ -156,13 +184,14 @@ export function assistantDocumentRow(row) {
 
 const assistantErrors = {
   assistant_disabled:'unavailable', assistant_unavailable:'unavailable',
-  assistant_consent_required:'needConsent', text_incomplete:'incomplete',
-  assistant_text_incomplete:'incomplete', processing:'processing', assistant_processing:'processing',
+  assistant_consent_required:'needConsent', text_incomplete:'unverifiedSource',
+  assistant_text_incomplete:'unverifiedSource', processing:'processing', assistant_processing:'processing',
   assistant_low_quality:'incomplete', document_changed:'changed', assistant_document_changed:'changed',
   consent_version_changed:'needConsent', assistant_notice_changed:'needConsent',
   assistant_follow_up_changed:'followUpChanged',
   context_too_large:'oversize', assistant_context_too_large:'oversize',
   assistant_rate_limit:'quickLimit', assistant_daily_limit:'dailyLimit',
+  assistant_personal_budget_limit:'personalBudgetLimit',
   assistant_busy:'busy', assistant_delivery_uncertain:'uncertain', assistant_operation_closed:'closed',
   assistant_budget_limit:'globalLimit', assistant_provider_limit:'globalLimit',
   assistant_provider_minute_limit:'providerMinuteLimit', assistant_provider_daily_limit:'providerDailyLimit',
@@ -179,6 +208,41 @@ export function assistantFailure(error) {
   const key = Object.hasOwn(assistantErrors,error?.code) ? assistantErrors[error.code] :
     error?.status === 404 ? 'changed' : error?.status === 422 ? 'invalid' : error?.status === 429 ? 'globalLimit' : 'unavailable'
   return {key,retry:false}
+}
+
+const turnStates = new Set(['generating','completed','needs_input','rejected','uncertain'])
+const turnActions = new Set(['check_status','choose_source','wait_source','upload_original','grant_consent','local_only','new_question'])
+const cleanTurnQuestion = value => textValue(value,600) &&
+  ![...value].some(char=>/[\p{Cc}\p{Cs}\u202a-\u202e\u2066-\u2069]/u.test(char) && !['\n','\t'].includes(char))
+const turnPath = threadId => '/threads/' + requireUuid(threadId) + '/turns'
+
+export function autoTurnRow(data) {
+  if (!turnStates.has(data?.state) || !['local','external','none'].includes(data.route) ||
+      !locales.has(data.locale) || !['local_zero','external_metered','unknown','none'].includes(data.budget) ||
+      (data.error_code!==null && (typeof data.error_code!=='string' || !/^[a-z][a-z0-9_]{0,63}$/.test(data.error_code))) ||
+      (data.next_action!==null && !turnActions.has(data.next_action))) throw new ChatApiError()
+  const id=requireUuid(data.turn_id)
+  const documentId=data.document_id===null?null:requireUuid(data.document_id)
+  const userId=data.user_message_id===null?null:requireUuid(data.user_message_id)
+  const assistantId=data.assistant_message_id===null?null:requireUuid(data.assistant_message_id)
+  if (data.state==='completed') {
+    const plain=data.error_code===null && data.next_action===null
+    const legacyAdvice=data.route==='local' && data.budget==='local_zero' &&
+      data.error_code==='text_incomplete' && data.next_action==='upload_original'
+    const accounted= data.budget==='external_metered' && ['local','external'].includes(data.route) ||
+      data.route==='local' && data.budget==='local_zero'
+    if (!accounted || data.question!==null || !userId || !assistantId || userId===assistantId ||
+        (!plain && !legacyAdvice)) throw new ChatApiError()
+  } else {
+    // An originally completed eligible pair can later be removed. The
+    // server sends an exact redacted terminal, never the surviving side.
+    const redacted=data.state==='rejected' && data.route==='none' && data.error_code==='resource_missing' &&
+      data.next_action==='new_question' && data.question===null &&
+      ['local_zero','external_metered'].includes(data.budget)
+    if ((!cleanTurnQuestion(data.question) && !redacted) || userId || assistantId) throw new ChatApiError()
+  }
+  return {id,state:data.state,route:data.route,errorCode:data.error_code,nextAction:data.next_action,
+    question:data.question,locale:data.locale,documentId,userId,assistantId,budget:data.budget}
 }
 
 function pageQuery({ cursor, limit }) {
@@ -228,6 +292,36 @@ export function createChatClient(call) {
       return call('POST', '/threads/' + requireUuid(threadId) + '/messages', {
         body: { question, locale, ...(local_only ? {local_only:true,...(local_document_id!==undefined ? {local_document_id:requireUuid(local_document_id)} : {})} : {}) }, idempotencyKey: requireUuid(idempotencyKey), signal,
       })
+    },
+
+    async listAutoTurns(threadId,{signal}={}) {
+      const {data}=await call('GET',turnPath(threadId),{signal})
+      if (typeof data?.enabled!=='boolean' || !Array.isArray(data.items) || data.items.length>10) throw new ChatApiError()
+      const items=data.items.map(autoTurnRow)
+      if (new Set(items.map(row=>row.id)).size!==items.length || items.some(row=>row.state==='completed' || row.question===null)) throw new ChatApiError()
+      return {enabled:data.enabled,items}
+    },
+    async readAutoTurn(threadId,{turnId,idempotencyKey,signal}={}) {
+      if ((turnId===undefined)===(idempotencyKey===undefined)) throw new ChatApiError()
+      const suffix=turnId===undefined?'':'/'+requireUuid(turnId)
+      const {data}=await call('GET',turnPath(threadId)+suffix,{
+        signal,...(idempotencyKey===undefined?{}:{idempotencyKey:requireUuid(idempotencyKey)}),
+      })
+      const row=autoTurnRow(data)
+      if (turnId!==undefined && row.id!==requireUuid(turnId)) throw new ChatApiError()
+      return row
+    },
+    async sendAutoTurn(threadId,input,{idempotencyKey,signal}={}) {
+      const {question,locale,document_id,local_only,include_recent_context}=input??{}
+      if (!cleanTurnQuestion(question) || !locales.has(locale) ||
+          [local_only,include_recent_context].some(value=>value!==undefined && typeof value!=='boolean') ||
+          (local_only===true && include_recent_context===true)) throw new ChatApiError()
+      const body={question:question.trim(),locale,
+        ...(document_id===undefined?{}:{document_id:requireUuid(document_id)}),
+        ...(local_only===undefined?{}:{local_only}),
+        ...(include_recent_context===undefined?{}:{include_recent_context})}
+      const {data}=await call('POST',turnPath(threadId),{body,idempotencyKey:requireUuid(idempotencyKey),signal})
+      return autoTurnRow(data)
     },
 
     async ordinaryGroqQuestions(courseId,{signal} = {}) {
@@ -283,12 +377,12 @@ export function createChatClient(call) {
           ((data.available || data.accepted) && !data.document_id) ||
           (data.document_id!==null && requireUuid(data.document_id)!==data.document_id) ||
           n?.version!==publicAxNotice || n?.provider!=='axforge' || n?.model!==publicAxModel ||
-          n?.operator!=='AxForge' || !sha(n.sha256) ||
+          n?.operator!=='AxForge' || n.sha256!==publicAxNoticeSha ||
           [...locales].some(lang=>!textValue(n.disclosure?.[lang],1400))) throw new ChatApiError()
       return data
     },
     async publicAxConsent(thread,{accepted,notice_sha,document_id},{idempotencyKey,signal}={}) {
-      if (typeof accepted!=='boolean' || !sha(notice_sha) || (!accepted && document_id!==undefined))
+      if (typeof accepted!=='boolean' || notice_sha!==publicAxNoticeSha || (!accepted && document_id!==undefined))
         throw new ChatApiError()
       const {data} = await call('POST', publicPath(thread) + '/consent', {
         body:{accepted,notice:publicAxNotice,notice_sha,...(accepted?{document_id:requireUuid(document_id)}:{})},

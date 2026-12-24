@@ -8,6 +8,10 @@ export const phase2AxForgePreview = import.meta.env?.VITE_SMARTCAMPUS_PHASE2_AXF
 export const publicAxForgeEnabled = import.meta.env?.VITE_SMARTCAMPUS_PUBLIC_AXFORGE === '1' &&
   import.meta.env?.VITE_WORKSPACE_ORIGIN === 'https://smartcampus.live'
 
+// Frontend compatibility fence; the backend independently verifies its
+// own enabled capability, actor, document, consent and quotas.
+export const autoTurnsEnabled = import.meta.env?.VITE_SMARTCAMPUS_AUTO_TURNS === '1'
+
 export const v2Routes = Object.freeze({
   landing: {path: '/', access: 'public'},
   privacy: {path: '/privacy', access: 'public'},

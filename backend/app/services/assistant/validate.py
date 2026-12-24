@@ -46,6 +46,19 @@ class _Answer(BaseModel):
     note: Annotated[str, StringConstraints(max_length=650)]
 
 
+# Private delivery-only tolerance for the reviewed compact Cloudflare route.
+# Do not change the advertised response schema or the strict/offline decoder.
+_MAX_COMPACT_CLAIM_QUOTES = 6
+
+
+class _CompactOverflowClaim(_Claim):
+    quotes: Annotated[list[QuoteText], Field(min_length=1, max_length=_MAX_COMPACT_CLAIM_QUOTES)]
+
+
+class _CompactOverflowAnswer(_Answer):
+    claims: Annotated[list[_CompactOverflowClaim], Field(max_length=12)]
+
+
 class AnswerRejection(Enum):
     DEFAULT = "answer_rejected"
     JSON = "answer_json_invalid"
@@ -1249,18 +1262,33 @@ def _relevant_excerpt(
     return source
 
 
-def _delivery_claims(content: str, snapshot: FullSyllabusContext) -> tuple[_Answer, AnswerSchemaDetail | None]:
-    """Discard only an entire incomplete item, never repair its evidence.
+def _delivery_claims(
+    content: str, snapshot: FullSyllabusContext, *, allow_compact_quote_overflow: bool = False,
+) -> tuple[_Answer, AnswerSchemaDetail | None]:
+    """Validate strict JSON first; permit only the narrow bounded delivery recoveries.
 
-    Upper bounds, keys, types and source boundaries remain hard errors.
-    Validate the original JSON strictly first. Only the three lower bounds
-    inside a grounded/partial claims list can trigger a second local check.
+    Ordinary delivery can discard an entire incomplete item, never repair its
+    evidence. Compact Cloudflare alone can retain up to six exact quotes in a
+    claim; all other schema bounds, keys, types and provenance remain strict.
+    No truncation or replacement of evidence, and no combination of recoveries.
     """
     data = _decode_json(content)
     try:
         return _strict_answer(data), None
     except ValidationError as exc:
         detail = exc.schema_detail
+        if (detail is AnswerSchemaDetail.QUOTES_LONG
+                and allow_compact_quote_overflow is True and snapshot.coverage == "manifest_verified"
+                and type(data) is dict and data.get("status") in ("grounded", "partial")):
+            try:
+                # All original items, including every overflow quote, must
+                # pass the same strict schema except for this one count.
+                # The normal evidence loop below locates and verifies every
+                # quote; a useful claim needing four citations is not chopped.
+                recovered = _CompactOverflowAnswer.model_validate(data)
+            except (PydanticValidationError, ValueError, RecursionError):
+                raise exc from None
+            return recovered, detail
         if (detail not in (AnswerSchemaDetail.TEXT_EMPTY, AnswerSchemaDetail.QUOTES_EMPTY,
                            AnswerSchemaDetail.QUOTE_EMPTY)
                 or type(data) is not dict or data.get("status") not in ("grounded", "partial")
@@ -1299,11 +1327,14 @@ def _validate(
     locale: Locale,
     question: str,
     delivery: bool,
+    allow_compact_quote_overflow: bool = False,
 ) -> ValidatedAnswer:
     """Return only verified text and stable citation offsets; ignore all model notes."""
     if locale not in _NOTES:
         raise ValidationError()
-    result, dropped = _delivery_claims(content, snapshot) if delivery else (_decode(content), None)
+    result, dropped = (_delivery_claims(content, snapshot,
+                                        allow_compact_quote_overflow=allow_compact_quote_overflow)
+                       if delivery else (_decode(content), None))
     if result.note.strip() and not _safe_quote_for_text(result.note):
         raise ValidationError()
     notes = _NOTES[locale]
@@ -1362,6 +1393,12 @@ def _validate(
             text = excerpt
             render_text = notes["quote"] + ": «" + excerpt + "»"
         else:
+            if (dropped is AnswerSchemaDetail.QUOTES_LONG and len(claim.quotes) > 3
+                    and (excerpt_only or not assertion_verified)):
+                # A surplus quote shape is not permission to publish a loose
+                # overview or substitute original-language excerpts. Keep only
+                # positive provider assertions with every quoted fact proven.
+                continue
             if excerpt_only:
                 # The claim and citations passed the same-source proof, but
                 # the requested language did not. Publish only cited originals.
@@ -1387,7 +1424,8 @@ def _validate(
         texts.append(text)
         rendered.append(render_text + " " + "".join(f"[{index}]" for index in sorted(used)))
 
-    if dropped and not verified:
+    if dropped and (not verified or (dropped is AnswerSchemaDetail.QUOTES_LONG
+                                     and not verified_provider_assertion)):
         raise ValidationError(AnswerRejection.SCHEMA, schema_detail=dropped)
     if not texts:
         if delivery:
@@ -1416,7 +1454,8 @@ def _validate(
         # selected PDF and at least one independently verified surviving
         # claim before offering the same bounded source-only supplement.
         # All other shape errors still leave before this branch.
-        recovered_pdf = (dropped is not None and verified_provider_assertion and snapshot.coverage == "manifest_verified"
+        recovered_pdf = (dropped is not None and dropped is not AnswerSchemaDetail.QUOTES_LONG
+                         and verified_provider_assertion and snapshot.coverage == "manifest_verified"
                          and snapshot.extraction_proof is not None)
         if delivery and verified and (dropped is None or recovered_pdf) and locale=="en" and not requested_week:
             try:
@@ -1607,6 +1646,191 @@ def _focused_neighbors_clear(snapshot: FullSyllabusContext, index: int, start: i
         if _flags(joined) & {"exception", "negated", "optional"}:
             return False
     return True
+
+
+# A local overview can quote one explicitly labeled, current syllabus line.
+# This is source text, not an inferred scope, model claim, or translation.
+_LOCAL_OVERVIEW_LABEL = (
+    r"(?:(?P<description>course (?:description|overview)|описание (?:курса|дисциплины)|"
+    r"(?:пәннің|курстың) сипаттамасы)|"
+    r"(?P<outcomes>(?:course |learning )?outcomes?|результаты обучения|оқу нәтижелері)|"
+    r"(?P<aims>(?:course |learning )?(?:objectives?|aims?(?: and objectives?)?)|"
+    r"цел[ьи] (?:курса|дисциплины)|(?:пәннің|курстың) мақсаты|оқу мақсаты))"
+)
+# New literal rescue deliberately excludes bare/lesson-level Objectives,
+# Outcomes and Learning Objectives. Only explicitly course-level labels can
+# be positively scoped without a hierarchy-aware document parser.
+_LOCAL_COURSE_LEVEL_LABEL = (
+    r"(?:course (?:objectives?|aims?|description|overview|outcomes?)|"
+    r"(?:цел[ьи]|описание) (?:курса|дисциплины)|"
+    r"(?:пәннің|курстың) (?:мақсаты|сипаттамасы))"
+)
+_LOCAL_COURSE_LEVEL_HEADING = re.compile(
+    rf"^{_LOCAL_COURSE_LEVEL_LABEL}[ \t]*(?::|[–—]|$)", re.I,
+)
+_LOCAL_OVERVIEW_HEADING = re.compile(
+    rf"^{_LOCAL_COURSE_LEVEL_LABEL}[ \t]*(?::|[–—])[ \t]*(?P<body>\S.{{12,}})$", re.I,
+)
+_LOCAL_SYLLABUS_ROOT = re.compile(r"^(?:syllabus|course syllabus|силлабус|программа курса|пән силлабусы)\s*[:.]?$", re.I)
+_LOCAL_OVERVIEW_SCOPE_LABEL = re.compile(
+    rf"^{_LOCAL_OVERVIEW_LABEL}[ \t]*(?::|[–—]|$)", re.I,
+)
+_LOCAL_OVERVIEW_TITLE = re.compile(
+    r"^(?:discipline|course(?: title| name)?|дисциплина|курс|название (?:курса|дисциплины|предмета)|"
+    r"(?:пәннің|курстың|пән|курс) атауы|пән)[ \t]*[:|–—-][ \t]*(?P<title>.*)$", re.I,
+)
+_LOCAL_OVERVIEW_COURSE_CODE = re.compile(
+    r"^(?:course code|subject code|discipline code|код (?:курса|дисциплины)|пән коды)"
+    r"[ \t]*[:|–—-][ \t]*(?P<code>\S.*)$", re.I,
+)
+# A flattened transcript cannot prove that a heading inside any subordinate
+# section describes the course rather than an assignment, module or example.
+# Do not enumerate punctuation/identifier variants: a word boundary suffices,
+# and no later heading or citation may reopen this initial course-level scope.
+_LOCAL_OVERVIEW_SUBSECTION = re.compile(
+    r"^(?:appendix|annex|section|chapter|week|unit|module|lesson|lab(?:oratory)?|assignment|"
+    r"(?:course )?prerequisites?|приложение|раздел|глава|недел[яи]|модуль|урок|"
+    r"лабораторн\w*|задани\w*|пререквизит\w*|қосымша|бөлім|тарау|апта|"
+    r"зертхан\w*|тапсырма\w*)\b", re.I,
+)
+_LOCAL_OVERVIEW_ALTERNATE_COURSE = re.compile(
+    r"\b(?:for|of|from|in)\s+(?:an? |the )?(?:another|other|different|unrelated|foreign|prerequisite|referenced)"
+    r"\s+(?:course|subject|module|discipline)\b|"
+    r"\b(?:для|из)\s+(?:другого|иного|смежного|предшествующего)\s+(?:курса|предмета)\b|"
+    r"\b(?:басқа|бөлек)\s+(?:пән|курс)\s+үшін\b", re.I,
+)
+_LOCAL_OVERVIEW_OTHER_SYLLABUS = re.compile(
+    r"^(?:(?:appendix|section|annex|приложение|раздел|қосымша|бөлім)"
+    r"(?:\s+[\w.-]{1,8})?\s*[:.)—–-]\s*)?"
+    r"(?:"
+    r"(?:another|other|different|unrelated|foreign|prerequisite|sample|example|reference|referenced)"
+    r"[\s‐‑–—-]+(?:(?:course|subject|module|discipline)\s+)?(?:syllabus|course outline)|"
+    r"(?:(?:course|subject|module)\s+)?(?:syllabus|course outline)"
+    r"(?:\s+(?:of|for|from)\s+|\s*[:(—–-]\s*)(?:an? |the )?"
+    r"(?:another|other|different|unrelated|foreign|prerequisite|sample|example|reference|referenced)"
+    r"(?:[\s‐‑–—-]+(?:course|subject|module|discipline))?|"
+    r"(?:силлабус|программа курса)\s+(?:другого|иного|смежного|предшествующего)\s+(?:курса|дисциплины|предмета)|"
+    r"(?:силлабус|программа курса)\s+(?:(?:для )?пререквизит\w*|(?:другой|иной) дисциплины)|"
+    r"(?:другой|иной|вспомогательный|учебный образец)\s+силлабус|"
+    r"(?:басқа|бөлек|алдыңғы)\s+(?:пәннің|курстың)\s+силлабус\w*|"
+    r"(?:пререквизит\w*|үлгі)\s+силлабус\w*"
+    r")\b", re.I,
+)
+
+
+def local_course_overview_scope_quote_safe(text: str) -> bool:
+    normalized = normalize("NFKC", text)
+    key = _key(normalized)
+    return (bool(text.strip()) and _safe_quote_for_text(text) and _safe_quote_for_text(normalized)
+            and not _FOCUSED_HEADING_FORMAT.search(text)
+            and not _FOCUSED_SCOPE_VETO.search(key)
+            and not _LOCAL_OVERVIEW_ALTERNATE_COURSE.search(key))
+
+
+def local_course_overview_scope_end(snapshot: FullSyllabusContext) -> int | None:
+    """Return the end of positively scoped front matter or deny ambiguous scope.
+
+    Both legacy structured and literal rescue answers use the same boundary.
+    Separate titles, duplicate section labels, stale/foreign scope, and any
+    overview after a subordinate section are not a basis for choosing a
+    course/version. Distinct early description/outcome sections and ordinary
+    prerequisites after them remain allowed. Quotes keep exact source bytes.
+    """
+    if snapshot.coverage != "manifest_verified" or _focused_stale_section(snapshot.full_text):
+        return None
+    titles, codes, sections = set(), set(), set()
+    previous = ""
+    pending_title = pending_body = course_level = False
+    boundary = len(snapshot.full_text)
+    cursor = 0
+    for raw in snapshot.full_text.splitlines(keepends=True):
+        offset, cursor = cursor, cursor + len(raw)
+        line = _key(_FOCUSED_HEADING_FORMAT.sub("", normalize("NFKC", raw)))
+        line = re.sub(r"^[#>*-]{1,6}\s*", "", line)
+        if not line:
+            continue
+        if (_LOCAL_OVERVIEW_OTHER_SYLLABUS.match(line)
+                or previous and _LOCAL_OVERVIEW_OTHER_SYLLABUS.match(previous + " " + line)):
+            return None
+        if _LOCAL_OVERVIEW_SUBSECTION.match(line):
+            boundary = min(boundary, offset)
+        previous = line
+        title = _LOCAL_OVERVIEW_TITLE.fullmatch(line)
+        code = _LOCAL_OVERVIEW_COURSE_CODE.fullmatch(line)
+        section = _LOCAL_OVERVIEW_SCOPE_LABEL.match(line)
+        if offset >= boundary and section:
+            return None
+        if code:
+            codes.add(code["code"])
+            if len(codes) > 1:
+                return None
+        if pending_title:
+            if title or section or code or offset >= boundary:
+                return None
+            titles.add(line)
+            pending_title = False
+        if title:
+            pending_title = not bool(title["title"])
+            if not pending_title:
+                titles.add(title["title"])
+        if len(titles) > 1:
+            return None
+        if pending_body:
+            # Legacy DOCX headings may be followed by the body in the next
+            # stored paragraph. Check it too, not only the inline form.
+            if title or section or code or offset >= boundary or not local_course_overview_scope_quote_safe(raw):
+                return None
+            pending_body = False
+        if section:
+            if section.lastgroup in sections:
+                return None
+            sections.add(section.lastgroup)
+            course_level |= bool(_LOCAL_COURSE_LEVEL_HEADING.match(line))
+            if (not course_level and not titles) or not local_course_overview_scope_quote_safe(raw):
+                return None
+            pending_body = not bool(line[section.end():].strip())
+    return None if pending_title else boundary
+
+
+def local_course_overview_excerpt(snapshot: FullSyllabusContext) -> tuple[int, str] | None:
+    """One literal course-level line in the first page/paragraph, not a later section.
+
+    Prior metadata must be explicitly course-identifying. This intentionally
+    does not add a general document parser, guess undocumented scope, or
+    expand the legacy structured path when the source is ambiguous.
+    """
+    boundary = local_course_overview_scope_end(snapshot)
+    if boundary is None or not snapshot.spans:
+        return None
+    span = snapshot.spans[0]
+    if span.locator not in ("page:1", "paragraph:1"):
+        return None
+    metadata = 0
+    for match in re.finditer(r"[^\r\n]+", span.excerpt):
+        raw = match[0]
+        line = raw.strip()
+        if not line:
+            continue
+        if not _LOCAL_OVERVIEW_HEADING.fullmatch(line):
+            # The only permitted preceding nonempty lines are a root syllabus
+            # label or complete explicit title/code, never arbitrary prose.
+            title = _LOCAL_OVERVIEW_TITLE.fullmatch(line)
+            if (metadata >= 3 or not local_course_overview_scope_quote_safe(line)
+                    or not ((title and title["title"]) or _LOCAL_OVERVIEW_COURSE_CODE.fullmatch(line)
+                            or _LOCAL_SYLLABUS_ROOT.fullmatch(line))):
+                return None
+            metadata += 1
+            continue
+        start = match.start() + len(raw) - len(raw.lstrip())
+        end = start + len(line)
+        if (span.start + end > boundary or len(line) > 300 or span.excerpt.count(line) != 1
+                or not local_course_overview_scope_quote_safe(line) or any(ord(c) < 32 for c in line)
+                or re.search(r"[\u2028\u2029]|\[\d+\]", line)
+                or _flags(line) & {"exception", "negated", "optional"}
+                or not _focused_neighbors_clear(snapshot, 0, start, end)):
+            return None
+        return 0, line
+    return None
 
 
 def _focused_original_partial(
@@ -1927,10 +2151,12 @@ def _local_missing_deadline(
 def validate_for_delivery(
     content: str, snapshot: FullSyllabusContext, *, locale: Locale, question: str,
     allow_focused_original_partial: bool = False,
+    allow_compact_quote_overflow: bool = False,
 ) -> ValidatedAnswer:
     """Server delivery may also return a labelled excerpt or a local missing notice."""
     try:
-        return _validate(content, snapshot, locale=locale, question=question, delivery=True)
+        return _validate(content, snapshot, locale=locale, question=question, delivery=True,
+                         allow_compact_quote_overflow=allow_compact_quote_overflow)
     except ValidationError as rejected:
         if allow_focused_original_partial is True and rejected.reason is AnswerRejection.QUOTE:
             try:

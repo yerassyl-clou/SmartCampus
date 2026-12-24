@@ -12,7 +12,7 @@ import unicodedata
 from uuid import UUID
 
 from .release_capsule import CapsuleNotVerified, verify_release_capsule
-from .axforge_public_notice import DIGEST as NOTICE_SHA
+from .axforge_public_notice import DIGEST as NOTICE_SHA, VERSION as NOTICE
 
 GATE = "SMARTCAMPUS_ASSISTANT_AXFORGE_PUBLIC_GATE"
 MODE = "signed-public-edition-v1"
@@ -24,8 +24,11 @@ BOUNDED_GATE_VALUE = "owner-reviewed-bounded-v1"
 RECIPIENT = "axforge.qwen38.public-course.v1"
 MODEL = "qwen3.8-27b-nvfp4"  # documented current exact ID; no alias or deployment proof implied
 OPERATOR = "AxForge"
-NOTICE = "axforge-public-eea-overnight-ram-v1"
-REGION = "eu-se-1"
+REGION = "eu-se-1+eu-es-1"  # exact current two-region per-key contract, not a fallback choice
+REGION_WIRE_MODEL = "qwen3.8-27b"
+TERMS_PROFILE = "axforge-terms-2026-12-21-privacy-2026-12-22-dpa-regions-2026-12-18"
+REGION_BINDING_SCHEMA = "axforge-public-region-pair-v2"
+_REGION_PROOF_SECONDS = 900
 MAX_ACCOUNT = 2_700_000
 MAX_FRAME_BYTES = 24_000  # this capsule never claims tokenization or budget admission
 _OUTPUT = 900
@@ -47,7 +50,8 @@ _OBVIOUS = re.compile(
 )
 _FIELDS = frozenset((
     "schema", "model", "operator", "region", "notice", "recipient", "controller_approval_ref_sha",
-    "vendor_terms_snapshot_sha", "account_evidence_sha", "account_tag", "key_sha256", "period_start", "period_end",
+    "vendor_terms_snapshot_sha", "terms_profile", "terms_reviewed_at", "region_evidence_sha",
+    "region_binding_sha", "region_reviewed_at", "account_evidence_sha", "account_tag", "key_sha256", "period_start", "period_end",
     "outside_used_upper", "outside_holds_upper", "grant_tokens", "safe_cap", "reviewed_at", "expires_at", "max_input", "token_bound_sha",
     "edition", "edition_sha", "edition_authority_sha", "public_and_nonpersonal", "public_processing_right", "controller_reviewed",
     "overnight_account_ram_accepted", "no_training_or_disk", "no_paid_or_bonus_balance",
@@ -93,6 +97,11 @@ class PublicPolicy:
     notice_sha: str | None = None
     delivery_mode: str | None = None
     aggregate_policy_sha: str | None = field(default=None,repr=False)
+    region: str | None = None
+    terms_profile: str | None = None
+    region_binding_sha: str | None = field(default=None,repr=False)
+    region_reviewed_at: int | None = None
+    terms_reviewed_at: int | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -108,6 +117,30 @@ def _digest(value):
 
 def _canonical(value):
     return json.dumps(value, ensure_ascii=True, sort_keys=True, separators=(",", ":"), allow_nan=False)
+
+
+def region_binding_digest(manifest):
+    """Bind the fresh signed region proof to the exact account/key/model and terms.
+
+    Components have fixed ASCII alphabets or decimal timestamps in the
+    verifier; the delimiter matches the native SQL contract. The reviewer
+    must separately inspect evidence proving both permitted regions for this
+    key and exact billed/wire model. A generic public page alone is not proof.
+    """
+    values = (REGION_BINDING_SCHEMA, manifest["account_tag"], manifest["key_sha256"], manifest["model"],
+              REGION_WIRE_MODEL, manifest["region"], manifest["terms_profile"], manifest["region_evidence_sha"],
+              manifest["vendor_terms_snapshot_sha"], str(manifest["region_reviewed_at"]),
+              str(manifest["terms_reviewed_at"]))
+    return sha256("|".join(values).encode("ascii")).hexdigest()
+
+
+def region_proof_current(grant, now):
+    return (type(grant) is PublicPolicy and grant.region == REGION and grant.terms_profile == TERMS_PROFILE
+            and _digest(grant.region_binding_sha)
+            and type(grant.region_reviewed_at) is int and type(grant.terms_reviewed_at) is int
+            and 0 < grant.region_reviewed_at <= grant.reviewed_at <= now < grant.expires_at
+            and 0 < grant.terms_reviewed_at <= grant.reviewed_at
+            and grant.expires_at <= min(grant.region_reviewed_at, grant.terms_reviewed_at) + _REGION_PROOF_SECONDS)
 
 
 def _pairs(fields):
@@ -132,7 +165,7 @@ def ready(env, expected, grant, *, now=time.time):
         and env.get("VERCEL_URL") == expected.backend_hostname
         and grant.tenant == expected.production_supabase_ref
         and expected.production_supabase_ref != expected.preview_supabase_ref
-        and grant.reviewed_at <= now() < grant.expires_at
+        and region_proof_current(grant, now())
         and (grant.funding_mode!=BOUNDED or env.get(BOUNDED_GATE)==BOUNDED_GATE_VALUE
              and _digest(grant.aggregate_policy_sha))
     )
@@ -171,7 +204,12 @@ def verify_public_policy(env, *, expected, capsule, sequence, revoke_capsule, re
         if any(not _digest(d[k]) for k in (
             "controller_approval_ref_sha", "vendor_terms_snapshot_sha", "account_evidence_sha",
             "account_tag", "key_sha256", "edition_sha", "edition_authority_sha", "token_bound_sha",
+            "region_evidence_sha", "region_binding_sha",
         )):
+            return None
+        if (d["terms_profile"] != TERMS_PROFILE or type(d["region_reviewed_at"]) is not int
+                or type(d["terms_reviewed_at"]) is not int
+                or not compare_digest(d["region_binding_sha"], region_binding_digest(d))):
             return None
         live="wire_model" in d
         mode=d["funding_mode"] if live else "exact_utc_30d"
@@ -185,7 +223,10 @@ def verify_public_policy(env, *, expected, capsule, sequence, revoke_capsule, re
         if any(type(d[k]) is not int for k in integers):
             return None
         if not (
-            0<d["reviewed_at"]<=now()<d["expires_at"]<=min(approval.expires_at,revocation_scope.expires_at,d["reviewed_at"]+900)
+            0<d["region_reviewed_at"]<=d["reviewed_at"] and 0<d["terms_reviewed_at"]<=d["reviewed_at"]
+            and 0<d["reviewed_at"]<=now()<d["expires_at"]<=min(approval.expires_at,revocation_scope.expires_at,
+                d["reviewed_at"]+900,d["region_reviewed_at"]+_REGION_PROOF_SECONDS,
+                d["terms_reviewed_at"]+_REGION_PROOF_SECONDS)
             and d["grant_tokens"]==3_000_000 and d["safe_cap"]==MAX_ACCOUNT and 1<=d["max_input"]<=80_000
             and min(d["outside_used_upper"],d["outside_holds_upper"])>=0
             and d["outside_used_upper"]+d["outside_holds_upper"]<MAX_ACCOUNT
@@ -221,7 +262,8 @@ def verify_public_policy(env, *, expected, capsule, sequence, revoke_capsule, re
             approval.sequence, revocation_scope.sequence, edition, d["edition_sha"], d["edition_authority_sha"], digest, d["account_tag"], d["key_sha256"],
             d["period_start"], d["period_end"], d["outside_used_upper"], d["outside_holds_upper"],
             d["reviewed_at"], d["expires_at"], d["max_input"], d["token_bound_sha"],
-            d.get("wire_model"),d.get("wire_binding_sha"),mode,d.get("long_budget",False),d.get("notice_sha"),d.get("delivery_mode"),d.get("aggregate_policy_sha"))
+            d.get("wire_model"),d.get("wire_binding_sha"),mode,d.get("long_budget",False),d.get("notice_sha"),d.get("delivery_mode"),d.get("aggregate_policy_sha"),
+            d["region"],d["terms_profile"],d["region_binding_sha"],d["region_reviewed_at"],d["terms_reviewed_at"])
         return grant if ready(env, expected, grant, now=now) else None
     except (CapsuleNotVerified, ValueError, AttributeError, TypeError, KeyError, UnicodeError, RecursionError):
         return None

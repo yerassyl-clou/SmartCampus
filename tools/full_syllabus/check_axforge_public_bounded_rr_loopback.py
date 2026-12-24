@@ -14,7 +14,7 @@ S="99999999-9999-4999-8999-999999999999"
 A2="59dc862e-3258-4d2f-8688-7bafaadebb2f";T2="a0ed1985-88b5-473f-b7e2-3aa53913f672"
 S2="fd7b69cd-fc36-4c93-8cef-547c39c19805"
 DP="dpl_SyntheticAxPublic53426"; SHA="4b764501d18c7bb7c50924f252d8d6cca7941f1b"
-REF="xfixvobhhzdvxajjwjlj"; NOTICE="465d22c360fe0c85e4d99d5684c28a53cbe5a431f927ba1d48fca0f868e21b1e"
+REF="xfixvobhhzdvxajjwjlj"; NOTICE="1074f446c6361287a021fb5c2c25b3ae6568c36c5f2fe990b8fef452fcfb6c94"
 P=int(os.environ["AX_R6_TEST_PORT"])
 assert 1024<P<65536
 def db():

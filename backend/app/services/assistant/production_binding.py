@@ -16,13 +16,14 @@ import time
 from uuid import UUID
 
 from ...data.assistant_audience_pg import production_catalog_allowed
-from ...data.assistant_pg import PostgresAssistant, RecipientNotice
+from ...data.assistant_pg import PostgresAssistant, PreparedRequest, RecipientNotice
 from ...data.assistant_runtime_pg import ExternalRuntime
-from ...data.assistant_release_pg import ReleaseSequencePin
+from ...data.assistant_release_pg import ReleaseSequencePin, bind_standing_pin
 from ...routes.v2.assistant import AssistantFailure, DisabledAssistant
 from .catalog import ServerRouteCatalog, VerifiedCapacity
+from .context import FullSyllabusContext
 from .contracts import ROUTES, WireReply, WireRequest
-from .prompt import source_reference_payload
+from .prompt import source_reference_payload, CLOUDFLARE_COMPACT_SYSTEM
 from .providers import openrouter, cloudflare
 from .providers._http import WITHHELD_CREDENTIAL, _validate_binding, send_once
 from .orchestrator import RoutingStop
@@ -66,6 +67,11 @@ class _ProductionHostPin:
 class ProductionAuthorization(_ProductionHostPin):
     """Ordinary inference approval requires separately reviewed evidence bytes."""
     attestation_sha256: str
+
+
+@dataclass(frozen=True)
+class StandingProductionAuthorization(ProductionAuthorization):
+    """Distinct owner-registered static grant, not v1 daily evidence."""
 
 
 @dataclass(frozen=True)
@@ -143,9 +149,11 @@ def _ready_host(env, grant):
 
 def _ready_ordinary(env, authorization):
     return (
-        type(authorization) is ProductionAuthorization
+        type(authorization) in (ProductionAuthorization, StandingProductionAuthorization)
         and _matches(_DIGEST, authorization.attestation_sha256)
-        and env.get("SMARTCAMPUS_ASSISTANT_PRODUCTION_GATE") == "reviewed-ordinary-v1"
+        and env.get("SMARTCAMPUS_ASSISTANT_PRODUCTION_GATE") == (
+            "reviewed-ordinary-v2-standing-cf" if type(authorization) is StandingProductionAuthorization
+            else "reviewed-ordinary-v1")
         and _ready_host(env, authorization)
     )
 
@@ -296,11 +304,27 @@ class _ProductionService(SynchronousAssistant):
         from ...data.workspace_pg import transaction
         try:
             with transaction(actor, consent=True) as db:
-                row = db.execute("SELECT * FROM smartcampus_private.personal_usage()").fetchone()
+                # A standing guard may be revoked or renewed between its
+                # earlier offer and this separate advisory status read.
+                # Bind the same exact generation in this snapshot too.
+                if self._release_pin.standing_generation is not None:
+                    bind_standing_pin(db,self._release_pin)
+                row = db.execute("""
+                    SELECT p.*,coalesce(has_function_privilege(
+                       to_regprocedure('smartcampus_private.api_cf_fair_share_v1(text)'), 'EXECUTE'
+                    ),false) AS budget_installed
+                    FROM smartcampus_private.personal_usage() p
+                 """).fetchone()
+                budget = None
+                if (row and row.get("budget_installed") is True and len(status.recipients) == 1
+                        and status.recipients[0].provider == "cloudflare"):
+                    from ...data.assistant_fair_share_pg import read_budget
+                    budget = read_budget(db, status, row)
         except Exception:
             row = None
-        return (status.model_copy(update={"used":row["daily_used"], "resets_at":row["resets_at"]})
-                if row else status.model_copy(update={"available":False, "used":None}))
+        return (status.model_copy(update={"used":row["daily_used"], "resets_at":row["resets_at"],
+                                          "budget":budget})
+                if row else status.model_copy(update={"available":False, "used":None, "budget":None}))
 
     def consent(self, *, actor, key, payload):
         if not self._live_host():
@@ -333,7 +357,7 @@ def production_assistant(env: Mapping[str, str], *,
                          approved_attestation: str | None = None,
                          approval_alive: Callable[[], bool] | None = None,
                          release_pin: ReleaseSequencePin | None = None,
-                         clock=time.time, monotone=time.monotonic):
+                         clock=time.time, monotone=time.monotonic, standing_route=None):
     """Return None unless hosted approvals prove every condition. Never mount itself."""
     if (not _ready_ordinary(env, authorization) or not isinstance(token_bounds, Mapping)
             or type(release_pin) is not ReleaseSequencePin or not callable(approval_alive)
@@ -347,10 +371,40 @@ def production_assistant(env: Mapping[str, str], *,
             return approved_attestation
         return env.get("SMARTCAMPUS_ASSISTANT_PRODUCTION_ATTESTATION", "")
 
-    checked = _exact_proof(proof_bytes(), authorization, token_bounds, now)
-    if checked is None:
-        return None
-    routes, providers, account = checked
+    if type(authorization) is StandingProductionAuthorization:
+        from .release_scope_v2 import StandingCloudflareRoute
+        row = standing_route
+        if (type(row) is not StandingCloudflareRoute or release_pin.standing_generation is None
+                or release_pin.standing_sha != authorization.deployment_sha
+                or release_pin.standing_ref != authorization.production_ref
+                or row.proof_sha256 != authorization.attestation_sha256
+                or row.issue_sequence != release_pin.issue_sequence
+                or row.deployment.vercel_deployment_id != release_pin.deployment_id
+                or row.deployment.git_sha != authorization.deployment_sha
+                or row.deployment.production_supabase_ref != authorization.production_ref
+                or row.recipient_id != "cloudflare.glm47.flash.production-v1"
+                or row.model != cloudflare.MODEL or row.operator != "cloudflare"
+                or env.get("SMARTCAMPUS_ASSISTANT_PERSONAL_METER_GATE") != "personal-canonical-v1"):
+            return None
+        bound = token_bounds.get(row.token_bound_id)
+        if (not isinstance(bound, TokenBound) or not callable(bound.estimate)
+                or (bound.provider,bound.model,bound.operator) != ("cloudflare",cloudflare.MODEL,"cloudflare")):
+            return None
+        account = row.account_id
+        approved = _RouteAuthorization(
+            row.credential_fingerprint,
+            VerifiedCapacity("cloudflare",cloudflare.MODEL,"cloudflare",80000,131072,2000,
+                             release_pin.expires_at,bound.estimate,allow_ordinary=True,expected_account_id=account),
+            RecipientNotice("cloudflare",cloudflare.MODEL,"cloudflare",row.privacy_summary),
+        )
+        routes, providers = {row.recipient_id: approved}, {"cloudflare": approved}
+    else:
+        if release_pin.standing_generation is not None or standing_route is not None:
+            return None
+        checked = _exact_proof(proof_bytes(), authorization, token_bounds, now)
+        if checked is None:
+            return None
+        routes, providers, account = checked
     deadline = min(release_pin.expires_at, *(value.cap.expires_at for value in providers.values()))
     if not now < deadline:
         return None
@@ -390,7 +444,7 @@ def production_assistant(env: Mapping[str, str], *,
     def verified_catalog(**request):
         prepared = request["prepared"]
         source = getattr(prepared, "source", None)
-        if not checked_host() or getattr(source, "coverage", None) != "manifest_verified":
+        if not checked_host():
             return {}
         try:
             envelope = json.loads(request["user"], object_pairs_hook=_pairs)
@@ -408,6 +462,17 @@ def production_assistant(env: Mapping[str, str], *,
                 or envelope["syllabus_text"] != source.full_text
                 or not production_catalog_allowed(prepared, envelope.get("question"))):
             return {}
+        if getattr(source, "coverage", None) != "manifest_verified":
+            # The authenticated preparation already locked the owner, course,
+            # document and consent. A genuine legacy snapshot, unlike a host
+            # or policy denial, needs document reprocessing. Never admit it
+            # to the route catalog, operation claim or any provider hold.
+            if (type(prepared) is PreparedRequest and type(source) is FullSyllabusContext
+                    and source.coverage == "legacy_contiguous_only"
+                    and prepared.production_scope is True and prepared.release_pin == release_pin
+                    and prepared.consent_epoch is not None):
+                raise AssistantFailure("text_incomplete")
+            return {}
         return catalog(**request)
 
     shared_meter = env.get("SMARTCAMPUS_ASSISTANT_PERSONAL_METER_GATE") == "personal-canonical-v1"
@@ -418,6 +483,8 @@ def production_assistant(env: Mapping[str, str], *,
                release_pin.issue_sequence, release_pin.revoke_sequence, release_pin.expires_at)
 
     def shared_offer_in_tx(db):
+        if release_pin.standing_generation is not None:
+            bind_standing_pin(db,release_pin)
         row = db.execute("""
             SELECT smartcampus_private.assistant_personal_offer(%s,%s,%s,%s,%s,%s) AS offer
             """, binding).fetchone()
@@ -494,6 +561,14 @@ def production_assistant(env: Mapping[str, str], *,
     hooks = ExternalRuntime
     if approval_alive is not None:
         class _FreshApprovalRuntime(ExternalRuntime):
+            def _expected_system(self, request):
+                prepared = self.prepared
+                if (long_read and request.provider == cloudflare.PROVIDER and request.model == cloudflare.MODEL
+                        and prepared is not None and prepared.production_scope is True
+                        and prepared.release_pin == release_pin):
+                    return CLOUDFLARE_COMPACT_SYSTEM
+                return super()._expected_system(request)
+
             def revalidate(self, provider=None):
                 # Includes the pre-publication phase. None of these checks
                 # replaces the authoritative owner/consent/source DB locks.
