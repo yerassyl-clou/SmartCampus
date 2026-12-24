@@ -317,3 +317,50 @@ def test_pure_legacy_auto_renderers_never_acquire_broad_runtime_authority(monkey
     compose=AutoQuestion(question=q,locale="en",document_id=str(source.document_id))
     assessed=assess._compose_assessment(assess.compose_intent(q),selected,source,rows,compose,"en")
     assert not assessed.external_eligible and not assessed.broad_cf_only
+
+
+@pytest.mark.parametrize("label",["Essay","Homework","Coursework","Report","Practice"])
+def test_exact_academic_category_numeric_row_is_not_foreign_course_code(label):
+    from backend.app.services.assistant.local_focus import _code_header,_current_scope
+    # A typed activity-hours table is not itself a grade table. Its exact
+    # numeric row must not be classified as a different course identifier.
+    rows=("Course: Interface Studio","Course code: IXD 260",
+          "Course description: This course introduces accessible design.",
+          "Activity | Hours",f"{label} | 35","Labs | 20")
+    src=_source(rows)
+    assert _code_header(f"{label.casefold()} | 35") is None
+    assert _current_scope(src)==len(src.full_text)
+    assert _broad_source_clear(src,"Data")
+    result,covered=local_natural_answer(src,natural_intent(TYPO,"Data"),"ru",course_title="Data")
+    assert not result and not covered  # no grade units implied by activity hours
+
+
+@pytest.mark.parametrize("text",["math | 201","math201","essay 35 | foreign subject",
+                                  "homework35 | foreign title","biology | 201","coursework 35"])
+def test_exact_academic_exception_does_not_hide_real_code_or_title(text):
+    from backend.app.services.assistant.local_focus import _code_header
+    assert _code_header(text) is not None
+
+
+def test_generic_typed_plan_does_not_guess_grading_units_and_preserves_other_fields(monkeypatch):
+    from backend.app.data import auto_chat_assessment_pg as assess
+    from backend.app.routes.v2.auto_turns import AutoQuestion
+    from backend.app.services.syllabus_answers import plan
+    source=_source(("Course: Interface Studio","Course code: IXD 260",
+                    "Course description: This course introduces accessible design.",
+                    "Credits: 4","Activity | Hours","Homework | 30","Essay | 30","Labs | 40"))
+    rows=tuple(dict(document_id=str(source.document_id),chunk_id=str(s.chunk_id),
+                    page_or_section=s.locator,quote=s.excerpt) for s in source.spans)
+    active={"course_title":"Data"};selected={"is_syllabus":True}
+    monkeypatch.setenv("SMARTCAMPUS_AUTO_BROAD_CF","1")
+    assert _broad_source_clear(source,"Data")
+    grading=AutoQuestion(question=TYPO,locale="en",document_id=str(source.document_id))
+    with monkeypatch.context() as local:
+        local.setattr(assess,"structured_assessment",lambda *_a,**_kw:pytest.fail("unproved generic grade parser"))
+        missed=assess._natural_assessment(None,None,active,selected,source,rows,grading,TYPO,"ru",plan(TYPO,"ru"))
+        assert missed.outcome=="not_found" and not missed.result and not missed.external_eligible
+    q="How many credits is this course worth?"
+    credit=AutoQuestion(question=q,locale="en",document_id=str(source.document_id))
+    proved=assess._natural_assessment(None,None,active,selected,source,rows,credit,q,"en",plan(q,"en"))
+    assert proved.result and proved.covered==("credits",) and not proved.external_eligible
+    assert any(c["quote"]=="Credits: 4" for c in proved.result["citations"])

@@ -99,11 +99,16 @@ def _code_header(line):
     # Native assessment cells may flatten to "Project | 35". The
     # existing course-code regex treats that as PROJECT35, cutting off
     # otherwise verified adjacent grade rows. A known exact assessment
-    # label + pipe + numeric value is not a course identifier. Unknown
+    # label + pipe + numeric value is not a course identifier. Existing
+    # exact academic-category labels (e.g. Essay, Homework) may be a row
+    # of hours/activities rather than assessment percentages. This is
+    # identity-only, not permission to infer the unit or grading. Unknown
     # labels and any trailing title still pass the original code scanner.
-    from ..grading import _GRADE_LABELS
+    from ..grading import CATEGORY,_GRADE_LABELS
     if row:=re.fullmatch(r"([^|]+)\s*\|\s*[0-9]+(?:[.,][0-9]+)?\s*%?",line):
-        if row[1].strip().casefold() in _GRADE_LABELS:
+        label=row[1].strip().casefold()
+        if (label in _GRADE_LABELS or
+                re.fullmatch(r"[^\W\d_]+",label) and CATEGORY.fullmatch(label)):
             return None
     m=_COURSE_CODE_HEAD.fullmatch(line)
     if not m or m["letters"].casefold() in _NOT_COURSE_CODE:

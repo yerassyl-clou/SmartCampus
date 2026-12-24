@@ -27,7 +27,7 @@ _TITLE = re.compile(r"^(?:course (?:name|title)|(?:name|title) of (?:the )?(?:co
                     r"название (?:курса|дисциплины|предмета)|наименование дисциплины|пәннің атауы)"
                     r"\s*(?:(?:[:|–—-])\s*(?P<title>[^\r\n]+))?\s*$", re.I)
 _DESCRIPTION = re.compile(r"^(?:\d{1,2}(?:\.\d{1,2})*\.?\s+)?"
-    r"(?:course (?:description|overview|objectives?|aims?|purpose)|(?:brief|short|general) (?:course|discipline|subject) (?:description|overview)|"
+    r"(?:course (?:description|overview|objectives?|aims?|purpose)|(?:brief|short|general) (?:course|discipline|subject) (?:description|overview)|(?:general|overall|main) (?:course|discipline|subject) (?:aims?|objectives?|purpose)|"
     r"(?:brief |short )?(?:description|purpose|aim|objectives?) of (?:the )?(?:course|discipline|subject)|"
     r"(?:discipline|subject) (?:description|overview|objectives?|aims?)|"
     r"(?:краткое )?описание (?:дисциплины|курса|предмета)|цел[ьи] (?:дисциплины|курса)|пәннің (?:сипаттамасы|мақсаты))"
@@ -45,6 +45,9 @@ _COURSE_GRADE_DECLARATION = re.compile(r"^(?:the )?(?:final|overall) course grad
 _UNTITLED_SYLLABUS = re.compile(r"^(?:syllabus|course syllabus|силлабус|пән силлабусы)\s*[:.]?$",re.I)
 _UNTITLED_GRADE = re.compile(r"^(?:\d{1,2}(?:\.\d{1,2})*\.?\s+)?(?:course (?:assessment|grading|evaluation)|"
                             r"(?:assessment|grading) (?:breakdown|weights)|распределение баллов|бағалау салмақтары)\s*[:.]?$",re.I)
+_PLAIN_PREREQUISITE = re.compile(r"^(?:course )?prerequisites?\s*[:.]?$",re.I)
+_NO_PREREQUISITE = re.compile(r"^(?:none|n/?a|no|not required|no prerequisites?|no prior (?:coursework|study|knowledge|experience) is required|нет|не требуется|жоқ)\s*[.!]?$",re.I)
+_WORKLOAD_LABEL = re.compile(r"^(?:lectures?|lecture hours?|practical sessions?|practical hours?|seminars?|contact hours?|independent work|self study|laboratory hours?)$",re.I)
 _EARLY_METADATA = re.compile(r"^(?:instructor|lecturer|contact|teacher|преподаватель|оқытушы)\b",re.I)
 _NAMED = re.compile(r'["“«]([^"”»\r\n]+)["”»]\s+(?:course|subject|discipline)\s+(?:aims? to|is designed to|introduces|covers|focuses on)\s+[^\r\n]+',re.I)
 _TABLE = re.compile(r"^table:(\d+),row:(\d+)$")
@@ -172,11 +175,17 @@ def _current_root(source,course_title,*,allow_untitled=False):
         title=(_TITLE.fullmatch(row) or _LOCAL_OVERVIEW_TITLE.fullmatch(row)) if "\n" not in block.text else None
         if pending_title is not None:
             candidate=row
-            if title or not 2<=len(candidate)<=120 or "|" in candidate or ";" in candidate or not local_course_overview_scope_quote_safe(candidate):
-                return None
-            label=pending_title;pending_title=None
-            if name and not _same(candidate,name):
-                return None if name is None else _Root(name,anchor,anchor_index,min(scope,start),blocks)
+            label,label_start=pending_title
+            if (title or not 2<=len(candidate)<=120 or "|" in candidate or ";" in candidate
+                    or not local_course_overview_scope_quote_safe(candidate)
+                    or (name and not _same(candidate,name))):
+                # A late split metadata label cannot retroactively erase
+                # an independently verified early named course. Retain
+                # only the prefix before that ambiguous label, never its
+                # proposed title/body or anything later.
+                if name is None:return None
+                scope=min(scope,label_start);pending_title=None;break
+            pending_title=None
             if name is None:
                 name=candidate; anchor=Passage(label.text+"\n"+block.text,label.refs+block.refs);anchor_index=i
             previous="";continue
@@ -188,7 +197,7 @@ def _current_root(source,course_title,*,allow_untitled=False):
             candidate=(title["title"] or "").strip()
             if not candidate:
                 if i>40 and not name: return None
-                pending_title=block; previous="";continue
+                pending_title=(block,start); previous="";continue
             if not 2<=len(candidate)<=120 or "|" in candidate or ";" in candidate or not local_course_overview_scope_quote_safe(candidate):return None
             if name and not _same(candidate,name):
                 return None if name is None else _Root(name,anchor,anchor_index,min(scope,start),blocks)
@@ -237,8 +246,13 @@ def _current_root(source,course_title,*,allow_untitled=False):
                 code=_code_header(previous+" "+line)
             # Assessment row numeric labels are not course codes; no arbitrary
             # relaxation of an unknown plain MATH/CS identifier.
-            if code and _TABLE.fullmatch(block.locator) and (pair:=WEIGHT.fullmatch(row)) and CATEGORY.search(pair[1]):
-                code=None
+            if code and _TABLE.fullmatch(block.locator) and (pair:=WEIGHT.fullmatch(row)):
+                # Exact two-cell teaching workload labels are not course
+                # identities or assessment facts. Keep this exception local
+                # to native table rows with no explicit grading unit.
+                workload=bool("|" in row and pair[3] is None and _WORKLOAD_LABEL.fullmatch(pair[1].strip()))
+                if CATEGORY.search(pair[1]) or workload:
+                    code=None
             if code:
                 same_name=bool(code[1] and _same(code[1],name or course_title))
                 if (known_code and code[0]!=known_code
@@ -253,7 +267,9 @@ def _current_root(source,course_title,*,allow_untitled=False):
         if block_stop:
             scope=min(scope,start)
             break
-    if pending_title is not None:return None
+    if pending_title is not None:
+        if name is None:return None
+        scope=min(scope,pending_title[1])
     if name is None:
         # This result is a bounded local source prefix only. A caller may
         # display independently positive course-level literal passages or
@@ -321,6 +337,38 @@ def _emit(source,locale,heading,rows,scope):
     return ValidatedAnswer("partial","grounded",heading+"\n"+"\n".join(out),cites)
 
 
+def _after_plain_prerequisites(source,root,index,by_id):
+    """Re-enter only an explicit early course-level description, not a lab.
+
+    Ordinary prerequisites are front matter, not a different course. A
+    bounded skip never emits prerequisite text, and must encounter a short
+    exact course-level heading followed immediately by declarative course
+    prose in consecutive original paragraphs inside the verified source prefix.
+    The optional preceding field must explicitly say no prerequisite; any
+    named or ambiguous prerequisite leaves this rescue closed.
+    """
+    for j in range(index+1,min(index+5,len(root.blocks)-1)):
+        heading=root.blocks[j]
+        if not _inside_root(source,heading,root.scope,by_id):return None
+        raw=heading.text.strip()
+        if _DESCRIPTION.fullmatch(raw):
+            following=root.blocks[j+1]
+            a,b=_PARAGRAPH.fullmatch(heading.locator),_PARAGRAPH.fullmatch(following.locator)
+            if (a and b and int(b[1])==int(a[1])+1
+                    and _refs_before(source,heading,root.scope,by_id)
+                    and _refs_before(source,following,root.scope,by_id)
+                    and _direct_course_prose(following.text.strip())):
+                return (following.text.strip(),heading.refs+following.refs)
+            return None
+        # Do not cross another substantive section or use arbitrary
+        # prerequisite prose to manufacture a new course-level identity.
+        if not _PARAGRAPH.fullmatch(heading.locator) or not _NO_PREREQUISITE.fullmatch(raw):
+            # A named prerequisite can be a different course. Do not
+            # cross its prose to publish a later possibly foreign aim.
+            return None
+    return None
+
+
 def local_root_overview_answer(source,locale,course_title):
     """Explicit early current-course heading + exact original prose only."""
     if locale not in ("en","ru","kk"):return None
@@ -335,6 +383,9 @@ def local_root_overview_answer(source,locale,course_title):
             # Ordinary leading metadata is not a sibling course, and is not
             # included in the answer. Never step over a substantive section.
             if root.name is None and not candidates and _EARLY_METADATA.match(_key(block.text)):continue
+            if not candidates and not direct and _PLAIN_PREREQUISITE.fullmatch(block.text.strip()):
+                if adjacent:=_after_plain_prerequisites(source,root,i,by_id):
+                    candidates.append(adjacent)
             break
         raw=block.text.strip(); pieces=raw.splitlines()
         hit=_DESCRIPTION.fullmatch(pieces[0]) if pieces else None
@@ -344,7 +395,7 @@ def local_root_overview_answer(source,locale,course_title):
             named=_NAMED.fullmatch(raw)
             if root.name and named and _same(named[1],root.name) and 30<=len(raw)<=800 and raw.endswith((".","!","?")) and local_course_overview_scope_quote_safe(raw):
                 candidates.append((raw,block.refs));continue
-            if root.name is None and _direct_course_prose(raw):
+            if _direct_course_prose(raw):
                 direct.append((raw,block.refs))
             continue
         body=(hit["body"] or "").strip()
@@ -439,6 +490,50 @@ def _explicit_table(group):
     return facts
 
 
+_MATRIX_ORDINAL = re.compile(r"^(?:no\.?|number|№|#)$",re.I)
+_MATRIX_CATEGORY = re.compile(r"^(?:course )?(?:assessment|grading)(?: (?:components?|criteria|type|activity|methods))?$",re.I)
+
+
+def _matrix_declared(cells):
+    return len(cells)>=4 and bool(_MATRIX_ORDINAL.fullmatch(cells[0]) and _MATRIX_CATEGORY.fullmatch(cells[1]))
+
+
+def _weekly_assessment_matrix(group):
+    """Exact native course assessment matrix with explicit final weights.
+
+    Empty calendar cells are structural. Preserve them and the exact row
+    locator, require a complete contiguous course-grade table, sequential
+    week numbers and row ordinals, a single explicit percentage column,
+    no other percentage, and components and stated total exactly 100%.
+    No converted point values or inferred assessment from an arbitrary
+    timetable. Legacy split-cell extraction cannot preserve empty columns.
+    """
+    if not 4<=len(group)<=16 or any(len(row.refs)!=1 or row.refs[0]["page_or_section"]!=row.locator for row in group):
+        return []
+    header=group[0]; heads=[v.strip() for v in header.text.split("|")]
+    if not _matrix_declared(heads) or not 4<=len(heads[2:-1])<=20:return []
+    if heads[2:-1]!=[str(i) for i in range(1,len(heads)-2)]:return []
+    if heads[-1] and not _PERCENT_HEAD.fullmatch(heads[-1]):return []
+    facts=[]; names=set(); total=Decimal(0); explicit_total=None
+    for i,row in enumerate(group[1:],1):
+        cols=[v.strip() for v in row.text.split("|")]
+        if len(cols)!=len(heads):return []
+        label=cols[1]
+        if any(x not in ("","*") for x in cols[2:-1]):return []
+        match=re.fullmatch("("+NUMBER+r")\s*%",cols[-1],re.I)
+        if match is None:return []
+        value=Decimal(match[1].replace(",","."))
+        if TOTAL.fullmatch(label):
+            if i!=len(group)-1 or cols[0] or any(cols[2:-1]) or explicit_total is not None:return []
+            explicit_total=value;continue
+        key=_grade_label(label)
+        if cols[0]!=str(i) or key in names or not _safe_component_label(label,True) or not 0<value<100:return []
+        names.add(key);total+=value;facts.append(Fact(f"{label} — {match[1]}%",(header,row)))
+    if len(facts)<2 or total!=100 or explicit_total!=100:return []
+    facts[-1]=Fact(facts[-1].text,facts[-1].evidence+(group[-1],))
+    return facts
+
+
 def local_table_grade_answer(source,locale,course_title=None):
     """Coherent current assessment table, no guessed points-to-% conversion.
 
@@ -480,8 +575,9 @@ def local_table_grade_answer(source,locale,course_title=None):
     candidates={}
     for group in groups:
         cells=[v.strip() for v in group[0].text.split("|")]
-        declared=(len(cells)>=2 and bool(_LABEL_HEAD.fullmatch(cells[0])) and
-                  any(_PERCENT_HEAD.fullmatch(v) or _POINTS_HEAD.fullmatch(v) or _BARE_WEIGHT_HEAD.fullmatch(v) for v in cells[1:]))
+        matrix=_matrix_declared(cells)
+        declared=(matrix or (len(cells)>=2 and bool(_LABEL_HEAD.fullmatch(cells[0])) and
+                  any(_PERCENT_HEAD.fullmatch(v) or _POINTS_HEAD.fullmatch(v) or _BARE_WEIGHT_HEAD.fullmatch(v) for v in cells[1:])))
         if root.name is None:
             start=min(by_id[r["chunk_id"]][1].start for r in group[0].refs)
             preceding_grade=any(end<=start for end in grade_markers)
@@ -498,7 +594,7 @@ def local_table_grade_answer(source,locale,course_title=None):
         # incomplete/malformed. Do not silently pick the convenient complete
         # one. Unrelated resources/other tables do not have this declaration.
         if declared:
-            exact=_explicit_table(group)
+            exact=_weekly_assessment_matrix(group) if matrix else _explicit_table(group)
             if not exact:return None
             versions=[exact]
         else:
@@ -508,7 +604,7 @@ def local_table_grade_answer(source,locale,course_title=None):
             if not facts or len(facts)<2:continue
             signature=_grade_signature(facts)
             if signature is None or any(not _safe_component_label(f.text.rpartition(" — ")[0],
-                    declared and bool(_STRONG_COMPONENT_HEAD.fullmatch(cells[0]))) for f in facts):continue
+                    declared and (matrix or bool(_STRONG_COMPONENT_HEAD.fullmatch(cells[0])))) for f in facts):continue
             if len({v[0] for v in signature})!=len(signature):continue
             candidates.setdefault(signature,facts)
     if len(candidates)!=1:return None
@@ -524,3 +620,9 @@ def local_table_grade_answer(source,locale,course_title=None):
     title_label={"en":"Course named in the document","ru":"Название курса в документе","kk":"Құжаттағы пән атауы"}[locale]
     if root.name is not None:output.insert(0,(title_label+": «"+root.name+"»",root.anchor.refs))
     return _emit(source,locale,heading,output,root.scope)
+
+def local_root_evidence(source,field,locale,course_title):
+    """Only separately verified root-local overview/grade, never external scope."""
+    if field=="overview":return local_root_overview_answer(source,locale,course_title)
+    if field=="grading":return local_table_grade_answer(source,locale,course_title)
+    return None

@@ -381,20 +381,23 @@ def _natural_assessment(db,actor,active,selected,source,rows,body,clean,locale,r
     result,covered=local_natural_answer(source,intent,locale,course_title=active["course_title"])
     if not _verified_local(result,rows,source=source,scope_end=scope):
         result,covered=None,()
-    # The typed plan already understands ordinary phrasing (including
-    # spelling mistakes) that a natural alias may not. Do not discard a
-    # positively scoped verified grading/credits/other typed answer before
-    # deciding that the question is broad unknown. No lexical fallback,
-    # no widening of source/optional provider admission.
-    typed_fields=tuple(f for f in request.fields if f!="other")
+    # The typed plan already understands ordinary phrasing that a natural
+    # alias may not. Preserve independently scoped non-grading typed facts
+    # (e.g. credits) before broad unknown. A new generic grading fallback
+    # must not infer grade units from an arbitrary numeric academic table:
+    # the independently proved local natural grading lane above is the
+    # authority for grading here, or the existing consented CF-only child.
+    # Prior closed/exact grading routes remain unchanged.
+    planned_fields=tuple(f for f in request.fields if f!="other")
+    typed_fields=tuple(f for f in planned_fields if f!="grading")
     if (not result and typed_fields and not request.target
             and _broad_source_clear(source,active["course_title"])):
-        typed,coverage=structured_assessment(request,rows,{"ready"},course_title=active["course_title"],
+        typed,coverage=structured_assessment(replace(request,fields=typed_fields),rows,{"ready"},course_title=active["course_title"],
                                               syllabus_ids={str(document)})
         if (coverage.covered and not coverage.conflicts and
                 _verified_local(typed,rows,source=source,scope_end=scope)):
             result,covered=typed,coverage.covered
-            requested=tuple(dict.fromkeys((*intent.fields,*typed_fields)))
+            requested=tuple(dict.fromkeys((*intent.fields,*planned_fields)))
             if intent.unknown and not typed_fields:
                 requested+=("other",)
             # A verified typed field with current source can be useful even
