@@ -262,6 +262,7 @@ export function CourseChat({client, courseId, requested, t, locale, draftRef, ma
   // Follow replies only while the student is reading the end. A tab hidden
   // with display:none has no scroll geometry and must not reset the anchor.
   const follow = useRef(true)
+  const alignTranscript = useRef(null)
   const questionField = useRef(null)
   useEffect(() => {
     const viewport = window.visualViewport
@@ -277,9 +278,18 @@ export function CourseChat({client, courseId, requested, t, locale, draftRef, ma
   useLayoutEffect(()=>{
     const field=questionField.current
     if (!field) return
-    const fit=()=>{field.style.height='auto';field.style.height=Math.min(field.scrollHeight,104)+'px'}
+    let width
+    const fit=()=>{
+      field.style.height='auto'
+      field.style.height=Math.min(field.scrollHeight,104)+'px'
+      width=field.clientWidth
+      // The temporary auto height can clamp scrollTop even if the final
+      // transcript dimensions are unchanged (no ResizeObserver event).
+      // Record the final anchor in this layout pass, before scroll events.
+      alignTranscript.current?.()
+    }
     fit()
-    const obs=new ResizeObserver(([entry])=>{if (entry.contentRect.width!==fit.width) {fit.width=entry.contentRect.width;fit()}})
+    const obs=new ResizeObserver(()=>{if (field.clientWidth!==width) fit()})
     obs.observe(field)
     return ()=>obs.disconnect()
   }, [question,!!messages,materials?.documents?.length])
@@ -297,6 +307,9 @@ export function CourseChat({client, courseId, requested, t, locale, draftRef, ma
     let previous
     const align = () => {
       if (!list.clientHeight) return
+      // Let native anchoring preserve a manually selected passage, but avoid
+      // competing browser anchor adjustments while we own the follow position.
+      list.style.overflowAnchor = follow.current?'none':'auto'
       if (follow.current) {
         const latest = list.querySelector('.sc-chat-transcript > li:last-child')
         // Keep the beginning of long explanations visible above the source links.
@@ -318,14 +331,19 @@ export function CourseChat({client, courseId, requested, t, locale, draftRef, ma
         align()
         return
       }
-      if (Math.abs(now.top-previous.top)>1) follow.current = now.extent-now.height-now.top<16
+      if (Math.abs(now.top-previous.top)>1) {
+        follow.current = now.extent-now.height-now.top<16
+        list.style.overflowAnchor = follow.current?'none':'auto'
+      }
       previous = now
     }
+    alignTranscript.current = align
     align()
     const size = new ResizeObserver(align)
     size.observe(list)
     list.addEventListener('scroll', track)
     return () => {
+      alignTranscript.current = null
       list.removeEventListener('scroll', track)
       size.disconnect()
     }
