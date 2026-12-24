@@ -103,6 +103,18 @@ def gross(db):
     return val(db,"""select coalesce(sum(reserved_units),0) from smartcampus_private.assistant_usage_daily
                where provider='cloudflare' and resource='neurons' and window_start=date_trunc('day',now(),'UTC')""")
 
+def wait_for_mark_window(db):
+    # Native dispatch must remain in the *reserved* UTC minute and retain
+    # at least 3s launch lease. Do not create a reservation at the minute
+    # tail or retry a marked operation. This fixture only uses DB time.
+    room_sql = """select extract(epoch from date_trunc('minute',t,'UTC')
+                    + interval '1 minute'-t)::float8
+                  from (select clock_timestamp() t) s"""
+    room=val(db,room_sql)
+    if room<10:
+        dml(db,"select pg_sleep(%s)",(room+0.2,))
+    assert val(db,room_sql)>=9, "fixture did not enter a safe native mark window"
+
 def mark(db,opid):
     return val(db,"""select result from smartcampus_private.assistant_mark_with_personal(
         %s,'cloudflare',%s,%s,%s,%s,%s,1,1,%s)""",
@@ -227,7 +239,27 @@ with tempfile.TemporaryDirectory(dir="/tmp",prefix="sc-fairshare-pg-") as scratc
             assert gross(db)==before
             assert as_actor(db,a,abandon,first)=="abandoned"
             assert gross(db)==0 and budget(db,a)["shared_burst_available"] is True
+            # Deliberately short native launch lease: use the same actual
+            # deadline guard without waiting until the wall-clock minute tail.
+            # The provider reservation stays unmarked; no personal debit or
+            # dispatch callback is created, and confirmed prewire abandon is safe.
+            wait_for_mark_window(db)
+            short=op(db,a)
+            assert as_actor(db,a,reserve,short)=="ok"
+            prior_expiry=val(db,"select valid_until from smartcampus_private.assistant_provider_policy where provider='cloudflare'")
+            with db.transaction():
+                dml(db,"""update smartcampus_private.assistant_provider_policy
+                            set valid_until=clock_timestamp()+interval '2 seconds' where provider='cloudflare'""")
+                login(db,a); dml(db,"set local role smartcampus_workspace_api")
+                outcome=mark(db,short)
+                assert outcome=="personal_window_refresh",outcome
+            dml(db,"update smartcampus_private.assistant_provider_policy set valid_until=%s where provider='cloudflare'",(prior_expiry,))
+            assert val(db,"select count(*) from smartcampus_personal.attempt")==0
+            assert val(db,"select dispatch_marked_at is null from smartcampus_private.assistant_attempts where operation_id=%s",(short,))
+            assert gross(db)==233 and as_actor(db,a,abandon,short)=="abandoned" and gross(db)==0
+            print("PASS short native launch lease denies prewire mark and preserves accounting until confirmed abandon")
             # Actual native settlement attempts (still no HTTP) exercise distinct buckets.
+            wait_for_mark_window(db)
             actual=op(db,a)
             assert as_actor(db,a,reserve,actual)=="ok"
             assert as_actor(db,a,mark,actual)=="newly_marked"
@@ -237,6 +269,7 @@ with tempfile.TemporaryDirectory(dir="/tmp",prefix="sc-fairshare-pg-") as scratc
             details=budget(db,a)
             assert details["accounted_units"]==96 and details["held_units"]==0 and gross(db)==233
             assert details["remaining_percent"]==0
+            wait_for_mark_window(db)
             unknown=op(db,b)
             assert as_actor(db,b,reserve,unknown)=="ok"
             assert as_actor(db,b,mark,unknown)=="newly_marked"
