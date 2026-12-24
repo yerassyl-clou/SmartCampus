@@ -419,6 +419,9 @@ def local_natural_answer(source,intent,locale):
             answer=_outline_block(source,field,locale)
             if answer is None and field=="grading":
                 answer=_scoped_weight_block(source,locale)
+                if answer is None:
+                    from .local_explicit_paragraph_grade import explicit_paragraph_grade_answer
+                    answer=explicit_paragraph_grade_answer(source,locale)
         elif field.startswith("week:"):
             answer=_week_block(source,field,locale)
         elif field in _FOCUS[locale]:
