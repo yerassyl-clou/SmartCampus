@@ -197,7 +197,11 @@ def _broad_source_clear(source,course_title):
 
 
 def _broad_allowed(db,actor,active,selected,source,body):
-    return bool(os.getenv("SMARTCAMPUS_AUTO_BROAD_CF")=="1" and not body.local_only
+    # The direct/previously used pure renderer helpers have no authenticated
+    # runtime transaction. A classification can never acquire broad sender
+    # authority from an environment flag alone.
+    return bool(db is not None and actor is not None and active is not None
+                and os.getenv("SMARTCAMPUS_AUTO_BROAD_CF")=="1" and not body.local_only
                 and selected["is_syllabus"] and _broad_source_clear(source,active["course_title"])
                 and _possible_cf_consent(db,actor))
 
@@ -211,7 +215,7 @@ def _broad_miss(db,actor,active,selected,source,body,requested):
                            requested=requested,missing=requested,overview_scoped=True,broad_cf_only=True)
 
 
-def _compose_assessment(db,actor,active,intent, selected, source, rows, body, locale):
+def _compose_assessment(intent, selected, source, rows, body, locale, *, db=None, actor=None, active=None):
     document = source.document_id
     requested = COMPOSE_FIELDS
     if not intent.valid or not selected["is_syllabus"]:
@@ -278,7 +282,7 @@ def _common_local_rescue(intent,source,rows,course_title):
                            covered=covered,result=result,rows=rows,overview_scoped=True)
 
 
-def _common_assessment(db,actor,active,intent, selected, source, rows, body):
+def _common_assessment(intent, selected, source, rows, body, *, db=None, actor=None, active=None):
     document = source.document_id
     requested = (intent.topic,)
     if not selected["is_syllabus"]:
@@ -289,7 +293,7 @@ def _common_assessment(db,actor,active,intent, selected, source, rows, body):
         # wrong course for this separately evidenced field. Full provider
         # admission remains blocked exactly as before; only a fresh
         # independently scoped local answer may be published.
-        if local:=_common_local_rescue(intent,source,rows,active["course_title"]):
+        if local:=_common_local_rescue(intent,source,rows,active["course_title"] if active is not None else ""):
             return local
     if proof.state == "unproved" and intent.topic == "overview":
         from .assistant_local_fallback import exact_generic_overview_request
@@ -447,14 +451,14 @@ def evaluate_local(db, actor, active, body):
         # conceal unrelated text/instructions in the eventual child input.
         if clean != body.question:
             return LocalAssessment("clarify", document)
-        return _compose_assessment(db,actor,active,compose,selected,source,rows,body,locale)
+        return _compose_assessment(compose,selected,source,rows,body,locale,db=db,actor=actor,active=active)
     if clean != body.question and compose_intent(clean) is not None:
         return LocalAssessment("clarify", document)
     common = common_intent(body.question)
     if common is not None:
         if clean != body.question:
             return LocalAssessment("clarify",document)
-        return _common_assessment(db,actor,active,common,selected,source,rows,body)
+        return _common_assessment(common,selected,source,rows,body,db=db,actor=actor,active=active)
     if clean != body.question and common_intent(clean) is not None:
         return LocalAssessment("clarify",document)
     local_body = body.model_copy(update={"locale": locale, "question": clean})

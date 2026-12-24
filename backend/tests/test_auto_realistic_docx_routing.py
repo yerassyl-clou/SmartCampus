@@ -297,3 +297,23 @@ def test_native_titleless_broad_common_real_strict_partial_publication_same_chil
     with psycopg.connect(stage[0]) as db:
         assert db.execute("SELECT count(*) FROM smartcampus_private.assistant_operations").fetchone()==(1,)
         assert db.execute("SELECT count(*) FROM smartcampus_private.assistant_attempts").fetchone()==(1,)
+
+
+def test_pure_legacy_auto_renderers_never_acquire_broad_runtime_authority(monkeypatch):
+    from backend.app.data import auto_chat_assessment_pg as assess
+    from backend.app.routes.v2.auto_turns import AutoQuestion
+    monkeypatch.setenv("SMARTCAMPUS_AUTO_BROAD_CF","1")
+    monkeypatch.setattr(assess,"_possible_cf_consent",lambda *_:pytest.fail("pure renderer must not access consent"))
+    source=_source(("Syllabus","Interface Studio","Course description: See attached handout.",
+                    "Course description: See attached handout.","Lab 3: Prototype review"))
+    assert _broad_source_clear(source,"Data")
+    rows=tuple(dict(document_id=str(source.document_id),chunk_id=str(span.chunk_id),
+                    page_or_section=span.locator,quote=span.excerpt) for span in source.spans)
+    selected={"is_syllabus":True}
+    common=AutoQuestion(question=HELLO,locale="ru",document_id=str(source.document_id))
+    assessed=assess._common_assessment(assess.common_intent(HELLO),selected,source,rows,common)
+    assert not assessed.external_eligible and not assessed.broad_cf_only
+    q="Please summarize the syllabus: course objective, grading breakdown, submission cutoff, and closing deliverable."
+    compose=AutoQuestion(question=q,locale="en",document_id=str(source.document_id))
+    assessed=assess._compose_assessment(assess.compose_intent(q),selected,source,rows,compose,"en")
+    assert not assessed.external_eligible and not assessed.broad_cf_only
