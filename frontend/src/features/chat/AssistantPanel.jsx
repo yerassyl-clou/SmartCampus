@@ -2,6 +2,7 @@ import React, {useEffect,useMemo,useRef,useState} from 'react'
 import {Action} from '../../app/components.jsx'
 import {assistantDocumentRow,assistantStatusRow} from './chatClient.js'
 import {assistantLabel,providerLabel} from './assistantCopy.js'
+import {syllabusChoice} from './chatV3State.js'
 import {assistantMode} from './assistantMode.js'
 
 const docState = status => status==='ready'?'ready':status==='failed'?'incomplete':'processing'
@@ -12,7 +13,7 @@ function localReset(value, locale) {
 }
 
 /** State belongs to this verified client, course and thread; no browser persistence. */
-export function useAssistant({client,courseId,conversation,readRows,readyVersion,pendingSourceId,pendingOrdinary}) {
+export function useAssistant({client,courseId,conversation,readRows,readyVersion,readyDocuments,pendingSourceId,pendingOrdinary}) {
   const scope = useMemo(()=>({client,courseId,conversation}),[client,courseId,conversation])
   const [statusView,setStatus] = useState(null)
   const [docView,setDocuments] = useState(null)
@@ -91,13 +92,15 @@ export function useAssistant({client,courseId,conversation,readRows,readyVersion
     return ()=>controller.abort()
   },[client,courseId,scope,active,status?.available,docsCycle,readRows,readyVersion])
 
-  const readySyllabuses = docs.items?.filter(row=>row.status==='ready') ?? []
-  const selected = prefs.selected ?? pendingSourceId ?? (readySyllabuses.length===1 ? readySyllabuses[0].id : '')
+  const eligible=(row)=>row?.status==='ready' && readyDocuments.some(current=>current.id===row.id && current.version===row.version)
+  const selected = syllabusChoice(docs.items,prefs,pendingSourceId,eligible)
+  const readySyllabuses=docs.items?.filter(eligible)??[]
+  const staleInventory=!!docs.items?.some(row=>row.status==='ready' && !eligible(row))
   const selectedDoc = docs.items?.find(row=>row.id===selected) ?? null
 
   async function consent(accepted) {
     if (!status?.noticeVersion || checking || consentIntent.current?.running ||
-        (accepted && (!status.available || !active || selectedDoc?.status!=='ready'))) return
+        (accepted && (!status.available || !active || !eligible(selectedDoc)))) return
     const body = {
       notice_version:status.noticeVersion,accepted,
       ...(accepted ? {include_recent_context:status.followUp && allowRecent,include_tasks:false} : {}),
@@ -140,14 +143,14 @@ export function useAssistant({client,courseId,conversation,readRows,readyVersion
   }
 
   return {
-    status, checking, active, localOnly, localSelected, resolvingDefault, choose, docs, selectedDoc, selected, allowRecent, includeRecent,
+    eligible, readySyllabuses, staleInventory, status, checking, active, localOnly, localSelected, resolvingDefault, choose, docs, selectedDoc, selected, allowRecent, includeRecent,
     recheck, consent, write, consentEpoch,
     clearDocs:()=>{
       setDocuments({scope,readyVersion,loading:true})
       refreshDocs(value=>value+1)
     },
     canSend:active && !checking && !write.pending && !write.revokedRequested && status?.available &&
-      status.consent.current && status.used < status.limit && selectedDoc?.status==='ready',
+      status.consent.current && status.used < status.limit && eligible(selectedDoc),
   }
 }
 
@@ -184,8 +187,9 @@ export function AssistantPanel({value,locale,locked}) {
     </details>
   }
 
+  const onlyReady = value.readySyllabuses.length===1 && value.eligible(selectedDoc)
   const drill = status?.qaOnly === true
-  const compact = active && status?.available && status.consent.current && selectedDoc?.status==='ready'
+  const compact = active && status?.available && status.consent.current && value.eligible(selectedDoc)
   const notice = active && status?.available && (drill ? <>
       <p>This test uses one synthetic syllabus and only runs local recovery on SmartCampus.</p>
       <Action disabled={locked || docs.loading} onClick={clearDocs}>{a('docsRefresh')}</Action>
@@ -194,7 +198,7 @@ export function AssistantPanel({value,locale,locked}) {
       <p>{a('budget')}</p>
       <Action disabled={locked || docs.loading} onClick={clearDocs}>{a('docsRefresh')}</Action>
       <p>{a('disclosure')}</p>
-      {selectedDoc?.status==='ready' && <p dir="auto">{a('chosenSend').replace('{document}',selectedDoc.title)}</p>}
+      {value.eligible(selectedDoc) && <p dir="auto">{a('chosenSend').replace('{document}',selectedDoc.title)}</p>}
       <ReceiverList recipients={status.recipients} a={a}/>
       <p>{a('privacy')}</p>
       <p>{a('noFact')}</p>
@@ -219,16 +223,20 @@ export function AssistantPanel({value,locale,locked}) {
         <small> · {a('reset').replace('{time}', localReset(status.resetsAt,locale))}</small>
       </p>
       {status.used>=status.limit && <p role="status">{a('dailyLimit')}</p>}
-      <label className="sc-assistant-document">
+      {!onlyReady && !!docs.items?.length && <label className="sc-assistant-document">
         <span className={compact?'sc-sr':undefined}>{a('document')}</span>
         <select value={selectedDoc?.id??selected} disabled={locked || !docs.items?.length}
-          onChange={event=>choose({selected:event.target.value,includeRecent:false})}>
+          onChange={event=>{const row=docs.items.find(item=>item.id===event.target.value)
+            choose({selected:row?.id??'',selectedVersion:row?.version,includeRecent:false})
+          }}>
           <option value="">{a('choose')}</option>
-          {docs.items?.map(row=><option key={row.id} value={row.id}>{row.title} · {a(docState(row.status))}</option>)}
+          {docs.items?.map(row=><option key={row.id} value={row.id} disabled={row.status==='ready' && !value.eligible(row)}>{row.title} · {a(row.status==='ready' && !value.eligible(row)?'changed':docState(row.status))}</option>)}
         </select>
-      </label>
+      </label>}
+      {onlyReady && <p className="sc-v3-selected-document"><bdi>{selectedDoc.title}</bdi> · {a('ready')}</p>}
       {docs.loading && <p role="status">{a('docsLoading')}</p>}
       {docs.error && <p role="alert">{a('unavailable')}</p>}
+      {value.staleInventory && !value.readySyllabuses.length && <p role="status">{a('changed')}</p>}
       {docs.items?.length===0 && <p role="status">{a('empty')}</p>}
       {selectedDoc?.status && selectedDoc.status!=='ready' && <p role="status">{a(docState(selectedDoc.status))}</p>}
       {compact ? <details>
@@ -240,7 +248,7 @@ export function AssistantPanel({value,locale,locked}) {
         {status.followUp && <label><input type="checkbox" checked={allowRecent} disabled={write.pending || locked}
           onChange={event=>choose({allowRecent:event.target.checked})}/> {a('recent')}</label>}
         <div className="sc-actions">
-          <Action disabled={write.pending || locked || checking || selectedDoc?.status!=='ready'} onClick={()=>consent(true)}>{drill?'Allow this synthetic rehearsal':a('accept')}</Action>
+          <Action disabled={write.pending || locked || checking || !value.eligible(selectedDoc)} onClick={()=>consent(true)}>{drill?'Allow this synthetic rehearsal':a('accept')}</Action>
           <Action disabled={write.pending || locked} onClick={()=>choose({active:false,selected:'',allowRecent:false})}>{a('decline')}</Action>
         </div>
       </>}

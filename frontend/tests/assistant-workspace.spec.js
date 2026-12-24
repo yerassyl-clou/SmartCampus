@@ -1,5 +1,24 @@
 import {test,expect} from '@playwright/test'
 
+async function settings(page, open=true) {
+  const sheet=page.locator('dialog.sc-v3-sheet')
+  if(open && !await sheet.isVisible()) await page.locator('.sc-v3-status').click()
+  if(!open && await sheet.isVisible()) await page.keyboard.press('Escape')
+  if(open) await expect(sheet).toBeVisible()
+  else await expect(sheet).toBeHidden()
+}
+
+async function singleSyllabus(page) {
+  await expect(page.locator('.sc-v3-selected-document')).toContainText('Syllabus for one course')
+  await expect(page.getByRole('combobox',{name:'Syllabus',exact:true})).toHaveCount(0)
+  await expect(page.locator('.sc-v3-selected-document')).not.toContainText('Ordinary lecture')
+}
+async function chooseOrdinary(page) {
+  await settings(page)
+  await page.getByRole('button',{name:'Use ordinary chat',exact:true}).click()
+  await settings(page,false)
+}
+
 const course='11111111-1111-4111-8111-111111111111'
 const thread='22222222-2222-4222-8222-222222222222'
 const document='33333333-3333-4333-8333-333333333333'
@@ -12,7 +31,7 @@ const result={id:message,role:'assistant',text:'The final exam is worth 40%.',lo
   outcome:'grounded',provider:'openrouter',model:'z-ai/glm-5.3:free'}
 const operatingFixture={provider:'openrouter',model:'z-ai/glm-5.3:free',operator:'Approved operator',privacy_summary:'Fixture data policy.'}
 
-async function setup(page,{off=false,legacy=false,accepted=false,stale=false,hiddenSource=false,followUp=true,first=false,gate,malformed=false,technical=false,terminal=null,opaqueFailure=null,qaProbe=null,loseLocal=false,localClosed=false,readyLocal=true,autoComplete=false,provisional=null,statusGate,statusFailsOnRefresh=false,pausedRevocation=false}={}) {
+async function setup(page,{multiple=false,staleInventory=false,off=false,legacy=false,accepted=false,stale=false,hiddenSource=false,followUp=true,first=false,gate,malformed=false,technical=false,terminal=null,opaqueFailure=null,qaProbe=null,loseLocal=false,localClosed=false,readyLocal=true,autoComplete=false,provisional=null,statusGate,statusFailsOnRefresh=false,pausedRevocation=false}={}) {
   await page.addInitScript(()=>localStorage.setItem('sb-127-auth-token',JSON.stringify({
     access_token:'test-access',refresh_token:'test-refresh',token_type:'bearer',
     expires_at:Math.floor(Date.now()/1000)+3600,user:{id:'fake'},
@@ -115,7 +134,9 @@ async function setup(page,{off=false,legacy=false,accepted=false,stale=false,hid
       return reply({items:first&&!calls.threads.length?[]:[row],next_cursor:null})
     }
     if (url.pathname.endsWith('/documents')) return reply({items:[
-      {id:document,title:'Syllabus for one course '+ 'long-name '.repeat(20),version:1,status:'ready'},
+      {id:document,title:'Syllabus for one course '+ 'long-name '.repeat(20),
+        version:staleInventory && !url.searchParams.has('limit') ? 2 : 1,status:'ready'},
+      ...(multiple?[{id:'cccccccc-cccc-4ccc-8ccc-cccccccccccc',title:'Another ready syllabus',version:1,status:'ready'}]:[]),
       {id:otherDoc,title:'Second syllabus',version:1,status:'processing'},
       {id:chunk,title:'Ordinary lecture',version:1,status:'ready',is_syllabus:false},
     ],next_cursor:null})
@@ -138,22 +159,26 @@ test('first course chat waits for mode and requires explicit consent before eith
   let resolveStatus
   const statusGate=new Promise(resolve=>{resolveStatus=resolve})
   const calls=await setup(page,{first:true,statusGate})
+  await settings(page)
   await expect(page.getByRole('button',{name:'Use ordinary chat',exact:true})).toBeVisible()
+  await settings(page,false)
   const field=page.getByRole('textbox')
   const send=page.getByRole('button',{name:'Send',exact:true})
   await field.fill('Summarize the syllabus')
   await expect(send).toBeDisabled()
   await field.evaluate(el=>el.form.requestSubmit())
   resolveStatus()
+  await settings(page)
   await expect(page.getByRole('checkbox',{name:'AI for syllabus',exact:true})).toBeChecked()
-  await expect(page.getByRole('combobox',{name:'Syllabus',exact:true})).toHaveValue(document)
+  await singleSyllabus(page)
+  await settings(page,false)
   await expect(send).toBeDisabled()
   await field.evaluate(el=>el.form.requestSubmit())
   expect(calls.threads).toHaveLength(0)
   expect(calls.assistant).toHaveLength(0)
   expect(calls.legacy).toHaveLength(0)
   expect(calls.consent).toHaveLength(0)
-  await page.getByRole('button',{name:'Use ordinary chat',exact:true}).click()
+  await chooseOrdinary(page)
   await expect(field).toHaveValue('Summarize the syllabus')
   await expect(send).toBeEnabled()
 })
@@ -166,28 +191,36 @@ test('status outage after selection never sends a draft through the ordinary rou
   await field.fill('Check the draft during a status outage')
   await expect(send).toBeEnabled()
   await page.clock.fastForward(8000)
+  await settings(page)
   await expect(page.getByText('AI mode is temporarily unavailable. Ordinary chat is still available.',{exact:true})).toBeVisible()
+  await settings(page,false)
   await expect(send).toBeDisabled()
   await field.evaluate(el=>el.form.requestSubmit())
   await expect(field).toHaveValue('Check the draft during a status outage')
   expect(calls.assistant).toHaveLength(0)
   expect(calls.legacy).toHaveLength(0)
-  await page.getByRole('button',{name:'Use ordinary chat',exact:true}).click()
+  await chooseOrdinary(page)
   await send.click()
   await expect.poll(()=>calls.legacy.length).toBe(1)
   expect(calls.assistant).toHaveLength(0)
 })
 
 test('explicit consent, specific document, exact request retry and canonical source history',async({page})=>{
-  const calls=await setup(page,{autoComplete:true})
+  const calls=await setup(page,{autoComplete:true,multiple:true})
+  await settings(page)
   await page.getByRole('checkbox',{name:'AI for syllabus',exact:true}).check()
   await expect(page.getByText('Approved operator',{exact:true})).toBeVisible()
   await expect(page.getByText('Fixture data policy.')).toBeVisible()
-  const choice=page.getByRole('combobox',{name:'Syllabus',exact:true})
-  await expect(choice).toBeEnabled()
-  await expect(choice).toHaveValue(document)
+  await settings(page,false)
   await page.getByRole('textbox').fill('What is the final grade weight?')
   await expect(page.getByRole('button',{name:'Send',exact:true})).toBeDisabled()
+  await settings(page)
+  const choice=page.getByRole('combobox',{name:'Syllabus',exact:true})
+  await expect(choice).toBeEnabled()
+  await expect(choice).toHaveValue('')
+  await expect(page.getByRole('button',{name:'Agree to external processing'})).toBeDisabled()
+  await choice.selectOption(document)
+  await expect(choice).toHaveValue(document)
   await choice.selectOption(otherDoc)
   await expect(page.getByRole('button',{name:'Agree to external processing'})).toBeDisabled()
   await choice.selectOption(document)
@@ -195,11 +228,12 @@ test('explicit consent, specific document, exact request retry and canonical sou
   await expect(page.getByRole('checkbox',{name:/Allow sending titles/})).toHaveCount(0)
   expect(calls.assistant).toHaveLength(0)
   await page.getByRole('button',{name:'Agree to external processing'}).click()
+  await settings(page,false)
   await expect(page.getByRole('button',{name:'Send',exact:true})).toBeEnabled()
   expect(calls.consent[0][0]).toEqual({notice_version:'assistant-v1',accepted:true,include_recent_context:false,include_tasks:false})
   await page.getByRole('button',{name:'Send',exact:true}).click()
   await expect(page.getByText(result.text)).toBeVisible()
-  await expect(page.getByText('AI today · 1 of 15')).toBeVisible()
+  await expect(page.locator('.sc-v3-status')).toContainText(/1\s*\/\s*15/)
   expect(calls.assistant).toHaveLength(1)
   expect(calls.local).toHaveLength(0)
   expect(calls.checks).toContain(calls.assistant[0][1])
@@ -210,13 +244,17 @@ test('explicit consent, specific document, exact request retry and canonical sou
   await page.keyboard.press('Escape')
   await page.reload()
   await expect(page.getByText(result.text)).toBeVisible()
+  await settings(page)
   await expect(page.getByRole('checkbox',{name:'AI for syllabus',exact:true})).toBeChecked()
+  await settings(page,false)
   const details=page.getByText('AI service and model',{exact:true})
   await details.click()
   await expect(page.locator('.sc-assistant-receipt')).toContainText(result.model)
   await expect(page.getByText('Supported by the syllabus',{exact:true})).toBeVisible()
-  await page.getByRole('button',{name:'Use ordinary chat',exact:true}).click()
+  await chooseOrdinary(page)
+  await settings(page)
   await expect(page.getByRole('checkbox',{name:'AI for syllabus',exact:true})).not.toBeChecked()
+  await settings(page,false)
   await page.getByRole('textbox').fill('Use the ordinary chat again')
   await page.getByRole('button',{name:'Send',exact:true}).click()
   await expect(page.getByText('Ordinary response')).toBeVisible()
@@ -227,8 +265,10 @@ test('explicit consent, specific document, exact request retry and canonical sou
 
 test('canonical source removal is not overridden by metadata in POST',async({page})=>{
   const calls=await setup(page,{accepted:true,hiddenSource:true,autoComplete:true})
+  await settings(page)
   await page.getByRole('checkbox',{name:'AI for syllabus',exact:true}).check()
-  await page.getByRole('combobox',{name:'Syllabus',exact:true}).selectOption(document)
+  await singleSyllabus(page)
+  await settings(page,false)
   await page.getByRole('textbox').fill('What is the final grade weight?')
   await page.getByRole('button',{name:'Send',exact:true}).click()
   await expect(page.getByText('[Source removed]',{exact:true})).toBeVisible()
@@ -242,7 +282,9 @@ test('canonical source removal is not overridden by metadata in POST',async({pag
 test('old 404 backend remains ordinary, with no assistant writes',async({page})=>{
   const calls=await setup(page,{legacy:true})
   await expect.poll(()=>calls.reads).toBeGreaterThan(0)
+  await settings(page)
   await expect(page.getByRole('checkbox',{name:'AI for syllabus',exact:true})).toHaveCount(0)
+  await settings(page,false)
   await page.getByRole('textbox').fill('Use the old chat')
   await page.getByRole('button',{name:'Send',exact:true}).click()
   await expect(page.getByText('Ordinary response')).toBeVisible()
@@ -252,6 +294,7 @@ test('old 404 backend remains ordinary, with no assistant writes',async({page})=
 
 test('paused assistant can explicitly confirm sharing is off without asking or consenting',async({page})=>{
   const calls=await setup(page,{off:true,pausedRevocation:true})
+  await settings(page)
   const privacy=page.getByText('Syllabus AI privacy',{exact:true})
   await expect(privacy).toBeVisible()
   expect(calls.consent).toHaveLength(0)
@@ -267,6 +310,7 @@ test('paused assistant can explicitly confirm sharing is off without asking or c
 
 test('existing consent can be revoked with feature off',async({page})=>{
   const calls=await setup(page,{off:true,accepted:true})
+  await settings(page)
   const revoke=page.getByRole('button',{name:'Revoke AI consent'})
   await expect(revoke).toBeVisible()
   await revoke.click()
@@ -277,6 +321,7 @@ test('existing consent can be revoked with feature off',async({page})=>{
 
 test('stale separate consent stays revocable even when the feature is off',async({page})=>{
   const calls=await setup(page,{off:true,accepted:true,stale:true})
+  await settings(page)
   const revoke=page.getByRole('button',{name:'Revoke AI consent'})
   await expect(revoke).toBeVisible()
   await revoke.click()
@@ -290,28 +335,34 @@ test('long syllabus names and localized assistant fit supported viewport widths'
   const names={en:'AI for syllabus',ru:'ИИ по силлабусу',kk:'Силлабусқа арналған ЖИ'}
   for (const [locale,name] of Object.entries(names)) {
     await page.locator('header select').selectOption(locale)
+    await settings(page)
     const toggle=page.getByRole('checkbox',{name,exact:true})
     if (!await toggle.isChecked()) await toggle.check()
+  await settings(page,false)
     if (locale==='kk') await page.getByRole('button',{name:'Тақырып · Жарық'}).click()
+    await settings(page)
     for (const [width,height] of [[320,640],[360,740],[390,844],[768,740],[1440,900]]) {
       await page.setViewportSize({width,height})
       await expect(toggle).toBeVisible()
       expect(await page.evaluate(()=>document.documentElement.scrollWidth)).toBeLessThanOrEqual(width)
     }
+    await settings(page,false)
   }
 })
 
 
 test('follow-ups add just one opt-in flag and accurately disclose source lines',async({page})=>{
   const calls=await setup(page,{autoComplete:true})
+  await settings(page)
   await page.getByRole('checkbox',{name:'AI for syllabus',exact:true}).check()
-  await page.getByRole('combobox',{name:'Syllabus',exact:true}).selectOption(document)
+  await singleSyllabus(page)
   await expect(page.getByText(/Previous questions, answers and tasks are never sent/)).toBeVisible()
   await page.getByRole('checkbox',{name:/Allow numbered references/}).check()
   await page.getByRole('button',{name:'Agree to external processing'}).click()
   const thisQuestion=page.getByRole('checkbox',{name:/Use previously cited syllabus lines/})
   await expect(thisQuestion).not.toBeChecked()
   await thisQuestion.check()
+  await settings(page,false)
   await page.getByRole('textbox').fill('And how long does it last?')
   await page.getByRole('button',{name:'Send',exact:true}).click()
   await expect.poll(()=>calls.assistant.length).toBe(1)
@@ -323,7 +374,9 @@ test('follow-ups add just one opt-in flag and accurately disclose source lines',
   expect(calls.assistant).toHaveLength(1)
   expect(calls.local).toHaveLength(0)
   expect(calls.checks).toContain(calls.assistant[0][1])
+  await settings(page)
   await expect(thisQuestion).not.toBeChecked()
+  await settings(page,false)
   await page.getByRole('textbox').fill('What about attendance?')
   await page.getByRole('button',{name:'Send',exact:true}).click()
   await expect.poll(()=>calls.assistant.length).toBe(2)
@@ -332,6 +385,7 @@ test('follow-ups add just one opt-in flag and accurately disclose source lines',
 
 test('mixed-version backend does not promise or offer continuity',async({page})=>{
   await setup(page,{followUp:false})
+  await settings(page)
   await page.getByRole('checkbox',{name:'AI for syllabus',exact:true}).check()
   await expect(page.getByText(/This mode does not send earlier chat messages/)).toBeVisible()
   await expect(page.getByRole('checkbox',{name:/Allow numbered references/})).toHaveCount(0)
@@ -339,10 +393,10 @@ test('mixed-version backend does not promise or offer continuity',async({page})=
 
 async function firstQuestion(page,options) {
   const calls=await setup(page,{first:true,accepted:true,...options})
+  await settings(page)
   await page.getByRole('checkbox',{name:'AI for syllabus',exact:true}).check()
-  const choices=page.getByRole('combobox',{name:'Syllabus',exact:true})
-  await choices.selectOption(document)
-  await expect(choices.getByRole('option',{name:/Ordinary lecture/})).toHaveCount(0)
+  await singleSyllabus(page)
+  await settings(page,false)
   const field=page.getByRole('textbox')
   await field.fill('How much is the final exam worth?')
   expect(calls.threads).toHaveLength(0)
@@ -377,10 +431,14 @@ test('pending first AI question survives Back without automatic resubmission',as
   await expect(page.getByRole('button',{name:'Retry',exact:true})).toBeEnabled()
   await page.getByRole('button',{name:'New conversation'}).click()
   await expect(page.getByRole('textbox')).toHaveValue('')
+  await settings(page)
   await expect(page.getByRole('checkbox',{name:'AI for syllabus',exact:true})).toBeChecked()
+  await settings(page,false)
   await page.goBack()
   await expect(page.getByRole('textbox')).toHaveValue('How much is the final exam worth?')
-  await expect(page.getByRole('combobox',{name:'Syllabus',exact:true})).toHaveValue(document)
+  await settings(page)
+  await singleSyllabus(page)
+  await settings(page,false)
   expect(calls.assistant).toHaveLength(1)
   calls.complete()
   await page.getByRole('button',{name:'Retry',exact:true}).click()
@@ -394,11 +452,15 @@ test('revoking consent while creating the first thread prevents AI dispatch',asy
   let release
   const gate=new Promise(resolve=>{release=resolve})
   const calls=await firstQuestion(page,{gate})
+  await settings(page)
   await page.getByRole('button',{name:'Revoke AI consent'}).click()
   await expect.poll(()=>calls.consent.length).toBe(1)
   release()
+  await settings(page,false)
   await expect(page).toHaveURL(path)
+  await settings(page)
   await expect(page.getByText('Separate consent is required for this AI mode.')).toBeVisible()
+  await settings(page,false)
   await expect(page.getByRole('textbox')).toHaveValue('How much is the final exam worth?')
   expect(calls.assistant).toHaveLength(0)
   expect(calls.legacy).toHaveLength(0)
@@ -431,7 +493,9 @@ test('a new verified account and logout cannot recover the previous AI draft',as
   })
   await checked
   await expect(page.getByRole('textbox')).toHaveValue('')
+  await settings(page)
   await expect(page.getByRole('checkbox',{name:'AI for syllabus',exact:true})).toBeChecked()
+  await settings(page,false)
   await page.getByRole('textbox').fill('Draft for the second login')
   await page.evaluate(async()=>{
     const {authClient}=await import('/src/features/auth/client.js')
@@ -464,7 +528,8 @@ test('ordinary Groq requires its own disclosed opt-in and allows a separate with
       disclosure:{en:'Only pre-reviewed nonpersonal input. Prefix cache expires after inactivity.',
         ru:'Только проверенные неперсональные данные.',kk:'Тек тексерілген дербес емес деректер.'}}}})
   })
-  await page.getByRole('button',{name:'Use ordinary chat',exact:true}).click()
+  await chooseOrdinary(page)
+  await settings(page)
   await page.getByText('Groq privacy',{exact:true}).click()
   await expect(page.getByText('Only pre-reviewed nonpersonal input. Prefix cache expires after inactivity.')).toBeVisible()
   expect(writes).toHaveLength(0)
@@ -495,7 +560,8 @@ test('paused Groq cannot advertise or accept while earlier consent stays revocab
       notice_sha256:'d'.repeat(64),recipient:'groq-personal-inference-short-v1',
       disclosure:{en:'Do not offer while paused.',ru:'Не предлагать.',kk:'Ұсынбау.'}}}})
   })
-  await page.getByRole('button',{name:'Use ordinary chat',exact:true}).click()
+  await chooseOrdinary(page)
+  await settings(page)
   await page.getByText('Groq privacy',{exact:true}).click()
   await expect(page.getByRole('button',{name:'Withdraw Groq consent',exact:true})).toBeVisible()
   await expect(page.getByRole('button',{name:'Allow optional Groq chat',exact:true})).toHaveCount(0)
@@ -514,7 +580,7 @@ test('late Groq withdrawal keeps the workspace and draft, with no automatic retr
     return route.fulfill({status:409,json:{request_id:'private-fixture',
       error:{code:'provider_privacy_revoked'}}})
   })
-  await page.getByRole('button',{name:'Use ordinary chat',exact:true}).click()
+  await chooseOrdinary(page)
   const field=page.getByRole('textbox')
   await field.fill('What was covered?')
   await page.getByRole('button',{name:'Send',exact:true}).click()
@@ -545,15 +611,20 @@ test('approved public Groq questions are course scoped and only fill an empty or
     return route.fulfill({json:{request_id:'public-hint-fixture',data:{
       locale:'en',questions:[{id:'change-language',question}]}}})
   })
-  await page.getByRole('button',{name:'Use ordinary chat',exact:true}).click()
+  await chooseOrdinary(page)
+  await settings(page)
   await page.getByText('Groq privacy',{exact:true}).click()
   const chip=page.getByRole('button',{name:question,exact:true})
   const box=page.getByRole('textbox')
   await expect(chip).toBeVisible()
+  await settings(page,false)
   await box.fill('Keep my own unsent draft')
+  await settings(page)
   await expect(chip).toBeDisabled()
+  await settings(page,false)
   await expect(box).toHaveValue('Keep my own unsent draft')
   await box.fill('')
+  await settings(page)
   await chip.click()
   await expect(box).toHaveValue(question)
   expect(requests).toHaveLength(1)
@@ -689,9 +760,11 @@ test('signed-in rehearsal arms only a fixed same-thread key via the ordinary Sen
   const send=page.getByRole('button',{name:'Send',exact:true})
   await expect(page.getByRole('region',{name:'Protected no-transport rehearsal'})).toBeVisible()
   await expect(page.getByRole('button',{name:'Agree to external processing'})).toHaveCount(0)
+  await settings(page)
   await expect(page.getByRole('button',{name:'Prepare 429 limit test',exact:true})).toHaveCount(0)
   await page.getByRole('button',{name:'Allow this synthetic rehearsal',exact:true}).click()
   await expect(page.getByRole('button',{name:'Withdraw rehearsal consent',exact:true})).toBeVisible()
+  await settings(page,false)
   await box.fill(drillPlan.question)
   await expect(send).toBeDisabled()
   await page.getByRole('button',{name:'Prepare 429 limit test',exact:true}).click()
@@ -731,3 +804,27 @@ test('first-party rehearsal opaque case uses its own key only for one temporary 
   expect(calls.local).toHaveLength(0)
   expect(calls.legacy).toHaveLength(0)
 })
+
+
+for (const accepted of [false,true]) {
+  test('changed document version blocks assistant admission but never blocks withdrawal: '+accepted,async({page})=>{
+    const calls=await setup(page,{staleInventory:true,accepted})
+    const status=page.locator('.sc-v3-status')
+    await expect(status).toContainText('Material changed · check again')
+    const box=page.getByRole('textbox')
+    await box.fill('Read only the current version')
+    await expect(page.getByRole('button',{name:'Send',exact:true})).toBeDisabled()
+    await box.evaluate(el=>el.form.requestSubmit())
+    await settings(page)
+    if (accepted) {
+      await page.getByRole('button',{name:'Revoke AI consent'}).click()
+      await expect.poll(()=>calls.consent.length).toBe(1)
+      expect(calls.consent[0][0]).toEqual({notice_version:'assistant-v1',accepted:false})
+    } else {
+      await expect(page.getByRole('button',{name:'Agree to external processing'})).toBeDisabled()
+      expect(calls.consent).toHaveLength(0)
+    }
+    expect(calls.assistant).toHaveLength(0)
+    expect(calls.legacy).toHaveLength(0)
+  })
+}
