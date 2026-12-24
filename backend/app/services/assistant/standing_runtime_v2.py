@@ -154,6 +154,35 @@ class StandingProductionResolver(ProductionApprovalResolver):
             token_bounds=self._token_bounds,approved_attestation=current.raw,approval_alive=alive,
             release_pin=current.pin,standing_route=current.route)
 
+    def axforge_public_revocation(self,actor):
+        """Ax-only independent static withdrawal; never require a daily issue."""
+        from .axforge_standing_base import AxStandingRevoke
+        current=self._revocation(actor)
+        if current is None:
+            return None
+        try:
+            return AxStandingRevoke(self._expected.vercel_deployment_id,self._expected.git_sha,
+                self._expected.production_supabase_ref,current.grant.sequence,
+                current.scope["revoke_capsule_sha256"])
+        except (KeyError,TypeError,ValueError):
+            return None
+
+    def axforge_public_base(self,actor,revocation):
+        """Current base-release fence only, NOT permission to send to AxForge."""
+        from .axforge_standing_base import AxStandingBase, AxStandingRevoke
+        if type(revocation) is not AxStandingRevoke:
+            return None
+        current=self._current_standing(actor)
+        if current is None:
+            return None
+        if (current.revoke.grant.sequence!=revocation.revoke_sequence
+                or current.revoke.scope.get("revoke_capsule_sha256")!=revocation.revoke_capsule_sha):
+            return None
+        try:
+            return AxStandingBase(revocation,current.pin)
+        except (TypeError,ValueError):
+            return None
+
     def _current(self,actor,purpose):
         # Legacy verifier is deliberately unavailable from this mode.
         return None

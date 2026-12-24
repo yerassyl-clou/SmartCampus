@@ -47,6 +47,10 @@ if service:
     if os.getenv("VERCEL_ENV") == "production" and os.getenv("VERCEL_TARGET_ENV") == "production":
         from ...services.assistant.production_bootstrap import FunctionIdentityBoundary
         api.add_middleware(FunctionIdentityBoundary)
+        # The narrow authenticated notice supports withdrawal even after the
+        # Gemini runtime flag/provider policy is disabled. No API sender here.
+        from .gemini_main_consent import router as gemini_main_consent_router
+        api.include_router(gemini_main_consent_router)
         if os.getenv("SMARTCAMPUS_ASSISTANT_AXFORGE_PUBLIC_GATE") == "signed-public-edition-v1":
             from ...services.assistant.axforge_public_bootstrap import bind_public_axforge
             bind_public_axforge(api,os.environ)

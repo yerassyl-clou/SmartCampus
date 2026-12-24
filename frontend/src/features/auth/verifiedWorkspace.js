@@ -1,7 +1,7 @@
 import { authState, safeOrigin } from './config.js'
 import { phase2AxForgePreview, phase2GroqPreview } from '../../app/v2Routes.js'
 import { publicAxForgeEnabled } from '../../app/v2Routes.js'
-import { autoTurnsEnabled } from '../../app/v2Routes.js'
+import { autoTurnsEnabled, geminiMainEnabled, geminiPrivacyEnabled } from '../../app/v2Routes.js'
 import { requestWorkspaceApi, verifySession } from './workspaceApi.js'
 
 const uuidSegment = '[0-9a-fA-F]{8}-(?:[0-9a-fA-F]{4}-){3}[0-9a-fA-F]{12}'
@@ -48,6 +48,7 @@ const routes = [
   ] : []),
   ['/assistant/status', ['GET']],
   ['/assistant/consent', ['POST']],
+  ...(geminiPrivacyEnabled ? [['/assistant/gemini-consent',['GET','POST']]] : []),
   [assistantMessagePath, ['POST']],
   [assistantLocalAnswerPath, ['GET','POST']],
   [assistantLocalExcerptPath, ['POST']],
@@ -123,8 +124,39 @@ export async function openWorkspaceSession(config, session, { signal: lifetime, 
   lifetime?.throwIfAborted()
   const eligibility = await verifySession({ apiOrigin }, { access_token: accessToken }, lifetime)
   lifetime?.throwIfAborted()
+  if (eligibility.state === authState.adultPending) {
+    // This is the only pre-admission capability. No general private API client
+    // or token is handed to the pending UI. Both affirmations must be explicit.
+    return {...eligibility, async acceptAdultAttestation(adult, terms) {
+      if (adult !== true || terms !== true) throw new WorkspaceApiError('invalid-input')
+      const signal = AbortSignal.any([lifetime, AbortSignal.timeout(15000)].filter(Boolean))
+      signal.throwIfAborted()
+      const response = await requestWorkspaceApi(apiOrigin, '/session/adult-attestation', {
+        method:'POST', accessToken, signal,
+        body:{notice_version:eligibility.adultNoticeVersion, attested_adult:true, terms_accepted:true},
+      })
+      const payload = await response.json().catch(()=>null)
+      signal.throwIfAborted()
+      if (!response.ok || payload?.data?.accepted !== true) throw new WorkspaceApiError('protocol',{status:response.status})
+    }, async adultPrivacyAction(action,confirm) {
+      if (!['withdraw','request_delete','request_data'].includes(action) || confirm!==true) throw new WorkspaceApiError('invalid-input')
+      const signal=AbortSignal.any([lifetime,AbortSignal.timeout(15000)].filter(Boolean))
+      signal.throwIfAborted()
+      const response=await requestWorkspaceApi(apiOrigin,'/session/adult-privacy',{
+        method:'POST',accessToken,signal,body:{action,confirm:true}})
+      const payload=await response.json().catch(()=>null)
+      signal.throwIfAborted()
+      const data=payload?.data
+      if (!response.ok || (action==='withdraw' ? data?.status!=='withdrawn' :
+          data?.status!=='pending' || typeof data.receipt_id!=='string' || !uuidPattern.test(data.receipt_id))) {
+        throw new WorkspaceApiError('protocol',{status:response.status})
+      }
+      return data
+    }}
+  }
   if (eligibility.state !== authState.verified) return eligibility
 
+  let geminiAccepted = false
   async function call(method, path, { body, idempotencyKey, signal, raw } = {}) {
     // Keep the original browser budget for idempotent writes. Document
     // recognition is asynchronous and polled via read-only requests.
@@ -143,10 +175,31 @@ export async function openWorkspaceSession(config, session, { signal: lifetime, 
     requireOwnedPath(method, path)
     const checkingSend = method === 'GET' && path.startsWith('/threads/') && idempotencyKey !== undefined
     const key = method !== 'GET' || checkingSend ? requireWorkspaceUuid(idempotencyKey) : undefined
-    let response
+    if (path==='/assistant/gemini-consent' && method==='POST' && body?.accepted===false) geminiAccepted=false
+    let response, regionProof
+    // Only a previously read current explicit Google consent and normal Auto
+    // question need an edge attestation. A failed/slow proof never blocks the
+    // first-party/other-provider question. Extra endpoint is first-party only.
+    if (geminiMainEnabled && geminiAccepted && autoWrite && body?.local_only!==true &&
+        body?.include_recent_context!==true && globalThis.location?.origin==='https://smartcampus.live') {
+      try {
+        const proofResponse=await fetch('/api/gemini-region',{
+          method:'POST',headers:{'Content-Type':'application/json',Authorization:'Bearer '+accessToken},
+          body:JSON.stringify({thread:path.split('/')[2].toLowerCase(),parent:key.toLowerCase()}),
+          cache:'no-store',credentials:'same-origin',redirect:'error',referrerPolicy:'no-referrer',
+          signal:AbortSignal.any([requestSignal,AbortSignal.timeout(1500)]),
+        })
+        if (proofResponse.ok) {
+          const data=await proofResponse.json()
+          if (typeof data?.proof==='string' && data.proof.length<=2500 && /^[A-Za-z0-9_-]+\.[A-Za-z0-9_-]{43}$/.test(data.proof))
+            regionProof=data.proof
+        }
+      } catch {}
+      requestSignal.throwIfAborted()
+    }
     try {
       response = await requestWorkspaceApi(apiOrigin, path, {
-        method, accessToken, body, signal: requestSignal, idempotencyKey: key,
+        method, accessToken, body, signal: requestSignal, idempotencyKey: key, regionProof,
       })
     } catch {
       requestSignal.throwIfAborted()
@@ -158,7 +211,12 @@ export async function openWorkspaceSession(config, session, { signal: lifetime, 
       onAccessDenied?.(reason?.error?.code)
     }
     if (raw && response.ok && ['/admin/metrics/export','/admin/metrics/accounts/export'].includes(path.split('?')[0])) return response
-    return readEnvelope(response, requestSignal)
+    const envelope=await readEnvelope(response, requestSignal)
+    if (path==='/assistant/gemini-consent') {
+      const d=envelope?.data
+      geminiAccepted=geminiMainEnabled && d?.notice==='workspace-gemini-free-v1' && d.ready===true && d.accepted===true
+    }
+    return envelope
   }
   return { ...eligibility, call }
 }

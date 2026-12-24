@@ -80,6 +80,15 @@ def post_turn(request: Request, ident: UUID, body: AutoQuestion, key: Key, actor
 
     # This is after the positively acknowledged parent transaction.
     # A local completion, duplicate or rejected source never resolves a sender.
+    # Held same-client Gemini lane: only a definite premark skip may continue
+    # to the existing canonical CF path. The runtime flag is absent by default;
+    # actual adult-client/provider/source/region admission is independent.
+    if os.getenv("SMARTCAMPUS_GEMINI_MAIN_AUTO") == "reviewed-public-excerpts-v1":
+        from ...services.assistant.gemini_main_auto import Decision, try_main_gemini
+
+        selected = try_main_gemini(actor=actor, pin=pin, payload=payload, request=request, parent_key=key)
+        if selected is not Decision.CF_ALLOWED:
+            return _receipt_response(request, read_turns(actor, ident, turn=turn))
     error = None
     try:
         service = get_assistant_service(request, actor)

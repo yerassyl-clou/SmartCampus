@@ -21,6 +21,8 @@ from ...routes.v2.assistant import AssistantFailure, AssistantQuestion, Assistan
 from .axforge_public_delivery import (GATE, MODE, MODEL, Marked, PriorAdmission, PublicOutcome, ReviewedSource,
     compile_public_wire, deliver_public, prepare_public_history)
 from .axforge_public_notice import DIGEST, VERSION
+from .axforge_standing_base import AxStandingBase, AxStandingRevoke, GATE as STANDING_GATE, GATE_VALUE
+from .standing_runtime_v2 import StandingProductionResolver, MODE as STANDING_MODE
 from .axforge_public_local_excerpt import KNOWN_CANCELLED, KNOWN_INVALID, select_public_local_excerpt
 from .axforge_public_policy import BOUNDED, ONE_SHOT, DIRECT, RECIPIENT, _digest, ready as public_policy_ready, verify_public_policy
 from .phase2_axforge_authority import load_public_review_pins as load_preview_pins
@@ -121,18 +123,41 @@ class ProductionPublicService:
             if resolver is None or resolver._verified_host() is None:
                 return None
             expected=resolver._expected
-            revoke=resolver._current(actor,"revoke")
-            if revoke is None:
-                return None
-            rev=dict(dpl=expected.vercel_deployment_id,sha=expected.git_sha,ref=expected.production_supabase_ref,
-                     base_revoke=revoke.capsule.sequence)
+            standing=self.env.get("SMARTCAMPUS_ASSISTANT_PRODUCTION_GATE")==STANDING_MODE
+            if standing:
+                if type(resolver) is not StandingProductionResolver:
+                    return None
+                revocation=resolver.axforge_public_revocation(actor)
+                if type(revocation) is not AxStandingRevoke:
+                    return None
+                rev=revocation.guard()
+            else:
+                # No standing-to-v1 fallback, and no widening the general resolver.
+                if isinstance(resolver,StandingProductionResolver):
+                    return None
+                revoke=resolver._current(actor,"revoke")
+                if revoke is None:
+                    return None
+                rev=dict(dpl=expected.vercel_deployment_id,sha=expected.git_sha,ref=expected.production_supabase_ref,
+                         base_revoke=revoke.capsule.sequence)
             row=self.one(actor,"""SELECT * FROM smartcampus_private.read_axforge_public_scope(%s,%s,%s,%s)""",
                          (thread,rev["dpl"],rev["sha"],rev["ref"]),consent=False)
             if not row or not self.pins:
                 return Bound(rev,None,row,None,expected)
-            base=resolver.personal_marker_pin(actor)
-            if base is None or base.revoke_sequence!=rev["base_revoke"]:
-                return Bound(rev,None,row,None,expected)
+            if standing:
+                # Positive-only, separately reviewed mount. Static withdrawal
+                # stays available even if this gate or the current day is off.
+                if self.env.get(STANDING_GATE)!=GATE_VALUE:
+                    return Bound(rev,None,row,None,expected)
+                base=resolver.axforge_public_base(actor,revocation)
+                if type(base) is not AxStandingBase or base.revocation!=revocation:
+                    return Bound(rev,None,row,None,expected)
+                base_guard=base.guard()
+            else:
+                base=resolver.personal_marker_pin(actor)
+                if base is None or base.revoke_sequence!=rev["base_revoke"]:
+                    return Bound(rev,None,row,None,expected)
+                base_guard=dict(rev,base_issue=base.issue_sequence,base_expires=base.expires_at)
             grant=verify_public_policy(self.env,expected=expected,public_policy_keys=self.pins,
                 manifest=_value(row,"manifest"),capsule=_value(row,"issue_capsule"),sequence=_value(row,"ax_issue"),
                 revoke_capsule=_value(row,"revoke_capsule"),revoke_sequence=_value(row,"ax_revoke"),now=self.now)
@@ -140,8 +165,8 @@ class ProductionPublicService:
                 or grant.notice_sha!=DIGEST or grant.wire_model!="qwen3.8-27b"
                 or _value(row,"edition_id")!=grant.edition or not _digest(_value(row,"source_fingerprint"))):
                 return Bound(rev,None,row,None,expected)
-            guard=dict(rev,base_issue=base.issue_sequence,base_expires=base.expires_at,ax_issue=grant.authority_sequence,
-                       ax_revoke=grant.revoke_sequence,ax_expires=grant.expires_at,approval_sha=grant.approval_sha,notice_sha=DIGEST)
+            guard=dict(base_guard,ax_issue=grant.authority_sequence,ax_revoke=grant.revoke_sequence,
+                       ax_expires=grant.expires_at,approval_sha=grant.approval_sha,notice_sha=DIGEST)
             if any(type(guard[k]) is not int for k in ("base_issue","base_expires","ax_issue","ax_revoke","ax_expires")):
                 return Bound(rev,None,row,None,expected)
             return Bound(rev,guard,row,grant,expected)
@@ -275,8 +300,13 @@ class ProductionPublicService:
             if _value(lane,"ok") is not True:
                 return None
             db.execute("SELECT pg_advisory_xact_lock(11706031,1)")
-            base=db.execute("SELECT smartcampus_private.assistant_lock_release_approvals(%s,%s,%s) AS ok",
-                (x.guard["dpl"],x.guard["base_issue"],x.guard["base_revoke"])).fetchone()
+            def lock_base():
+                if x.guard.get("base_mode")=="standing-v2":
+                    return db.execute("SELECT smartcampus_private.axp_public_standing_local_base(%s,%s) AS ok",
+                        (source.operation,Jsonb(x.guard))).fetchone()
+                return db.execute("SELECT smartcampus_private.assistant_lock_release_approvals(%s,%s,%s) AS ok",
+                    (x.guard["dpl"],x.guard["base_issue"],x.guard["base_revoke"])).fetchone()
+            base=lock_base()
             if _value(base,"ok") is not True or not still_current():
                 return None
             row=db.execute("SELECT * FROM smartcampus_private.read_axforge_public_scope(%s,%s,%s,%s)",
@@ -305,8 +335,7 @@ class ProductionPublicService:
             if remaining<=0:
                 return None
             db.execute("SELECT set_config('statement_timeout',%s,true)",(str(remaining)+"ms",))
-            final_base=db.execute("SELECT smartcampus_private.assistant_lock_release_approvals(%s,%s,%s) AS ok",
-                (x.guard["dpl"],x.guard["base_issue"],x.guard["base_revoke"])).fetchone()
+            final_base=lock_base()
             if _value(final_base,"ok") is not True or not still_current():
                 return None
             final_scope=db.execute("SELECT * FROM smartcampus_private.read_axforge_public_scope(%s,%s,%s,%s)",

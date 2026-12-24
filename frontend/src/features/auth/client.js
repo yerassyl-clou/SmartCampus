@@ -49,6 +49,10 @@ export async function verifySession(config, session, signal) {
     if ([401,403].includes(response.status)) return {state:authState.denied, hasSession:true}
     if (!response.ok) return {state:authState.unavailable, hasSession:true}
     const {data} = await response.json()
+    if (data?.verified === true && data.allowed_mode === 'adult_attestation' &&
+        data.notice_version === 'workspace-adult-v1') {
+      return {state:authState.adultPending, hasSession:true}
+    }
     if (data?.verified !== true || data.allowed_mode !== 'workspace' ||
       typeof data.role !== 'string') return {state:authState.denied, hasSession:true}
     return {

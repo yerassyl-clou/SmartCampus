@@ -11,6 +11,11 @@ export const publicAxForgeEnabled = import.meta.env?.VITE_SMARTCAMPUS_PUBLIC_AXF
 // Frontend compatibility fence; the backend independently verifies its
 // own enabled capability, actor, document, consent and quotas.
 export const autoTurnsEnabled = import.meta.env?.VITE_SMARTCAMPUS_AUTO_TURNS === '1'
+// Recipient privacy controls remain available to an authenticated production
+// learner even when the provider or Auto wire flag is independently paused.
+export const geminiPrivacyEnabled = import.meta.env?.VITE_WORKSPACE_ORIGIN === 'https://smartcampus.live'
+export const geminiMainEnabled = geminiPrivacyEnabled && autoTurnsEnabled &&
+  import.meta.env?.VITE_SMARTCAMPUS_GEMINI_MAIN === '1'
 
 export const v2Routes = Object.freeze({
   landing: {path: '/', access: 'public'},

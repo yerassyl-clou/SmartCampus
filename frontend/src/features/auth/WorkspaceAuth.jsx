@@ -50,6 +50,7 @@ export function SignIn({ t }) {
     <h1>{t('signin')}</h1>
     {authConfig ? <>
       <p>{t(import.meta.env.VITE_WORKSPACE_ORIGIN === 'https://smartcampus.live' ? 'studentSignIn' : 'signIntro')}</p>
+      <p>{t('adultAudience')}</p><a href="/privacy">{t('adultServiceTerms')}</a>
       {state && <p className={state===authState.failed?'sc-error':''} role="status">{t(state)}</p>}
       <div className="sc-actions">
         <Action onClick={start} primary disabled={state===authState.loading}>{t('google')}</Action>
@@ -89,7 +90,7 @@ export function AuthCallback({ t, callback }) {
         }
         const verified = await verifySession(authConfig, data.session, controller.signal)
         if (controller.signal.aborted) return
-        if (verified.state === authState.verified) {
+        if ([authState.verified, authState.adultPending].includes(verified.state)) {
           location.replace(next)
           return
         }
@@ -166,7 +167,7 @@ function useEligibility(attempt, routeId) {
             if (!controller.signal.aborted && active) {
               controller.abort()
               verified = undefined
-              if (reason === 'consent_required') void verify(session,verifySession)
+              if (['consent_required','adult_attestation_required'].includes(reason)) void verify(session,verifySession)
               else setResult({state:authState.denied,hasSession:true})
             }
           },
@@ -215,6 +216,60 @@ function useEligibility(attempt, routeId) {
       ? {...current, displayName:display_name, nameSource:name_source} : current)
   }
   return {...result, updateName}
+}
+
+function AdultAttestation({ session, t, signOut, recheck }) {
+  const [adult,setAdult] = useState(false)
+  const [terms,setTerms] = useState(false)
+  const [pending,setPending] = useState(false)
+  const [error,setError] = useState(false)
+  const [privacyAction,setPrivacyAction]=useState('')
+  const [privacyResult,setPrivacyResult]=useState(null)
+  async function privacyConfirm() {
+    if (!privacyAction || pending || typeof session.adultPrivacyAction!=='function') return
+    setPending(true);setError(false)
+    try {
+      setPrivacyResult(await session.adultPrivacyAction(privacyAction,true))
+      setPrivacyAction('')
+    } catch { setError(true) }
+    finally { setPending(false) }
+  }
+  async function confirm() {
+    if (!adult || !terms || pending || typeof session.acceptAdultAttestation !== 'function') return
+    setPending(true); setError(false)
+    try {
+      await session.acceptAdultAttestation(adult,terms)
+      recheck()
+    } catch { setPending(false); setError(true) }
+  }
+  return <Card narrow>
+    <h1>{t('adultVerification')}</h1>
+    <p>{t('adultAudience')}</p>
+    <p>{t('adultDataNotice')}</p>
+    <p><a href="/privacy">{t('adultServiceTerms')} · {t('privacy')}</a></p>
+    <p><label><input type="checkbox" checked={adult} disabled={pending} onChange={e=>setAdult(e.target.checked)} /> {t('adultAffirmation')}</label></p>
+    <p><label><input type="checkbox" checked={terms} disabled={pending} onChange={e=>setTerms(e.target.checked)} /> {t('adultTermsAffirmation')}</label></p>
+    {error && <p role="alert">{t('consentError')}</p>}
+    <div className="sc-actions">
+      <Action primary disabled={!adult || !terms || pending || typeof session.acceptAdultAttestation !== 'function'} onClick={confirm}>{t('acceptNotice')}</Action>
+      <Action disabled={pending} onClick={signOut}>{t('declineNotice')}</Action>
+    </div>
+    <section aria-label={t('accountData')}>
+      <h2>{t('accountData')}</h2>
+      <p>{t('adultPrivacyRights')}</p>
+      {privacyResult && <p role="status">{privacyResult.status==='withdrawn' ? t('adultPrivacyWithdrawn') :
+        <>{t('adultPrivacyPending')} <code>{privacyResult.receipt_id}</code></>}</p>}
+      {!privacyAction ? <div className="sc-actions">
+        <Action disabled={pending} onClick={()=>setPrivacyAction('withdraw')}>{t('withdrawConsent')}</Action>
+        <Action disabled={pending} onClick={()=>setPrivacyAction('request_delete')}>{t('adultPrivacyDelete')}</Action>
+        <Action disabled={pending} onClick={()=>setPrivacyAction('request_data')}>{t('adultPrivacyData')}</Action>
+      </div> : <div>
+        <p>{t(privacyAction==='withdraw'?'withdrawEffect':privacyAction==='request_delete'?'adultPrivacyDeleteInfo':'adultPrivacyDataInfo')}</p>
+        <Action disabled={pending} onClick={()=>setPrivacyAction('')}>{t('cancel')}</Action>
+        <Action disabled={pending} onClick={privacyConfirm}>{t('confirm')}</Action>
+      </div>}
+    </section>
+  </Card>
 }
 
 export function ProtectedPage({ route, t, locale }) {
@@ -266,6 +321,9 @@ export function ProtectedPage({ route, t, locale }) {
         handoff={session.handoff} courseId={course}>{content}</CourseUploadDraft>
     : content
   if (access===authState.loading) return withDraft(<p className="sc-pending" role="status">{t(access)}</p>)
+  if (access===authState.adultPending) return <AdultAttestation
+    key={session.acceptAdultAttestation ? 'adult-pending' : 'adult-unavailable'}
+    {...{session,t,signOut}} recheck={()=>setAttempt(n=>n+1)}/>
   if (access !== authState.verified) return <Card narrow>
     <h1>{t('personal')}</h1>
     <p role="status" className="sc-warm">{t(access)}</p>

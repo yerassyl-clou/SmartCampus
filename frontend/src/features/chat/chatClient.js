@@ -259,6 +259,15 @@ function pageQuery({ cursor, limit }) {
 }
 
 // The caller supplies a verified, session-scoped workspace transport.
+export function geminiNotice(data) {
+  if (!data || data.notice!=='workspace-gemini-free-v1' || typeof data.ready!=='boolean' ||
+      typeof data.accepted!=='boolean' || !Number.isSafeInteger(data.revision) || data.revision<0 || !data.text || typeof data.text!=='object' ||
+      Object.keys(data.text).sort().join(',')!=='en,kk,ru' ||
+      !['en','ru','kk'].every(l=>typeof data.text[l]==='string' && data.text[l].trim().length>=80 && data.text[l].length<=1600))
+    throw new ChatApiError()
+  return {ready:data.ready,accepted:data.accepted,notice:data.notice,revision:data.revision,text:{...data.text}}
+}
+
 export function createChatClient(call) {
   if (typeof call !== 'function') throw new TypeError('A verified workspace call is required')
   return {
@@ -294,6 +303,17 @@ export function createChatClient(call) {
       })
     },
 
+    async geminiPrivacy({signal}={}) {
+      const {data}=await call('GET','/assistant/gemini-consent',{signal})
+      return geminiNotice(data)
+    },
+    async geminiConsent(accepted,{idempotencyKey,expectedRevision,signal}={}) {
+      if (typeof accepted!=='boolean' || !Number.isSafeInteger(expectedRevision) || expectedRevision<0 ||
+          expectedRevision>=Number.MAX_SAFE_INTEGER) throw new ChatApiError()
+      const {data}=await call('POST','/assistant/gemini-consent',
+        {body:{notice:'workspace-gemini-free-v1',accepted,expected_revision:expectedRevision},idempotencyKey:requireUuid(idempotencyKey),signal})
+      return geminiNotice(data)
+    },
     async listAutoTurns(threadId,{signal}={}) {
       const {data}=await call('GET',turnPath(threadId),{signal})
       if (typeof data?.enabled!=='boolean' || !Array.isArray(data.items) || data.items.length>10) throw new ChatApiError()
