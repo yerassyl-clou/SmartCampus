@@ -317,3 +317,40 @@ def test_r3_shortened_scope_blocks_new_broad_default_even_with_cf_consent(monkey
     data=_send(stage,"en",ARBITRARY)
     assert data["route"]!="external" and data["budget"] in {"none","local_zero"},data
     _empty_wire(stage)
+
+
+@pytest.mark.parametrize("foreign",[
+    ("MATH 201",),("MATH201",),("ＭＡＴＨ ２０１",),("MATH","201"),
+    ("MatH 201 Linear Algebra",),("MATH","201 | Linear Algebra"),
+    ("Course: Linear Algebra",),("Course title","Linear Algebra"),
+])
+@pytest.mark.parametrize("one_chunk",[False,True])
+def test_bare_actual_title_later_ambiguous_code_no_broad_even_with_cf_consent(monkeypatch,stage,foreign,one_chunk):
+    import psycopg
+    from backend.app.services.assistant.local_natural_answer import broad_identity_clear
+    rows=("Web Programming",*foreign,"Attendance is required; students must attend 95% of classes.")
+    source=_source(rows,one_chunk=one_chunk)
+    assert not broad_identity_clear(source,"Web Programming")
+    _replace_source(stage,rows,one_chunk=one_chunk)
+    with psycopg.connect(stage[0]) as db:
+        db.execute("UPDATE public.courses SET title='Web Programming' WHERE owner_key=%s",(stage[2],))
+    _cf_consent(stage)
+    monkeypatch.setenv("SMARTCAMPUS_AUTO_BROAD_CF","1")
+    monkeypatch.setattr(auto_broad_cf,"ask_auto_cf_only",lambda *_a,**_kw:pytest.fail("bare-title mixed code broad sender"))
+    monkeypatch.setattr(auto_turns,"get_assistant_service",lambda *_:pytest.fail("optional sender"))
+    result=_send(stage,"en",ARBITRARY)
+    assert result["route"]!="external" and result["budget"] in {"none","local_zero"},result
+    _empty_wire(stage)
+
+
+@pytest.mark.parametrize("rows,course_title",[
+    (("Web Programming","Course code: WEB 201","Attendance is required."),"Web Programming"),
+    (("Web Programming","WEB 201: Web Programming","Attendance is required."),"Web Programming"),
+    (("Web Programming","Course: WEB 201 Web Programming","Attendance is required."),"Web Programming"),
+    (("Course: Web Programming","Course code:","WEB","201","Attendance is required."),"Web Programming"),
+    (("WEB 201 Web Programming","WEB201","Attendance is required."),"WEB 201 Web Programming"),
+])
+def test_actual_same_current_code_or_explicit_initial_metadata_still_positive(rows,course_title):
+    from backend.app.services.assistant.local_natural_answer import broad_identity_clear
+    for one_chunk in (False,True):
+        assert broad_identity_clear(_source(rows,one_chunk=one_chunk),course_title)

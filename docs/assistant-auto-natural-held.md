@@ -40,7 +40,7 @@ compound named target requires clarification.
 unrecognized existing routes remain compatible; with it on, ordinary
 unrecognized or locally partial safe question with an explicit/sole owned
 manifested Ready syllabus, entire independently reviewed R3 current source scope (no shortened foreign/
-subordinate boundary), candidate single CF optional consent and live
+subordinate boundary) and no ambiguous later unlabeled code after bare root title, candidate single CF optional consent and live
 policy/rollout precheck may create the sole existing durable Auto child.
 Local complete returns zero external quota. Local partial without eligible
 optional consent/policy stays local, and local-only always remains local.

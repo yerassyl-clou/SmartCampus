@@ -76,6 +76,97 @@ def source_conflict(source):
     return False
 
 
+def broad_identity_clear(source,course_title):
+    """New broad-only conservative identity precheck.
+
+    R3's root-scope scanner properly stops later foreign codes after formal
+    course metadata. For an actual bare initial title, a following unlabeled
+    course code is ambiguous: do not send the entire selected text merely
+    because no formal root section has yet established identity. This does
+    not alter R3 local proof, old closed intents, or explicit legacy AI.
+    """
+    from .local_focus import _code_header,_COURSE_CODE_LABEL,_TITLE_CELL,_FOCUSED_HEADING_FORMAT
+
+    def root_key(text):
+        return " ".join(_FOCUSED_HEADING_FORMAT.sub("",normalize("NFKC",text)).casefold().split())
+
+    lines=[line for raw in source.full_text.splitlines() if (line:=root_key(raw))]
+    active=root_key(course_title)
+    names={active} if active else set()
+    codes=set()
+    if active_header:=_code_header(active):
+        codes.add(active_header[0])
+        if active_header[1]:
+            names.add(active_header[1])
+    bare_root=bool(lines and active and lines[0]==active)
+
+    def same_current_name(name):
+        header=_code_header(name)
+        return name in names or bool(header and (header[0] in codes or header[1] and header[1] in names))
+
+    previous=""; pending_label=None; pending_title=False
+    for i,line in enumerate(lines):
+        if pending_title:
+            if bare_root and not same_current_name(line):
+                return False
+            names.add(line)
+            if header:=_code_header(line):
+                if codes and header[0] not in codes:
+                    return False
+                codes.add(header[0])
+                if header[1]:
+                    names.add(header[1])
+            pending_title=False;pending_label=None;previous=line
+            continue
+        title=_LOCAL_OVERVIEW_TITLE.fullmatch(line)
+        if title or _TITLE_CELL.fullmatch(line):
+            name=title["title"] if title else ""
+            if name:
+                if bare_root and not same_current_name(name):
+                    return False
+                names.add(name)
+                if header:=_code_header(name):
+                    if codes and header[0] not in codes:
+                        return False
+                    codes.add(header[0])
+                    if header[1]:
+                        names.add(header[1])
+            else:
+                pending_title=True
+            pending_label=None;previous=line
+            continue
+        if label:=(_COURSE_CODE_LABEL.fullmatch(line) or _COURSE_CODE_LABEL.fullmatch(line.rstrip(" :|—–-"))):
+            value=label["value"] or ""
+            if header:=_code_header(value):
+                if codes and header[0] not in codes:
+                    return False
+                codes.add(header[0])
+            pending_label=i if not value else None
+            previous=line
+            continue
+        direct=_code_header(line)
+        split=(_code_header(previous+" "+line) if not direct and previous and
+               re.fullmatch(r"[a-z]{2,10}",previous) and re.match(r"^\d{2,4}",line) else None)
+        header=direct or split; start=i if direct else i-1
+        if header:
+            code,name=header
+            labelled=pending_label is not None and start==pending_label+1
+            # Only first root header, known same code/title, or explicitly
+            # labelled root metadata can establish this identifier.
+            if codes and code not in codes:
+                return False
+            if not (start==0 or labelled or code in codes or name and name in names):
+                return False
+            codes.add(code)
+            if name:
+                names.add(name)
+            pending_label=None
+        elif not (pending_label==i-1 and re.fullmatch(r"[a-z]{2,10}",line)):
+            pending_label=None
+        previous=line
+    return not pending_title
+
+
 def _citation(span,start,end):
     quote=span.excerpt[start:end]
     return Citation(span.chunk_id,span.locator,start,end,sha256((span.locator+"\0"+quote).encode()).hexdigest())

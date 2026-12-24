@@ -280,7 +280,7 @@ def _possible_cf_consent(db, actor):
 
 def _natural_assessment(db,actor,active,selected,source,rows,body,clean,locale):
     from ..services.assistant.local_natural_intents import natural_intent
-    from ..services.assistant.local_natural_answer import local_natural_answer,source_conflict
+    from ..services.assistant.local_natural_answer import local_natural_answer,source_conflict,broad_identity_clear
     from ..services.assistant.local_focus import _current_scope
 
     broad=os.getenv("SMARTCAMPUS_AUTO_BROAD_CF")=="1" and not body.local_only
@@ -310,7 +310,8 @@ def _natural_assessment(db,actor,active,selected,source,rows,body,clean,locale):
     # Such a current-course prefix may provide safe local facts but never
     # authorizes this new default path to send the entire mixed document.
     eligible=(broad and bool(intent.fields or intent.unknown) and
-              scope==len(source.full_text) and _possible_cf_consent(db,actor))
+              scope==len(source.full_text) and broad_identity_clear(source,active["course_title"])
+              and _possible_cf_consent(db,actor))
     return LocalAssessment("partial" if result else "not_found",document,
               source.fingerprint if eligible else None,eligible,requested,covered,
               tuple(k for k in requested if k not in covered),result,rows if result else (),

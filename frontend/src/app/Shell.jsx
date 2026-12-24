@@ -18,7 +18,7 @@ function Landing({ t, locale }) {
     <section className="sc-intro">
       <h1>{t('headline')}</h1>
       <p>{t('intro')}</p>
-      <p>{t('adultAudience')}</p>
+      <p className="sc-adult-audience">{t('adultAudience')}</p>
       <Action primary href="/demo"><Glyph n="book"/>{t('tryGuest')}</Action>
     </section>
     <section className="sc-scene" aria-label={t('exampleQuestion')}>

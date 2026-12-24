@@ -278,3 +278,12 @@ body:has(dialog:modal) { overflow:hidden }
 @media (prefers-reduced-motion:reduce) {
   .sc-shell details::details-content { transition:none }
 }
+
+/* Keep the complete public adult-audience notice visible without pushing the example's first action below the mobile fold. */
+.sc-intro .sc-adult-audience { font-size:14px; line-height:1.4; margin-bottom:14px }
+@media(max-width:760px) {
+  .sc-intro { margin-bottom:16px }
+  .sc-intro p { margin-bottom:12px }
+  .sc-intro .sc-adult-audience { margin-bottom:10px }
+  .sc-panorama { height:clamp(144px,42vw,225px) }
+}
