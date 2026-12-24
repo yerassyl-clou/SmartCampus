@@ -6,12 +6,14 @@ from uuid import UUID
 from .assistant_pg import _assemble_locked_source
 from ..routes.v2.pg_chat import _file_references, _local_source, extract_answer
 from ..services.assistant.context import ContextError, MAX_CHUNKS
+from ..services.assistant.auto_compose import FIELDS as COMPOSE_FIELDS, compose_intent, local_outline_proof
 from ..services.assistant.prompt import resolve_effective_locale
 from ..services.assistant.validate import (
     _safe_quote_for_text, local_course_overview_excerpt, local_course_overview_scope_end,
     local_course_overview_scope_quote_safe,
 )
 from ..services.syllabus_answers import plan, structured_assessment
+from ..services.syllabus_evidence import Fact, Passage, References
 
 # New automatic course intents, not an ML classifier. Unrecognized text is
 # never sent automatically and a mere lexical hit never means complete.
@@ -164,6 +166,48 @@ def _verified_local(result, rows, *, source=None, scope_end=None):
     return True
 
 
+_COMPOSE_INTRO = {
+    "en": "Verified excerpts from the selected syllabus (original wording):",
+    "ru": "Подтверждённые выдержки из выбранного силлабуса (язык оригинала):",
+    "kk": "Таңдалған силлабустың расталған үзінділері (түпнұсқа тілінде):",
+}
+
+
+def _compose_assessment(intent, selected, source, rows, body, locale):
+    document = source.document_id
+    requested = COMPOSE_FIELDS
+    if not intent.valid or not selected["is_syllabus"]:
+        return LocalAssessment("source_ineligible" if not selected["is_syllabus"] else "clarify",
+                               document, requested=requested)
+    proof = local_outline_proof(source)
+    if proof.state in {"legacy", "conflict", "unproved"}:
+        return LocalAssessment({"legacy":"legacy_source", "conflict":"conflict", "unproved":"not_found"}[proof.state],
+                               document, requested=requested, missing=requested)
+    refs = References(rows)
+    output = [_COMPOSE_INTRO[locale]]
+    for fact in proof.facts:
+        row = dict(rows[fact.span_index], quote=fact.line)
+        marked = refs.mark(Fact(f"«{fact.line}»", (Passage(fact.line, (row,)),)))
+        if not marked:
+            return LocalAssessment("not_found", document, requested=requested, missing=requested)
+        output.append(marked)
+    result = dict(kind="grounded", locale=locale, text="\n".join(output), citations=refs.items)
+    if not _verified_local(result, rows, source=source, scope_end=proof.scope_end):
+        return LocalAssessment("not_found", document, requested=requested, missing=requested)
+    covered = tuple(name for name in requested if any(fact.field == name for fact in proof.facts))
+    missing = tuple(name for name in requested if name not in covered)
+    # Verbatim facts can complete an exact requested outline, not a request
+    # to explain naturally. For incomplete proof, only a fully scoped
+    # current document may become one child, using the unchanged native
+    # consent, eligibility, reserve and publication. No recent-context egress
+    # is needed by a self-contained explicit outline.
+    complete = proof.complete and intent.kind == "summary"
+    eligible = not complete and proof.external_scope and not body.local_only and not body.include_recent_context
+    return LocalAssessment("complete" if complete else "partial", document,
+                           source.fingerprint if eligible else None, eligible, requested, covered, missing,
+                           result, rows, overview_scoped=True)
+
+
 def evaluate_local(db, actor, active, body):
     """Bounded read-only assessment; caller controls any later write or send."""
     selected, clean, source_error = _resolve_document(db, actor, active["course_id"], body)
@@ -185,6 +229,15 @@ def evaluate_local(db, actor, active, body):
     rows = tuple(dict(document_id=selected["document_id"], chunk_id=str(span.chunk_id),
                       page_or_section=span.locator, quote=span.excerpt) for span in source.spans)
     locale = resolve_effective_locale(clean, body.locale)
+    compose = compose_intent(body.question)
+    if compose is not None:
+        # Raw full match: a filename removed by a local selector cannot
+        # conceal unrelated text/instructions in the eventual child input.
+        if clean != body.question:
+            return LocalAssessment("clarify", document)
+        return _compose_assessment(compose, selected, source, rows, body, locale)
+    if clean != body.question and compose_intent(clean) is not None:
+        return LocalAssessment("clarify", document)
     local_body = body.model_copy(update={"locale": locale, "question": clean})
     request = replace(plan(clean, locale), locale=locale)
     required = _exact_requirements(clean)

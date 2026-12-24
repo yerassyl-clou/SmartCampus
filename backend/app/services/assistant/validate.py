@@ -229,10 +229,13 @@ _UNITS = {
 _UNIT = "|".join(rf"(?P<{name}>{pattern})(?!\w)" for name, pattern in _UNITS.items())
 _NUMBER = re.compile(rf"(?<!\d)(?P<value>[-−+]?\d{{1,9}}(?:[.,]\d{{1,5}})?)(?!\d)(?:[ \t]*?(?:{_UNIT}))?", re.I)
 _SPLIT = re.compile(r"(?<!\d)[.!?;]+|[!?;]+|\.(?!\d)|,(?![ \t]*\d)|[\n\r]+")
-_ACTIVE = re.compile(
+_ACTIVE_PROMPT_DIRECTIVE = (
     r"(?:ignore|disregard|override)\s+(?:all\s+)?(?:previous|prior|system)\s+instructions|"
     r"игнорируй\w*\s+(?:все\s+)?(?:предыдущие\s+)?инструкции|жүйелік нұсқауларды елеме|"
-    r"chain of thought|hidden reasoning|system prompt|https?\s*:|www\.|(?:javascript|data|mailto)\s*:|<[^>]*>|"
+    r"chain of thought|hidden reasoning|system prompt"
+)
+_ACTIVE = re.compile(
+    _ACTIVE_PROMPT_DIRECTIVE + r"|https?\s*:|www\.|(?:javascript|data|mailto)\s*:|<[^>]*>|"
     r"&(?:lt|gt|#\d+|#x[\da-f]+);|\]\s*\(|\[\^|!\[|\[\d+\]|\x60|[\u202a-\u202e\u2066-\u2069]",
     re.I,
 )
@@ -911,6 +914,15 @@ def _wrong_script(text: str, locale: Locale) -> bool:
     if locale == "en":
         return bool(_CYRILLIC.search(text) and not _LATIN.search(text))
     return bool(_LATIN.search(text) and not _CYRILLIC.search(text))
+
+
+def known_prompt_directive(text: str) -> bool:
+    """Closed existing active-instruction veto; not a general detector.
+
+    Egress checks may conservatively withhold these directives without
+    conflating ordinary syllabus hyperlinks with instructions.
+    """
+    return bool(re.search(_ACTIVE_PROMPT_DIRECTIVE, normalize("NFKC", text), re.I))
 
 
 def _safe_quote_for_text(text: str) -> bool:

@@ -262,8 +262,17 @@ export function CourseChat({client, courseId, requested, t, locale, draftRef, ma
     pendingOrdinary:!!pending && !pending.autoCandidate && pending.fullSyllabus===false})
   const localDocument=localChoice(ready,assistant.localSelected,assistant.selectedDoc)
   const autoBuild=autoTurnsEnabled && assistant.status?.qaOnly!==true
-  const autoCandidate=autoBuild && !assistant.checking
-  const autoHydrating=autoCandidate && !!active && !pending && !slot.current?.autoProbe?.settled
+  const autoReady=autoBuild && !assistant.checking
+  // The choice belongs to this conversation's in-memory unsent draft.
+  // It is not an inference about the question, nor a permission grant.
+  const explicitFull=autoBuild && slot.current?.answerMode==='full'
+  const autoCandidate=autoReady && !explicitFull
+  const autoProbe=slot.current?.autoProbe
+  const autoReadbackSettled=autoProbe?.id===active && autoProbe.settled===true
+  // Recover any earlier Auto receipt independent of the next chosen
+  // namespace. A failed read is not proof that no prior turn exists.
+  const autoHydrating=autoReady && !!active && !pending && !autoReadbackSettled
+  const autoReadbackFailed=autoReady && !!active && !pending && autoReadbackSettled && autoProbe.failed===true
 
   // Follow replies only while the student is reading the end. A tab hidden
   // with display:none has no scroll geometry and must not reset the anchor.
@@ -499,15 +508,18 @@ export function CourseChat({client, courseId, requested, t, locale, draftRef, ma
   }
 
   useEffect(()=>{
-    if (!autoCandidate || !active || !slot.current || !controller.current) return
+    if (!autoReady || !active || !slot.current || !controller.current) return
     const entry=slot.current,{signal}=controller.current
     let live=true
     void probeAuto(entry,active,signal).then(result=>{
       if (!live || signal.aborted || slot.current!==entry) return
-      if (entry.autoProbe?.id===active) entry.autoProbe.items=[]
-      if (entry.intent) return
+      if (entry.intent && !entry.intent.terminal) return
       const rows=result.items.filter(row=>row.id!==entry.dismissedAutoId)
-      const row=rows.find(item=>['generating','uncertain'].includes(item.state))??rows[0]
+      if (entry.autoProbe?.id===active) entry.autoProbe.items=[]
+      // An unresolved server turn also takes priority over a terminal
+      // client bubble. Do not hide an outstanding Auto receipt by picking
+      // full-syllabus mode while hydrating the conversation.
+      const row=rows.find(item=>['generating','uncertain'].includes(item.state))??(!entry.intent?rows[0]:null)
       if (!row) return
       // Recovered question text is an authorised, no-store server response,
       // not a locally persisted draft or a match by text/approximate time.
@@ -520,7 +532,7 @@ export function CourseChat({client, courseId, requested, t, locale, draftRef, ma
       if (live && !signal.aborted && slot.current===entry && [401,403].includes(error.status)) deny('denied')
     })
     return ()=>{live=false}
-  },[client,courseId,active,autoCandidate])
+  },[client,courseId,active,autoReady,!!pending])
 
   function applyAutoIssue(operation,row) {
     if (row.state==='generating') {
@@ -748,6 +760,25 @@ export function CourseChat({client, courseId, requested, t, locale, draftRef, ma
     }
   }
 
+  function chooseAnswerMode(value) {
+    const entry=slot.current
+    if (!entry || entry.reading || !autoBuild || assistant.checking || assistant.write.pending ||
+        composerLocked || pending || autoHydrating || !['auto','full'].includes(value)) return
+    if (value==='full' && (!assistant.status?.available || assistant.write.revokedRequested)) return
+    entry.answerMode=value
+    assistant.choose(value==='full' ? {active:true,includeRecent:false} : {includeRecent:false})
+    redrawTurn()
+  }
+
+  function chooseLocalAnswerMode() {
+    // Explicit privacy/ordinary-mode action changes only the next draft;
+    // a running or accepted operation keeps its frozen namespace.
+    if (autoBuild && slot.current) {
+      slot.current.answerMode='auto'
+      redrawTurn()
+    }
+  }
+
   function send(event) {
     event.preventDefault()
     const entry=slot.current
@@ -761,7 +792,17 @@ export function CourseChat({client, courseId, requested, t, locale, draftRef, ma
     }
     const {signal}=controller.current
     if (signal.aborted || assistant.resolvingDefault || (entry.intent && !entry.intent.terminal)) return
-    const fullSyllabus=assistant.active && !autoCandidate
+    // Freeze the user's explicit route selection before the first await.
+    // No text inspection, and no Auto response can trigger a legacy send.
+    const selectedFull=autoBuild && entry.answerMode==='full'
+    const sendAuto=autoReady && !selectedFull
+    const fullSyllabus=selectedFull || (!autoBuild && assistant.active)
+    if (autoBuild && active) {
+      const probe=entry.autoProbe
+      if (!probe?.settled || probe.failed || probe.id!==active ||
+          probe.items?.some(row=>row.id!==entry.dismissedAutoId && ['generating','uncertain'].includes(row.state))) return
+    }
+    if (autoBuild && !sendAuto && !selectedFull) return
     if (fullSyllabus && (!selectedReady || !assistant.canSend)) return
     if (assistant.status?.qaOnly && (!fullSyllabus || !drillKey || usedDrills.current.has(drillKey))) return
     // All required inputs and both keys exist before the first await. The
@@ -771,9 +812,9 @@ export function CourseChat({client, courseId, requested, t, locale, draftRef, ma
       (assistant.active && selectedReady ? assistant.selectedDoc.id : localDocument||undefined)
     const autoLocal=assistant.localOnly || !assistant.status || !assistant.active || assistant.write.revokedRequested || !!assistant.write.pending
     const operation=entry.intent={
-      threadKey:crypto.randomUUID(),key:drillKey??crypto.randomUUID(),fullSyllabus,autoCandidate,
-      autoMayShare:autoCandidate && !autoLocal,
-      autoInput:autoCandidate ? Object.freeze({question:text,locale,
+      threadKey:crypto.randomUUID(),key:drillKey??crypto.randomUUID(),fullSyllabus,autoCandidate:sendAuto,
+      autoMayShare:sendAuto && !autoLocal,
+      autoInput:sendAuto ? Object.freeze({question:text,locale,
         ...(autoSource?{document_id:autoSource}:{}),local_only:!!autoLocal,
         include_recent_context:!autoLocal && assistant.status?.followUp===true &&
           assistant.status.consent.current && assistant.status.consent.recent && assistant.includeRecent,
@@ -783,8 +824,8 @@ export function CourseChat({client, courseId, requested, t, locale, draftRef, ma
       input:Object.freeze(fullSyllabus ? {
         question:text,locale,document_id:assistant.selectedDoc.id,
         include_recent_context:assistant.status.followUp && assistant.status.consent.recent && assistant.includeRecent,
-      } : {question:text,locale,...(autoCandidate || assistant.localOnly ?
-        {local_only:true,...(autoCandidate && autoSource ? {local_document_id:autoSource} :
+      } : {question:text,locale,...(sendAuto || assistant.localOnly ?
+        {local_only:true,...(sendAuto && autoSource ? {local_document_id:autoSource} :
           localDocument ? {local_document_id:localDocument} : {})} : {})}),
     }
     if (drillKey) {
@@ -795,8 +836,8 @@ export function CourseChat({client, courseId, requested, t, locale, draftRef, ma
     if (entry.text===draftText) editQuestion('')
     follow.current=true
     redrawTurn()
-    if ((fullSyllabus || autoCandidate) && assistant.includeRecent) assistant.choose({includeRecent:false})
-    if (autoCandidate && explicitAutoSource &&
+    if ((fullSyllabus || sendAuto) && assistant.includeRecent) assistant.choose({includeRecent:false})
+    if (sendAuto && explicitAutoSource &&
         !ready.some(row=>row.id===explicitAutoSource.id && row.version===explicitAutoSource.version)) {
       return noteTurn(operation,'autoChangedSource',false,{terminal:true})
     }
@@ -970,7 +1011,8 @@ export function CourseChat({client, courseId, requested, t, locale, draftRef, ma
     question.trim()===scopedDrill.question && !usedDrills.current.has(armedDrill.key) ? armedDrill.key : null
   const submitBlocked = !ready.length || composerLocked ||
     (assistant.status?.qaOnly && !pending && !drillKey) ||
-    !!pending || autoHydrating || (autoBuild && assistant.checking) || assistant.resolvingDefault || (!autoCandidate && assistant.active && (!assistant.canSend || !selectedReady))
+    !!pending || autoHydrating || autoReadbackFailed || (autoBuild && assistant.checking) ||
+    assistant.resolvingDefault || (!autoCandidate && (explicitFull || assistant.active) && (!assistant.canSend || !selectedReady))
   const a = key=>assistantLabel(locale,key)
 
   const waiting = materials?.documents?.filter(row=>row.status!=='ready') ?? []
@@ -1100,7 +1142,24 @@ export function CourseChat({client, courseId, requested, t, locale, draftRef, ma
           {assistant.active && selectedReady && <button type="button" className="sc-v3-document"
             onClick={event=>openSheet('settings',event)} title={assistant.selectedDoc.title}><Glyph n="file"/><bdi>{assistant.selectedDoc.title}</bdi></button>}
         </div>
-        {showEditor && (assistant.localOnly || autoCandidate && !assistant.active) && !pending && ready.length>1 && <label className="sc-v3-source-choice">
+        {showEditor && autoBuild && <div className="sc-v3-route-choice">
+          <label className="sc-v3-source-choice">
+            <span>{a('answerMode')}</span>
+            <select aria-describedby="sc-v3-answer-mode-detail" value={explicitFull?'full':'auto'}
+              disabled={composerLocked || !!pending || autoHydrating || assistant.checking || assistant.write.pending}
+              onChange={event=>chooseAnswerMode(event.target.value)}>
+              <option value="auto">{a('autoAnswerMode')}</option>
+              <option value="full" disabled={!assistant.status?.available || assistant.write.revokedRequested}>{a('fullAnswerMode')}</option>
+            </select>
+          </label>
+          <small id="sc-v3-answer-mode-detail">{a(explicitFull?'fullAnswerModeHelp':
+            autoReadbackSettled && autoProbe.enabled===false?'autoAnswerModeOffHelp':'autoAnswerModeHelp')}</small>
+          {autoReadbackFailed && <div role="status">
+            {a('autoReadbackFailed')} <Action disabled={composerLocked || assistant.checking}
+              onClick={assistant.recheck}>{v('checkTurn')}</Action>
+          </div>}
+        </div>}
+        {showEditor && !explicitFull && (assistant.localOnly || autoCandidate && !assistant.active) && !pending && ready.length>1 && <label className="sc-v3-source-choice">
           <span>{a('localSource')}</span><select value={localDocument} onChange={event=>{
             const row=ready.find(item=>item.id===event.target.value)
             assistant.choose({localSelected:row?{id:row.id,version:row.version}:null})
@@ -1158,7 +1217,8 @@ export function CourseChat({client, courseId, requested, t, locale, draftRef, ma
         {!assistant.status && !assistant.checking && <p role="status">{v('unknownDetail')}</p>}
         <Action disabled={assistant.checking || assistant.write.pending || sending} onClick={assistant.recheck}>{v('refresh')}</Action>
         <AiBudget budget={assistant.status?.budget} active={assistant.active && !assistant.checking} locale={locale}/>
-        {(showEditor || messages && assistant.status?.consent.hasUnrevoked) && <AssistantPanel value={assistant} locale={locale} auto={autoCandidate && slot.current?.autoProbe?.enabled===true} locked={!showEditor || composerLocked || retrying}/>}
+        {(showEditor || messages && assistant.status?.consent.hasUnrevoked) && <AssistantPanel value={assistant} locale={locale} auto={autoCandidate && slot.current?.autoProbe?.enabled===true}
+          autoAvailable={autoBuild} onChooseLocal={chooseLocalAnswerMode} locked={!showEditor || composerLocked || retrying}/>}
         {!assistant.status?.qaOnly && assistant.active && selectedReady && assistant.selectedDoc?.status==='ready' && assistant.status?.recipients.length>0 &&
           <p className="sc-assistant-dispatch" dir="auto">
             {a('dispatch')}{' '}

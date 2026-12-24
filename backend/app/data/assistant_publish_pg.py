@@ -1,5 +1,5 @@
 """Unbound success-publication prerequisite; no network or route registration."""
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 import json
 
 from .activity import record
@@ -76,8 +76,21 @@ def validate_delivery(source: PreparedRequest, payload, result: ProviderResult, 
                            and not source.include_tasks and result.usage_known is True)
         compact_overflow = ((focused_partial or compact_preview)
                             and source.source.document_id == payload.document_id)
-    body = validate_for_delivery(result.content, source.source, locale=payload.locale, question=payload.question,
-                                 allow_focused_original_partial=focused_partial,
+    # Map only a server-admitted exact four-field Auto composition to the
+    # established outline relevance gate. Provider prompt, user history,
+    # locale, source/child fingerprints and citation checks remain verbatim.
+    # No new alias may widen the exceptional focused quote-salvage lane.
+    compose = None
+    validation_question = payload.question
+    if auto_source_pin.get() is not None:
+        from ..services.assistant.auto_compose import CANONICAL_OUTLINE_QUESTION, compose_intent
+
+        intent = compose_intent(payload.question)
+        if intent is not None and intent.valid:
+            compose = intent
+            validation_question = CANONICAL_OUTLINE_QUESTION
+    body = validate_for_delivery(result.content, source.source, locale=payload.locale, question=validation_question,
+                                 allow_focused_original_partial=(focused_partial and validation_question == payload.question),
                                  allow_compact_quote_overflow=compact_overflow)
     # This is not a second inference or a repair of an invalid provider
     # answer. Only a metered, valid explicit missing result on the existing
@@ -92,6 +105,14 @@ def validate_delivery(source: PreparedRequest, payload, result: ProviderResult, 
             supplement = None
         if supplement is not None:
             body = supplement
+    if compose is not None and body.status == "grounded":
+        from ..services.assistant.validate import _NOTES
+
+        # A newly admitted outline could not prove the complete local
+        # result (or requested explanation). Retain only the already
+        # validated claims/citations and report partial rather than
+        # claiming multilingual field completeness not proven here.
+        body = replace(body, status="partial", text=body.text + "\n" + _NOTES[payload.locale]["partial"])
     if body.withheld:
         diagnostic(result.provider, "validation", body.withheld.value, usage_known=result.usage_known)
     return CheckedDelivery(

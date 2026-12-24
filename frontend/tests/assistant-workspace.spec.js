@@ -36,7 +36,7 @@ async function setup(page,{multiple=false,staleInventory=false,off=false,legacy=
     access_token:'test-access',refresh_token:'test-refresh',token_type:'bearer',
     expires_at:Math.floor(Date.now()/1000)+3600,user:{id:'fake'},
   })))
-  const calls={assistant:[],legacy:[],local:[],excerpts:[],consent:[],reads:0,source:0,threads:[],checks:[]}
+  const calls={assistant:[],auto:[],legacy:[],local:[],excerpts:[],consent:[],reads:0,source:0,threads:[],checks:[]}
   let current=accepted, rows=[], recentPermission=false, acknowledged=false
   calls.complete=()=>{
     acknowledged=true
@@ -74,6 +74,10 @@ async function setup(page,{multiple=false,staleInventory=false,off=false,legacy=
       current=req.postDataJSON().accepted
       recentPermission=current && req.postDataJSON().include_recent_context === true
       return reply(statusPayload())
+    }
+    if (/\/threads\/[^/]+\/turns(?:\/|$)/.test(url.pathname)) {
+      calls.auto.push([req.method(),url.pathname])
+      return error(404,'auto_turns_disabled')
     }
     if (url.pathname.endsWith('/assistant/messages')) {
       calls.assistant.push([req.postDataJSON(),req.headers()['idempotency-key']])
@@ -183,6 +187,28 @@ test('first course chat waits for mode and requires explicit consent before eith
   await expect(field).toHaveValue('Summarize the syllabus')
   await expect(send).toBeEnabled()
 })
+
+for (const question of [
+  'Please summarize the syllabus: course objective, grading breakdown, submission cutoff, and closing deliverable.',
+  'Explain population density in plain language.',
+  'Please translate the project deadline into Russian.',
+]) {
+  test('Auto held preserves the explicit full-syllabus route: '+question,async({page})=>{
+    const calls=await setup(page,{accepted:true,autoComplete:true})
+    await settings(page)
+    await expect(page.getByRole('checkbox',{name:'AI for syllabus',exact:true})).toBeChecked()
+    await singleSyllabus(page)
+    await settings(page,false)
+    const field=page.getByRole('textbox')
+    await field.fill(question)
+    await page.getByRole('button',{name:'Send',exact:true}).click()
+    await expect.poll(()=>calls.assistant.length).toBe(1)
+    expect(calls.assistant[0][0]).toMatchObject({question,locale:'en',document_id:document})
+    expect(calls.auto).toHaveLength(0)
+    expect(calls.legacy).toHaveLength(0)
+    await expect(page.getByText(result.text,{exact:true})).toBeVisible()
+  })
+}
 
 test('status outage after selection never sends a draft through the ordinary route',async({page})=>{
   await page.clock.install({time:new Date('2026-12-22T18:59:55Z')})

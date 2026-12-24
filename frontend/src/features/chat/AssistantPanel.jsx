@@ -173,13 +173,21 @@ function ReceiverList({recipients,a}) {
   </>
 }
 
-export function AssistantPanel({value,locale,locked,auto=false}) {
+export function AssistantPanel({value,locale,locked,auto=false,autoAvailable=false,onChooseLocal}) {
   const a = key=>assistantLabel(locale,key)
   const {status,checking,active,resolvingDefault,choose,docs,selectedDoc,selected,clearDocs,
     allowRecent,includeRecent,consent,write}=value
+  const localMode=(patch={})=>{
+    if (autoAvailable) onChooseLocal?.()
+    choose({active:false,includeRecent:false,...patch})
+  }
+  const revoke=()=>{
+    if (autoAvailable) onChooseLocal?.()
+    void consent(false)
+  }
   if (resolvingDefault) return <section className="sc-assistant-panel" aria-label={a('title')}>
     <p role="status">{a('checkingMode')}</p>
-    <Action disabled={locked} onClick={()=>choose({active:false})}>{a('ordinaryMode')}</Action>
+    <Action disabled={locked} onClick={()=>localMode()}>{a(autoAvailable?'autoOnlyLocal':'ordinaryMode')}</Action>
   </section>
   const canManage = !!status?.consent.hasUnrevoked
   if (!active && !status?.available && !canManage) {
@@ -187,7 +195,7 @@ export function AssistantPanel({value,locale,locked,auto=false}) {
     return <details className="sc-assistant-panel">
       <summary>{a('privacyControl')}</summary>
       <p>{a('privacyControlHelp')}</p>
-      <Action disabled={locked || checking || write.pending || write.revoked===true} onClick={()=>consent(false)}>{a('confirmRevoke')}</Action>
+      <Action disabled={locked || checking || write.pending || write.revoked===true} onClick={revoke}>{a('confirmRevoke')}</Action>
       {write.error && <p role="alert">{a('consentError')}</p>}
       {write.revoked && !checking && <p role="status">{a('revokeConfirmed')}</p>}
     </details>
@@ -215,11 +223,11 @@ export function AssistantPanel({value,locale,locked,auto=false}) {
     <div className="sc-assistant-controls">
     <label className="sc-assistant-toggle">
       <input type="checkbox" checked={active} disabled={locked || (!active && (!status?.available || checking))}
-        onChange={event=>choose({active:event.target.checked,includeRecent:false})} />
+        onChange={event=>event.target.checked ? choose({active:true,includeRecent:false}) : localMode()} />
       <strong>{a(auto?'autoExternal':'title')}</strong>
     </label>
-    {active && !drill && <Action disabled={locked} onClick={()=>choose({active:false,includeRecent:false})}>{a(auto?'autoOnlyLocal':'ordinaryMode')}</Action>}
-    {canManage && <Action disabled={checking || write.pending} onClick={()=>consent(false)}>{drill?'Withdraw rehearsal consent':a('revoke')}</Action>}
+    {active && !drill && <Action disabled={locked} onClick={()=>localMode()}>{a(autoAvailable||auto?'autoOnlyLocal':'ordinaryMode')}</Action>}
+    {canManage && <Action disabled={checking || write.pending} onClick={revoke}>{drill?'Withdraw rehearsal consent':a('revoke')}</Action>}
     </div>
     {!!write.error && <p role="alert" className="sc-error">{a('consentError')}</p>}
     {active && !status?.available && <p role="status">{a('unavailable')}</p>}
@@ -255,7 +263,7 @@ export function AssistantPanel({value,locale,locked,auto=false}) {
           onChange={event=>choose({allowRecent:event.target.checked})}/> {a('recent')}</label>}
         <div className="sc-actions">
           <Action disabled={write.pending || locked || checking || !value.eligible(selectedDoc)} onClick={()=>consent(true)}>{drill?'Allow this synthetic rehearsal':a('accept')}</Action>
-          <Action disabled={write.pending || locked} onClick={()=>choose({active:false,selected:'',allowRecent:false})}>{a('decline')}</Action>
+          <Action disabled={write.pending || locked} onClick={()=>localMode({selected:'',allowRecent:false})}>{a(autoAvailable?'autoDecline':'decline')}</Action>
         </div>
       </>}
       {status.followUp && status.consent.current && status.consent.recent && <label title={a('consentRecent')}>
