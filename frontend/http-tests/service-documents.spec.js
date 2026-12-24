@@ -110,18 +110,36 @@ test('a lost PATCH receipt resumes the original file, then verifies the exact ca
 test('account removal requires explicit confirmation and reports only a pending receipt', async ({page}) => {
   const receipt = crypto.randomUUID()
   const keys = []
+  const privacyReads = []
   await page.setViewportSize({width:375,height:820})
   await page.addInitScript(() => localStorage.setItem('sb-127-auth-token', JSON.stringify({
     access_token:'test-access', refresh_token:'test-refresh', token_type:'bearer',
     expires_at:Math.floor(Date.now()/1000)+3600, user:{id:'test'},
   })))
   await page.route('**/api/v2/**', async route => {
-    const req=route.request()
-    if(new URL(req.url()).pathname==='/api/v2/session') return route.fulfill({json:{request_id:'test',data:{
-      verified:true, allowed_mode:'workspace',role:'student',current_notice_version:'v1',notice_version:'v1',
-      consent_state:'accepted',account_cleanup_available:true,
-    }}})
-    expect(new URL(req.url()).pathname).toBe('/api/v2/account')
+    const req=route.request(),url=new URL(req.url()),path=url.pathname
+    expect(req.headers().authorization).toBe('Bearer test-access')
+    const reply=data=>route.fulfill({json:{request_id:'test',data}})
+    if(path==='/api/v2/session') {
+      expect(req.method()).toBe('GET')
+      return reply({verified:true, allowed_mode:'workspace',role:'student',current_notice_version:'v1',notice_version:'v1',
+        consent_state:'accepted',account_cleanup_available:true})
+    }
+    // Settings now reads the independent consent center on mount. Only
+    // these exact authenticated read-only endpoints are legitimate here;
+    // a consent write, inference, or premature account DELETE still fails.
+    if(['/api/v2/assistant/status','/api/v2/chat/privacy/groq','/api/v2/courses'].includes(path)) {
+      expect(req.method()).toBe('GET')
+      expect(req.postData()).toBeNull()
+      privacyReads.push(path)
+      if(path==='/api/v2/assistant/status') return reply({available:false,notice_version:null,
+        used:null,daily_limit:15,resets_at:'2026-12-26T00:00:00Z',server_time:'2026-12-25T12:00:00Z',
+        recipients:[],consent:{accepted:false}})
+      if(path==='/api/v2/chat/privacy/groq') return reply({configured:false})
+      expect(url.searchParams.get('limit')).toBe('50')
+      return reply({items:[],next_cursor:null})
+    }
+    expect(path).toBe('/api/v2/account')
     expect(req.method()).toBe('DELETE')
     expect(req.postDataJSON()).toEqual({confirm:true})
     expect(req.headers().authorization).toBe('Bearer test-access')
@@ -130,16 +148,21 @@ test('account removal requires explicit confirmation and reports only a pending 
     return route.fulfill({status:202,json:{request_id:'test',data:{status:'pending',receipt_id:receipt}}})
   })
   await page.goto('/app/settings')
+  await expect(page.getByRole('heading',{name:'AI and privacy'})).toBeVisible()
+  await expect.poll(()=>new Set(privacyReads).size).toBe(3)
+  expect(keys).toHaveLength(0)
   const action=name=>page.getByRole('button',{name,exact:true})
   await action('Delete account').click()
   await action('Close').click()
   expect(keys).toHaveLength(0)
   await action('Delete account').click()
   await action('Confirm').click()
-  await expect(page.getByRole('alert')).toBeVisible()
+  await expect(page.getByRole('dialog').getByRole('alert')).toBeVisible()
   await action('Confirm').click()
-  await expect(page.getByRole('status')).toContainText(receipt)
-  await expect(page.getByRole('status')).toContainText('pending')
+  const pendingReceipt=page.getByRole('status').filter({hasText:receipt})
+  await expect(pendingReceipt).toHaveCount(1)
+  await expect(pendingReceipt).toContainText('pending')
+  await expect(page.locator('#ai-privacy')).toHaveCount(0)
   expect(keys).toHaveLength(2)
   expect(keys[0]).toMatch(/^[a-f0-9-]{36}$/)
   expect(keys[1]).toBe(keys[0])
