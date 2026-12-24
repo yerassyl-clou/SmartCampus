@@ -232,6 +232,16 @@ def local_outline_proof(snapshot: FullSyllabusContext) -> OutlineProof:
     if prefix is None:
         return OutlineProof("unproved", scope_end)
     offset, objective = prefix
+    # A single root/title or objective line may hide an embedded foreign
+    # scope irrespective of whether those lines are grouped into one native
+    # chunk. On this exact assessment-heading proof, deny that ambiguity
+    # before even returning the supposedly scoped objective. Preserve an
+    # independently safe objective preceding a *separate* later boundary.
+    from .local_explicit_paragraph_grade import (
+        merged_explicit_grade_front_conflict,native_explicit_grade_prefix_conflict)
+    title_line=lines[1 if _LOCAL_SYLLABUS_ROOT.fullmatch(lines[0]) else 0]
+    if headers and merged_explicit_grade_front_conflict(title_line,objective.line):
+        return OutlineProof("conflict")
 
     def early_only():
         # The actual title + immediately adjacent objective were positively
@@ -247,6 +257,14 @@ def local_outline_proof(snapshot: FullSyllabusContext) -> OutlineProof:
             or not _closed_course_tail(lines, offset, headers, weights, deadlines, deliverable_candidates)
             or len(deliverables) != len(deliverable_candidates)):
         return early_only()
+
+    # The same native declared paragraph table may be read either by this
+    # closed outline or the late-table rescue. Require its positive whole
+    # root-to-table proof only before attributing the table. An earlier safe
+    # objective was already independently proved above and remains local
+    # partial when the later structure is separate, unknown or foreign.
+    if headers and native_explicit_grade_prefix_conflict(snapshot):
+        return OutlineProof("conflict")
 
     facts = [objective]
     if weights:

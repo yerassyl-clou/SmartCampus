@@ -1,5 +1,5 @@
 """A temporary first-party excerpt. This path has no durable writer or provider."""
-from .assistant_local_fallback import _canonical, _local_answer, _local_key
+from .assistant_local_fallback import _canonical, _full_natural_result, _local_answer, _local_key
 from .assistant_pg import _notice
 from .assistant_publish_pg import _fresh_source
 from .workspace_pg import transaction
@@ -108,7 +108,8 @@ def provisional_excerpt(actor, thread_id, key, request, *, approved_notices, qa_
         if qa_guard:
             qa_guard(db, source)
         try:
-            result, _ = _local_answer(payload, source, active["course_title"])
+            natural=_full_natural_result(payload,source,active["course_title"])
+            result,_=natural if natural is not None else _local_answer(payload,source,active["course_title"])
         except AssistantFailure as exc:
             if exc.code != "assistant_local_no_evidence":
                 raise

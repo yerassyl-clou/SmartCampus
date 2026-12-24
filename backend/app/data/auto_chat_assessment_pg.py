@@ -217,6 +217,20 @@ def _common_assessment(intent, selected, source, rows, body):
     if not selected["is_syllabus"]:
         return LocalAssessment("source_ineligible",document,requested=requested)
     proof = local_common_proof(source,intent)
+    if proof.state == "unproved" and intent.topic == "grading":
+        # Closed P1 composition proof is intentionally not the only
+        # local grade-table grammar. Reuse the independent positive
+        # exact local section proof on the same manifested source;
+        # no legacy lexical rerender or new external eligibility.
+        from ..services.assistant.local_natural_answer import local_natural_answer
+        from ..services.assistant.local_natural_intents import NaturalIntent
+        from ..services.assistant.local_focus import _current_scope
+
+        result, covered = local_natural_answer(source,NaturalIntent(("grading",)),intent.language)
+        scope = _current_scope(source)
+        if scope is not None and covered==requested and _verified_local(result,rows,source=source,scope_end=scope):
+            return LocalAssessment("partial",document,requested=requested,covered=covered,
+                                   result=result,rows=rows,overview_scoped=True)
     if proof.state == "unproved" and intent.topic == "overview":
         from .assistant_local_fallback import exact_generic_overview_request
 

@@ -18,9 +18,9 @@ _PREFIX = re.compile(
     r"скажи(?:те)?|можешь(?: ли)?|можете(?: ли)?|"
     r"сәлем(?:етсіз бе)?|өтінемін|айтып берші|айтыңызшы)\s*[,!:]?\s+)+",re.I)
 _SPLIT = re.compile(r"[?!;\n]+|,\s*|\s+(?:and|also|и|а также|және|тағы)\s+(?="
-    r"what\b|how\b|when\b|which\b|is\b|are\b|the\s+(?:topics|grading|attendance)\b|"
+    r"what\b|how\b|when\b|which\b|is\b|are\b|explain\s+(?:the\s+)?(?:grading|assessment)\b|the\s+(?:topics|grading|attendance)\b|"
     r"topics\b|grading\b|attendance\b|deadlines?\b|"
-    r"что\b|как\b|каки[ехя]\b|сколько\b|когда\b|тем[ыа]\b|"
+    r"что\b|как\b|каки[ехя]\b|сколько\b|когда\b|объясни(?:те)?\s+(?:критерии|систему|правила)\s+оцен\w*|тем[ыа]\b|"
     r"разбалловк|оцениван|посещаемост|дедлайн|"
     r"қандай\b|қалай\b|қанша\b|қашан\b|тақырып|бағалау|қатысу)",re.I)
 _FOREIGN = re.compile(
@@ -45,7 +45,7 @@ _FIELDS = {
      rf"(?:(?:give|show|write|provide)\s+(?:me\s+)?(?:a\s+)?(?:short|quick|brief|concise)\s+(?:summary|overview|rundown)(?:\s+of)?|(?:briefly\s+)?(?:summari[sz]e|describe|outline|explain)|(?:a\s+)?(?:brief\s+)?(?:summary|overview)\s+of)\s+{_COURSE}(?:\s+(?:briefly|in simple words|in plain language))?",
      rf"(?:о чем\s+{_COURSE_RU}|что\s+(?:мы|студенты)\s+(?:будем\s+)?изуча\w*(?:\s+на\s+{_COURSE_RU})?|что\s+проход\w*\s+{_COURSE_RU})",
      rf"(?:(?:кратко\s+)?(?:расскажи(?:те)?|опиши(?:те)?|изложи(?:те)?|объясни(?:те)?)\s+(?:кратко\s+)?(?:о\s+)?(?:содержани\w*\s+)?|(?:сделай(?:те)?|дай(?:те)?|составь(?:те)?)\s+(?:кратк\w*\s+)?(?:обзор|резюме|содержание)\s+|(?:кратк\w*\s+)?(?:обзор|содержание|описание)\s+){_COURSE_RU}(?:\s+кратко)?",
-     rf"(?:{_COURSE_KK}\s+не\s+туралы|{_COURSE_KK}\s+туралы\s+(?:қысқаша\s+)?(?:айтып бер(?:ші)?|түсіндір(?:іңіз)?|сипатта(?:ңыз)?)|(?:қысқаша\s+)?{_COURSE_KK}\s+(?:мазмұнын|құрылымын)\s+(?:түсіндір(?:іңіз)?|сипатта(?:ңыз)?|айт(?:ып бер)?))",
+     rf"(?:(?:қысқаша\s+)?(?:осы\s+)?силлабусты\s+(?:қысқаша\s+)?(?:сипатта(?:ңыз)?|түсіндір(?:іңіз)?)|{_COURSE_KK}\s+не\s+туралы|{_COURSE_KK}\s+туралы\s+(?:қысқаша\s+)?(?:айтып бер(?:ші)?|түсіндір(?:іңіз)?|сипатта(?:ңыз)?)|(?:қысқаша\s+)?{_COURSE_KK}\s+(?:мазмұнын|құрылымын)\s+(?:түсіндір(?:іңіз)?|сипатта(?:ңыз)?|айт(?:ып бер)?))",
  ),
  "topics": _rx(
      rf"what\s+(?:are\s+)?(?:the\s+)?(?:main\s+)?topics(?:\s+(?:will\s+(?:we|i)\s+(?:study|cover|learn)|are\s+(?:covered|studied|taught)))?(?:\s+in\s+{_COURSE})?",
@@ -59,6 +59,9 @@ _FIELDS = {
      r"(?:қатысу(?:\s+ережелері|\s+талаптары)?(?:\s+қандай)?|қанша\s+сабақ\s+(?:жіберуге|қалдыруға)\s+болады|сабаққа\s+қатысу\s+(?:міндетті ме|ережелері қандай)|қатысу\s+үшін\s+балл\s+бар ма)",
  ),
  "grading": _rx(
+     r"explain\s+(?:the\s+)?(?:grading|assessment)\s+(?:criteria|system|weights)",
+     r"объясни(?:те)?\s+(?:критерии|систему|правила)\s+оценивани\w*",
+     r"бағалау\s+критерийлерін\s+түсіндір(?:іңіз)?",
      rf"(?:how\s+(?:is|are|do)\s+(?:(?:the|this|my|our|final|overall|course)\s+)*(?:grade|grades|points|score|course|assessment)\s+(?:calculated|distributed|graded|determined|assessed|counted)|(?:how\s+(?:is|are)\s+)?(?:this|the)\s+course\s+(?:graded|assessed)|what(?:'s| is| are)\s+(?:the\s+)?(?:grading|assessment|grade|points)\s+(?:breakdown|criteria|system|weights)|(?:grading|grade|assessment)\s*(?:breakdown|system|criteria|weights)?|how\s+to\s+(?:get|earn)\s+(?:the\s+)?(?:maximum|full)\s+(?:points|score|grade))(?:\s+(?:in|for)\s+{_COURSE})?",
      rf"(?:как\s+(?:рассчитыва\w*|выставля\w*|счита\w*|формиру\w*|складыва\w*)\s+(?:итогов\w*\s+|финальн\w*\s+|общ\w*\s+)?(?:балл\w*|оценк\w*|результат\w*)|как\s+(?:распределя\w*|начисля\w*)\s+балл\w*|как\s+оценива\w*\s+{_COURSE_RU}|(?:какая\s+)?(?:разбалловка|оценивани\w*|распределение баллов|система оценивания)(?:\s+по\s+{_COURSE_RU})?|что\s+мне\s+нужно\s+сделать\s+чтобы\s+получить\s+максимальн\w*\s+балл\w*|как\s+(?:набрать|получить)\s+максимальн\w*\s+балл\w*)(?:\s+по\s+{_COURSE_RU})?",
      rf"(?:{_COURSE_KK}\s+қалай\s+бағаланады|{_COURSE_KK}\s+бағалау\s+жүйесі(?:н)?(?:\s+(?:түсіндір(?:іңіз)?|қандай))?|балл\w*\s+қалай\s+(?:есептеледі|бөлінеді)|бағалау(?:\s+жүйесі)?)",

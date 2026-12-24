@@ -5,7 +5,7 @@ const copy = {
   en: {title:'Public syllabus excerpts',consent:'Allow AxForge for this public syllabus',revoke:'Withdraw AxForge consent',keepOff:'Keep AxForge off',
     closed:'AxForge is not available for this material.',send:'Find excerpts',intent:'Syllabus topic',
     pending:'Availability or delivery could not be confirmed. No request will be resent automatically.',
-    check:'Check saved answer',saved:'Answer verified in course chat history.',limited:'The shared limit was reached.',
+    check:'Check saved answer',saved:'Answer verified in course chat history.',savedLocal:'Local excerpts saved. The AxForge answer was not verified.',limited:'The shared limit was reached.',
     one:'One approved request for this public pilot.',repeated:'A new request is available only after the previous request is accounted for.',
     invalid:'No verified answer was saved. A completed request may still count toward your limit.',
     chooseSource:'Choose the reviewed public syllabus for AxForge before asking.',
@@ -15,7 +15,7 @@ const copy = {
   ru: {title:'Выдержки из открытого силлабуса',consent:'Разрешить AxForge для этого открытого силлабуса',
     revoke:'Отозвать согласие на AxForge',keepOff:'Оставить AxForge выключенным',closed:'AxForge недоступен для этого материала.',send:'Найти выдержки',
     intent:'Раздел силлабуса',pending:'Не удалось подтвердить ответ. Запрос не будет отправлен повторно автоматически.',
-    check:'Проверить сохранённый ответ',saved:'Ответ подтверждён в истории чата курса.',limited:'Общий лимит исчерпан.',
+    check:'Проверить сохранённый ответ',saved:'Ответ подтверждён в истории чата курса.',savedLocal:'Локальные выдержки сохранены. Ответ AxForge не был подтверждён.',limited:'Общий лимит исчерпан.',
     one:'Для этого пилота разрешён один запрос.',repeated:'Новый запрос доступен только после учёта предыдущего.',
     invalid:'Проверенный ответ не сохранён. Завершённый запрос всё равно может учитываться в лимите.',
     chooseSource:'Сначала выберите проверенный открытый силлабус для AxForge.',
@@ -25,7 +25,7 @@ const copy = {
   kk: {title:'Ашық силлабустан үзінділер',consent:'Осы ашық силлабус үшін AxForge-қа рұқсат беру',
     revoke:'AxForge келісімін қайтарып алу',keepOff:'AxForge өшірулі қалсын',closed:'AxForge бұл материал үшін қолжетімді емес.',send:'Үзінділерді табу',
     intent:'Силлабус бөлімі',pending:'Жауап расталмады. Сұрау автоматты түрде қайталанбайды.',check:'Сақталған жауапты тексеру',
-    saved:'Жауап курс чатының тарихында расталды.',limited:'Ортақ лимитке жеттіңіз.',
+    saved:'Жауап курс чатының тарихында расталды.',savedLocal:'Жергілікті үзінділер сақталды. AxForge жауабы расталмады.',limited:'Ортақ лимитке жеттіңіз.',
     one:'Осы сынаққа бір сұрауға рұқсат берілген.',repeated:'Алдыңғы сұрау есепке алынған соң ғана жаңа сұрау қолжетімді.',
     invalid:'Расталған жауап сақталмады. Аяқталған сұрау лимитке есептелуі мүмкін.',
     chooseSource:'Алдымен AxForge үшін тексерілген ашық силлабусты таңдаңыз.',
@@ -129,6 +129,13 @@ export function AxForgePublicPanel({client,thread,locale,locked,selectedDocument
       try {
         const message=await client.publicAxSend(thread,{intent,language:lang,document_id:scope.document_id},{idempotencyKey:key,signal})
         signal.throwIfAborted()
+        if (message.kind==='local_public_saved') {
+          await onReceipt(message.receiptKey,message.message.id,signal)
+          signal.throwIfAborted()
+          pending.current=null
+          await refreshAfterKnown(signal,'savedLocal')
+          return
+        }
         if (message.kind==='local_public_excerpt') {
           // This is not an AssistantMessage, never write history or report an
           // AxForge success. Only the known native terminal reply clears pending.

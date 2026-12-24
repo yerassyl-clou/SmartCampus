@@ -12,7 +12,7 @@ from starlette.responses import JSONResponse
 
 from ...auth_v2 import require_actor
 from ...services.assistant.axforge_public_delivery import PublicOutcome
-from ...services.assistant.axforge_public_local_excerpt import LocalPublicExcerpt, KNOWN_CANCELLED, KNOWN_INVALID
+from ...services.assistant.axforge_public_local_excerpt import LocalPublicExcerpt, LocalPublicSaved, KNOWN_CANCELLED, KNOWN_INVALID
 from ...services.assistant.axforge_public_policy import BOUNDED, ONE_SHOT, MODEL, NOTICE, OPERATOR
 from ...services.assistant.axforge_public_notice import DIGEST, DISCLOSURE, LEGACY_VERSION, LEGACY_DIGEST
 from .assistant import AssistantMessage, Citation
@@ -189,6 +189,24 @@ def install_public_axforge_router(api,env,service: ActivatedPublicService | None
             return reply(request,"invalid_request",422)
         try:
             out=await service.public_message(actor,thread_id,key,body.intent,body.language,body.document_id)
+            if type(out) is LocalPublicSaved:
+                item=out.message
+                try:
+                    cites=tuple(Citation.model_validate(c) for c in item["citations"])
+                    mid=UUID(item["id"])
+                    if (out.reason==KNOWN_INVALID and type(out.receipt_key) is UUID and out.receipt_key.int
+                            and out.receipt_key!=key and type(item) is dict
+                            and set(item)=={"id","role","text","locale","kind","citations"}
+                            and mid.int and str(mid)==item["id"] and item["role"]=="assistant"
+                            and item["locale"]==body.language and item["kind"]=="grounded"
+                            and type(item["text"]) is str and bool(item["text"].strip())
+                            and 1<=len(cites)<=4 and len({c.chunk_id for c in cites})==len(cites)
+                            and all(c.chunk_id.int and c.document_id==body.document_id and 12<=len(c.quote)<=350 for c in cites)):
+                        return reply(request,{"kind":"local_public_saved","reason":out.reason,
+                                              "receipt_key":str(out.receipt_key),"message":item})
+                except (ValueError,TypeError,KeyError,AttributeError):
+                    pass
+                return reply(request,"send_pending",409)
             if type(out) is LocalPublicExcerpt:
                 if (out.reason in (KNOWN_INVALID,KNOWN_CANCELLED) and type(out.citations) is tuple
                         and 1<=len(out.citations)<=4 and len({c.chunk_id for c in out.citations})==len(out.citations)

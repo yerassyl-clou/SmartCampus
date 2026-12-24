@@ -164,3 +164,25 @@ test('canonical privacy-only transport with wire OFF exposes only withdrawal, no
   ])
   await assert.rejects(createChatClient(async()=>({data:{withdrawable:true,consent_revision:3,document_id:doc}})).publicAxPrivacyStatus(thread))
 })
+
+
+test('known accounted invalid saved local receipt is independent, strict, and never provider history',async()=>{
+  const receipt='55555555-5555-4555-8555-555555555555'
+  const other='44444444-4444-4444-8444-444444444444'
+  const {provider,model,outcome,...message}=saved
+  const body={kind:'local_public_saved',reason:'known_invalid',receipt_key:receipt,message}
+  const requested={intent:'assessment',language:message.locale,document_id:doc}
+  const read=payload=>createChatClient(async()=>({data:payload})).publicAxSend(thread,requested,{idempotencyKey:key})
+  const result=await read(body)
+  assert.equal(result.kind,'local_public_saved')
+  assert.equal(result.receiptKey,receipt)
+  assert.equal(result.message.assistant,undefined)
+  assert.equal(result.message.id,message.id)
+  for(const wrong of [
+    {...body,reason:'uncertain'}, {...body,receipt_key:key}, {...body,provider:'axforge'},
+    {...body,message:saved}, {...body,message:{...message,locale:'kk'}},
+    {...body,message:{...message,citations:[{...message.citations[0],document_id:other}]}},
+    {...body,message:{...message,citations:[{...message.citations[0],provider:'axforge'}]}},
+    {...body,message:{...message,citations:[message.citations[0],message.citations[0]]}},
+  ]) await assert.rejects(read(wrong))
+})

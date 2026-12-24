@@ -77,8 +77,16 @@ def test_canary_invalid_wire_or_usage_remains_unknown(reply):
 @pytest.mark.parametrize("raw",[JSON_PUBLIC,fence(JSON_PUBLIC),fence(JSON_PUBLIC,""),"\n"+fence(JSON_PUBLIC)+"\t"])
 def test_public_only_closed_structured_exact_source_citation(raw):
     result=public.certify_response(envelope(raw),WIRE)
-    assert (result.outcome,result.input_tokens,result.output_tokens)==("grounded",53,20)
+    # A literal excerpt is safe but does not cover the entire reviewed section.
+    assert (result.outcome,result.input_tokens,result.output_tokens)==("partial",53,20)
     assert result.citations==(public.CertifiedCitation("S2",LINE),)
+
+
+def test_public_complete_reviewed_section_is_grounded():
+    full = WIRE.allowed_spans[0][1]
+    raw = json.dumps({"quotes": [{"slot": "S2", "quote": full}]})
+    result = public.certify_response(envelope(raw), WIRE)
+    assert result == public.VendorResult("grounded", 53, 20, (public.CertifiedCitation("S2", full),))
 
 
 @pytest.mark.parametrize("raw",[

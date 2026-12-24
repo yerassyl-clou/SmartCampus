@@ -7,7 +7,9 @@ A mounted route can read/revoke a prior scope while positive issuance is closed.
 from collections.abc import Mapping
 from dataclasses import dataclass, field, replace
 from pathlib import Path
-from uuid import UUID
+from uuid import UUID, NAMESPACE_URL, uuid5
+from hashlib import sha256
+from types import SimpleNamespace
 import time
 import re
 
@@ -23,7 +25,7 @@ from .axforge_public_delivery import (GATE, MODE, MODEL, Marked, PriorAdmission,
 from .axforge_public_notice import DIGEST, VERSION
 from .axforge_standing_base import AxStandingBase, AxStandingRevoke, GATE as STANDING_GATE, GATE_VALUE
 from .standing_runtime_v2 import StandingProductionResolver, MODE as STANDING_MODE
-from .axforge_public_local_excerpt import KNOWN_CANCELLED, KNOWN_INVALID, select_public_local_excerpt
+from .axforge_public_local_excerpt import KNOWN_CANCELLED, KNOWN_INVALID, LocalPublicSaved, select_public_local_excerpt
 from .axforge_public_policy import BOUNDED, ONE_SHOT, DIRECT, RECIPIENT, _digest, ready as public_policy_ready, verify_public_policy
 from .phase2_axforge_authority import load_public_review_pins as load_preview_pins
 from .production_bootstrap import _PINS, _TOKENS, _public_keys, resolve_production
@@ -335,11 +337,15 @@ class ProductionPublicService:
                 if local is not None:
                     return local
             except Exception:
-                pass
+                if writer.local_save_attempted:
+                    # A local transaction may have committed with a lost ACK.
+                    # History lookup only; no repeat dispatch or second save.
+                    return PublicOutcome("send_pending")
         return outcome
 
     def _temporary_local_excerpt(self, writer):
-        # Read-only, same request, no second claim/quota/mark/ledger/history.
+        # Same request, no second claim/quota/mark/ledger. Only a positively
+        # acknowledged accounted-invalid receipt can save a local turn.
         if type(writer) is not PGPublicWriter or writer.s is not self or writer.local_terminal not in (KNOWN_INVALID,KNOWN_CANCELLED):
             return None
         x,source=writer.x,writer.source
@@ -404,7 +410,83 @@ class ProductionPublicService:
                 return None
             final_scope=db.execute("SELECT * FROM smartcampus_private.read_axforge_public_scope(%s,%s,%s,%s)",
                 (source.thread,x.guard["dpl"],x.guard["sha"],x.guard["ref"])).fetchone()
-            return local if matching(final_scope) and still_current() else None
+            if not matching(final_scope) or not still_current():
+                return None
+            if writer.local_terminal==KNOWN_CANCELLED:
+                return local
+            return self._save_accounted_local(db,writer,live,local,still_current)
+
+    def _save_accounted_local(self,db,writer,live,local,still_current):
+        """Separate local receipt, unchanged failed external op and native charge.
+
+        Caller still holds current same-owner/source/consent/base locks and the
+        exact private writer's positive settlement ACK. Original receipt may
+        gain only a CAS-linked local history id; its terminal state remains
+        invalid and it never acquires provider/model/outcome success fields.
+        """
+        from ...routes.v2.pg_chat import save_turn,messages,record
+        if (writer.local_terminal!=KNOWN_INVALID or local.reason!=KNOWN_INVALID or not still_current()):
+            return None
+        source=writer.source
+        invalid={"assistant":True,"public_axforge":True,"state":"invalid"}
+        prior=db.execute("""SELECT fingerprint,result FROM smartcampus_private.workspace_requests
+                         WHERE owner_key=%s AND operation_id=%s FOR UPDATE""",
+                         (writer.actor,writer.key)).fetchone()
+        if not prior or not _digest(prior.get("fingerprint")) or prior.get("result")!=invalid:
+            return None
+        identity=(f"smartcampus/axforge-public-local-invalid-v1/{writer.actor}/{source.operation}/"
+                  f"{writer.key}/{source.thread}/{source.document}/{source.source_fingerprint}/"
+                  f"{writer.intent}/{writer.language}")
+        key=uuid5(NAMESPACE_URL,identity)
+        if key==writer.key or not still_current():
+            return None
+        fingerprint=sha256(identity.encode("ascii")).hexdigest()
+        cites=[c.model_dump(mode="json") for c in local.citations]
+        spans={str(span.chunk_id):span for span in live.spans}
+        sources=[]
+        for citation in cites:
+            span=spans.get(citation["chunk_id"])
+            if (span is None or citation["document_id"]!=str(source.document)
+                    or citation["page_or_section"]!=span.locator or span.excerpt.count(citation["quote"])!=1):
+                return None
+            sources.append({"chunk_id":str(span.chunk_id),"document_id":str(source.document),
+                            "page_or_section":span.locator,"quote":span.excerpt})
+        title={"en":"Local excerpts from the reviewed public syllabus. AxForge did not return a verified answer:",
+               "ru":"Локальные выдержки из проверенного открытого силлабуса. AxForge не вернул подтверждённый ответ:",
+               "kk":"Тексерілген ашық силлабустан жергілікті үзінділер. AxForge расталған жауап бермеді:"}[writer.language]
+        note={"en":"These excerpts may cover only part of the requested information.",
+              "ru":"Эти выдержки могут содержать лишь часть запрошенной информации.",
+              "kk":"Бұл үзінділер сұралған ақпараттың бір бөлігін ғана қамтуы мүмкін."}[writer.language]
+        payload=SimpleNamespace(question=_LABELS[writer.language][writer.intent],locale=writer.language)
+        result={"kind":"grounded","text":title+"\n\n"+"\n\n".join(c["quote"] for c in cites)+"\n\n"+note,
+                "locale":writer.language,"citations":cites}
+        origin={"local_axforge_fallback":True,"external_operation":str(source.operation),
+                "external_key":str(writer.key),"pending":True}
+        writer.local_save_attempted=True
+        inserted=db.execute("""INSERT INTO smartcampus_private.workspace_requests(owner_key,operation_id,fingerprint,result)
+                            VALUES (%s,%s,%s,%s) ON CONFLICT DO NOTHING""",
+                            (writer.actor,key,fingerprint,Jsonb(origin)))
+        if inserted.rowcount!=1:
+            raise RuntimeError("local_public_receipt_conflict")
+        saved=save_turn(db,writer.actor,source.thread,payload,result,sources,include_user_id=True)
+        receipt={"local_axforge_fallback":True,"external_operation":str(source.operation),
+                 "external_key":str(writer.key),"id":saved["id"],"user_id":saved["user_id"]}
+        linked=invalid|{"id":saved["id"],"local_fallback":True,"local_receipt_key":str(key)}
+        for op,fp,before,after in ((key,fingerprint,origin,receipt),(writer.key,prior["fingerprint"],invalid,linked)):
+            updated=db.execute("""UPDATE smartcampus_private.workspace_requests SET result=%s
+                         WHERE owner_key=%s AND operation_id=%s AND fingerprint=%s AND result=%s""",
+                         (Jsonb(after),writer.actor,op,fp,Jsonb(before)))
+            if updated.rowcount!=1:
+                raise RuntimeError("local_public_receipt_changed")
+        record(db,writer.actor,key,"user_messages")
+        record(db,writer.actor,key,"assistant_messages")
+        record(db,writer.actor,saved["id"],"grounded_chat")
+        rows=messages(db,writer.actor,source.thread,message_id=saved["id"])["items"]
+        if (len(rows)!=1 or rows[0].get("id")!=saved["id"] or rows[0].get("kind")!="grounded"
+                or rows[0].get("citations")!=cites or rows[0].get("text")!=result["text"]
+                or set(rows[0])!={"id","role","text","locale","kind","citations"} or not still_current()):
+            raise RuntimeError("local_public_receipt_unverified")
+        return LocalPublicSaved(KNOWN_INVALID,key,rows[0])
 
     async def cancel_before_mark(self,actor,operation,guard):
         row=await run_in_threadpool(self.one,actor,
@@ -443,6 +525,7 @@ class PGPublicWriter:
             service,actor,key,source,bound,wire,intent,language,deadline)
         self.params=Jsonb(bound.guard)
         self.local_terminal=None
+        self.local_save_attempted=False
 
     async def cancel_before_mark(self,source):
         if source is not self.source:

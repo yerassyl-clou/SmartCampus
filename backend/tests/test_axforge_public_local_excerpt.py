@@ -1,4 +1,4 @@
-"""Local public excerpt never becomes a vendor result or a durable turn."""
+"""Local public excerpt never becomes a vendor result; exact invalid may save separately."""
 from contextlib import contextmanager
 from dataclasses import replace
 from datetime import datetime, timedelta, timezone
@@ -94,7 +94,7 @@ def writer_fixture(monkeypatch,*,drift=None,terminal=KNOWN_INVALID):
 
 
 def test_current_source_recheck_and_local_lane_only(monkeypatch):
-    svc,writer,seen=writer_fixture(monkeypatch)
+    svc,writer,seen=writer_fixture(monkeypatch,terminal=KNOWN_CANCELLED)
     out=svc._temporary_local_excerpt(writer)
     assert type(out) is LocalPublicExcerpt and out.citations[0].quote==QUOTE
     assert len(seen)==8 and all("SELECT" in sql and "UPDATE" not in sql and "INSERT" not in sql for sql in seen)

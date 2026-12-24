@@ -57,7 +57,12 @@ def login(db,uid,sid):
 def as_role(db,role,sql,params=None):
     with db.transaction():
         put(db,"set local role "+role)
-        return val(db,sql,params)
+        result=val(db,sql,params)
+        # Successful savepoint release retains SET LOCAL inside an outer
+        # fixture transaction; restore its owner explicitly. Error paths
+        # roll back the savepoint and restore role automatically.
+        put(db,"reset role")
+        return result
 def fail(fn,code):
     try:fn()
     except Error as e:assert e.diag.message_primary==code,(code,e.diag.message_primary)
@@ -112,6 +117,130 @@ def new_operation(db,uid):
         select %s,%s,%s,%s,%s,%s,%s,%s,accepted_at from smartcampus_private.assistant_consents
         where owner_key=%s and notice_version=%s""",(operation,uid,operation,thread,doc,"f"*64,"e"*64,NOTICE,uid,NOTICE))
     return operation
+
+def verify_rotation(db, registration, p2, uid, sid):
+    # Installation is a metadata-only owner step even while old rollout ALL.
+    fn="smartcampus_private.rotate_standing_cf_runtime_v2(text,bigint,bigint,bigint,text,bigint,bigint,text,text)"
+    signatures=("smartcampus_personal.require_release(text,text,text,text,bigint,bigint,bigint)",
+                "smartcampus_private.assistant_reserve_external_held(uuid,text,text,text,text,integer,integer)",
+                "smartcampus_private.apply_standing_cf_day_v2(jsonb)",
+                "smartcampus_private.standing_cf_day_v2_current(text,text,text,bigint,bigint,bigint,bigint)")
+    before=[val(db,"select pg_get_functiondef(%s::regprocedure)",(sig,)) for sig in signatures]
+    initial_binding=val(db,"select to_jsonb(b) from smartcampus_private.standing_cf_v2_binding b")
+    put(db,(DB/"operations/assistant_standing_cf_rotate_v2.sql").read_text())
+    assert initial_binding==val(db,"select to_jsonb(b) from smartcampus_private.standing_cf_v2_binding b")
+    assert before==[val(db,"select pg_get_functiondef(%s::regprocedure)",(sig,)) for sig in signatures]
+    for role in ("anon","authenticated","service_role",WORKSPACE_ROLE,WRITER):
+        assert not val(db,"select has_function_privilege(%s,%s,'EXECUTE')",(role,fn))
+    assert not val(db,"select prosecdef from pg_proc where oid=%s::regprocedure",(fn,))
+    assert val(db,"select rollout from smartcampus_private.assistant_config")=="all"
+    assert native_current(db,p2) is True
+    def activate(d,sha,issue=1,revoke=1):
+        val(db,"select smartcampus_personal.pause()")
+        val(db,"select smartcampus_personal.resume_reviewed(%s,%s,%s,%s,%s,now()+interval '10 minutes',true,false)",
+            (d,sha,REF,issue,revoke))
+    def fresh(d,sha,*,prod_floor=1000,preview_floor=0,credential=CREDENTIAL,until=None):
+        now=epoch(db)
+        proof=json.dumps({"schema":"ordinary-v2-standing-cf","synthetic_target":d},separators=(",",":"))
+        put(db,"insert into smartcampus_private.assistant_release_approvals(deployment_id,purpose,sequence,capsule) values(%s,'issue',1,%s),(%s,'revoke',1,%s)",
+            (d,ISSUE,d,REVOKE))
+        put(db,"insert into smartcampus_private.assistant_release_evidence(deployment_id,sequence,proof) values(%s,1,%s)",(d,proof))
+        row=dict(registration,deployment_id=d,source_sha=sha,static_proof_sha256=digest(proof),
+            credential_fingerprint=credential,issue_not_before=now-10,issue_accept_by=now+500,
+            revoke_not_before=now-15,revoke_accept_by=now+490,dashboard_checked_at=now-20,
+            exclusive_until=until if until is not None else now+3600,prior_prod_carry_floor=prod_floor,
+            prior_preview_carry_floor=preview_floor)
+        reg(db,row); return row
+    def rotate(row,*,old=DEPLOY,gen=2,proof=None):
+        with db.transaction():
+            return val(db,"select smartcampus_private.rotate_standing_cf_runtime_v2(%s,1,1,%s,%s,1,1,%s,%s)",
+                (old,gen,row["deployment_id"],row["source_sha"],proof or row["static_proof_sha256"]))
+    # Run all scenario mutations inside rollback to retain the existing V2
+    # regression fixture and its subsequent invalidation/revoke tests.
+    try:
+        with db.transaction():
+            good=fresh("dpl_standingfixtureRotateGood","b"*40)
+            badcarry=fresh("dpl_standingfixtureRotateCarry","c"*40,prod_floor=927)
+            badcred=fresh("dpl_standingfixtureRotateCred","d"*40,credential="d"*64)
+            fail(lambda:rotate(good),"standing_v2_rotate_activation")
+            # The severe same-fence breach cannot be escaped by a freshly
+            # registered different deployment. Roll back this negative case.
+            try:
+                with db.transaction():
+                    assert invalidate(db,2,"plan_changed") is True
+                    put(db,"update smartcampus_private.assistant_config set rollout='off'")
+                    activate(good["deployment_id"],good["source_sha"])
+                    fail(lambda:rotate(good),"standing_v2_rotate_fence_invalidated")
+                    raise RuntimeError("rollback severe fixture")
+            except RuntimeError as e: assert str(e)=="rollback severe fixture"
+            activate(good["deployment_id"],good["source_sha"])
+            fail(lambda:rotate(good),"standing_v2_rotate_not_cold_drained")
+            put(db,"update smartcampus_private.assistant_config set rollout='off'")
+            pending=new_operation(db,uid)
+            fail(lambda:rotate(good),"standing_v2_rotate_not_cold_drained")
+            put(db,"update smartcampus_private.assistant_operations set state='failed' where id=%s",(pending,))
+            fail(lambda:rotate(good,old="dpl_standingNotCurrent"),"standing_v2_rotate_old_binding_cas")
+            fail(lambda:rotate(good,gen=1),"standing_v2_rotate_generation_cas")
+            fail(lambda:rotate(good,proof="0"*64),"standing_v2_rotate_new_scope")
+            # The correct current scope but revoked new signer is not usable.
+            try:
+                with db.transaction():
+                    put(db,"update smartcampus_private.standing_cf_v2_keys set key_state='revoked' where kid='fixture-issue'")
+                    fail(lambda:rotate(good),"standing_v2_rotate_revoked_key")
+                    raise RuntimeError("rollback revoked fixture")
+            except RuntimeError as e: assert str(e)=="rollback revoked fixture"
+            activate(badcarry["deployment_id"],badcarry["source_sha"])
+            fail(lambda:rotate(badcarry),"standing_v2_rotate_carry_floor")
+            activate(badcred["deployment_id"],badcred["source_sha"])
+            fail(lambda:rotate(badcred),"standing_v2_rotate_new_scope")
+            activate(good["deployment_id"],good["source_sha"])
+            tables=("smartcampus_private.standing_cf_v2_scope","smartcampus_private.standing_cf_v2_owner_witnesses",
+                "smartcampus_private.standing_cf_v2_keys","smartcampus_private.standing_cf_v2_days",
+                "smartcampus_private.standing_cf_v2_invalidations","smartcampus_private.assistant_release_approvals",
+                "smartcampus_private.assistant_release_evidence","smartcampus_private.assistant_release_approval_watermarks",
+                "smartcampus_private.assistant_usage_daily","smartcampus_private.assistant_attempts",
+                "smartcampus_private.assistant_operations","smartcampus_private.assistant_provider_policy",
+                "smartcampus_personal.activation","smartcampus_personal.operation","smartcampus_personal.attempt","public.ai_usage_ledger")
+            def snapshots():
+                return [val(db,f"select coalesce(jsonb_agg(to_jsonb(z) order by to_jsonb(z)::text),'[]') from {tab} z") for tab in tables]
+            unchanged=snapshots(); rotate(good)
+            assert unchanged==snapshots()
+            assert day_count(db)==2
+            binding=val(db,"select to_jsonb(b) from smartcampus_private.standing_cf_v2_binding b")
+            assert binding==dict(initial_binding,deployment_id=good["deployment_id"])
+            assert native_current(db,p2) is False
+            cold=as_role(db,WRITER,"select smartcampus_private.read_standing_cf_operator_v2()")
+            assert cold["activation_exact"] and cold["heads_current"] and cold["generation"]==2
+            assert cold["current_guard_active"] is False and cold["same_day_prod_ceiling"]==6500
+            assert cold["prod_carry"]==1000 and cold["prod_gross"]==585
+            # No blind retry/rollback to the accepted historic registration,
+            # even though its old day has not yet expired.
+            fail(lambda:rotate(good),"standing_v2_rotate_old_binding_cas")
+            activate(DEPLOY,SHA)
+            fail(lambda:rotate(registration,old=good["deployment_id"]),"standing_v2_rotate_new_scope")
+            activate(good["deployment_id"],good["source_sha"])
+            new=dict(receipt(db,3,derate=6500),deployment_id=good["deployment_id"],source_sha=good["source_sha"],
+                static_proof_sha256=good["static_proof_sha256"])
+            fail(lambda:apply(db,p2),"standing_v2_activation_not_exact")
+            fail(lambda:apply(db,dict(new,generation=1)),"standing_v2_generation_conflict")
+            fail(lambda:apply(db,dict(new,prod_total=6501)),"standing_v2_same_day_cap_increase")
+            assert apply(db,new)==3 and day_count(db)==3
+            cold=as_role(db,WRITER,"select smartcampus_private.read_standing_cf_operator_v2()")
+            assert cold["generation"]==3 and cold["current_guard_active"] is False
+            assert val(db,"select rollout from smartcampus_private.assistant_config")=="off"
+            put(db,"update smartcampus_private.assistant_config set rollout='all'")
+            warm=as_role(db,WRITER,"select smartcampus_private.read_standing_cf_operator_v2()")
+            assert warm["generation"]==3 and warm["current_guard_active"] is True
+            login(db,uid,sid)
+            assert as_role(db,WORKSPACE_ROLE,"select smartcampus_private.standing_cf_day_v2_current(%s,%s,%s,1,1,%s,3)",
+                (good["deployment_id"],good["source_sha"],REF,new["expires_at"])) is True
+            assert native_current(db,p2) is False
+            assert warm["prod_gross"]==585 and warm["prod_carry"]==1000 and warm["same_day_prod_ceiling"]==6500
+            raise RuntimeError("rollback rotation fixture")
+    except RuntimeError as e: assert str(e)=="rollback rotation fixture"
+    assert initial_binding==val(db,"select to_jsonb(b) from smartcampus_private.standing_cf_v2_binding b")
+    login(db,uid,sid); assert native_current(db,p2) is True
+    print("PASS owner-only cold standing binding rotation, exact generation CAS/carry/fence/keys, no data or cap reset, fresh scope guard only")
 
 with tempfile.TemporaryDirectory(dir="/tmp",prefix="sc-standing-pg-") as scratch:
     home=Path(scratch); data=home/"data"; socket=home/"socket"; socket.mkdir(mode=0o700)
@@ -374,6 +503,7 @@ with tempfile.TemporaryDirectory(dir="/tmp",prefix="sc-standing-pg-") as scratch
             login(db,uid,sid); assert native_current(db,p2) is True and native_current(db,p) is False
             assert val(db,"select reserved_units from smartcampus_private.assistant_usage_daily where provider='cloudflare' and resource='neurons'")==585
             assert val(db,"select reserved_units from smartcampus_private.assistant_attempts where operation_id=%s",(prior,))==1000
+            verify_rotation(db,registration,p2,uid,sid)
             assert invalidate(db,2,"evidence_unavailable") is True
             assert invalidate(db,2,"evidence_unavailable") is True
             assert native_current(db,p2) is False
