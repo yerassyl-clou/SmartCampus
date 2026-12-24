@@ -1,8 +1,8 @@
 """Exact production public AxForge composer and native transaction adapter.
 
 No override of the Cloudflare resolver, native quota/wakeup, or Groq writer.
-The bundled AxForge-public keys are empty until separately authorized. A
-mounted route can read/revoke a prior scope while positive issuance is closed.
+Bundled owner-authorized AxForge-public keys are public verification pins only.
+A mounted route can read/revoke a prior scope while positive issuance is closed.
 """
 from collections.abc import Mapping
 from dataclasses import dataclass, field, replace

@@ -32,8 +32,24 @@ def make_bound(source,grant,env):
     return b.Bound(revoke,guard,row,grant,object())
 
 
-def test_shipped_production_mount_default_off_and_empty_keyring_revocation_isolated():
-    assert b.public_pins()=={}
+def test_shipped_public_pins_are_distinct_and_do_not_enable_default_mount():
+    pins=b.public_pins()
+    assert len(pins)==2 and {p.purpose for p in pins.values()}=={"issue","revoke"}
+    assert len({p.public_key.public_bytes_raw() for p in pins.values()})==2
+    env,source,_=case()
+    env.pop(d.GATE)
+    app=FastAPI()
+    assert b.bind_public_axforge(app,env) is True
+    app.dependency_overrides[require_actor]=lambda:str(source.actor)
+    assert TestClient(app).get(f"/threads/{source.thread}/assistant/public-material").status_code==404
+
+
+def test_shipped_production_mount_default_off_and_empty_keyring_revocation_isolated(tmp_path,monkeypatch):
+    empty=tmp_path/"empty.json"
+    empty.write_text('{"schema":"axforge-public-production-review-v1","keys":[]}')
+    assert b.public_pins(empty)=={}
+    read_pins=b.public_pins
+    monkeypatch.setattr(b,"public_pins",lambda:read_pins(empty))
     env,source,grant=case()
     env.pop(d.GATE)
     app=FastAPI()
