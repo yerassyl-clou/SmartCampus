@@ -134,6 +134,13 @@ def _resolve_document(db, actor, course_id, body):
         return None, body.question, "missing_source"
     syllabi = [row for row in docs if row["is_syllabus"]]
     possible = syllabi or docs
+    # With no explicit document/filename request, a sole Ready candidate
+    # in the existing preferred set is unambiguous. Other candidates that
+    # are still processing cannot supply local evidence yet. Explicit
+    # requested/unavailable IDs above never silently substitute.
+    ready = [row for row in possible if row["ingestion_status"] == "ready"]
+    if len(ready) == 1:
+        return ready[0], body.question, None
     if len(possible) != 1:
         return None, body.question, "clarify"
     current = possible[0]
@@ -176,7 +183,39 @@ _COMPOSE_INTRO = {
 }
 
 
-def _compose_assessment(intent, selected, source, rows, body, locale):
+def _broad_source_clear(source,course_title):
+    """Owned source safety is independent of a soft local section boundary."""
+    from ..services.assistant.local_natural_answer import source_conflict,broad_identity_clear
+    from ..services.assistant.local_focus import _current_scope
+    from ..services.assistant.local_explicit_paragraph_grade import native_explicit_grade_prefix_conflict
+    # Whole native manifest and actual source identity, not the local
+    # front-matter/schedule boundary length. Retain the explicit native
+    # ambiguous grade prefix guard already reviewed on mixed-document cases.
+    return (source.coverage=="manifest_verified" and _current_scope(source) is not None
+            and not source_conflict(source) and not native_explicit_grade_prefix_conflict(source)
+            and broad_identity_clear(source,course_title))
+
+
+def _broad_allowed(db,actor,active,selected,source,body):
+    # The direct/previously used pure renderer helpers have no authenticated
+    # runtime transaction. A classification can never acquire broad sender
+    # authority from an environment flag alone.
+    return bool(db is not None and actor is not None and active is not None
+                and os.getenv("SMARTCAMPUS_AUTO_BROAD_CF")=="1" and not body.local_only
+                and selected["is_syllabus"] and _broad_source_clear(source,active["course_title"])
+                and _possible_cf_consent(db,actor))
+
+
+def _broad_miss(db,actor,active,selected,source,body,requested):
+    if not _broad_allowed(db,actor,active,selected,source,body):
+        return None
+    # Same existing broad CF-only child. The failed local field/outline
+    # proof neither upgrades optional provider selection nor changes source.
+    return LocalAssessment("not_found",source.document_id,source.fingerprint,True,
+                           requested=requested,missing=requested,overview_scoped=True,broad_cf_only=True)
+
+
+def _compose_assessment(intent, selected, source, rows, body, locale, *, db=None, actor=None, active=None):
     document = source.document_id
     requested = COMPOSE_FIELDS
     if not intent.valid or not selected["is_syllabus"]:
@@ -184,6 +223,11 @@ def _compose_assessment(intent, selected, source, rows, body, locale):
                                document, requested=requested)
     proof = local_outline_proof(source)
     if proof.state in {"legacy", "conflict", "unproved"}:
+        # A valid selected-course summary may outgrow the closed outline
+        # grammar. Try the same existing broad CF-only route on a hard-safe
+        # source with current consent; legacy/actual mixed files still deny.
+        if miss:=_broad_miss(db,actor,active,selected,source,body,requested):
+            return miss
         return LocalAssessment({"legacy":"legacy_source", "conflict":"conflict", "unproved":"not_found"}[proof.state],
                                document, requested=requested, missing=requested)
     refs = References(rows)
@@ -211,26 +255,46 @@ def _compose_assessment(intent, selected, source, rows, body, locale):
                            result, rows, overview_scoped=True)
 
 
-def _common_assessment(intent, selected, source, rows, body):
+def _common_local_rescue(intent,source,rows,course_title):
+    """Useful local field proof is independent of a closed full outline.
+
+    A long actual syllabus may contain separate later assessment/schedule
+    sections and multiple objectives, which cannot establish the P1 full
+    outline but need not invalidate an independently verified local field.
+    Use the reviewed local evidence reader, not the model, previous history
+    or lexical ranking. A real source conflict or absent/changed manifest
+    still denies; this path does not authorize even one external child.
+    """
+    if intent.topic not in {"overview","grading"} or source.coverage!="manifest_verified":
+        return None
+    from ..services.assistant.local_natural_answer import local_natural_answer,source_conflict
+    from ..services.assistant.local_natural_intents import NaturalIntent
+    from ..services.assistant.local_focus import _current_scope
+
+    scope=_current_scope(source)
+    if scope is None or source_conflict(source):
+        return None
+    requested=(intent.topic,)
+    result,covered=local_natural_answer(source,NaturalIntent(requested),intent.language,course_title=course_title)
+    if covered!=requested or not _verified_local(result,rows,source=source,scope_end=scope):
+        return None
+    return LocalAssessment("partial",source.document_id,requested=requested,
+                           covered=covered,result=result,rows=rows,overview_scoped=True)
+
+
+def _common_assessment(intent, selected, source, rows, body, *, db=None, actor=None, active=None):
     document = source.document_id
     requested = (intent.topic,)
     if not selected["is_syllabus"]:
         return LocalAssessment("source_ineligible",document,requested=requested)
     proof = local_common_proof(source,intent)
-    if proof.state == "unproved" and intent.topic == "grading":
-        # Closed P1 composition proof is intentionally not the only
-        # local grade-table grammar. Reuse the independent positive
-        # exact local section proof on the same manifested source;
-        # no legacy lexical rerender or new external eligibility.
-        from ..services.assistant.local_natural_answer import local_natural_answer
-        from ..services.assistant.local_natural_intents import NaturalIntent
-        from ..services.assistant.local_focus import _current_scope
-
-        result, covered = local_natural_answer(source,NaturalIntent(("grading",)),intent.language)
-        scope = _current_scope(source)
-        if scope is not None and covered==requested and _verified_local(result,rows,source=source,scope_end=scope):
-            return LocalAssessment("partial",document,requested=requested,covered=covered,
-                                   result=result,rows=rows,overview_scoped=True)
+    if proof.state in {"unproved","conflict"}:
+        # Closed compound-outline conflict does not itself demonstrate a
+        # wrong course for this separately evidenced field. Full provider
+        # admission remains blocked exactly as before; only a fresh
+        # independently scoped local answer may be published.
+        if local:=_common_local_rescue(intent,source,rows,active["course_title"] if active is not None else ""):
+            return local
     if proof.state == "unproved" and intent.topic == "overview":
         from .assistant_local_fallback import exact_generic_overview_request
 
@@ -248,6 +312,8 @@ def _common_assessment(intent, selected, source, rows, body):
                     return LocalAssessment("partial",document,requested=requested,missing=requested,
                                            result=result,rows=rows,overview_scoped=True)
     if proof.state in {"legacy","conflict","unproved"}:
+        if miss:=_broad_miss(db,actor,active,selected,source,body,requested):
+            return miss
         return LocalAssessment({"legacy":"legacy_source","conflict":"conflict","unproved":"not_found"}[proof.state],
                                document,requested=requested,missing=requested)
     refs = References(rows)
@@ -292,7 +358,7 @@ def _possible_cf_consent(db, actor):
     return bool(row and row["ok"] is True)
 
 
-def _natural_assessment(db,actor,active,selected,source,rows,body,clean,locale):
+def _natural_assessment(db,actor,active,selected,source,rows,body,clean,locale,request):
     from ..services.assistant.local_natural_intents import natural_intent
     from ..services.assistant.local_natural_answer import local_natural_answer,source_conflict,broad_identity_clear
     from ..services.assistant.local_focus import _current_scope
@@ -312,20 +378,46 @@ def _natural_assessment(db,actor,active,selected,source,rows,body,clean,locale):
     if source_conflict(source) or scope is None:
         return LocalAssessment("conflict",document)
     requested=intent.fields+(("other",) if intent.unknown or not intent.fields else ())
-    result,covered=local_natural_answer(source,intent,locale)
-    if not _verified_local(result,rows):
+    result,covered=local_natural_answer(source,intent,locale,course_title=active["course_title"])
+    if not _verified_local(result,rows,source=source,scope_end=scope):
         result,covered=None,()
-    # New semantic/flexible recognition is never provider admission to
-    # Gemini/AxForge/etc. Broad fallback is specifically the already
-    # signed single canonical CF route, only after current source and
-    # preliminary matching optional consent. No client two-POST/fallback.
-    # The R3 reviewed scope can stop at a split code/title or subordinate
-    # boundary even when our direct-heading veto has no literal match.
-    # Such a current-course prefix may provide safe local facts but never
-    # authorizes this new default path to send the entire mixed document.
-    eligible=(broad and bool(intent.fields or intent.unknown) and
-              scope==len(source.full_text) and broad_identity_clear(source,active["course_title"])
-              and _possible_cf_consent(db,actor))
+    # The typed plan already understands ordinary phrasing (including
+    # spelling mistakes) that a natural alias may not. Do not discard a
+    # positively scoped verified grading/credits/other typed answer before
+    # deciding that the question is broad unknown. No lexical fallback,
+    # no widening of source/optional provider admission.
+    typed_fields=tuple(f for f in request.fields if f!="other")
+    if (not result and typed_fields and not request.target
+            and _broad_source_clear(source,active["course_title"])):
+        typed,coverage=structured_assessment(request,rows,{"ready"},course_title=active["course_title"],
+                                              syllabus_ids={str(document)})
+        if (coverage.covered and not coverage.conflicts and
+                _verified_local(typed,rows,source=source,scope_end=scope)):
+            result,covered=typed,coverage.covered
+            requested=tuple(dict.fromkeys((*intent.fields,*typed_fields)))
+            if intent.unknown and not typed_fields:
+                requested+=("other",)
+            # A verified typed field with current source can be useful even
+            # when the model has no capacity. Keep it local, honestly partial.
+            return LocalAssessment("partial",document,requested=requested,covered=covered,
+                                   missing=tuple(f for f in requested if f not in covered),
+                                   result=result,rows=rows,overview_scoped=True)
+    # A single positively proved local grading field is already useful
+    # (including a harmless spelling variant) and needs no external quota.
+    if result and intent.fields==("grading",) and covered==("grading",) and not intent.unknown:
+        return LocalAssessment("partial",document,requested=requested,covered=covered,
+                               result=result,rows=rows,overview_scoped=True)
+    # The local span boundary may be an ordinary lab/schedule heading, not
+    # a conflicting course identity. Actual mixed identifiers and unsafe
+    # source remain hard stops in the independent broad precheck.
+    # Preserve the prior useful local result when every requested field
+    # is already independently covered within a safe current-course prefix.
+    # The relaxed soft-layout broad path is for actual missing evidence,
+    # not an extra model request solely because a later section exists.
+    scoped_local_complete=(bool(result) and scope<len(source.full_text)
+                           and bool(requested) and set(requested)<=set(covered))
+    eligible=(broad and not scoped_local_complete and bool(intent.fields or intent.unknown) and
+              _broad_allowed(db,actor,active,selected,source,body))
     return LocalAssessment("partial" if result else "not_found",document,
               source.fingerprint if eligible else None,eligible,requested,covered,
               tuple(k for k in requested if k not in covered),result,rows if result else (),
@@ -359,14 +451,14 @@ def evaluate_local(db, actor, active, body):
         # conceal unrelated text/instructions in the eventual child input.
         if clean != body.question:
             return LocalAssessment("clarify", document)
-        return _compose_assessment(compose, selected, source, rows, body, locale)
+        return _compose_assessment(compose,selected,source,rows,body,locale,db=db,actor=actor,active=active)
     if clean != body.question and compose_intent(clean) is not None:
         return LocalAssessment("clarify", document)
     common = common_intent(body.question)
     if common is not None:
         if clean != body.question:
             return LocalAssessment("clarify",document)
-        return _common_assessment(common,selected,source,rows,body)
+        return _common_assessment(common,selected,source,rows,body,db=db,actor=actor,active=active)
     if clean != body.question and common_intent(clean) is not None:
         return LocalAssessment("clarify",document)
     local_body = body.model_copy(update={"locale": locale, "question": clean})
@@ -382,7 +474,7 @@ def evaluate_local(db, actor, active, body):
     # New natural generic speech is local-first/CF-only, never a new
     # approximate match against an optional provider intent catalogue.
     if not required and not explicit_overview:
-        natural=_natural_assessment(db,actor,active,selected,source,rows,body,clean,locale)
+        natural=_natural_assessment(db,actor,active,selected,source,rows,body,clean,locale,request)
         if natural is not None:
             return natural
     if (explicit_overview or exact_generic) and not request.fields:

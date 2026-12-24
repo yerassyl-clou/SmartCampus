@@ -25,7 +25,7 @@ const finished={...accepted,state:'completed',error_code:null,next_action:null,
   question:null,user_message_id:user,assistant_message_id:assistant}
 
 async function fixture(page,{outcome='success',off=false,unsupported=false,first=false,consent=true,gate,
-  allowFull=false,probeFailure=false,statusGate,fullOutcome,documentTitle='One syllabus'}={}) {
+  allowFull=false,probeFailure=false,statusGate,fullOutcome,documentTitle='One syllabus',multipleReady=false}={}) {
   let created=!first, receipt, rows=[], currentConsent=consent, probeFailed=probeFailure, fullKey
   const calls={auto:[],local:[],get:[],threads:[],external:[],consent:[],source:0}
   calls.allowProbe=()=>{probeFailed=false}
@@ -106,6 +106,11 @@ async function fixture(page,{outcome='success',off=false,unsupported=false,first
       expect(off||unsupported).toBe(false)
       if (outcome==='disabled-after-probe') return error(404,'auto_turns_disabled')
       if (outcome==='success') {calls.settle('local'); return reply(receipt)}
+      if (outcome==='partial-local') {
+        calls.settle('local')
+        rows[1]={...localReply,text:'Partial local answer. The remaining parts could not be verified.\n'+localReply.text}
+        return reply(receipt)
+      }
       if (outcome==='unseen-pair') {
         calls.settle()
         rows=[]
@@ -120,6 +125,11 @@ async function fixture(page,{outcome='success',off=false,unsupported=false,first
       if (outcome==='no-evidence') {
         receipt={...accepted,question:req.postDataJSON().question,state:'needs_input',route:'none',
           error_code:'auto_no_evidence',next_action:'new_question',budget:'none'}
+        return reply(receipt)
+      }
+      if (outcome==='choose-source') {
+        receipt={...accepted,question:req.postDataJSON().question,state:'needs_input',route:'none',document_id:null,
+          error_code:'auto_source_ambiguous',next_action:'choose_source',budget:'none'}
         return reply(receipt)
       }
       if (outcome==='needs-consent') {
@@ -142,7 +152,8 @@ async function fixture(page,{outcome='success',off=false,unsupported=false,first
       return reply(localReply)
     }
     if (url.pathname.endsWith('/documents')) return reply({items:[{id:doc,title:documentTitle,
-      status:'ready',version:1,is_syllabus:true}],next_cursor:null})
+      status:'ready',version:1,is_syllabus:true},...(multipleReady?[{id:'99999999-9999-4999-8999-999999999999',title:'Another syllabus',
+        status:'ready',version:1,is_syllabus:true}]:[])],next_cursor:null})
     if (url.pathname.endsWith('/source')) { calls.source++; return reply(citation) }
     if (url.pathname.endsWith('/usage')) return reply({used:0,daily_limit:15,
       resets_at:'2026-12-23T00:00:00+05:00',server_time:'2026-12-22T19:00:00+05:00'})
@@ -273,10 +284,11 @@ test('consent absent permits server local evaluation and renders durable typed e
 
 test('explicit local-only preference is frozen in one Auto submission even when Cloudflare is available',async({page})=>{
   const calls=await fixture(page)
-  await expect(page.locator('.sc-v3-status')).toContainText('Automatic search')
+  await expect(page.locator('.sc-v3-status')).toContainText('AI if needed')
   await page.locator('.sc-v3-status').click()
   await page.getByRole('button',{name:'Use only local search'}).click()
   await page.keyboard.press('Escape')
+  await expect(page.locator('.sc-v3-status')).toContainText('Local search')
   await ask(page)
   await expect(page.getByText(localReply.text,{exact:true})).toBeVisible()
   expect(calls.auto).toHaveLength(1)
@@ -568,5 +580,71 @@ test('a known unverified Full AI answer and missing local fallback show one trut
   await expect(editor(page)).toBeEditable()
   expect(calls.external).toHaveLength(1)
   expect(calls.auto).toHaveLength(0)
+  expect(calls.local).toHaveLength(0)
+})
+
+for (const outcome of ['choose-source','no-evidence']) {
+  test(`one ready source · ${outcome} is truthful and never retries after reload`,async({page})=>{
+    const calls=await fixture(page,{outcome,consent:false,allowFull:true})
+    await ask(page)
+    const alert=bubble(page).getByRole('alert')
+    await expect(alert).toContainText(outcome==='choose-source'?'The material could not be matched':'selected material')
+    await expect(alert).toContainText('The question was not resent.')
+    await expect(alert).not.toContainText('Choose the exact syllabus')
+    await expect(alert).not.toContainText('choosing a course material')
+    expect(calls.auto).toHaveLength(1)
+    expect(calls.auto[0].body.document_id).toBe(doc)
+    expect(calls.external).toHaveLength(0)
+    expect(calls.local).toHaveLength(0)
+    await page.reload()
+    await expect(alert).toContainText(outcome==='choose-source'?'The material could not be matched':'selected material')
+    expect(calls.auto).toHaveLength(1)
+    expect(calls.external).toHaveLength(0)
+    expect(calls.local).toHaveLength(0)
+  })
+}
+
+test('Auto status never presents external request count as local/Auto balance',async({page})=>{
+  const calls=await fixture(page)
+  const status=page.locator('.sc-v3-status')
+  await expect(status).toContainText('AI if needed')
+  await expect(status.locator('small')).toHaveCount(0)
+  await status.click()
+  await expect(page.getByRole('dialog')).toContainText('AI today · 0 of 15')
+  await page.getByRole('dialog').getByRole('button',{name:'Close'}).click()
+  await answerMode(page).selectOption('full')
+  await expect(status.locator('small')).toHaveText('0/15')
+  await expect(status.locator('small')).toHaveAttribute('aria-label','External AI requests used today: 0/15')
+  await answerMode(page).selectOption('auto')
+  await expect(status.locator('small')).toHaveCount(0)
+  expect(calls.auto).toHaveLength(0)
+  expect(calls.external).toHaveLength(0)
+  expect(calls.local).toHaveLength(0)
+})
+
+
+test('two ready sources with no binding still request an actual source selection',async({page})=>{
+  const calls=await fixture(page,{outcome:'choose-source',multipleReady:true})
+  await ask(page)
+  await expect(bubble(page).getByRole('alert')).toContainText('Choose the exact syllabus')
+  expect(calls.auto).toHaveLength(1)
+  expect(calls.auto[0].body.document_id).toBeUndefined()
+  expect(calls.external).toHaveLength(0)
+  expect(calls.local).toHaveLength(0)
+})
+
+test('a completed partial local answer is rendered as the canonical pair rather than a terminal alert',async({page})=>{
+  const calls=await fixture(page,{outcome:'partial-local',consent:false})
+  await ask(page)
+  await expect(page.locator('.sc-chat-transcript > li[data-role=assistant]')).toContainText('Partial local answer.')
+  await expect(page.locator('.sc-chat-transcript > li[data-role=assistant]')).toContainText(localReply.text)
+  await expect(page.locator('.sc-chat-sources button')).toHaveCount(1)
+  await expect(bubble(page)).toHaveCount(0)
+  await page.reload()
+  await expect(page.locator('.sc-chat-transcript > li')).toHaveCount(2)
+  await expect(page.locator('.sc-chat-transcript > li[data-role=assistant]')).toContainText(localReply.text)
+  await expect(bubble(page)).toHaveCount(0)
+  expect(calls.auto).toHaveLength(1)
+  expect(calls.external).toHaveLength(0)
   expect(calls.local).toHaveLength(0)
 })

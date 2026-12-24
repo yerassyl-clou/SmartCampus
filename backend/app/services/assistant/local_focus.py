@@ -96,6 +96,15 @@ _SUBORDINATE_HEAD = re.compile(
     r"(?:[.)]|\s*(?:[|:–—-]|\s)\s*[^\r\n]{0,120})?$",re.I)
 
 def _code_header(line):
+    # Native assessment cells may flatten to "Project | 35". The
+    # existing course-code regex treats that as PROJECT35, cutting off
+    # otherwise verified adjacent grade rows. A known exact assessment
+    # label + pipe + numeric value is not a course identifier. Unknown
+    # labels and any trailing title still pass the original code scanner.
+    from ..grading import _GRADE_LABELS
+    if row:=re.fullmatch(r"([^|]+)\s*\|\s*[0-9]+(?:[.,][0-9]+)?\s*%?",line):
+        if row[1].strip().casefold() in _GRADE_LABELS:
+            return None
     m=_COURSE_CODE_HEAD.fullmatch(line)
     if not m or m["letters"].casefold() in _NOT_COURSE_CODE:
         return None

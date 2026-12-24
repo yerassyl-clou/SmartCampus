@@ -21,7 +21,7 @@ _SPLIT = re.compile(r"[?!;\n]+|,\s*|\s+(?:and|also|и|а также|және|т�
     r"what\b|how\b|when\b|which\b|is\b|are\b|explain\s+(?:the\s+)?(?:grading|assessment)\b|the\s+(?:topics|grading|attendance)\b|"
     r"topics\b|grading\b|attendance\b|deadlines?\b|"
     r"что\b|как\b|каки[ехя]\b|сколько\b|когда\b|объясни(?:те)?\s+(?:критерии|систему|правила)\s+оцен\w*|тем[ыа]\b|"
-    r"разбалловк|оцениван|посещаемост|дедлайн|"
+    r"разбалл?овк|оцениван|посещаемост|дедлайн|"
     r"қандай\b|қалай\b|қанша\b|қашан\b|тақырып|бағалау|қатысу)",re.I)
 _FOREIGN = re.compile(
     r"\b(?:another|other|different|foreign|unrelated|prerequisite|sample|obsolete)\s+"
@@ -63,7 +63,7 @@ _FIELDS = {
      r"объясни(?:те)?\s+(?:критерии|систему|правила)\s+оценивани\w*",
      r"бағалау\s+критерийлерін\s+түсіндір(?:іңіз)?",
      rf"(?:how\s+(?:is|are|do)\s+(?:(?:the|this|my|our|final|overall|course)\s+)*(?:grade|grades|points|score|course|assessment)\s+(?:calculated|distributed|graded|determined|assessed|counted)|(?:how\s+(?:is|are)\s+)?(?:this|the)\s+course\s+(?:graded|assessed)|what(?:'s| is| are)\s+(?:the\s+)?(?:grading|assessment|grade|points)\s+(?:breakdown|criteria|system|weights)|(?:grading|grade|assessment)\s*(?:breakdown|system|criteria|weights)?|how\s+to\s+(?:get|earn)\s+(?:the\s+)?(?:maximum|full)\s+(?:points|score|grade))(?:\s+(?:in|for)\s+{_COURSE})?",
-     rf"(?:как\s+(?:рассчитыва\w*|выставля\w*|счита\w*|формиру\w*|складыва\w*)\s+(?:итогов\w*\s+|финальн\w*\s+|общ\w*\s+)?(?:балл\w*|оценк\w*|результат\w*)|как\s+(?:распределя\w*|начисля\w*)\s+балл\w*|как\s+оценива\w*\s+{_COURSE_RU}|(?:какая\s+)?(?:разбалловка|оценивани\w*|распределение баллов|система оценивания)(?:\s+по\s+{_COURSE_RU})?|что\s+мне\s+нужно\s+сделать\s+чтобы\s+получить\s+максимальн\w*\s+балл\w*|как\s+(?:набрать|получить)\s+максимальн\w*\s+балл\w*)(?:\s+по\s+{_COURSE_RU})?",
+     rf"(?:как\s+(?:рассчитыва\w*|выставля\w*|счита\w*|формиру\w*|складыва\w*)\s+(?:итогов\w*\s+|финальн\w*\s+|общ\w*\s+)?(?:балл\w*|оценк\w*|результат\w*)|как\s+(?:распределя\w*|начисля\w*)\s+балл\w*|как\s+оценива\w*\s+{_COURSE_RU}|(?:какая\s+)?(?:разбалл?овка|оценивани\w*|распределение баллов|система оценивания)(?:\s+по\s+{_COURSE_RU})?|что\s+мне\s+нужно\s+сделать\s+чтобы\s+получить\s+максимальн\w*\s+балл\w*|как\s+(?:набрать|получить)\s+максимальн\w*\s+балл\w*)(?:\s+по\s+{_COURSE_RU})?",
      rf"(?:{_COURSE_KK}\s+қалай\s+бағаланады|{_COURSE_KK}\s+бағалау\s+жүйесі(?:н)?(?:\s+(?:түсіндір(?:іңіз)?|қандай))?|балл\w*\s+қалай\s+(?:есептеледі|бөлінеді)|бағалау(?:\s+жүйесі)?)",
  ),
  "deadlines":_rx(
