@@ -33,6 +33,63 @@ from .timing import CANONICAL_CF_REQUEST_SECONDS
 
 GATE="SMARTCAMPUS_AUTO_PUBLIC_ROUTING"
 MODE="reviewed-public-fallback-v1"
+# The common selector can be on for another reviewed public lane. It must
+# never implicitly opt Auto into AxForge. The dedicated public gate, signed
+# scope, consent and native writer checks remain independently mandatory.
+AUTO_GATE="SMARTCAMPUS_AUTO_AXFORGE_FALLBACK"
+AUTO_MODE="reviewed-public-axforge-v1"
+
+
+def auto_enabled(env):
+    return (env.get(GATE)==MODE and env.get(AUTO_GATE)==AUTO_MODE
+            and env.get("VERCEL")=="1"
+            and env.get("VERCEL_ENV")==env.get("VERCEL_TARGET_ENV")=="production")
+
+
+# Read only: an uninstalled/partially installed held bridge is a known
+# pre-claim skip, not a stranded generating parent. This check grants no
+# authority. The exact native claim, mark and wire fences still decide.
+_BRIDGE_READY_SQL="""
+SELECT (
+    NOT EXISTS (
+        SELECT 1 FROM (VALUES
+            ('smartcampus_private.claim_auto_axforge_public(uuid,uuid,uuid,uuid,text,text,uuid,text,text,text,text,text,jsonb)'),
+            ('smartcampus_private.auto_axforge_parent_current(uuid)'),
+            ('smartcampus_private.auto_axforge_prior_admission(uuid,jsonb)'),
+            ('smartcampus_private.auto_axforge_mark_public(uuid,jsonb,text,integer,integer)'),
+            ('smartcampus_private.close_auto_axforge_local(uuid)'),
+            ('smartcampus_private.cancel_axforge_public_unmarked(uuid,jsonb)'),
+            ('smartcampus_private.live_axforge_public(uuid,uuid,jsonb,text)'),
+            ('smartcampus_private.settle_axforge_public(uuid,uuid,text,integer,integer,integer)'),
+            ('smartcampus_private.public_axforge_publication_scope(uuid,uuid,jsonb,text)'),
+            ('smartcampus_private.complete_axforge_public(uuid,uuid,uuid,jsonb,text,text,integer,integer,integer)')
+        ) v(signature)
+        LEFT JOIN pg_catalog.pg_proc p ON p.oid=pg_catalog.to_regprocedure(v.signature)
+        WHERE p.oid IS NULL OR NOT coalesce(pg_catalog.has_function_privilege(p.oid,'EXECUTE'),false)
+    ) AND NOT EXISTS (
+        SELECT 1 FROM (VALUES
+            ('smartcampus_private.assistant_operations','auto_public_bridge_success','check_success'),
+            ('smartcampus_private.assistant_operations','auto_public_bridge_cf_retired','no_cf_reopen'),
+            ('smartcampus_private.assistant_attempts','auto_public_bridge_no_cf_attempt','no_cf_attempt'),
+            ('smartcampus_private.axp_charge','auto_public_bridge_mark','check_mark'),
+            ('smartcampus_private.auto_chat_turns','auto_public_bridge_local_guard','parent_update'),
+            ('smartcampus_private.auto_chat_turns','auto_public_bridge_external_parent','check_parent_external'),
+            ('smartcampus_private.auto_chat_turns','auto_public_bridge_question_pin','keep_question'),
+            ('sc_auto_public_bridge.turn','auto_public_bridge_local_close','check_local_close')
+        ) v(relation_name,trigger_name,function_name)
+        WHERE NOT EXISTS (
+            SELECT 1 FROM pg_catalog.pg_trigger t
+            JOIN pg_catalog.pg_class c ON c.oid=t.tgrelid
+            JOIN pg_catalog.pg_namespace n ON n.oid=c.relnamespace
+            JOIN pg_catalog.pg_proc f ON f.oid=t.tgfoid
+            JOIN pg_catalog.pg_namespace fn ON fn.oid=f.pronamespace
+            WHERE fn.nspname='sc_auto_public_bridge' AND f.proname=v.function_name
+              AND n.nspname||'.'||c.relname=v.relation_name
+              AND t.tgname=v.trigger_name AND t.tgenabled IN ('O','A')
+        )
+    )
+) AS ok
+"""
 SKIP_CODES=frozenset(("assistant_disabled","assistant_unavailable","assistant_provider_limit",
                       "assistant_provider_minute_limit","assistant_provider_daily_limit","assistant_personal_budget_limit"))
 _INTENTS={"overview":"summary","outline":"summary","objective":"objective",
@@ -59,14 +116,14 @@ class AutoPublicWriter(PGPublicWriter):
         self.pin,self.payload,self.body,self.parent_key=pin,payload,body,parent_key
 
     def _parent_current(self,db):
-        if self.s.env.get(GATE)!=MODE:
+        if not auto_enabled(self.s.env):
             return False
         row=db.execute("SELECT smartcampus_private.auto_axforge_parent_current(%s) AS ok",
                        (self.source.operation,)).fetchone()
         return row=={"ok":True}
 
     async def prior_admission(self,source):
-        if self.s.env.get(GATE)!=MODE or source is not self.source or not self.s.positive_enabled():
+        if not auto_enabled(self.s.env) or source is not self.source or not self.s.positive_enabled():
             return PriorAdmission("unavailable",self.source.operation)
         row=await run_in_threadpool(self.s.one,self.actor,
             "SELECT smartcampus_private.auto_axforge_prior_admission(%s,%s) AS state",
@@ -74,7 +131,7 @@ class AutoPublicWriter(PGPublicWriter):
         return PriorAdmission(_value(row,"state"),source.operation)
 
     async def mark_public(self,source,grant,wire):
-        if (self.s.env.get(GATE)!=MODE or not self.s.positive_enabled() or source is not self.source
+        if (not auto_enabled(self.s.env) or not self.s.positive_enabled() or source is not self.source
                 or grant is not self.x.grant or wire!=self.wire):
             return "route_unverified"
         row=await run_in_threadpool(self.s.one,self.actor,
@@ -86,7 +143,7 @@ class AutoPublicWriter(PGPublicWriter):
                       grant.approval_sha,row["launch_not_after"])
 
     async def live_public(self,source,grant,mark):
-        if self.s.env.get(GATE)!=MODE:
+        if not auto_enabled(self.s.env):
             return False
         # Exact native live_axforge_public now checks bridge + actual wire
         # authorization inside one committed transaction, for all callers.
@@ -104,6 +161,28 @@ class AutoPublicWriter(PGPublicWriter):
         with bind_auto_source(p):
             return _persist_verified(db,actor=self.actor,key=p.child,thread=p.thread,payload=self.payload,
                                      source=live,checked=checked,witnessed_metadata=True)
+
+    def record_uncertain_parent(self):
+        """Best-effort status only after native uncertainty was committed.
+
+        No settlement retry, message, quota mutation or fallback writer.
+        The existing native parent trigger independently requires the linked
+        Ax operation to be uncertain. A lost status commit is still HELD.
+        """
+        p=self.pin
+        with self.s.tx(self.actor,consent=False) as db:
+            db.execute("SET LOCAL statement_timeout='1400ms'")
+            changed=db.execute("""UPDATE smartcampus_private.auto_chat_turns
+                SET state='uncertain',error_code='assistant_delivery_uncertain',
+                    next_action='check_status',budget='unknown'
+                WHERE owner_key=%s AND id=%s AND thread_id=%s AND child_key=%s
+                  AND document_id=%s AND source_fingerprint=%s AND child_fingerprint=%s
+                  AND request_key=%s AND fingerprint=%s
+                  AND state='generating' AND route='external' AND question IS NOT NULL
+                  AND user_message_id IS NULL AND assistant_message_id IS NULL""",
+                (p.owner,p.turn,p.thread,p.child,p.document,p.source_fingerprint,
+                 p.child_fingerprint,self.parent_key,_fp(p.thread,self.body)))
+            return changed.rowcount==1
 
     def close_local(self):
         """Native terminal proof + same-source local assessment in one tx.
@@ -152,10 +231,10 @@ class AutoPublicWriter(PGPublicWriter):
 
 
 async def attempt(service,actor,pin,payload,body,parent_key,error):
-    if error not in SKIP_CODES or not _body_matches(pin,payload,body,parent_key):
+    if error not in SKIP_CODES or not _body_matches(pin,payload,body,parent_key) or str(pin.owner)!=str(actor):
         return Decision.HELD
     intent=public_intent(payload)
-    if intent is None or service.env.get(GATE)!=MODE or not service.positive_enabled():
+    if intent is None or not auto_enabled(service.env) or not service.positive_enabled():
         return Decision.LOCAL_ALLOWED
     started=service.mono()
     entry=request_start_monotonic.get()
@@ -177,7 +256,12 @@ async def attempt(service,actor,pin,payload,body,parent_key,error):
                                  long_budget_verified=enable_long)
         if wire is None or deadline-service.mono()<wire.response_seconds+4:
             return Decision.LOCAL_ALLOWED
-        if not service.positive_enabled() or service.env.get(GATE)!=MODE:
+        if not service.positive_enabled() or not auto_enabled(service.env):
+            return Decision.LOCAL_ALLOWED
+        ready=await run_in_threadpool(service.one,actor,_BRIDGE_READY_SQL,(),consent=True)
+        if (type(ready) is not dict or ready.get("ok") is not True
+                or not auto_enabled(service.env) or not service.positive_enabled()
+                or deadline-service.mono()<wire.response_seconds+4):
             return Decision.LOCAL_ALLOWED
         # Atomic native bridge, exact same Auto owner/thread/source/request,
         # older CF receipt retained, no Gemini or other prior debit/hold.
@@ -203,13 +287,19 @@ async def attempt(service,actor,pin,payload,body,parent_key,error):
         writer=AutoPublicWriter(service,actor,key,source,x,wire,intent,payload.locale,deadline,
               pin=pin,payload=payload,body=body,parent_key=parent_key)
         def platform_current(*_):
-            return (service.env.get(GATE)==MODE and service.platform(x.identity) is True
+            return (auto_enabled(service.env) and service.platform(x.identity) is True
                     and service.now()<min(x.guard["base_expires"],x.guard["ax_expires"]))
         outcome=await deliver_public(service.env,source,x.grant,intent=intent,language=payload.locale,
             native=writer,platform_current=platform_current,request_deadline=deadline,
             long_budget_verified=enable_long,clock=service.now,mono=service.mono)
         if type(outcome) is PublicOutcome and outcome.result in ("grounded","partial"):
             return Decision.COMMITTED  # canonical history/parent witness already committed
+        if type(outcome) is PublicOutcome and outcome.result=="uncertain":
+            # Native finish acknowledged the retained unknown charge. Report
+            # that immediately rather than keeping a spinner until expiry.
+            # Neither this status write nor any failure may reopen delivery.
+            await run_in_threadpool(writer.record_uncertain_parent)
+            return Decision.HELD
         if type(outcome) is PublicOutcome and (writer.local_terminal in (KNOWN_INVALID,KNOWN_CANCELLED)
                 or outcome.result=="discarded"):
             if await run_in_threadpool(writer.close_local):
@@ -222,8 +312,7 @@ async def attempt(service,actor,pin,payload,body,parent_key,error):
 def try_main_axforge(*,actor,pin,payload,body,parent_key,error):
     # Synchronous FastAPI worker; anyio from_thread preserves request ContextVars.
     # Never start a separate browser/client request or retry after ambiguous ACK.
-    if (os.getenv(GATE)!=MODE or os.getenv("VERCEL")!="1" or os.getenv("VERCEL_ENV")!="production"
-            or os.getenv("VERCEL_TARGET_ENV")!="production" or error not in SKIP_CODES
+    if (not auto_enabled(os.environ) or error not in SKIP_CODES
             or public_intent(payload) is None):
         return Decision.LOCAL_ALLOWED
     try:
