@@ -1920,7 +1920,8 @@ def _focused_stale_section(full_text: str) -> bool:
     return False
 
 
-def _focused_neighbors_clear(snapshot: FullSyllabusContext, index: int, start: int, end: int) -> bool:
+def _focused_neighbors_clear(snapshot: FullSyllabusContext, index: int, start: int, end: int, *,
+                             following_limit: int | None = None) -> bool:
     """Read exact stored neighbors on each side, including across chunk boundaries."""
     full = snapshot.full_text
     span = snapshot.spans[index]
@@ -1932,6 +1933,12 @@ def _focused_neighbors_clear(snapshot: FullSyllabusContext, index: int, start: i
     if full[line_start:line_end].strip() != full[first:last]:
         return False  # The span's visible line fragment is not the full stored line.
 
+    # A caller may supply an independently established standalone forward
+    # section boundary, never a truncated current line or preceding bound.
+    if following_limit is not None and (not line_end<following_limit<=len(full)
+            or full[following_limit-1]!="\n"):
+        return False
+    upper=len(full) if following_limit is None else following_limit
     before, cursor = [], line_start - 1
     while cursor >= 0 and len(before) < 2:
         prior = full.rfind("\n", 0, cursor)
@@ -1940,10 +1947,12 @@ def _focused_neighbors_clear(snapshot: FullSyllabusContext, index: int, start: i
             before.append(line)
         cursor = prior
     after, cursor = [], line_end + 1
-    while cursor < len(full) and len(after) < 2:
+    while cursor < upper and len(after) < 2:
         following = full.find("\n", cursor)
         if following < 0:
             following = len(full)
+        if following > upper:
+            return False  # never truncate a physical neighbor
         line = full[cursor:following]
         if line.strip():
             after.append(line)
