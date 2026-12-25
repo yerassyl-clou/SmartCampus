@@ -1,4 +1,5 @@
-import React,{useEffect,useRef,useState} from 'react'
+import React from 'react'
+import {useGeminiReadiness} from './useGeminiReadiness.js'
 import {Action} from '../../app/components.jsx'
 
 const labels={
@@ -12,44 +13,28 @@ const prompts={
   kk:['Пәннің бағалау жүйесі?','Пәннің мазмұнын түсіндір.','Осы силлабусты қысқаша сипатта: пәннің мақсаты, ұпайлардың бөлінуі, тапсыру мерзімі және қорытынды тапсырма.'],
 }
 const suggestionLabel={en:'Auto questions (Gemini only when eligible)',ru:'Вопросы Auto (Gemini только при допуске)',kk:'Auto сұрақтары (Gemini тек рұқсат етілсе)'}
-export function GeminiPrivacy({client,locale,locked=false,draftLocked=false,wireEnabled=false,onChooseQuestion}) {
+export function GeminiPrivacy({client,locale,locked=false,draftLocked=false,wireEnabled=false,onChooseQuestion,readiness}) {
   const t=labels[locale]||labels.en
-  const [state,setState]=useState(null),[error,setError]=useState(false),[busy,setBusy]=useState(false)
-  const req=useRef(null),intent=useRef(null)
-  const ready=state?.ready===true && wireEnabled===true
-  async function read() {
-    req.current?.abort()
-    const c=new AbortController();req.current=c
-    setError(false)
-    try { const next=await client.geminiPrivacy({signal:c.signal});if (!c.signal.aborted)setState(next) }
-    catch { if (!c.signal.aborted)setError(true) }
-  }
-  // With wire off, the privacy disclosure remains visible but loads only when
-  // opened. A dormant provider adds no login/chat startup request.
-  useEffect(()=>{setState(null);setError(false);setBusy(false);intent.current=null;if(wireEnabled)read();return()=>req.current?.abort()},[client])
-  async function change(accepted) {
-    if (busy || !state || (accepted && (locked||!ready)) || (!accepted&&!state.accepted)) return
-    setBusy(true);setError(false)
-    req.current?.abort()
-    const c=new AbortController();req.current=c
-    if (!intent.current || intent.current.accepted!==accepted || intent.current.revision!==state.revision)
-      intent.current={accepted,revision:state.revision,key:crypto.randomUUID()}
-    try {
-      const next=await client.geminiConsent(accepted,{idempotencyKey:intent.current.key,expectedRevision:intent.current.revision,signal:c.signal})
-      if (!c.signal.aborted) {setState(next);intent.current=null}
-    } catch {if (!c.signal.aborted)setError(true)}
-    finally {if (req.current===c&&!c.signal.aborted)setBusy(false)}
-  }
-  return <details onToggle={event=>{if(event.currentTarget.open&&!busy&&(!ready||error))read()}}>
+  // Standalone privacy-only entry points retain lazy reading. The course
+  // chat supplies its one shared, scope-scoped readiness view instead.
+  const standalone=useGeminiReadiness({client,scope:client,discover:!readiness&&wireEnabled})
+  const view=readiness||standalone
+  const {state,error,busy,checking,read,change}=view
+  const ready=view.ready&&wireEnabled===true
+  const checkingText={en:'Checking Gemini readiness…',ru:'Проверяем доступность Gemini…',kk:'Gemini қолжетімділігі тексерілуде…'}[locale]||'Checking Gemini readiness…'
+  const withdrawalText={en:'Withdrawal is not confirmed. No new Gemini request is permitted until checked.',ru:'Отзыв не подтверждён. Новые запросы Gemini недопустимы до проверки.',kk:'Келісімді қайтару расталмады. Тексеру аяқталғанша жаңа Gemini сұрауларына рұқсат жоқ.'}[locale]||'Withdrawal is not confirmed.'
+  return <details onToggle={event=>{if(event.currentTarget.open&&!busy&&!checking&&(!state||error||!wireEnabled))read()}}>
     <summary>{t[0]}</summary>
+    {checking&&<p role="status">{checkingText}</p>}
+    {state?.withdrawalUnconfirmed&&<p role="status">{withdrawalText}</p>}
     {error&&<p role="status">{t[6]} <Action type="button" disabled={busy} onClick={read}>{t[7]}</Action></p>}
     {state&&<>
       <p lang={locale}>{state.text[locale]||state.text.en}</p>
       <p role="status">{state.accepted?t[3]:t[4]}</p>
-      {!ready&&<p>{t[5]}</p>}
+      {!ready&&!checking&&!busy&&<p>{t[5]}</p>}
       {state.accepted
         ? <Action type="button" disabled={busy} onClick={()=>change(false)}>{t[2]}</Action>
-        : ready&&<Action type="button" disabled={busy||locked} onClick={()=>change(true)}>{t[1]}</Action>}
+        : ready&&<Action type="button" disabled={busy||locked||!ready} onClick={()=>change(true)}>{t[1]}</Action>}
       {ready&&state.accepted&&onChooseQuestion&&<div>
         <p>{suggestionLabel[locale]||suggestionLabel.en}</p>
         {(prompts[locale]||prompts.en).map(q=><Action key={q} type="button" disabled={locked||draftLocked||busy}
