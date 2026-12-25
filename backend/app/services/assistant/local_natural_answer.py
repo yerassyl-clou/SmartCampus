@@ -525,6 +525,9 @@ def _grading_block(source,locale,course_title,*,allow_partial=False,incomplete_f
         answer=local_current_percent_answer(source,locale,course_title,allow_partial=allow_partial,
                                             incomplete_fields=incomplete_fields,
                                             complete_percent_fields=complete_percent_fields)
+    if answer is None and course_title and allow_partial:
+        from .local_legacy_pdf_grade import legacy_pdf_grade_partial
+        answer=legacy_pdf_grade_partial(source,locale,course_title,incomplete_fields=incomplete_fields)
     return answer
 
 
