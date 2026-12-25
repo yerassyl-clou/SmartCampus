@@ -61,7 +61,7 @@ def native(db,name,args):
     return one(db,"select smartcampus_private.main_gemini_"+name+"("+",".join(["%s"]*len(args))+")",args)
 
 
-def standing_fixture(db,expected):
+def standing_fixture(db,expected,owner_static=False):
     """Independent synthetic static registration + actual short CF day."""
     from app.services.assistant import release_scope_v2 as v2
     ops=DB/"operations"
@@ -74,7 +74,7 @@ def standing_fixture(db,expected):
     digest=lambda v:sha256(v.encode()).hexdigest()
     now=int(time.time())-1
     issue=Ed25519PrivateKey.generate();revoke=Ed25519PrivateKey.generate()
-    keys={"fixture-issue":PinnedPublicKey("issue",issue.public_key(),now-20,now+1800),
+    keys={"fixture-issue":PinnedPublicKey("issue",issue.public_key(),now-(3*86400 if owner_static else 20),now+(30*86400 if owner_static else 1800)),
           "fixture-revoke":PinnedPublicKey("revoke",revoke.public_key(),now-20,now+1800)}
     def signed(purpose,key):
         claim=dict(schema=2,purpose=purpose,iss=v2.ISSUER,aud=v2._AUD[purpose],sub=expected.subject,
@@ -119,8 +119,9 @@ def standing_fixture(db,expected):
     return static,issue,keys,expiry
 
 
-def scenario(db,dsn,standing=False):
+def scenario(db,dsn,standing=False,owner_static=False):
     global WIRE,REF,QUOTE,TEXT,QHASH
+    assert not owner_static or standing
     if standing:
         QUOTE="COURSE ASSESSMENT CRITERIA\nQuizzes | 35%\nFinal examination: Project | 25%"
         TEXT=sha256(QUOTE.encode()).hexdigest();QHASH=sha256((LOC+"\0"+QUOTE).encode()).hexdigest()
@@ -152,7 +153,7 @@ def scenario(db,dsn,standing=False):
         for c in users:c["iss"]=issuer
         expected=DeploymentIdentity("team_fixture123","prj_fixture123",DEPLOY,"smartcampus-backend-abcdefghi-yerassyl-clous-projects.vercel.app",
             "1234567","main",SRC,REF,pre,str(uuid4()),"fixture")
-        static,signing_key,standing_keys,cf_expiry=standing_fixture(db,expected)
+        static,signing_key,standing_keys,cf_expiry=standing_fixture(db,expected,owner_static=owner_static)
     else:
         db.execute("update smartcampus_private.assistant_config set rollout='all'")
         db.execute("insert into smartcampus_private.assistant_release_approvals(deployment_id,purpose,sequence,capsule) values(%s,'issue',1,'aw.Yg.Yw'),(%s,'revoke',1,'aw.Yg.Yw')",(DEPLOY,DEPLOY))
@@ -161,6 +162,8 @@ def scenario(db,dsn,standing=False):
     if standing:
         db.execute("set smartcampus.gemini_main_standing_v2_install_ref='xfixvobhhzdvxajjwjlj'")
         db.execute((DB/"operations/gemini_main_standing_v2_held.sql").read_text())
+        db.execute("set smartcampus.gemini_owner_static_install_ref='xfixvobhhzdvxajjwjlj'")
+        db.execute((DB/"operations/gemini_main_owner_static_held.sql").read_text())
         time.sleep(max(0,cf_expiry-time.time()+0.1))
         assert one(db,"select valid_until<=clock_timestamp() from smartcampus_personal.activation")
         role(db,users[0])
@@ -205,7 +208,8 @@ def scenario(db,dsn,standing=False):
         assert one(db,"select has_function_privilege(%s,'smartcampus_private.main_gemini_consent_receipt(text,boolean,uuid,bigint)','EXECUTE')",(r,))==(r=="smartcampus_workspace_api")
         assert one(db,"select has_function_privilege(%s,'smartcampus_private.main_gemini_scope(uuid,uuid,uuid,uuid,text,text,jsonb)','EXECUTE')",(r,))==(r=="smartcampus_workspace_api")
     now=one(db,"select floor(extract(epoch from clock_timestamp()))::bigint")
-    expiry=now+500
+    expiry=now+(7*86400 if owner_static else 500)
+    initial=now-(2*86400 if owner_static else 0)
     frontend="dpl_GeminiFrontendFixture1"; frontend_sha="c"*40
     original_projection=[dict(ordinal=1,topic="grading",chunk_index=0,locator=LOC,start=0,end=len(QUOTE),hash=QHASH)]
     projection=ga.projection_pin(original_projection)
@@ -215,16 +219,18 @@ def scenario(db,dsn,standing=False):
     manifest={**ga.FIXED, "project_pin":"1"*64,"credential_pin":"2"*64,
         "eligibility_evidence_pin":"3"*64,"quota_evidence_pin":"4"*64,"preview_fence_evidence_pin":"5"*64,
         "region_edge_evidence_pin":"6"*64,"region_key_pin":"7"*64,"frontend_deployment":frontend,
-        "frontend_sha":frontend_sha,"cohort_authority":"e"*64,"opening_epoch":now,
-        "opening_day":datetime.fromtimestamp(now,__import__("zoneinfo").ZoneInfo("America/Los_Angeles")).date().isoformat(),
+        "frontend_sha":frontend_sha,"cohort_authority":"e"*64,"opening_epoch":initial,
+        "opening_day":datetime.fromtimestamp(initial,__import__("zoneinfo").ZoneInfo("America/Los_Angeles")).date().isoformat(),
         "opening_used_upper":0,"catalog":[dict(source_sha=ORIG,text_sha=TEXT,rights_pin="4"*64,projection_pin=projection)],
         "canonical_issue":1,"canonical_revoke":1}
     if standing:manifest.update(schema="gemini-main-free-public-excerpts-v3-standing",**static.manifest_fields())
+    if owner_static:manifest.update(schema=ga.OWNER_STATIC_SCHEMA,**ga.OWNER_STATIC_FIXED,owner_scope_pin="b"*64,
+        initial_checked_epoch=initial,static_valid_until_epoch=expiry)
     raw=ga.canonical(manifest);manifest_sha=sha256(raw.encode("ascii")).hexdigest()
     key=signing_key or Ed25519PrivateKey.generate();keys=standing_keys or {"fixture-issue":PinnedPublicKey("issue",key.public_key(),now-10,now+600)}
-    claims=dict(iss=ga.ISSUER,aud=ga.STANDING_AUDIENCE if standing else ga.AUDIENCE,sub=expected.subject,iat=now,nbf=now,exp=expiry,jti=str(uuid4()),schema=1,
+    claims=dict(iss=ga.ISSUER,aud=ga.OWNER_STATIC_AUDIENCE if owner_static else ga.STANDING_AUDIENCE if standing else ga.AUDIENCE,sub=expected.subject,iat=initial,nbf=initial,exp=expiry,jti=str(uuid4()),schema=1,
         purpose=ga.PURPOSE,sequence=1,target=expected.target_claim(),review_ref="fixture",manifest_sha256=manifest_sha)
-    capsule=jwt.encode(claims,key,algorithm="EdDSA",headers={"typ":ga.STANDING_TYPE if standing else ga.TYPE,"kid":"fixture-issue"})
+    capsule=jwt.encode(claims,key,algorithm="EdDSA",headers={"typ":ga.OWNER_STATIC_TYPE if owner_static else ga.STANDING_TYPE if standing else ga.TYPE,"kid":"fixture-issue"})
     capsule_sha=sha256(capsule.encode("ascii")).hexdigest()
     grant=ga.verify_grant(dict(sequence=1,disabled=False,capsule=capsule,manifest=raw),expected=expected,
                           release=release,public_keys=keys,now=now)
@@ -234,13 +240,26 @@ def scenario(db,dsn,standing=False):
     base_target=dict(deployment=DEPLOY,sha=SRC,db=REF,issue=1,revoke=1,expires=expiry,
                      provider_seq=1,provider_manifest=manifest_sha,provider_capsule=capsule_sha)
     if standing:base_target["standing"]=static.native()
-    db.execute("""insert into sc_gemini_main.project(singleton,project_pin,credential_pin,approval_pin,deployment,source_sha,db_ref,issue_seq,revoke_seq,enabled,
-    whole_client_adult_professional_verified,free_unbilled_verified,single_project_writer_verified,prior_usage_reconciled,terms_version,
-    checked_at,valid_until,opened_at,opening_day,opening_used_upper,opening_65s_quiet_verified)
-    values(true,%s,%s,%s,%s,%s,%s,1,1,true,true,true,true,true,'google-gemini-api-2026-03-23',
-    now(),now()+interval '9 minutes',to_timestamp(%s),(to_timestamp(%s) at time zone 'America/Los_Angeles')::date,0,true)""",
-    ("1"*64,"2"*64,manifest_sha,DEPLOY,SRC,REF,now,now))
-    db.execute("insert into sc_gemini_main.edition values(%s,%s,%s,%s,true,now()+interval '9 minutes',null)",(ORIG,TEXT,"4"*64,projection))
+    if owner_static:
+        db.execute("""insert into sc_gemini_main.project(singleton,project_pin,credential_pin,approval_pin,deployment,source_sha,db_ref,issue_seq,revoke_seq,enabled,
+        whole_client_adult_professional_verified,free_unbilled_verified,single_project_writer_verified,prior_usage_reconciled,terms_version,
+        checked_at,valid_until,opened_at,opening_day,opening_used_upper,opening_65s_quiet_verified,owner_static_admission)
+        values(true,%s,%s,%s,%s,%s,%s,1,1,true,true,true,true,true,'google-gemini-api-2026-03-23',
+        to_timestamp(%s),to_timestamp(%s),to_timestamp(%s),(to_timestamp(%s) at time zone 'America/Los_Angeles')::date,0,true,true)""",
+        ("1"*64,"2"*64,manifest_sha,DEPLOY,SRC,REF,initial,expiry,initial,initial))
+        assert one(db,"select checked_at<now()-interval '24 hours' and valid_until>now()+interval '1 day' from sc_gemini_main.project")
+        adult.bad(db,"update sc_gemini_main.project set owner_static_admission=false")
+    else:
+        db.execute("""insert into sc_gemini_main.project(singleton,project_pin,credential_pin,approval_pin,deployment,source_sha,db_ref,issue_seq,revoke_seq,enabled,
+        whole_client_adult_professional_verified,free_unbilled_verified,single_project_writer_verified,prior_usage_reconciled,terms_version,
+        checked_at,valid_until,opened_at,opening_day,opening_used_upper,opening_65s_quiet_verified)
+        values(true,%s,%s,%s,%s,%s,%s,1,1,true,true,true,true,true,'google-gemini-api-2026-03-23',
+        now(),now()+interval '9 minutes',to_timestamp(%s),(to_timestamp(%s) at time zone 'America/Los_Angeles')::date,0,true)""",
+        ("1"*64,"2"*64,manifest_sha,DEPLOY,SRC,REF,now,now))
+    if standing and not owner_static:
+        adult.bad(db,"update sc_gemini_main.project set valid_until=checked_at+interval '25 hours'")
+        adult.bad(db,"update sc_gemini_main.project set owner_static_admission=true")
+    db.execute("insert into sc_gemini_main.edition values(%s,%s,%s,%s,true,to_timestamp(%s),null)",(ORIG,TEXT,"4"*64,projection,expiry if owner_static else now+540))
     db.execute("insert into sc_gemini_main.fact values(%s,%s,1,'grading',0,%s,0,%s,%s)",(ORIG,TEXT,LOC,len(QUOTE),QHASH))
     auth={"sequence":grant.sequence,"manifest":grant.manifest_sha,"capsule":grant.capsule_sha}
     if standing:auth["standing"]=static.native()
@@ -319,6 +338,14 @@ def scenario(db,dsn,standing=False):
         db.execute("reset role");db.execute("rollback");role(db,c)
         assert native(db,"scope",args)==s
         print("PASS native wrong static pin, absent V2 target, global pause, rollout OFF and revoked static key denied")
+        if owner_static:
+            for change in ("checked_at=checked_at+interval '1 second'","valid_until=valid_until+interval '1 second'"):
+                db.execute("reset role");db.execute("begin")
+                db.execute("update sc_gemini_main.project set "+change)
+                role(db,c);assert native(db,"scope",args) is None
+                db.execute("reset role");db.execute("rollback");role(db,c)
+                assert native(db,"scope",args)==s
+            print("PASS owner-static signed enrollment timestamp/expiry cannot be increased independently")
     withdrawal_key=uuid4()
     result=choose(False,withdrawal_key,1)
     assert result["result"]=="applied" and result["state"]["accepted"] is False and result["state"]["revision"]==2
@@ -541,7 +568,8 @@ def main():
             with psycopg.connect(**dsn,autocommit=True) as db:
                 assert one(db,"select inet_server_addr() is null")
                 assert Path(one(db,"show data_directory")).resolve()==data.resolve()
-                scenario(db,dsn,standing="--standing" in sys.argv[1:])
+                owner_static="--owner-static" in sys.argv[1:]
+                scenario(db,dsn,standing=owner_static or "--standing" in sys.argv[1:],owner_static=owner_static)
         finally: cmd("pg_ctl","-D",data,"-m","fast","-w","stop")
     print("PASS disposable socket-only cleanup")
 if __name__=="__main__":main()

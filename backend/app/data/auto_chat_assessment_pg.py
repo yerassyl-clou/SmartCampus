@@ -206,8 +206,24 @@ def _broad_allowed(db,actor,active,selected,source,body):
                 and _possible_cf_consent(db,actor))
 
 
+def _public_candidate(db,actor,active,selected,source,body):
+    # Finite, complete selected-course question only. This is NOT approval:
+    # public lanes independently prove exact source rights, consent, region,
+    # account, signature and budget. Neither private nor arbitrary input can
+    # ever become a public wire. Broad CF fallback keeps original validation.
+    if (db is None or actor is None or active is None or body.local_only
+            or body.include_recent_context
+            or os.getenv("SMARTCAMPUS_AUTO_PUBLIC_ROUTING")!="reviewed-public-fallback-v1"
+            or os.getenv("VERCEL")!="1" or os.getenv("VERCEL_ENV")!="production"
+            or os.getenv("VERCEL_TARGET_ENV")!="production" or not selected["is_syllabus"] or not _broad_source_clear(source,active["course_title"])):
+        return False
+    from ..services.assistant.gemini_main_auto import intent_for
+    return intent_for(resolve_effective_locale(body.question,body.locale),body.question,public_aliases=True) is not None
+
+
 def _broad_miss(db,actor,active,selected,source,body,requested):
-    if not _broad_allowed(db,actor,active,selected,source,body):
+    if not (_broad_allowed(db,actor,active,selected,source,body)
+            or _public_candidate(db,actor,active,selected,source,body)):
         return None
     # Same existing broad CF-only child. The failed local field/outline
     # proof neither upgrades optional provider selection nor changes source.
@@ -272,7 +288,7 @@ def _common_local_rescue(intent,source,rows,course_title):
     from ..services.assistant.local_focus import _current_scope
 
     scope=_current_scope(source)
-    if scope is None or source_conflict(source):
+    if scope is None or source_conflict(source,local_prefix=True):
         return None
     requested=(intent.topic,)
     result,covered=local_natural_answer(source,NaturalIntent(requested),intent.language,course_title=course_title)
@@ -375,7 +391,7 @@ def _natural_assessment(db,actor,active,selected,source,rows,body,clean,locale,r
     if source.coverage!="manifest_verified":
         return LocalAssessment("legacy_source",document)
     scope=_current_scope(source)
-    if source_conflict(source) or scope is None:
+    if source_conflict(source,local_prefix=True) or scope is None:
         return LocalAssessment("conflict",document)
     requested=intent.fields+(("other",) if intent.unknown or not intent.fields else ())
     result,covered=local_natural_answer(source,intent,locale,course_title=active["course_title"])
@@ -405,9 +421,22 @@ def _natural_assessment(db,actor,active,selected,source,rows,body,clean,locale,r
             return LocalAssessment("partial",document,requested=requested,covered=covered,
                                    missing=tuple(f for f in requested if f not in covered),
                                    result=result,rows=rows,overview_scoped=True)
-    # A single positively proved local grading field is already useful
-    # (including a harmless spelling variant) and needs no external quota.
-    if result and intent.fields==("grading",) and covered==("grading",) and not intent.unknown:
+    # A single positively proved grade, topic or assignment quick action
+    # is useful without sending the full private syllabus externally. The
+    # renderer explicitly labels schedule examples/assessment components
+    # as partial rather than promising an exhaustive list. Compound or
+    # unknown requests, or a genuine miss, retain their existing eligible
+    # provider path and all current consent/scope/budget checks.
+    if (result and intent.fields in {("grading",),("topics",),("assignments",)}
+            and covered==intent.fields and not intent.unknown):
+        return LocalAssessment("partial",document,requested=requested,covered=covered,
+                               result=result,rows=rows,overview_scoped=True)
+    # A conversational request asking what this course covers/teaches is
+    # satisfied for now by a positively scoped, directly quoted description.
+    # Do not claim a full syllabus summary or subjective benefits. Explicit
+    # compound/unknown clauses and a missing description still fall through
+    # to the existing consented, metered route (if genuinely eligible).
+    if result and intent.brief_overview and covered==("overview",):
         return LocalAssessment("partial",document,requested=requested,covered=covered,
                                result=result,rows=rows,overview_scoped=True)
     # The local span boundary may be an ordinary lab/schedule heading, not
@@ -458,6 +487,16 @@ def evaluate_local(db, actor, active, body):
     if clean != body.question and compose_intent(clean) is not None:
         return LocalAssessment("clarify", document)
     common = common_intent(body.question)
+    if (common is None and os.getenv("SMARTCAMPUS_AUTO_PUBLIC_ROUTING")=="reviewed-public-fallback-v1"
+            and os.getenv("VERCEL")=="1" and os.getenv("VERCEL_ENV")=="production"
+            and os.getenv("VERCEL_TARGET_ENV")=="production"):
+        from ..services.assistant.gemini_main_auto import _PUBLIC_NATURAL_ALIASES, intent_for
+        from ..services.assistant.auto_common_intents import CommonIntent
+        value=body.question.strip(" ").casefold().rstrip(".?!")
+        if value in _PUBLIC_NATURAL_ALIASES.get(locale,{}):
+            topic=intent_for(locale,body.question,public_aliases=True)
+            if topic=="overview":
+                common=CommonIntent(topic,locale,False)
     if common is not None:
         if clean != body.question:
             return LocalAssessment("clarify",document)

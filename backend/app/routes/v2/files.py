@@ -84,6 +84,76 @@ def documents(ident: UUID, request: Request, actor=Depends(require_actor)):
         return response(request, {"items": items, "next_cursor": None})
 
 
+class SyllabusDeclaration(Payload):
+    syllabus: StrictBool
+
+
+@router.patch("/documents/{ident}/syllabus")
+def declare_syllabus(ident: UUID, body: SyllabusDeclaration, request: Request, key: Key,
+                     actor=Depends(require_actor)):
+    """Explicit owner reclassification only; never re-ingest or authorize AI."""
+    from ...data.assistant_pg import _assemble_locked_source
+    from ...services.assistant.context import ContextError, MAX_CHUNKS
+
+    if body.syllabus is not True:
+        raise HTTPException(422, "invalid_syllabus_declaration")
+    with pg.transaction(actor) as db:
+        # Existing role/session/current-consent and owner RLS remain in force.
+        # The locked profile is acquired before the same per-owner Auto and
+        # shared assistant dispatch advisory locks as the existing writers.
+        db.execute("SELECT pg_advisory_xact_lock(pg_catalog.hashtextextended(%s, 616874))",
+                   (f"smartcampus-auto-turn-v1/{actor}",))
+        db.execute("SELECT pg_advisory_xact_lock(11706031,1)")
+        # Read and lock current Ready data before any idempotent replay.
+        document = db.execute("""
+            SELECT d.id,d.ingestion_status,d.is_syllabus,d.source_sha256,d.source_format
+            FROM public.documents d JOIN public.courses c
+              ON (c.owner_key,c.id)=(d.owner_key,d.course_id)
+            WHERE d.owner_key=%s AND d.id=%s AND d.deleted_at IS NULL AND c.deleted_at IS NULL
+            FOR UPDATE OF d FOR SHARE OF c
+        """, (actor, ident)).fetchone()
+        if not document:
+            raise HTTPException(404, "resource_missing")
+        if (document["ingestion_status"] != "ready" or not document["source_sha256"]
+                or document["source_format"] not in ("pdf", "docx")):
+            raise HTTPException(409, "text_incomplete")
+        records = db.execute("""
+            SELECT id AS chunk_id,document_id,chunk_index,locator,excerpt
+            FROM public.document_chunks WHERE owner_key=%s AND document_id=%s
+              AND deleted_at IS NULL ORDER BY chunk_index LIMIT %s FOR SHARE
+        """, (actor,ident,MAX_CHUNKS+1)).fetchall()
+        try:
+            source=_assemble_locked_source(db,actor,ident,records,document["source_sha256"])
+            if source.coverage!="manifest_verified":
+                raise ContextError()
+        except ContextError:
+            # Do not promote legacy or broken extraction by asserting a new
+            # manifest. Existing original/receipt/history remain untouched.
+            raise HTTPException(409,"text_incomplete") from None
+
+        def save():
+            if document["is_syllabus"] is not True:
+                busy=db.execute("""
+                    SELECT EXISTS(SELECT 1 FROM smartcampus_private.auto_chat_turns
+                        WHERE owner_key=%s AND document_id=%s AND state='generating')
+                    OR EXISTS(SELECT 1 FROM smartcampus_private.assistant_operations
+                        WHERE owner_key=%s AND document_id=%s AND state IN ('pending','sending')) AS busy
+                """,(actor,ident,actor,ident)).fetchone()
+                if not busy or busy["busy"] is not False:
+                    raise HTTPException(409,"operation_conflict")
+                changed=db.execute("""
+                    UPDATE public.documents SET is_syllabus=true
+                    WHERE owner_key=%s AND id=%s AND deleted_at IS NULL
+                      AND ingestion_status='ready' AND is_syllabus IS NOT TRUE
+                """,(actor,ident)).rowcount
+                if changed!=1:
+                    raise HTTPException(409,"operation_conflict")
+            # Classification is not a new upload or Ready/activity event.
+            # No external consent, source proof, quotas or history are changed.
+            return {"id":str(ident),"version":1,"status":"ready","is_syllabus":True}
+        return response(request,pg.mutate(db,request,actor,key,body.model_dump(),save))
+
+
 @router.post("/courses/{ident}/uploads", status_code=201)
 def reserve(ident: UUID, body: Reservation, request: Request, key: Key, actor=Depends(require_actor)):
     try:

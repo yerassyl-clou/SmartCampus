@@ -517,3 +517,197 @@ def test_native_external_child_has_one_durable_dispatch_and_atomic_pair(monkeypa
         assert result["state"] == "needs_input" and result["error_code"] == "text_incomplete", result
         assert not history and not attempts
     assert len(synthetic_wires) == (0 if scenario in {"source_changed","prewire_claimed"} else 1)
+
+
+def test_native_compact_overflow_auto_child_persists_partial_and_meter_once(monkeypatch,stage):
+    """Synthetic compact validation admission + actual local PG receipt/history.
+
+    The native lab is not the production release. Mock the signed admission
+    only for validating the already-metered provider result, then exercise
+    real local reserve, mark, publish, replay and receipt accounting.
+    """
+    from dataclasses import replace
+    import psycopg
+    from backend.app.data.assistant_auto_pin import auto_source_pin
+    from backend.app.data.assistant_pg import prepare_request
+    from backend.app.data.assistant_publish_pg import claim_prepared,publish_external,validate_delivery
+    from backend.app.data.assistant_release_pg import ReleaseSequencePin
+    from backend.app.data.workspace_pg import transaction
+    from backend.app.services.assistant import auto_broad_cf
+    from backend.app.services.assistant.contracts import ProviderResult
+    from backend.app.services.assistant.providers.cloudflare import MODEL
+    from backend.tests.test_auto_compose import _replace_source,_history,ROWS,_source
+    from backend.tests.test_auto_natural import _cf_consent,ARBITRARY
+    from backend.tests.test_assistant_cf_compact_claim_overflow import LINES,reply,claim
+
+    dsn,client,owner,_,_,ident,_,doc,_,_=stage
+    rows=(*ROWS,*LINES[:13])
+    assert assess._broad_source_clear(_source(rows),"Data")
+    _replace_source(stage,rows)
+    notices=_cf_consent(stage)
+    monkeypatch.setenv("SMARTCAMPUS_AUTO_BROAD_CF","1")
+    monkeypatch.setattr(auto_turns,"get_assistant_service",lambda *_:pytest.fail("optional sender"))
+    invoked=[]
+    def sender(_request,*,actor,key,thread_id,payload):
+        pin=auto_source_pin.get()
+        assert pin and pin.broad_cf_only is True and pin.document==doc and pin.child==key
+        assert payload.question==ARBITRARY
+        invoked.append(key)
+        prep=prepare_request(actor=actor,key=key,thread_id=thread_id,payload=payload,
+                             approved_notices=notices,dispatch_ready=True)
+        op,state,created=claim_prepared(actor=actor,key=key,thread=thread_id,payload=payload,
+                                       prepared=prep,approved_notices=notices)
+        assert state=="pending" and created
+        with transaction(actor) as db:
+            reserve=db.execute("""SELECT smartcampus_private.assistant_reserve_external(
+                %s,'cloudflare',%s,%s,%s,300,60) AS how""",
+                (op,MODEL,prep.notice_version,prep.source.fingerprint)).fetchone()
+            assert reserve["how"]=="ok",reserve
+            mark=db.execute("""SELECT smartcampus_private.assistant_mark_external_dispatch(
+                %s,'cloudflare',%s,%s) AS how""",
+                (op,prep.notice_version,prep.source.fingerprint)).fetchone()
+            assert mark["how"]=="ok",mark
+        result=ProviderResult("cloudflare",MODEL,finish_reason="stop",usage_known=True,
+            input_tokens=190,output_tokens=40,content=reply(list(map(claim,LINES[:13]))))
+        # Native fixture simulates a metered authorized compact CF result.
+        # Use the exact gate shape for validation only, never install or
+        # impersonate a live release in the native workspace.
+        admitted=replace(prep,production_scope=True,
+                          release_pin=ReleaseSequencePin("dpl_UnitOnly123",1,1,int(time())+600))
+        checked=validate_delivery(admitted,payload,result,allow_compact_quote_overflow=True)
+        assert checked.body.status=="partial" and len(checked.body.citations)==12
+        return publish_external(actor=actor,key=key,operation=op,thread=thread_id,payload=payload,
+            prepared=prep,checked=checked,approved_notices=notices,latency_ms=50,countdown_timeout_ms=3000)
+
+    monkeypatch.setattr(auto_broad_cf,"ask_auto_cf_only",sender)
+    path=f"/threads/{ident}/turns"
+    headers={"Idempotency-Key":str(uuid4())}
+    query=dict(question=ARBITRARY,locale="en",document_id=str(doc))
+    first=client.post(path,json=query,headers=headers)
+    assert first.status_code==200,first.text
+    saved=first.json()["data"]
+    assert (saved["state"],saved["route"],saved["budget"])==("completed","external","external_metered"),saved
+    history=_history(stage)
+    assert len(invoked)==1 and len(history)==2
+    assert [m["id"] for m in history]==[saved["user_message_id"],saved["assistant_message_id"]]
+    assert history[0]["text"]==ARBITRARY and history[-1]["outcome"]=="partial"
+    assert len(history[-1]["citations"])==12
+    assert all(line in history[-1]["text"] for line in LINES[:12])
+    assert LINES[12] not in history[-1]["text"]
+    assert all(c["document_id"]==str(doc) for c in history[-1]["citations"])
+    with psycopg.connect(dsn) as db:
+        before=db.execute("SELECT * FROM smartcampus_private.assistant_usage_daily ORDER BY 1,2,3,4").fetchall()
+        attempt=db.execute("""SELECT status,input_tokens,output_tokens,reserved_units,actual_units
+            FROM smartcampus_private.assistant_attempts""").fetchall()
+        assert len(attempt)==1 and attempt[0][:3]==("succeeded",190,40)
+        assert attempt[0][3]>=attempt[0][4]>0
+        assert db.execute("SELECT state FROM smartcampus_private.assistant_operations").fetchall()==[("succeeded",)]
+        assert db.execute("""SELECT reserved_units FROM smartcampus_private.assistant_usage_daily
+            WHERE provider='cloudflare' AND resource='requests'""").fetchall()==[(1,)]
+    assert client.get(path,headers=headers).json()["data"]==saved
+    assert client.get(path+"/"+saved["turn_id"]).json()["data"]==saved
+    assert client.post(path,json=query,headers=headers).json()["data"]==saved
+    assert _history(stage)==history and len(invoked)==1
+    with psycopg.connect(dsn) as db:
+        assert db.execute("SELECT * FROM smartcampus_private.assistant_usage_daily ORDER BY 1,2,3,4").fetchall()==before
+        assert db.execute("""SELECT status,input_tokens,output_tokens,reserved_units,actual_units
+            FROM smartcampus_private.assistant_attempts""").fetchall()==attempt
+        assert db.execute("SELECT count(*) FROM smartcampus_private.assistant_operations").fetchone()==(1,)
+
+
+def test_native_owner_declaration_preserves_existing_ready_source_and_receipts(monkeypatch,stage):
+    """No upload or provider: promote an intact Ready Material in its own course."""
+    import psycopg
+    from backend.app.routes.v2 import files
+    from backend.tests.test_auto_compose import _replace_source,ROWS
+    dsn,client,owner,other,actor,ident,_,doc,_,sessions=stage
+    client.app.include_router(files.router)
+    _replace_source(stage,ROWS)
+    with psycopg.connect(dsn) as db:
+        db.execute("UPDATE public.documents SET is_syllabus=false,source_sha256=%s,source_format='docx' WHERE id=%s", ("a"*64,doc))
+        # Keep a prior historical message untouched when reclassifying.
+        db.execute("INSERT INTO public.messages(owner_key,thread_id,role,content,locale) VALUES (%s,%s,'user','Previous local question','en')",(owner,ident))
+    monkeypatch.setenv("SMARTCAMPUS_AUTO_BROAD_CF","1")
+    monkeypatch.setattr(auto_turns,"get_assistant_service",lambda *_:pytest.fail("unexpected sender"))
+    from backend.app.services.assistant import auto_broad_cf
+    monkeypatch.setattr(auto_broad_cf,"ask_auto_cf_only",lambda *_a,**_kw:pytest.fail("unexpected wire"))
+    path=f"/threads/{ident}/turns"
+    question=dict(question="How is the final grade calculated?",locale="en",document_id=str(doc))
+    old_key={"Idempotency-Key":str(uuid4())}
+    denied=client.post(path,json=question,headers=old_key).json()["data"]
+    assert denied["state"]=="needs_input" and denied["next_action"]=="choose_source"
+    assert denied["budget"]=="none" and denied["route"]=="none"
+
+    endpoint=f"/documents/{doc}/syllabus"
+    key={"Idempotency-Key":str(uuid4())}
+    def mark(body=None,headers=None):
+        return client.patch(endpoint,json={"syllabus":True} if body is None else body,headers=headers or key)
+    assert mark({"syllabus":False}).status_code==422
+    assert mark({"syllabus":"true"}).status_code==422
+    assert mark({"syllabus":True,"owner":owner}).status_code==422
+    actor[0]=other
+    assert mark().status_code==404
+    actor[0]=owner
+    with psycopg.connect(dsn) as db:
+        db.execute("UPDATE public.auth_profiles SET consent_version='stale-fixture' WHERE owner_key=%s",(owner,))
+    assert mark().status_code==403
+    with psycopg.connect(dsn) as db:
+        db.execute("""UPDATE public.auth_profiles SET consent_version=(SELECT current_version FROM public.consent_policy)
+                      WHERE owner_key=%s""",(owner,))
+        manifest=db.execute("""SELECT chunk_count,text_sha256 FROM smartcampus_private.document_text_manifests
+                               WHERE document_id=%s""",(doc,)).fetchone()
+        db.execute("DELETE FROM smartcampus_private.document_text_manifests WHERE document_id=%s",(doc,))
+    assert mark().status_code==409
+    with psycopg.connect(dsn) as db:
+        db.execute("""INSERT INTO smartcampus_private.document_text_manifests
+            (owner_key,document_id,chunk_count,text_sha256) VALUES (%s,%s,%s,%s)""",(owner,doc,*manifest))
+        db.execute("UPDATE public.documents SET ingestion_status='processing' WHERE id=%s",(doc,))
+    assert mark().status_code==409
+    with psycopg.connect(dsn) as db:
+        db.execute("UPDATE public.documents SET ingestion_status='ready' WHERE id=%s",(doc,))
+        # Owner profile lock, exact Auto/assistant advisory locks and busy
+        # check prevent classification changing under a generating turn.
+        pending=uuid4()
+        db.execute("""INSERT INTO smartcampus_private.auto_chat_turns
+            (owner_key,thread_id,request_key,fingerprint,document_id,question,locale,state,route,budget)
+            VALUES (%s,%s,%s,%s,%s,'Pending fixture','en','generating','none','none')""",
+            (owner,ident,pending,"b"*64,doc))
+    assert mark().status_code==409
+    with psycopg.connect(dsn) as db:
+        db.execute("UPDATE smartcampus_private.auto_chat_turns SET state='rejected' WHERE request_key=%s",(pending,))
+        def preserved(db):
+            return [db.execute(sql).fetchall() for sql in (
+                "SELECT * FROM smartcampus_private.document_text_manifests",
+                "SELECT * FROM public.document_chunks ORDER BY id",
+                "SELECT * FROM public.messages ORDER BY id",
+                "SELECT * FROM public.upload_intents ORDER BY id",
+                "SELECT * FROM public.upload_processing_attempts",
+                "SELECT * FROM public.ai_usage_ledger",
+                "SELECT * FROM smartcampus_private.assistant_usage_daily",
+                "SELECT * FROM smartcampus_private.activity_receipts",
+                "SELECT * FROM smartcampus_private.assistant_consents")]
+        before=preserved(db)
+    saved=mark()
+    assert saved.status_code==200,saved.text
+    expected={"id":str(doc),"version":1,"status":"ready","is_syllabus":True}
+    assert saved.json()["data"]==expected
+    assert mark().json()["data"]==expected
+    assert mark(headers={"Idempotency-Key":str(uuid4())}).json()["data"]==expected
+    with psycopg.connect(dsn) as db:
+        assert preserved(db)==before
+        assert db.execute("SELECT is_syllabus,source_sha256,ingestion_status FROM public.documents WHERE id=%s",(doc,)).fetchone()==(True,"a"*64,"ready")
+    # Old failed turn stays failed; a new explicitly asked question succeeds
+    # under the same selected document without silently replaying old input.
+    assert client.post(path,json=question,headers=old_key).json()["data"]==denied
+    fresh=client.post(path,json=question,headers={"Idempotency-Key":str(uuid4())}).json()["data"]
+    assert (fresh["state"],fresh["route"],fresh["budget"])==("completed","local","local_zero"),fresh
+    history=client.get(f"/threads/{ident}/messages").json()["data"]["items"]
+    assert len(history)==3 and history[0]["text"]=="Previous local question"
+    assert all(x+"%" in history[-1]["text"] for x in ("20","35","45"))
+    assert len(history[-1]["citations"])>=3
+    with psycopg.connect(dsn) as db:
+        assert db.execute("SELECT count(*) FROM smartcampus_private.assistant_attempts").fetchone()==(0,)
+        assert db.execute("SELECT count(*) FROM smartcampus_private.assistant_operations").fetchone()==(0,)
+        # Real session is still required even to replay a valid declaration.
+        db.execute("DELETE FROM auth.sessions WHERE id=%s",(sessions[owner],))
+    assert mark().status_code in (401,403)

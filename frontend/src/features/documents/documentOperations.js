@@ -37,6 +37,9 @@ export function documentOperations({ call, uuid, pagination, invalidInput }) {
     async retryDocument(id, version, options) {
       return versioned('/retry', id, version, options)
     },
+    async declareSyllabus(id,{idempotencyKey,signal}={}) {
+      return call('PATCH',documentPath(id)+'/syllabus',{body:{syllabus:true},idempotencyKey,signal})
+    },
     async deleteDocument(id, { idempotencyKey, signal } = {}) {
       return call('DELETE', documentPath(id), { idempotencyKey, signal })
     },

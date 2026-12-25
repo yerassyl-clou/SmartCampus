@@ -204,10 +204,11 @@ _PHRASES: dict[Locale, tuple[str, ...]] = {
         "о чем", "о чём", "что такое", "что входит", "кто ведет", "кто ведёт", "до какого",
         "можно ли", "как оценивается", "баллов за", "вес финального", "на какой неделе",
         "что ты можешь вкратце сказать о предмете", "что проходит этот предмет", "какие темы изучает предмет",
+        "что полезного", "что нового", "что интересного", "что практического", "чему я научусь", "чему мы научимся",
     ),
     "kk": (
         "не туралы", "кім жүргізеді", "кім береді", "бағалау тәртібі", "не кіреді",
-        "қай аптада", "қай пән", "қандай тақырып", "айтып бер", "көрсете аласыз",
+        "қай аптада", "қай пән", "қандай тақырып", "айтып бер", "көрсете аласыз", "не үйренеміз",
     ),
     "en": (
         "what is", "what s", "what are", "what do", "what does", "what topics",
@@ -215,6 +216,7 @@ _PHRASES: dict[Locale, tuple[str, ...]] = {
         "how do", "how are", "when is", "when are", "when does", "when do", "where is",
         "who teaches", "who is", "why is", "can i", "can you", "tell me", "give me",
         "explain the", "describe the", "grading breakdown", "course overview",
+        "what useful", "what practical", "what new", "what will we learn", "what will i learn",
     ),
 }
 _GREETINGS: dict[Locale, frozenset[str]] = {

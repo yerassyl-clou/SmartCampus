@@ -2,8 +2,6 @@ const uuidPattern = /^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/i
 const locales = new Set(['en', 'ru', 'kk'])
 const publicGroqHelp = new Map([
   ['withdraw-groq-consent','How do I withdraw Groq consent?'],
-  ['change-language','Where can I change language?'],
-  ['switch-theme','Where can I switch the theme?'],
 ])
 export const publicAxNotice = 'axforge-public-eea-pair-overnight-ram-v2'
 export const publicAxNoticeSha = '1074f446c6361287a021fb5c2c25b3ae6568c36c5f2fe990b8fef452fcfb6c94'
@@ -51,6 +49,19 @@ export function sourceRow(row) {
     document_id: requireUuid(row.document_id), chunk_id: requireUuid(row.chunk_id),
     page_or_section: row.page_or_section, quote: row.quote,
   }
+}
+
+export const ordinaryGroqHelpQuestion = 'How do I withdraw Groq consent?'
+const ordinaryGroqHelpQuote = 'To withdraw Groq consent, open Groq privacy in ordinary course chat and choose Withdraw Groq consent.'
+export function ordinaryGroqProvisionalRow(row) {
+  if (!row || row.status !== 'ordinary_groq_provisional_excerpt' || row.locale !== 'en' ||
+      row.saved !== false || typeof row.delivery_unconfirmed !== 'boolean' ||
+      Object.keys(row).sort().join(',') !== 'citations,delivery_unconfirmed,locale,saved,status,text' ||
+      row.text !== 'Temporary local excerpt. This is not a saved answer.' ||
+      !Array.isArray(row.citations) || row.citations.length !== 1 ||
+      row.citations[0]?.quote !== ordinaryGroqHelpQuote || row.citations[0]?.page_or_section !== 'paragraph:1')
+    throw new ChatApiError()
+  return {...row,citations:[sourceRow(row.citations[0])]}
 }
 
 export function messageRow(row) {
@@ -298,9 +309,14 @@ export function createChatClient(call) {
           typeof local_only !== 'boolean' || (local_document_id!==undefined && !local_only)) {
         throw new ChatApiError()
       }
-      return call('POST', '/threads/' + requireUuid(threadId) + '/messages', {
+      const result=await call('POST', '/threads/' + requireUuid(threadId) + '/messages', {
         body: { question, locale, ...(local_only ? {local_only:true,...(local_document_id!==undefined ? {local_document_id:requireUuid(local_document_id)} : {})} : {}) }, idempotencyKey: requireUuid(idempotencyKey), signal,
       })
+      if (result.data?.status==='ordinary_groq_provisional_excerpt') {
+        if (local_only || locale!=='en' || question!==ordinaryGroqHelpQuestion) throw new ChatApiError()
+        return {...result,data:ordinaryGroqProvisionalRow(result.data)}
+      }
+      return result
     },
 
     async geminiPrivacy({signal}={}) {
@@ -344,6 +360,11 @@ export function createChatClient(call) {
       return autoTurnRow(data)
     },
 
+    async ordinaryGroqLocalExcerpt(threadId,{idempotencyKey,signal}={}) {
+      const {data}=await call('GET','/threads/'+requireUuid(threadId)+'/chat/groq-local-excerpt',
+        {idempotencyKey:requireUuid(idempotencyKey),signal})
+      return ordinaryGroqProvisionalRow(data)
+    },
     async ordinaryGroqQuestions(courseId,{signal} = {}) {
       const {data} = await call('GET','/courses/'+requireUuid(courseId)+'/chat/groq-questions',{signal})
       if (data?.locale!=='en' || !Array.isArray(data.questions) || data.questions.length>publicGroqHelp.size)
@@ -370,22 +391,29 @@ export function createChatClient(call) {
       if (data?.configured !== true || typeof data.accepted !== 'boolean' ||
           (data.available !== undefined && typeof data.available !== 'boolean') ||
           (data.withdrawable !== undefined && typeof data.withdrawable !== 'boolean') ||
-          data.recipient !== 'groq-personal-inference-short-v1' || !notice(data.notice_version) ||
+          !['groq-personal-inference-short-v1','groq-professional-inference-public-help-v2'].includes(data.recipient) ||
+          !notice(data.notice_version) ||
+          (data.link_available !== undefined && typeof data.link_available !== 'boolean') ||
+          (data.consent_revision!==undefined && (!Number.isSafeInteger(data.consent_revision) || data.consent_revision<0)) ||
+          (data.recipient === 'groq-professional-inference-public-help-v2' &&
+             (data.notice_version !== 'ordinary-groq-professional-public-help-v2' ||
+              data.notice_sha256 !== '3716afb2800d6b38e539031e0eb7864cd691de26b3a593f4714e0677c4d13301')) ||
+          (data.link_available === true && data.recipient !== 'groq-professional-inference-public-help-v2') ||
           typeof data.notice_sha256 !== 'string' || !/^[a-f0-9]{64}$/.test(data.notice_sha256) ||
           [...locales].some(lang => typeof data.disclosure?.[lang] !== 'string' ||
             !data.disclosure[lang].trim() || data.disclosure[lang].length > 2000)) throw new ChatApiError()
-      const available = data.available === true
+      const available = data.available === true && data.recipient === 'groq-professional-inference-public-help-v2'
       const withdrawable = data.withdrawable === true ||
         (data.withdrawable === undefined && data.accepted === true)
-      if (!available && !withdrawable) return {configured:false}
+      if (!available && !withdrawable && data.link_available !== true) return {configured:false}
       return {...data,available,withdrawable,accepted:available && withdrawable && data.accepted}
     },
     async ordinaryGroqConsent(input,{idempotencyKey,signal} = {}) {
-      const {accepted,notice_version,notice_sha256} = input ?? {}
-      if (typeof accepted !== 'boolean' || (accepted && (!notice(notice_version) ||
+      const {accepted,notice_version,notice_sha256,expected_revision} = input ?? {}
+      if (typeof accepted !== 'boolean' || (expected_revision!==undefined && (!Number.isSafeInteger(expected_revision) || expected_revision<0 || expected_revision>=Number.MAX_SAFE_INTEGER)) || (accepted && (!notice(notice_version) ||
           typeof notice_sha256 !== 'string' || !/^[a-f0-9]{64}$/.test(notice_sha256)))) throw new ChatApiError()
       return call('POST','/chat/privacy/groq',{idempotencyKey:requireUuid(idempotencyKey),signal,
-        body:accepted ? {accepted,notice_version,notice_sha256} : {accepted}})
+        body:{accepted,...(accepted?{notice_version,notice_sha256}:{}),...(expected_revision!==undefined?{expected_revision}:{})}})
     },
 
     async publicAxPrivacyStatus(thread,{signal}={}) {

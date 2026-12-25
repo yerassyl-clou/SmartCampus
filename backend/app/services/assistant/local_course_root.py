@@ -150,18 +150,23 @@ class _Root:
     blocks: tuple[Passage,...]
 
 
-def _current_root(source,course_title,*,allow_untitled=False):
+def _current_root(source,course_title,*,allow_untitled=False,start_at=0):
     if (type(source) is not FullSyllabusContext or source.coverage!="manifest_verified"
             or known_prompt_directive(source.full_text) or known_prompt_directive(normalize("NFKC",source.full_text))):
         return None
     blocks=tuple(passages(_rows(source))); by_id={str(s.chunk_id):s for s in source.spans}
     name=None; anchor=None; anchor_index=-1; pending_title=None; known_code=None; pending_code=False
-    content=False; explicit_course_content=False; previous=""; scope=len(source.full_text); early_bare={}
+    content=False; explicit_course_content=False; explicit_course_body=False; previous=""; scope=len(source.full_text); early_bare={}
+    provisional_code_title=None
     table_starts={}; table_rows=set()
     for i,block in enumerate(blocks):
         # Stored block rows are used only for matching. Native per-cell refs
         # remain separate and every displayed quote must map to one span.
         start=min(by_id[r["chunk_id"]].start for r in block.refs)
+        # Private local recovery may provide the exact verified later
+        # standalone Syllabus boundary after positive approval metadata.
+        # Default callers always scan the entire original source.
+        if start<start_at:continue
         if table:=_TABLE.fullmatch(block.locator):
             identity=(int(table[1]),int(table[2]))
             table_starts.setdefault(identity[0],start)
@@ -186,7 +191,8 @@ def _current_root(source,course_title,*,allow_untitled=False):
             label,label_start=pending_title
             if (title or not 2<=len(candidate)<=120 or "|" in candidate or ";" in candidate
                     or not local_course_overview_scope_quote_safe(candidate)
-                    or (name and not _same(candidate,name))):
+                    or (name and not _same(candidate,name))
+                    or (provisional_code_title and not _same(candidate,provisional_code_title))):
                 # A late split metadata label cannot retroactively erase
                 # an independently verified early named course. Retain
                 # only the prefix before that ambiguous label, never its
@@ -207,8 +213,10 @@ def _current_root(source,course_title,*,allow_untitled=False):
                 if i>40 and not name: return None
                 pending_title=(block,start); previous="";continue
             if not 2<=len(candidate)<=120 or "|" in candidate or ";" in candidate or not local_course_overview_scope_quote_safe(candidate):return None
+            if provisional_code_title and not _same(candidate,provisional_code_title):
+                return None
             if name and not _same(candidate,name):
-                return None if name is None else _Root(name,anchor,anchor_index,min(scope,start),blocks)
+                return _Root(name,anchor,anchor_index,min(scope,start),blocks)
             if name is None:
                 if i>40:return None
                 name=candidate;anchor=block;anchor_index=i
@@ -224,7 +232,11 @@ def _current_root(source,course_title,*,allow_untitled=False):
                 scope=min(scope,start);break
             if name is None:
                 prior=early_bare.get(_key(candidate))
-                if prior is not None and not explicit_course_content:
+                # A standalone course description heading followed by the
+                # matching named body is the same positive course root, not
+                # an earlier substantive course. Permit it only in the
+                # private, positively established later-Syllabus scan.
+                if prior is not None and (not explicit_course_content or start_at>0 and not explicit_course_body):
                     name=candidate;anchor_index,anchor=prior
                 else:
                     # Do not silently turn an unmatched named course into a
@@ -272,13 +284,32 @@ def _current_root(source,course_title,*,allow_untitled=False):
                     code=None
             if code:
                 same_name=bool(code[1] and _same(code[1],name or course_title))
-                if (known_code and code[0]!=known_code
-                    or not known_code and not pending_code and not same_name):
+                if known_code and code[0]!=known_code:
                     block_stop=True;break
+                if provisional_code_title and code[1] and not _same(code[1],provisional_code_title):
+                    block_stop=True;break
+                if not known_code and not pending_code and not same_name:
+                    # An initial compact "CODE1234 Course title" may be
+                    # genuine front matter before its named course aims.
+                    # Never infer identity from a user's folder name, a
+                    # late heading, an arbitrary table cell or a bare code.
+                    # Keep only a provisional literal anchor; the later
+                    # exact same independently named/labelled course must
+                    # positively complete the root or all local proof fails.
+                    if (name is None and not content and i<=10 and code[1] and
+                            _PARAGRAPH.fullmatch(block.locator) and "\n" not in block.text and "|" not in row
+                            and local_course_overview_scope_quote_safe(block.text) and _refs_before(source,block,scope)):
+                        provisional_code_title=code[1]
+                        early_bare[code[1]]=(i,block)
+                    else:
+                        block_stop=True;break
                 known_code=code[0]
             pending_code=False
-            if _DESCRIPTION.match(raw.strip()) or _direct_course_prose(raw.strip()):
+            desc=_DESCRIPTION.fullmatch(raw.strip())
+            direct=_direct_course_prose(raw.strip())
+            if desc or direct:
                 explicit_course_content=True;content=True
+                explicit_course_body|=bool(direct or desc and desc['body'])
             elif _SCOPE_STOP.match(line):content=True
             previous=line
         if block_stop:
@@ -288,6 +319,7 @@ def _current_root(source,course_title,*,allow_untitled=False):
         if name is None:return None
         scope=min(scope,pending_title[1])
     if name is None:
+        if provisional_code_title is not None:return None
         # This result is a bounded local source prefix only. A caller may
         # display independently positive course-level literal passages or
         # typed assessment evidence, but it is NEVER a named identity or

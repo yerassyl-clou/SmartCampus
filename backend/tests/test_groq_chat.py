@@ -176,6 +176,9 @@ def _production_config(monkeypatch, dsn=None):
         monkeypatch.setattr(pg_chat,"_ordinary_release_still_live",lambda actor,operation,writer,pin,approved:True)
         monkeypatch.setattr(pg_chat,"_ordinary_payload_is_eligible",lambda db,writer,pin,approved:True)
         from backend.app.services.ordinary_groq_authority import OrdinaryGroqGrant
+        # Historical synthetic native/transport contract only: emulate its
+        # one legacy question without reopening the R3 production grammar.
+        monkeypatch.setattr(pg_chat.recovery,"exact_question",lambda body: body.question=="When is the quiz?" and not getattr(body,"local_only",False))
         monkeypatch.setattr(pg_chat,"_ordinary_recipient_grant",lambda actor,writer:OrdinaryGroqGrant(
             writer.deployment_id,18,int(time.time())+300,pg_chat.GROQ_NOTICE,pg_chat.GROQ_NOTICE_SHA256,
             "synthetic_nonpersonal","1"*64,"2"*64,"a"*64,writer.tag,writer.key_digest))

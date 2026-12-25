@@ -26,7 +26,7 @@ from .axforge_public_notice import DIGEST, VERSION
 from .axforge_standing_base import AxStandingBase, AxStandingRevoke, GATE as STANDING_GATE, GATE_VALUE
 from .standing_runtime_v2 import StandingProductionResolver, MODE as STANDING_MODE
 from .axforge_public_local_excerpt import KNOWN_CANCELLED, KNOWN_INVALID, LocalPublicSaved, select_public_local_excerpt
-from .axforge_public_policy import BOUNDED, ONE_SHOT, DIRECT, RECIPIENT, _digest, ready as public_policy_ready, verify_public_policy
+from .axforge_public_policy import BOUNDED, ONE_SHOT, DIRECT, RECIPIENT, _digest, _pairs, ready as public_policy_ready, verify_public_policy, standing_gate_current
 from .phase2_axforge_authority import load_public_review_pins as load_preview_pins
 from .production_bootstrap import _PINS, _TOKENS, _public_keys, resolve_production
 from .vercel_identity import verify_vercel_identity
@@ -206,9 +206,28 @@ class ProductionPublicService:
                 if base is None or base.revoke_sequence!=rev["base_revoke"]:
                     return Bound(rev,None,row,None,expected)
                 base_guard=dict(rev,base_issue=base.issue_sequence,base_expires=base.expires_at)
-            grant=verify_public_policy(self.env,expected=expected,public_policy_keys=self.pins,
-                manifest=_value(row,"manifest"),capsule=_value(row,"issue_capsule"),sequence=_value(row,"ax_issue"),
+            # A current V3 signed manifest never uses the old short-lease
+            # path. Its separately verified native proof is current and
+            # owner/source/base scoped, not an assertion of live vendor wallet.
+            from . import axforge_public_standing_v3 as v3
+            import json
+            manifest=_value(row,"manifest")
+            kwargs=dict(expected=expected,public_policy_keys=self.pins,manifest=manifest,
+                capsule=_value(row,"issue_capsule"),sequence=_value(row,"ax_issue"),
                 revoke_capsule=_value(row,"revoke_capsule"),revoke_sequence=_value(row,"ax_revoke"),now=self.now)
+            try:
+                parsed=json.loads(manifest,object_pairs_hook=_pairs) if type(manifest) is str else None
+                schema=parsed.get("schema") if type(parsed) is dict else None
+            except (ValueError, TypeError, UnicodeError, RecursionError):
+                schema=None
+            if schema==v3.SCHEMA:
+                if not standing or self.env.get(v3.GATE)!=v3.VALUE:
+                    return Bound(rev,None,row,None,expected)
+                proof=self.one(actor,"SELECT smartcampus_private.read_axp_public_standing_v3(%s,%s) AS proof",
+                               (thread,Jsonb(base_guard)),consent=True)
+                grant=v3.verify_standing_policy(self.env,native=_value(proof,"proof"),**kwargs)
+            else:
+                grant=verify_public_policy(self.env,**kwargs)
             if (grant is None or grant.funding_mode not in (ONE_SHOT,BOUNDED) or grant.delivery_mode!=DIRECT
                 or grant.notice_sha!=DIGEST or grant.wire_model!="qwen3.8-27b"
                 or _value(row,"edition_id")!=grant.edition or not _digest(_value(row,"source_fingerprint"))):
@@ -228,7 +247,7 @@ class ProductionPublicService:
         if x is None or x.row is None:
             return None
         doc=_value(x.row,"document_id")
-        safe_scope=x.grant is not None and type(doc) is UUID and bool(doc.int)
+        safe_scope=standing_gate_current(self.env,x.grant) and type(doc) is UUID and bool(doc.int)
         available=await self.positive_available(actor,thread,x.guard) if safe_scope else False
         accepted=(safe_scope and type(_value(x.row,"consent_epoch")) is int
                   and _value(x.row,"consent_notice_sha")==DIGEST)
@@ -294,7 +313,8 @@ class ProductionPublicService:
         wire=compile_public_wire(x.grant,preliminary,intent=intent,language=language,long_budget_verified=enable_long)
         if wire is None or deadline-self.mono()<wire.response_seconds+4:
             return PublicOutcome("unavailable_before_mark")
-        if not self.positive_enabled(): return PublicOutcome("disabled")
+        if not self.positive_enabled() or not standing_gate_current(self.env,x.grant):
+            return PublicOutcome("disabled")
         row=await run_in_threadpool(self.one,actor,
             "SELECT * FROM smartcampus_private.claim_axforge_public_operation(%s,%s,%s,%s,%s)",
             (thread,key,intent,language,Jsonb(x.guard)))
@@ -535,15 +555,18 @@ class PGPublicWriter:
             self.local_terminal=KNOWN_CANCELLED
         return state
 
+    def _bound_positive(self):
+        return self.s.positive_enabled() and standing_gate_current(self.s.env,self.x.grant)
+
     async def prior_admission(self,source):
-        if not self.s.positive_enabled(): return PriorAdmission("unavailable",source.operation)
+        if not self._bound_positive(): return PriorAdmission("unavailable",source.operation)
         row=await run_in_threadpool(self.s.one,self.actor,
             "SELECT smartcampus_private.prior_axforge_public_admission(%s,%s) AS state",
             (source.operation,self.params))
         return PriorAdmission(_value(row,"state"),source.operation)
 
     async def mark_public(self,source,grant,wire):
-        if not self.s.positive_enabled() or source is not self.source or grant is not self.x.grant or wire!=self.wire:
+        if not self._bound_positive() or source is not self.source or grant is not self.x.grant or wire!=self.wire:
             return "route_unverified"
         r=await run_in_threadpool(self.s.one,self.actor,
             "SELECT * FROM smartcampus_private.mark_axforge_public(%s,%s,%s,%s,%s)",
@@ -554,7 +577,7 @@ class PGPublicWriter:
                       grant.approval_sha,r["launch_not_after"])
 
     async def live_public(self,source,grant,mark):
-        if not self.s.positive_enabled(): return False
+        if not self._bound_positive(): return False
         row=await run_in_threadpool(self.s.one,self.actor,
             "SELECT smartcampus_private.live_axforge_public(%s,%s,%s,%s) AS ok",
             (source.operation,mark.receipt,self.params,mark.wire_digest))
@@ -584,13 +607,26 @@ class PGPublicWriter:
             return public
         return await run_in_threadpool(self._account,source,mark,"discarded",result.input_tokens,result.output_tokens,latency)
 
+    def _parent_current(self,db):
+        # Explicit public API is unchanged. A separately constructed private
+        # Auto writer overrides this with the exact committed parent fence.
+        return True
+
+    def _persist_checked(self,db,source,live,result,answer):
+        checked=CheckedDelivery("axforge",MODEL,result.input_tokens,result.output_tokens,live.fingerprint,"",answer)
+        payload=AssistantQuestion(question=_LABELS[self.language][self.intent],locale=self.language,document_id=str(source.document))
+        return _persist_verified(db,actor=self.actor,key=self.key,thread=source.thread,payload=payload,
+                                 source=live,checked=checked,witnessed_metadata=True)
+
     def _publish(self,source,mark,result,latency):
-        if not self.s.positive_enabled(): return None
+        if not self._bound_positive(): return None
         left=min(4000,int((self.deadline-self.s.mono())*1000))
         if left<=0:
             return None
         with self.s.tx(self.actor,consent=True) as db:
             db.execute("SELECT set_config('statement_timeout',%s,true)",(str(left)+"ms",))
+            if self._parent_current(db) is not True:
+                return None
             r=db.execute("SELECT smartcampus_private.public_axforge_publication_scope(%s,%s,%s,%s) AS ok",
                          (source.operation,mark.receipt,self.params,mark.wire_digest)).fetchone()
             if _value(r,"ok") is not True:
@@ -606,10 +642,7 @@ class PGPublicWriter:
             answer=prepare_public_history(result,source,self.wire,live,self.language)
             if not answer:
                 return None
-            checked=CheckedDelivery("axforge",MODEL,result.input_tokens,result.output_tokens,live.fingerprint,"",answer)
-            payload=AssistantQuestion(question=_LABELS[self.language][self.intent],locale=self.language,document_id=str(source.document))
-            meta=_persist_verified(db,actor=self.actor,key=self.key,thread=source.thread,payload=payload,
-                                   source=live,checked=checked,witnessed_metadata=True)
+            meta=self._persist_checked(db,source,live,result,answer)
             try:
                 ack=db.execute("SELECT smartcampus_private.complete_axforge_public(%s,%s,%s,%s,%s,%s,%s,%s,%s) AS result",
                     (source.operation,mark.receipt,UUID(meta["id"]),self.params,mark.wire_digest,result.outcome,

@@ -84,7 +84,16 @@ def post_turn(request: Request, ident: UUID, body: AutoQuestion, key: Key, actor
     # Held same-client Gemini lane: only a definite premark skip may continue
     # to the existing canonical CF path. The runtime flag is absent by default;
     # actual adult-client/provider/source/region admission is independent.
-    if not broad_cf_only and os.getenv("SMARTCAMPUS_GEMINI_MAIN_AUTO") == "reviewed-public-excerpts-v1":
+    public_routing=(os.getenv("SMARTCAMPUS_AUTO_PUBLIC_ROUTING")=="reviewed-public-fallback-v1"
+                    and os.getenv("VERCEL")=="1" and os.getenv("VERCEL_ENV")=="production"
+                    and os.getenv("VERCEL_TARGET_ENV")=="production")
+    # Broad *raw* questions remain CF-only: optional public lanes can select
+    # only an exact finite intent and their own reviewed public source.
+    finite_public=False
+    if public_routing:
+        from ...services.assistant.gemini_main_auto import intent_for
+        finite_public=(payload.include_recent_context is False and intent_for(payload.locale,payload.question,public_aliases=True) is not None)
+    if (not broad_cf_only or finite_public) and os.getenv("SMARTCAMPUS_GEMINI_MAIN_AUTO") == "reviewed-public-excerpts-v1":
         from ...services.assistant.gemini_main_auto import Decision, try_main_gemini
 
         selected = try_main_gemini(actor=actor, pin=pin, payload=payload, request=request, parent_key=key, body=body)
@@ -97,6 +106,9 @@ def post_turn(request: Request, ident: UUID, body: AutoQuestion, key: Key, actor
                 # Never resolve any optional sender for a broad raw question.
                 from ...services.assistant.auto_broad_cf import ask_auto_cf_only
                 ask_auto_cf_only(request,actor=actor,key=child_key,thread_id=ident,payload=payload)
+            elif public_routing:
+                from ...services.assistant.auto_broad_cf import ask_auto_primary_cf
+                ask_auto_primary_cf(request,actor=actor,key=child_key,thread_id=ident,payload=payload)
             else:
                 service = get_assistant_service(request, actor)
                 from ...services.assistant.preview_local_recovery import PreviewLocalRecovery
@@ -117,6 +129,14 @@ def post_turn(request: Request, ident: UUID, body: AutoQuestion, key: Key, actor
         pass
     if error is None:
         return _receipt_response(request, read_turns(actor, ident, turn=turn))
+    if public_routing and finite_public:
+        from ...services.assistant.auto_public_axforge import Decision, SKIP_CODES, try_main_axforge
+        if error in SKIP_CODES:
+            selected=try_main_axforge(actor=actor,pin=pin,payload=payload,body=body,parent_key=key,error=error)
+            if selected is not Decision.LOCAL_ALLOWED:
+                # Native bridge claimed or may have claimed: original CF
+                # child is retired and can no longer publish local history.
+                return _receipt_response(request,read_turns(actor,ident,turn=turn))
     # Reuse the existing first-party recovery writer only after a durable
     # pre-send/fully-accounted terminal proof. No retry or unknown publication.
     from ...data.assistant_local_fallback import recover_auto_after_failure

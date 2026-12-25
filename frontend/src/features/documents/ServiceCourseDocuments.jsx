@@ -96,7 +96,7 @@ function CandidateSuggestions({client, courseId, documents, decided, locale, t, 
 }
 
 export default function ServiceCourseDocuments({
-  active, client, courseId, locale, t, upload, ask, hasHistory, revision, denied, perform, openSource, openMutation, updateDeadline, documentRemoved, pending, onMaterials,
+  active, client, courseId, locale, t, upload, ask, hasHistory, revision, denied, perform, openSource, openMutation, updateDeadline, documentRemoved, documentDeclared, pending, onMaterials,
 }) {
   const draft = useUploadDraft()
   const [snapshot, setSnapshot] = useState(null)
@@ -128,7 +128,9 @@ export default function ServiceCourseDocuments({
             !['reserved','processing','ready','failed','uploading','uploaded'].includes(row.status)) {
           throw new Error('Invalid document')
         }
-        return {id:requireWorkspaceUuid(row.id),title:row.title,status:row.status,version:row.version}
+        if (row.is_syllabus!==undefined && row.is_syllabus!==null && typeof row.is_syllabus!=='boolean') throw new Error('Invalid document declaration')
+        return {id:requireWorkspaceUuid(row.id),title:row.title,status:row.status,version:row.version,
+          is_syllabus:row.is_syllabus===null ? false : row.is_syllabus}
       }, signal)
       if (signal.aborted) return
       loaded = true
@@ -186,6 +188,17 @@ export default function ServiceCourseDocuments({
     }, 'serviceSaveError', 'removed')
   }
 
+  function declare(event,row) {
+    openMutation(event,'declare-syllabus:'+row.id,{
+      title:t('declareSyllabus'),text:row.title+' · '+t('confirmSyllabus'),action:t('declareSyllabus'),
+    },()=>({syllabus:true}),(_,options)=>client.declareSyllabus(row.id,options),data=>{
+      if (data?.id!==row.id || data?.status!=='ready' || data?.is_syllabus!==true || data?.version!==row.version)
+        throw new Error('Invalid syllabus declaration receipt')
+      // Read fresh inventory rather than optimistically marking or resending.
+      documentDeclared()
+    },'serviceSaveError','syllabusSaved')
+  }
+
   function decide(event, row, confirm) {
     const action = confirm ? 'confirm' : 'reject'
     openMutation(event, action + ':' + row.id, {
@@ -222,11 +235,13 @@ export default function ServiceCourseDocuments({
       <ul className="sc-work-list">
         {snapshot.documents.map(row => <li key={row.id}>
           <div><small className="sc-file-type">{/\.(pdf|docx)$/i.exec(row.title)?.[1].toUpperCase() ?? t('serviceDocument')}</small>
-            <strong dir="auto">{row.title}</strong></div>
+            <strong dir="auto">{row.title}</strong>
+            {row.is_syllabus!==undefined && <small className="sc-muted">{t(row.is_syllabus?'syllabusType':'materialType')}</small>}</div>
           <span key={row.status} className="sc-document-state" role="status">{t(['uploaded','uploading'].includes(row.status)?'reserved':row.status)}</span>
           <div className="sc-actions">
             {row.status === 'ready' && <>
               <Action disabled={pending} onClick={event => showSource(event, row.id)}>{t('source')}</Action>
+              {row.is_syllabus===false && <Action disabled={pending} onClick={event=>declare(event,row)}>{t('declareSyllabus')}</Action>}
             </>}
             <MoreActions label={t('fileActions')+' — '+row.title}>
               <Action className="sc-danger" disabled={pending} onClick={event=>remove(event,row)}>{t('deleteDoc')}</Action>

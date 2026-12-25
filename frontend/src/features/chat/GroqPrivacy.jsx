@@ -31,8 +31,6 @@ function ApprovedPublicQuestions({client,courseId,locked,onChoose}) {
   </div>
 }
 
-const publicHelpEnabled = import.meta.env?.VITE_SMARTCAMPUS_GROQ_PUBLIC_HELP === '1'
-
 function PublicHelpInstall({client,courseId,onLinked}) {
   const [status,setStatus] = useState(null)
   const request = useRef(null)
@@ -70,7 +68,7 @@ function PublicHelpInstall({client,courseId,onLinked}) {
   </details>
 }
 
-export function GroqPrivacy({client,locale,courseId,readyVersion,draftLocked,onChooseQuestion,localOnly=false}) {
+export function GroqPrivacy({client,locale,courseId,readyVersion,draftLocked,onChooseQuestion,localOnly=false,visible=true}) {
   const text = labels[locale] || labels.en
   const [opened, setOpened] = useState(false)
   const [state, setState] = useState(undefined)
@@ -95,9 +93,16 @@ export function GroqPrivacy({client,locale,courseId,readyVersion,draftLocked,onC
     setPending(false)
     setProblem(false)
     intent.current = null
-    read()
     return () => current.current?.abort()
   }, [client])
+  useEffect(() => {
+    // The sheet is mounted for keyboard/history continuity; do not read an
+    // optional recipient before the privacy UI is actually opened. Refresh
+    // on each open and retain withdrawal when the wire is disabled.
+    if (!visible) return
+    read()
+    return () => current.current?.abort()
+  },[client,visible])
   async function change(accepted) {
     if (pending || !state?.configured || (accepted ? localOnly || !state.available : !state.withdrawable)) return
     setPending(true)
@@ -105,11 +110,12 @@ export function GroqPrivacy({client,locale,courseId,readyVersion,draftLocked,onC
     current.current?.abort()
     const controller = new AbortController()
     current.current = controller
-    if (!intent.current || intent.current.accepted !== accepted || intent.current.digest !== state.notice_sha256)
-      intent.current = {accepted,digest:state.notice_sha256,key:crypto.randomUUID()}
+    if (!intent.current || intent.current.accepted !== accepted || intent.current.digest !== state.notice_sha256 || intent.current.revision!==state.consent_revision)
+      intent.current = {accepted,digest:state.notice_sha256,revision:state.consent_revision,key:crypto.randomUUID()}
     try {
       await client.ordinaryGroqConsent({
         accepted,notice_version:state.notice_version,notice_sha256:state.notice_sha256,
+        expected_revision:intent.current.revision,
       }, {signal:controller.signal,idempotencyKey:intent.current.key})
       if (!controller.signal.aborted) {
         const next = await client.ordinaryGroqPrivacy({signal:controller.signal})
@@ -124,7 +130,7 @@ export function GroqPrivacy({client,locale,courseId,readyVersion,draftLocked,onC
       if (current.current === controller && !controller.signal.aborted) setPending(false)
     }
   }
-  const install = !localOnly && publicHelpEnabled && locale==='en' && courseId
+  const install = !localOnly && state?.link_available === true && locale==='en' && courseId
     ? <PublicHelpInstall key={courseId} client={client} courseId={courseId} onLinked={read}/> : null
   if (!state?.configured) return install || null
   return <>{install}<details onToggle={event => {

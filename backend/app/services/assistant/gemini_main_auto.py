@@ -76,6 +76,27 @@ _ALIASES = {
            "пәннің мазмұнын түсіндір":"overview",
            "осы силлабусты қысқаша сипатта: пәннің мақсаты, ұпайлардың бөлінуі, тапсыру мерзімі және қорытынды тапсырма":"outline"},
 }
+# Fixed selected-course speech only. This is a bounded mapping, not a
+# freeform normalization/filter for external egress. Unrecognized clauses,
+# titles, emails, personal questions and appended directives remain unknown.
+_PUBLIC_NATURAL_ALIASES = {
+    "en": {"give me a brief overview of this course":"overview",
+           "give me a short summary of this course":"overview",
+           "what will i learn in this course":"overview",
+           "what are the main topics of this course":"overview",
+           "what topics are covered in this course":"overview",
+           "what is useful about this course":"overview"},
+    "ru": {"дай краткое содержание курса":"overview",
+           "дай мне короткое описание курса":"overview",
+           "дай краткое саммари курса":"overview",
+           "чему я научусь на этом курсе":"overview",
+           "что я узнаю на этом курсе":"overview",
+           "какие темы изучаются на этом курсе":"overview",
+           "чем полезен этот курс":"overview"},
+    "kk": {"осы пәнде не үйренемін":"overview",
+           "осы пәннің негізгі тақырыптары қандай":"overview",
+           "бұл пәннің қандай пайдасы бар":"overview"},
+}
 _DIGEST = re.compile(r"[a-f0-9]{64}\Z", re.ASCII)
 _LOCATOR = re.compile(r"(?:page|paragraph):[1-9][0-9]{0,4}\Z", re.ASCII)
 _CONTACT = re.compile(r"@|https?://|www\.|\b(?:mailto|tel):|\+\d[\d ().-]{7,}\d", re.I)
@@ -123,14 +144,14 @@ def _expiry(value):
     return int(d.timestamp())
 
 
-def intent_for(locale, question):
+def intent_for(locale, question, *, public_aliases=False):
     if type(question) is not str or type(locale) is not str or locale not in _QUESTIONS or not 0<len(question)<=240:
         return None
     text=question.strip(" ").casefold().rstrip(".?!")
     for i,q in _QUESTIONS[locale].items():
         if text==q.casefold().rstrip(".?!"):
             return i
-    return _ALIASES[locale].get(text)
+    return _ALIASES[locale].get(text) or (_PUBLIC_NATURAL_ALIASES[locale].get(text) if public_aliases is True else None)
 
 
 @dataclass(frozen=True, slots=True)
@@ -153,7 +174,7 @@ class Plan:
     locale: str
 
 
-def prepare(scope, source, pin, payload, *, now, grant):
+def prepare(scope, source, pin, payload, *, now, grant, public_aliases=False):
     if (type(scope) is not dict or type(grant) is not Grant
             or set(scope)!=(_FIELDS|{'standing'} if grant.standing is not None else _FIELDS) or not grant.authorizes(scope)
             or type(pin) is not AutoSourcePin
@@ -161,7 +182,7 @@ def prepare(scope, source, pin, payload, *, now, grant):
             or source.coverage!="manifest_verified" or source.document_id!=pin.document
             or source.fingerprint!=pin.source_fingerprint):
         return None
-    intent=intent_for(payload.locale,payload.question)
+    intent=intent_for(payload.locale,payload.question,public_aliases=public_aliases)
     if intent is None:
         return None
     try:
@@ -286,13 +307,14 @@ def _body_matches(pin,payload,body,parent_key):
 
 class Repository:
     """All calls return only after an acknowledged fresh transaction commit."""
-    def __init__(self, actor,pin,payload,target,grant,region,*,body,parent_key):
+    def __init__(self, actor,pin,payload,target,grant,region,*,body,parent_key,public_aliases=False):
         from ...data.auto_chat_turns_pg import _fp
         if (not _body_matches(pin,payload,body,parent_key) or str(pin.owner)!=str(actor)
                 or type(grant) is not Grant or type(region) is not Region):
             raise ValueError("gemini_parent")
         self.actor,self.pin,self.payload,self.target,self.grant,self.region=actor,pin,payload,target,grant,region
         self.body,self.parent_key,self.parent_fp=body,parent_key,_fp(pin.thread,body)
+        self.public_aliases=public_aliases is True
 
     def _args(self):
         p=self.pin
@@ -324,7 +346,7 @@ class Repository:
                 (*self._args(),Jsonb(self.target),Jsonb(plan.scope),cap,wire,plan.wire.prompt.input_tokens,plan.wire.prompt.max_output_tokens)).fetchone()
             if type(row) is dict and row.get("result")=="newly_marked":
                 source=self._source(db)
-                if prepare(plan.scope,source,self.pin,self.payload,now=int(time.time()),grant=self.grant)!=plan:
+                if prepare(plan.scope,source,self.pin,self.payload,now=int(time.time()),grant=self.grant,public_aliases=self.public_aliases)!=plan:
                     raise RuntimeError("gemini_source_changed")  # rollback project + personal mark
         if type(row) is not dict or set(row)!={"result","receipt","launch_not_after"}:
             raise RuntimeError("gemini_mark_ack")
@@ -341,7 +363,7 @@ class Repository:
             raise RuntimeError("gemini_guard_ack")
         if row["value"] is not None and row["value"] is not False:
             source=self._source(db)
-            if prepare(plan.scope,source,self.pin,self.payload,now=int(time.time()),grant=self.grant)!=plan:
+            if prepare(plan.scope,source,self.pin,self.payload,now=int(time.time()),grant=self.grant,public_aliases=self.public_aliases)!=plan:
                 raise RuntimeError("gemini_source_changed")  # rollback any claim
         return row["value"]
 
@@ -368,7 +390,7 @@ class Repository:
             if self._guard(db,"publishable",plan,receipt,cap,wire) is not True:
                 return None
             source=self._source(db)
-            if prepare(plan.scope,source,self.pin,self.payload,now=int(time.time()),grant=self.grant)!=plan:
+            if prepare(plan.scope,source,self.pin,self.payload,now=int(time.time()),grant=self.grant,public_aliases=self.public_aliases)!=plan:
                 return None
             checked=CheckedDelivery(gi.PROVIDER,MODEL,result.input_tokens,result.output_tokens,
                                     self.pin.source_fingerprint,self.pin.child_fingerprint,answer)
@@ -487,12 +509,12 @@ def attempt(repo, payload, pin, *, still_current, key_get, send=gi.send_interact
         except Exception:
             return Decision.HELD
     try:
-        if not still_current() or payload.include_recent_context is not False or intent_for(payload.locale,payload.question) is None:
+        if not still_current() or payload.include_recent_context is not False or intent_for(payload.locale,payload.question,public_aliases=getattr(repo,"public_aliases",False)) is None:
             return Decision.CF_ALLOWED
         scope,source=repo.current()
         if scope is None:
             return Decision.CF_ALLOWED
-        plan=prepare(scope,source,pin,payload,now=int(clock()),grant=repo.grant)
+        plan=prepare(scope,source,pin,payload,now=int(clock()),grant=repo.grant,public_aliases=getattr(repo,"public_aliases",False))
         if plan is None:
             return Decision.CF_ALLOWED
         cap=secrets.token_hex(32); wire=sha256(plan.wire.sealed).hexdigest()
@@ -616,7 +638,8 @@ def try_main_gemini(*, actor,pin,payload,request,parent_key,body,env=None):
                     and credential_ready(env,grant)
                     and verify_main_host_release(resolver,actor)==release
                     and current_grant(resolver,actor,release,now=int(time.time()))==grant)
-        repo=Repository(actor,pin,payload,target,grant,region,body=body,parent_key=parent_key)
+        repo=Repository(actor,pin,payload,target,grant,region,body=body,parent_key=parent_key,
+                        public_aliases=env.get("SMARTCAMPUS_AUTO_PUBLIC_ROUTING")=="reviewed-public-fallback-v1")
     except Exception:
         return Decision.CF_ALLOWED
     return attempt(repo,payload,pin,still_current=still_current,key_get=lambda:env.get(KEY_ENV))

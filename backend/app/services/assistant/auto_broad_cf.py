@@ -53,8 +53,19 @@ def _known_local_denial(service,actor):
 
 
 def ask_auto_cf_only(request,*,actor,key,thread_id,payload):
+    return _ask_cf(request,actor=actor,key=key,thread_id=thread_id,payload=payload,broad_only=True)
+
+
+def ask_auto_primary_cf(request,*,actor,key,thread_id,payload):
+    """Nightly Auto: exact canonical CF only, including finite public intents."""
+    if os.getenv("VERCEL_ENV")!="production":
+        raise AssistantFailure("assistant_disabled")
+    return _ask_cf(request,actor=actor,key=key,thread_id=thread_id,payload=payload,broad_only=False)
+
+
+def _ask_cf(request,*,actor,key,thread_id,payload,broad_only):
     pin=auto_source_pin.get()
-    if (type(pin) is not AutoSourcePin or pin.broad_cf_only is not True or str(pin.owner)!=str(actor) or
+    if (type(pin) is not AutoSourcePin or broad_only and pin.broad_cf_only is not True or str(pin.owner)!=str(actor) or
             (pin.child,pin.thread,pin.document)!=(key,thread_id,payload.document_id)):
         raise AssistantFailure("assistant_disabled")
     if os.getenv("VERCEL_ENV")=="production":

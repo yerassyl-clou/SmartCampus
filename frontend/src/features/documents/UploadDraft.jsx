@@ -11,6 +11,14 @@ export function suggestedName(filename) {
   return /\p{L}/u.test(name) && !/^(scan|document|untitled|img|file)[- .\d]*$/i.test(name) ? name : ''
 }
 
+// Suggest only explicit syllabus words in a supported filename. The visibly
+// checked control remains editable and upload still requires the user's action.
+export function syllabusFilename(filename) {
+  const parts=filename.normalize('NFKC').toLocaleLowerCase('en-US')
+    .replace(/\.(pdf|docx)$/i,'').split(/[^\p{L}\p{N}]+/u)
+  return parts.some(part=>['syllabus','syllabuses','syllabi','силлабус','силлабусы'].includes(part))
+}
+
 function selectionError(files) {
   if (files.length !== 1) return 'oneFile'
   const file = files[0]
@@ -40,7 +48,16 @@ export function CourseUploadDraft({ children, accessSignal, courseId, handoff })
   const [name, setName] = useState(null)
   const [expanded, setExpanded] = useState(false)
   const [file, setFile] = useState(initial?.file ?? null)
-  const [syllabus, setSyllabus] = useState(initial?.syllabus ?? false)
+  const [syllabus, setSyllabusValue] = useState(initial?.syllabus ?? false)
+  // Before the native chooser, the visible checkbox is an explicit choice
+  // for the next file. Keep it in this surviving draft (not the mounted
+  // private form) through foreground/auth rechecks. Once selected, a
+  // manual choice is bound to that file, never inherited by a replacement.
+  const preselectionSyllabus = useRef(null)
+  function setSyllabus(value) {
+    if (!file) preselectionSyllabus.current = value
+    setSyllabusValue(value)
+  }
   const [problem, setProblem] = useState('')
   const [status, setStatus] = useState('')
   const [progress, setProgress] = useState(null)
@@ -57,7 +74,8 @@ export function CourseUploadDraft({ children, accessSignal, courseId, handoff })
     if (input.current) input.current.value = ''
     setFile(null)
     setCreated(false)
-    setSyllabus(false)
+    preselectionSyllabus.current = null
+    setSyllabusValue(false)
     setProblem('')
     setStatus('')
     setProgress(null)
@@ -76,6 +94,9 @@ export function CourseUploadDraft({ children, accessSignal, courseId, handoff })
     setProgress(null)
     setStatus('')
     setFile(error ? null : files[0])
+    const explicit = preselectionSyllabus.current
+    preselectionSyllabus.current = null
+    setSyllabusValue(!error && (explicit ?? syllabusFilename(files[0].name)))
   }
   function change(event) {
     const acceptResult = armed.current || verified()

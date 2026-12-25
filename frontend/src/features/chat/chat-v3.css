@@ -526,7 +526,8 @@
   font-size: .8125rem;
   cursor: pointer;
 }
-.sc-chat-v3 .sc-v3-document bdi { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.sc-chat-v3 .sc-v3-doc-kind { flex: none; font-size: .6875rem; font-weight: 620; white-space: nowrap; }
+.sc-chat-v3 .sc-v3-document bdi { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .sc-chat-v3 .sc-v3-document:hover { color: var(--sc-accent); background: var(--sc-bg); }
 .sc-chat-v3 .sc-v3-source-choice {
   display: flex;
@@ -690,3 +691,5 @@
     overscroll-behavior-y: contain;
   }
 }
+
+.sc-chat-v3 .sc-v3-privacy-center-link { display:flex; flex-wrap:wrap; align-items:center; gap:.5rem; margin-block: .4rem; }

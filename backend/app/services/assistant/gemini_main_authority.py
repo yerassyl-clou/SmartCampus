@@ -41,6 +41,18 @@ ISSUER="smartcampus-release-authority-v1"
 TYPE="smartcampus-gemini-main-free+jwt"
 STANDING_TYPE="smartcampus-gemini-main-free-standing+jwt"
 STANDING_AUDIENCE="https://smartcampus.live/assistant-authority/gemini-main-standing-v2"
+OWNER_STATIC_TYPE="smartcampus-gemini-main-free-owner-static+jwt"
+OWNER_STATIC_AUDIENCE="https://smartcampus.live/assistant-authority/gemini-main-owner-static-v1"
+OWNER_STATIC_SCHEMA="gemini-main-free-public-excerpts-v4-owner-static"
+# One exact owner attestation, not a current billing-status claim. Static grant
+# remains bounded by current key validity and exact verified deployment.
+OWNER_STATIC_MAX_SECONDS=365*86400
+OWNER_STATIC_FIXED={
+    "owner_free_no_billing_attested":True,
+    "owner_single_writer_attested":True,
+    "recurring_admission_witness":False,
+}
+OWNER_STATIC_EXTRA={"owner_scope_pin","initial_checked_epoch","static_valid_until_epoch"}
 STANDING_MODE="reviewed-ordinary-v2-standing-cf"
 FIXED={
     "schema":"gemini-main-free-public-excerpts-v2","provider":"gemini","model":gi.MODEL,
@@ -237,7 +249,18 @@ def verify_grant(row,*,expected,release,public_keys,now):
             return None
         from .release_capsule import _unique_pairs
         m=json.loads(raw,object_pairs_hook=_unique_pairs,parse_constant=lambda _:None)
-        if type(m) is not dict or set(m)!=set(fixed)|_EXTRA or canonical(m)!=raw:
+        if type(m) is not dict or canonical(m)!=raw:
+            return None
+        owner_static=standing and m.get("schema")==OWNER_STATIC_SCHEMA
+        if owner_static:
+            fixed.update(schema=OWNER_STATIC_SCHEMA,**OWNER_STATIC_FIXED)
+            audience,typ=OWNER_STATIC_AUDIENCE,OWNER_STATIC_TYPE
+        additional=OWNER_STATIC_EXTRA if owner_static else set()
+        if set(m)!=set(fixed)|_EXTRA|additional:
+            return None
+        if owner_static and (not pin(m["owner_scope_pin"])
+            or not _epoch(m["initial_checked_epoch"])
+            or not _epoch(m["static_valid_until_epoch"])):
             return None
         if any(type(m[k]) is not type(v) or m[k]!=v for k,v in fixed.items()):
             return None
@@ -279,7 +302,17 @@ def verify_grant(row,*,expected,release,public_keys,now):
             return None
         i,n,e=(claims[k] for k in ("iat","nbf","exp"))
         if (not all(_epoch(v) for v in (i,n,e)) or not key.valid_from<=i<=n<=now<e<=key.valid_until
-                or e-i>86400 or not standing and e>release.expires_at):
+                or e-i>(OWNER_STATIC_MAX_SECONDS if owner_static else 86400)
+                or not standing and e>release.expires_at):
+            return None
+        # Enrollment's actual Free/no-billing and sole-writer proof must be
+        # contemporaneous at issuance, but never require a daily refresh of
+        # the same unchanged owner-approved scope. The key, host, consent and
+        # native provider authority still fail closed on any material change.
+        if owner_static and (
+                not m["opening_epoch"]<=m["initial_checked_epoch"]<=i
+                or i-m["initial_checked_epoch"]>86400
+                or m["static_valid_until_epoch"]!=e):
             return None
         verified=decode(token,key.public_key,algorithms=["EdDSA"],issuer=ISSUER,audience=audience,subject=expected.subject,
                         leeway=0,options={"require":sorted(_REQUIRED),"strict_aud":True})

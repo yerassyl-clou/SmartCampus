@@ -254,3 +254,45 @@ def test_standing_fair_share_status_rechecks_current_snapshot(lab,monkeypatch,gu
     assert result.available is guard_current
     assert result.used==(2 if guard_current else None)
     assert seen==(["standing","meter"] if guard_current else ["standing"])
+
+def test_owner_static_free_requires_exact_mode_and_native_guard(lab):
+    # No fake daily proof: explicit immutable owner mode selected by native
+    # reader, with same signed host, source, keys, actor and generation.
+    lab.day.update(admission_mode="owner_static_free_v3",expires_at=iso(lab.now+3300))
+    r=lab.resolve()
+    assert r._issue(ACTOR) is None
+    assert r._revoke(ACTOR) is not None
+    lab.env[rt.STATIC_FREE_GATE]=rt.STATIC_FREE_MODE
+    r=lab.resolve()
+    issue=r._issue(ACTOR)
+    assert issue is not None and issue._release_pin.expires_at==lab.now+3300
+    assert issue._live_proofs() is True
+    # A gateway/feature flag is never authority without native current row.
+    lab.controls["native"]=False
+    assert issue._live_proofs() is False
+    assert r._issue(ACTOR) is None and r._revoke(ACTOR) is not None
+
+
+@pytest.mark.parametrize("mode",["unknown","owner_static_free_v2",None,4])
+def test_owner_static_confused_mode_denied_without_legacy_fallback(lab,mode):
+    lab.env[rt.STATIC_FREE_GATE]=rt.STATIC_FREE_MODE
+    lab.day["admission_mode"]=mode
+    r=lab.resolve()
+    assert r._issue(ACTOR) is None
+    assert r._revoke(ACTOR) is not None
+
+
+def test_static_cutoff_revocation_generation_and_mode_invalidate_prior_pin(lab):
+    lab.env[rt.STATIC_FREE_GATE]=rt.STATIC_FREE_MODE
+    r=lab.resolve()
+    observed=r._issue(ACTOR)
+    assert observed is not None
+    # Old observed permission cannot survive transition just because the
+    # same historical seed generation is retained (mode and expiry bind).
+    lab.day.update(admission_mode="owner_static_free_v3",expires_at=iso(lab.now+3300))
+    assert not observed._live_proofs()
+    static=r._issue(ACTOR)
+    assert static is not None and static._live_proofs()
+    lab.day["invalidated"]=True
+    assert not static._live_proofs()
+    assert r._issue(ACTOR) is None and r._revoke(ACTOR) is not None

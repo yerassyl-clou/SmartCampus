@@ -10,6 +10,8 @@ const uuidPattern = new RegExp('^' + uuidSegment + '$')
 const assistantMessagePath = '/threads/' + uuidSegment + '/assistant/messages'
 const assistantMessagePattern = new RegExp('^' + assistantMessagePath + '$')
 const assistantLocalAnswerPath = '/threads/' + uuidSegment + '/assistant/local-answer'
+const documentSyllabusPath = '/documents/' + uuidSegment + '/syllabus'
+const documentSyllabusPattern = new RegExp('^' + documentSyllabusPath + '$')
 const assistantLocalExcerptPath = '/threads/' + uuidSegment + '/assistant/local-excerpt'
 
 const autoTurnPath = '/threads/' + uuidSegment + '/turns'
@@ -66,12 +68,14 @@ const routes = [
   ['/courses/' + uuidSegment + '/(deadlines|uploads)', ['POST']],
   ['/courses/' + uuidSegment + '/threads', ['GET', 'POST']],
   ['/courses/' + uuidSegment + '/chat/groq-questions', ['GET']],
-  ...(import.meta.env?.VITE_SMARTCAMPUS_GROQ_PUBLIC_HELP === '1' ? [
-    ['/courses/' + uuidSegment + '/chat/groq-public-help', ['POST']],
-  ] : []),
+  ['/threads/' + uuidSegment + '/chat/groq-local-excerpt', ['GET']],
+  // The backend requires current signed R2 cohort/source authority; the
+  // browser cannot enable it. Keep the transport's method/path exact.
+  ['/courses/' + uuidSegment + '/chat/groq-public-help', ['POST']],
   ['/deadlines', ['GET']],
   ['/deadlines/' + uuidSegment, ['PATCH', 'DELETE']],
   ['/documents/' + uuidSegment, ['DELETE']],
+  [documentSyllabusPath, ['PATCH']],
   ['/documents/' + uuidSegment + '/source', ['GET']],
   ['/documents/' + uuidSegment + '/(finalize|retry)', ['POST']],
   ['/candidates/' + uuidSegment + '/(confirm|reject)', ['POST']],
@@ -87,7 +91,7 @@ function requireOwnedPath(method, path) {
   if (pathname !== path && (pathname.startsWith('/assistant/') || pathname.endsWith('/assistant/messages') ||
       pathname.endsWith('/assistant/local-answer') || pathname.endsWith('/assistant/local-excerpt') ||
       pathname.includes('/assistant/public-material') || pathname==='/chat/privacy/groq' || pathname.startsWith('/_ops/phase2/') ||
-      pathname.endsWith('/chat/groq-questions') || pathname.endsWith('/chat/groq-public-help') || autoTurnStatusPattern.test(pathname))) {
+      pathname.endsWith('/chat/groq-questions') || pathname.endsWith('/chat/groq-public-help') || pathname.endsWith('/chat/groq-local-excerpt') || autoTurnStatusPattern.test(pathname) || documentSyllabusPattern.test(pathname))) {
     throw new WorkspaceApiError('invalid-input')
   }
   if (!routes.some(([route, methods]) => methods.includes(method) && route.test(pathname))) {

@@ -19,15 +19,20 @@ const fullReply={...localReply,id:fullAssistant,text:'Full syllabus AI fixture a
 const canonical='Please summarize the syllabus: course objective, grading breakdown, submission cutoff, and closing deliverable.'
 const canonicalRu='Кратко изложи силлабус: цель курса, распределение баллов, срок сдачи и итоговое задание.'
 const canonicalKk='Осы силлабусты қысқаша сипатта: пәннің мақсаты, ұпайлардың бөлінуі, тапсыру мерзімі және қорытынды тапсырма.'
+const groqQuestion='How do I withdraw Groq consent?'
+const groqTemporary={status:'ordinary_groq_provisional_excerpt',locale:'en',saved:false,delivery_unconfirmed:true,
+  text:'Temporary local excerpt. This is not a saved answer.',citations:[{document_id:doc,chunk_id:chunk,page_or_section:'paragraph:1',
+    quote:'To withdraw Groq consent, open Groq privacy in ordinary course chat and choose Withdraw Groq consent.'}]}
 const accepted={turn_id:turn,state:'generating',route:'external',error_code:null,next_action:'check_status',
   question,locale:'en',document_id:doc,user_message_id:null,assistant_message_id:null,budget:'unknown'}
 const finished={...accepted,state:'completed',error_code:null,next_action:null,
   question:null,user_message_id:user,assistant_message_id:assistant}
 
 async function fixture(page,{outcome='success',off=false,unsupported=false,first=false,consent=true,gate,
-  allowFull=false,probeFailure=false,statusGate,fullOutcome,documentTitle='One syllabus',multipleReady=false}={}) {
+  allowFull=false,probeFailure=false,statusGate,fullOutcome,documentTitle='One syllabus',multipleReady=false,groq=false}={}) {
   let created=!first, receipt, rows=[], currentConsent=consent, probeFailed=probeFailure, fullKey
-  const calls={auto:[],local:[],get:[],threads:[],external:[],consent:[],source:0}
+  let declared=outcome!=='undeclared'
+  const calls={auto:[],local:[],get:[],threads:[],external:[],consent:[],source:0,groq:[],groqReads:[],declarations:[]}
   calls.allowProbe=()=>{probeFailed=false}
   calls.settle=(route='external')=>{
     receipt={...finished,route,budget:route==='local'?'local_zero':'external_metered'}
@@ -58,6 +63,20 @@ async function fixture(page,{outcome='success',off=false,unsupported=false,first
     const error=(status,code)=>route.fulfill({status,json:{request_id:'local-fixture',error:{code}}})
     if (url.pathname.endsWith('/session')) return reply({verified:true,allowed_mode:'workspace',role:'student',
       current_notice_version:'base-v1',notice_version:'base-v1',consent_state:'accepted'})
+    if (groq && url.pathname.endsWith('/chat/privacy/groq')) {
+      return reply({configured:true,available:true,accepted:true,withdrawable:true,consent_revision:2,
+        notice_version:'ordinary-groq-professional-public-help-v2',notice_sha256:'3716afb2800d6b38e539031e0eb7864cd691de26b3a593f4714e0677c4d13301',
+        recipient:'groq-professional-inference-public-help-v2',disclosure:{en:'Reviewed public help only.',ru:'Только открытая справка.',kk:'Тек ашық анықтама.'}})
+    }
+    if (groq && url.pathname.endsWith('/chat/groq-questions')) {
+      expect(get).toBe(true)
+      return reply({locale:'en',questions:[{id:'withdraw-groq-consent',question:groqQuestion}]})
+    }
+    if (groq && url.pathname.endsWith('/chat/groq-local-excerpt')) {
+      expect(get).toBe(true)
+      calls.groqReads.push(key)
+      return reply(groqTemporary)
+    }
     if (url.pathname.endsWith('/assistant/status')) {
       if (statusGate) await statusGate
       return reply(assistantStatus())
@@ -127,9 +146,9 @@ async function fixture(page,{outcome='success',off=false,unsupported=false,first
           error_code:'auto_no_evidence',next_action:'new_question',budget:'none'}
         return reply(receipt)
       }
-      if (outcome==='choose-source') {
-        receipt={...accepted,question:req.postDataJSON().question,state:'needs_input',route:'none',document_id:null,
-          error_code:'auto_source_ambiguous',next_action:'choose_source',budget:'none'}
+      if (outcome==='choose-source' || outcome==='undeclared') {
+        receipt={...accepted,question:req.postDataJSON().question,state:'needs_input',route:'none',document_id:outcome==='undeclared'?doc:null,
+          error_code:outcome==='undeclared'?'text_incomplete':'auto_source_ambiguous',next_action:'choose_source',budget:'none'}
         return reply(receipt)
       }
       if (outcome==='needs-consent') {
@@ -146,13 +165,25 @@ async function fixture(page,{outcome='success',off=false,unsupported=false,first
         if (key && key===calls.auto[0]?.key) throw new Error('Auto parent key used in legacy namespace')
         return reply({items:rows,next_cursor:null,...(key && key===fullKey?{acknowledged_id:fullAssistant}:{})})
       }
+      if (groq && req.postDataJSON().question===groqQuestion && req.postDataJSON().local_only!==true) {
+        calls.groq.push({body:req.postDataJSON(),key})
+        return reply(groqTemporary)
+      }
       calls.local.push({body:req.postDataJSON(),key})
       expect(req.postDataJSON().local_only).toBe(true)
       rows=[{id:user,role:'user',text:req.postDataJSON().question},localReply]
       return reply(localReply)
     }
+    if (url.pathname.endsWith('/documents/'+doc+'/syllabus')) {
+      expect(req.method()).toBe('PATCH')
+      expect(key).toBeTruthy()
+      expect(req.postDataJSON()).toEqual({syllabus:true})
+      calls.declarations.push(key)
+      declared=true
+      return reply({id:doc,version:1,status:'ready',is_syllabus:true})
+    }
     if (url.pathname.endsWith('/documents')) return reply({items:[{id:doc,title:documentTitle,
-      status:'ready',version:1,is_syllabus:true},...(multipleReady?[{id:'99999999-9999-4999-8999-999999999999',title:'Another syllabus',
+      status:'ready',version:1,is_syllabus:declared},...(multipleReady?[{id:'99999999-9999-4999-8999-999999999999',title:'Another syllabus',
         status:'ready',version:1,is_syllabus:true}]:[])],next_cursor:null})
     if (url.pathname.endsWith('/source')) { calls.source++; return reply(citation) }
     if (url.pathname.endsWith('/usage')) return reply({used:0,daily_limit:15,
@@ -538,7 +569,7 @@ for (const width of [320,375,768,1440]) {
     const mode=answerMode(page)
     await expect(mode).toBeEnabled()
     await expect(mode).toHaveValue('auto')
-    await expect(mode).toHaveAccessibleDescription(/Local sources first/)
+    await expect(mode).toHaveAccessibleDescription(/Answers from course materials first; AI when needed/)
     const selector=await mode.boundingBox()
     const toolbar=await page.locator('.sc-v3-context').boundingBox()
     const settings=page.locator('.sc-v3-status')
@@ -567,6 +598,40 @@ for (const width of [320,375,768,1440]) {
     expect(calls.local).toHaveLength(0)
   })
 }
+
+for (const [locale,label] of [['ru','Режим ответа'],['kk','Жауап режимі']]) {
+  test('320px localized mode and source controls remain unclipped · '+locale,async({page})=>{
+    await page.setViewportSize({width:320,height:560})
+    await page.addInitScript(lang=>localStorage.setItem('sc-v2-locale',lang),locale)
+    const calls=await fixture(page,{documentTitle:'Long course material syllabus document for browser fixture.docx'})
+    const mode=page.getByRole('combobox',{name:label})
+    await expect(mode).toBeEnabled()
+    for (const value of ['auto','full']) {
+      await mode.selectOption(value)
+      await expect(mode).toHaveValue(value)
+      const toolbar=page.locator('.sc-v3-context')
+      const controls=await toolbar.evaluate(el=>{
+        const box=e=>{const r=e.getBoundingClientRect();return {x:r.x,right:r.right,width:r.width,height:r.height,scroll:e.scrollWidth,client:e.clientWidth}}
+        return {viewport:window.innerWidth,page:document.documentElement.scrollWidth,toolbar:box(el),
+          status:box(el.querySelector('.sc-v3-status')),mode:box(el.querySelector('.sc-v3-mode select')),
+          face:box(el.querySelector('.sc-v3-mode-face')),source:box(el.querySelector('.sc-v3-document'))}
+      })
+      console.log('localized geometry',locale,value,JSON.stringify(controls))
+      expect(controls.page).toBeLessThanOrEqual(320)
+      expect(controls.toolbar.height).toBeLessThanOrEqual(50)
+      for (const x of [controls.status,controls.mode,controls.source]) {
+        expect(x.width).toBeGreaterThanOrEqual(44);expect(x.height).toBeGreaterThanOrEqual(44)
+        expect(x.x).toBeGreaterThanOrEqual(0);expect(x.right).toBeLessThanOrEqual(320)
+      }
+      expect(controls.status.right).toBeLessThanOrEqual(controls.mode.x)
+      expect(controls.mode.right).toBeLessThanOrEqual(controls.source.x)
+      expect(controls.face.scroll).toBeLessThanOrEqual(controls.face.client)
+      expect((await page.getByRole('textbox').boundingBox()).width).toBeGreaterThanOrEqual(155)
+    }
+    expect(calls.auto).toHaveLength(0);expect(calls.external).toHaveLength(0);expect(calls.local).toHaveLength(0)
+  })
+}
+
 
 test('a known unverified Full AI answer and missing local fallback show one truthful notice, never resend',async({page})=>{
   const calls=await fixture(page,{allowFull:true,fullOutcome:'invalid'})
@@ -647,4 +712,111 @@ test('a completed partial local answer is rendered as the canonical pair rather 
   expect(calls.auto).toHaveLength(1)
   expect(calls.external).toHaveLength(0)
   expect(calls.local).toHaveLength(0)
+})
+
+test('explicit Groq FAQ chip uses one ordinary key; uncertain excerpt is read-only despite Auto on',async({page})=>{
+  const calls=await fixture(page,{groq:true})
+  await expect(answerMode(page)).toHaveValue('auto')
+  await page.locator('.sc-v3-status').click()
+  await page.getByText('Groq privacy',{exact:true}).click()
+  const chip=page.getByRole('button',{name:groqQuestion,exact:true})
+  await expect(chip).toBeEnabled()
+  await chip.click()
+  await expect(editor(page)).toHaveValue(groqQuestion)
+  await expect(page.getByText('Optional Groq public help · only this reviewed English question.')).toBeVisible()
+  expect(calls.groq).toHaveLength(0)
+  await page.getByRole('button',{name:'Send',exact:true}).click()
+  await expect(page.getByText('External answer or usage is not confirmed. No new AI request was sent.')).toBeVisible()
+  await expect(page.getByText('This is not a saved answer.',{exact:true})).toBeVisible()
+  expect(calls.groq).toHaveLength(1)
+  expect(calls.groq[0].body).toEqual({question:groqQuestion,locale:'en'})
+  expect(calls.auto).toHaveLength(0)
+  expect(calls.external).toHaveLength(0)
+  await page.getByRole('button',{name:'Check status'}).click()
+  await expect.poll(()=>calls.groqReads.length).toBe(1)
+  expect(calls.groqReads[0]).toBe(calls.groq[0].key)
+  expect(calls.groq).toHaveLength(1)
+})
+test('manually typed identical FAQ remains Auto; no implicit provider switch',async({page})=>{
+  const calls=await fixture(page,{groq:true})
+  await ask(page,groqQuestion)
+  await expect(page.getByText(localReply.text,{exact:true})).toBeVisible()
+  expect(calls.auto).toHaveLength(1)
+  expect(calls.groq).toHaveLength(0)
+  expect(calls.external).toHaveLength(0)
+})
+
+
+test('unmarked Ready material has explicit owner declaration and never retries old question',async({page})=>{
+  const calls=await fixture(page,{outcome:'undeclared',consent:false,documentTitle:'Syllabus Academic Reading.docx'})
+  await ask(page)
+  const terminal=bubble(page)
+  await expect(page.locator('.sc-v3-document .sc-v3-doc-kind')).toHaveText('Material')
+  await expect(terminal.getByRole('alert')).toContainText('not marked as a syllabus')
+  await terminal.getByRole('button',{name:'Course materials'}).click()
+  await expect(page.getByText('Material (not marked as syllabus)')).toBeVisible()
+  await page.getByRole('button',{name:'Mark as syllabus'}).click()
+  await expect(page.getByRole('dialog')).toContainText('AI consent is separate')
+  await page.getByRole('dialog').getByRole('button',{name:'Mark as syllabus'}).click()
+  await expect(page.locator('#documents').getByText('Syllabus',{exact:true})).toBeVisible()
+  expect(calls.declarations).toHaveLength(1)
+  expect(calls.auto).toHaveLength(1)
+  expect(calls.external).toHaveLength(0)
+  expect(calls.local).toHaveLength(0)
+  expect(calls.consent).toHaveLength(0)
+  await page.getByRole('button',{name:'Chat',exact:true}).click()
+  await expect(terminal.getByRole('alert')).toContainText('The question was not resent.')
+  await expect(page.locator('.sc-v3-document .sc-v3-doc-kind')).toHaveText('Syllabus')
+  await expect(page.locator('.sc-v3-status')).not.toContainText('Mark file as syllabus')
+  expect(calls.auto).toHaveLength(1)
+})
+
+test('clear filename suggests visible editable declaration, ordinary files stay unchecked',async({page})=>{
+  const calls=await fixture(page)
+  await page.getByRole('button',{name:'Add a file to this course'}).click()
+  await page.getByRole('button',{name:'Upload material'}).click()
+  const input=page.locator('input[type=file]')
+  const checkbox=page.getByRole('checkbox',{name:'This is a syllabus'})
+  const mimeType='application/vnd.openxmlformats-officedocument.wordprocessingml.document'
+  await input.setInputFiles({name:'Syllabus Academic Reading.docx',mimeType,buffer:Buffer.from('fictional')})
+  await expect(checkbox).toBeChecked()
+  await checkbox.uncheck()
+  await expect(checkbox).not.toBeChecked()
+  await input.setInputFiles({name:'Lecture Notes.docx',mimeType,buffer:Buffer.from('fictional')})
+  await expect(checkbox).not.toBeChecked()
+  expect(calls.declarations).toHaveLength(0)
+  expect(calls.auto).toHaveLength(0)
+  expect(calls.external).toHaveLength(0)
+})
+
+
+for (const width of [375,1440]) {
+  test('default Auto explains local-first and requires no mode change · '+width,async({page})=>{
+    await page.setViewportSize({width,height:width===375?812:900})
+    const calls=await fixture(page)
+    const mode=answerMode(page)
+    await expect(mode).toHaveValue('auto')
+    await expect(mode).toHaveAccessibleDescription(/Answers from course materials first; AI when needed/)
+    await expect(page.locator('.sc-v3-document .sc-v3-doc-kind')).toHaveText('Syllabus')
+    await ask(page)
+    await expect(page.getByText(localReply.text,{exact:true})).toBeVisible()
+    expect(calls.auto).toHaveLength(1)
+    expect(calls.local).toHaveLength(0)
+    expect(calls.external).toHaveLength(0)
+  })
+}
+
+test('missing external consent opens the existing privacy sheet without sending or changing the draft',async({page})=>{
+  const calls=await fixture(page,{consent:false})
+  const open=page.getByRole('button',{name:'AI and privacy',exact:true})
+  await expect(open).toBeVisible()
+  await page.locator('#sc-chat-question').fill('A private unsent question')
+  await open.click()
+  await expect(page.locator('dialog.sc-v3-sheet')).toBeVisible()
+  await expect(page.getByRole('link',{name:'All AI and privacy settings'})).toHaveAttribute('href','/app/settings#ai-privacy')
+  await page.keyboard.press('Escape')
+  await expect(page.locator('#sc-chat-question')).toHaveValue('A private unsent question')
+  expect(calls.auto).toHaveLength(0)
+  expect(calls.external).toHaveLength(0)
+  expect(calls.consent).toHaveLength(0)
 })

@@ -63,6 +63,13 @@ def join_phase2(monkeypatch,dsn,lab):
         return lab.svc
     monkeypatch.setattr(production_bootstrap,"resolve_production",choose_base)
     lab.svc._read_approval=release_resolver.read_latest_release_approval
+    # Exercise the old native receipts in this synthetic, historical
+    # compatibility fixture only. The real R2 production entry rejects this
+    # legacy recipient; its negative verification is separately tested.
+    def historical_recipient(actor,writer):
+        grant=lab.svc.ordinary_recipient_pin(actor,writer.tag,writer.key_digest)
+        return grant if pg_chat._ordinary_recipient_matches(writer,grant) else None
+    monkeypatch.setattr(pg_chat,"_ordinary_recipient_grant",historical_recipient)
     try:
         with psycopg.connect(dsn,autocommit=True) as owner:
             assert owner.info.host.startswith(("/private/tmp/sc-chat.","/tmp/sc-chat."))

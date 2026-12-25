@@ -346,10 +346,13 @@ def _week_rows(source,blocks,scope,*,midterm):
     # Reuse the same-table header/row proof, including per-cell DOCX
     # locators. A grade row with no week header can never supply a week.
     for week in range(1,53):
-        for fact in week_topics(blocks,week):
+        facts=week_topics(blocks,week)
+        # A repeated/conflicting topic is not one verified schedule row.
+        if len(facts)!=1:continue
+        for fact in facts:
             if midterm and not _MIDTERM.fullmatch(fact.text):continue
             refs=tuple(ref for evidence in fact.evidence for ref in evidence.refs)
-            if not refs or any(_safe_ref(source,r,by_id,scope) is None or midterm and not _schedule_ref_clear(source,r,by_id) for r in refs):continue
+            if not refs or any(_safe_ref(source,r,by_id,scope) is None or not _schedule_ref_clear(source,r,by_id) for r in refs):continue
             found.append((week,_Candidate(f"{week}: «{fact.text}»",refs,"midterm" if midterm else "topics")))
             if not midterm and len(found)>=3:return [c for _,c in found]
     if midterm:
@@ -406,7 +409,7 @@ def local_focused_answer(source: FullSyllabusContext, *, question: str, locale: 
     if scope is None:return None
     rows=_rows(source);blocks=list(passages(rows))
     if kind=="overview": candidates=_overview(source,blocks,scope)
-    elif kind=="topics": candidates=_overview(source,blocks,scope) or _week_rows(source,blocks,scope,midterm=False)
+    elif kind=="topics": candidates=_week_rows(source,blocks,scope,midterm=False) or _overview(source,blocks,scope)
     elif kind=="attendance": candidates=_attendance_policy(source,blocks,scope)+_table_grade(source,blocks,scope)
     else:candidates=_week_rows(source,blocks,scope,midterm=True) or _intermediate_schedule(source,blocks,scope)
     if not candidates:return None
@@ -439,6 +442,19 @@ def local_focused_answer(source: FullSyllabusContext, *, question: str, locale: 
           "kk":"Бұл аралық аттестация апталары. Midterm аптасы бөлек көрсетілмеген; бірінші аттестацияны Midterm деп автоматты түрде есептей алмаймыз.",
         }[locale])
         copy=dict(copy,midterm={"ru":"Что удалось подтвердить о промежуточных аттестациях:","en":"What the syllabus confirms about intermediate assessments:","kk":"Аралық аттестациялар туралы расталған мәлімет:"}[locale])
+    if kind=="topics":
+        # An objective excerpt can help, but is not a verified list of
+        # schedule topics. A bounded schedule sample is not exhaustive.
+        if "topics" not in fields:
+            copy=dict(copy,topics={
+                "en":"Relevant course description (full topic list not verified):",
+                "ru":"Сведения о содержании курса (полный список тем не подтверждён):",
+                "kk":"Пәннің мазмұны туралы үзінді (тақырыптардың толық тізімі расталмады):",
+            }[locale])
+        else:
+            output.append({"en":"These are confirmed examples from the schedule, not a complete list.",
+                           "ru":"Это подтверждённые примеры из расписания, а не полный список.",
+                           "kk":"Бұл кестедегі расталған мысалдар, толық тізім емес."}[locale])
     if kind=="attendance":
         for field in ("rules","points"):
             if field not in fields:output.append(copy[field])

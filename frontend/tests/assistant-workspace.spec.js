@@ -591,8 +591,8 @@ test('ordinary Groq requires its own disclosed opt-in and allows a separate with
   const calls=await setup(page,{accepted:true})
   let accepted=false
   const writes=[]
-  const notice='ordinary-groq-nonpersonal-v1'
-  const digest='d'.repeat(64)
+  const notice='ordinary-groq-professional-public-help-v2'
+  const digest='3716afb2800d6b38e539031e0eb7864cd691de26b3a593f4714e0677c4d13301'
   await page.route('**/api/v2/chat/privacy/groq',async route=>{
     const request=route.request()
     if (request.method()==='POST') {
@@ -601,7 +601,7 @@ test('ordinary Groq requires its own disclosed opt-in and allows a separate with
       accepted=body.accepted
     }
     return route.fulfill({json:{request_id:'private-fixture',data:{configured:true,accepted,available:true,withdrawable:accepted,
-      notice_version:notice,notice_sha256:digest,recipient:'groq-personal-inference-short-v1',
+      notice_version:notice,notice_sha256:digest,recipient:'groq-professional-inference-public-help-v2',
       disclosure:{en:'Only pre-reviewed nonpersonal input. Prefix cache expires after inactivity.',
         ru:'Только проверенные неперсональные данные.',kk:'Тек тексерілген дербес емес деректер.'}}}})
   })
@@ -672,12 +672,12 @@ test('late Groq withdrawal keeps the workspace and shows a terminal question, wi
 test('approved public Groq questions are course scoped and only fill an empty ordinary draft',async({page})=>{
   const calls=await setup(page,{accepted:true})
   const requests=[]
-  const question='Where can I change language?'
+  const question='How do I withdraw Groq consent?'
   await page.route('**/api/v2/chat/privacy/groq',async route=>{
     expect(route.request().method()).toBe('GET')
     return route.fulfill({json:{request_id:'public-hint-fixture',data:{configured:true,
-      accepted:true,available:true,withdrawable:true,notice_version:'ordinary-groq-nonpersonal-v1',
-      notice_sha256:'d'.repeat(64),recipient:'groq-personal-inference-short-v1',
+      accepted:true,available:true,withdrawable:true,notice_version:'ordinary-groq-professional-public-help-v2',
+      notice_sha256:'3716afb2800d6b38e539031e0eb7864cd691de26b3a593f4714e0677c4d13301',recipient:'groq-professional-inference-public-help-v2',
       disclosure:{en:'Only approved public questions.',ru:'Только публичные вопросы.',kk:'Тек жария сұрақтар.'}}}})
   })
   await page.route('**/api/v2/courses/*/chat/groq-questions',async route=>{
@@ -687,7 +687,7 @@ test('approved public Groq questions are course scoped and only fill an empty or
     expect(route.request().method()).toBe('GET')
     requests.push(1)
     return route.fulfill({json:{request_id:'public-hint-fixture',data:{
-      locale:'en',questions:[{id:'change-language',question}]}}})
+      locale:'en',questions:[{id:'withdraw-groq-consent',question}]}}})
   })
   await chooseOrdinary(page)
   await settings(page)

@@ -1,0 +1,16 @@
+.sc-ai-privacy-center { scroll-margin-top: 1rem; min-width:0; }
+.sc-ai-privacy-center h2, .sc-ai-privacy-center h3 { margin: 0 0 .65rem; }
+.sc-ai-privacy-grid { display:grid; gap:.8rem; grid-template-columns:minmax(0,1fr); margin:1.1rem 0; }
+.sc-settings .sc-ai-privacy-center .sc-ai-recipient, .sc-settings .sc-ai-privacy-center .sc-ai-scope {
+  border:1px solid var(--sc-line); border-radius:12px; padding:1rem; margin:0; min-width:0; overflow-wrap:anywhere;
+}
+.sc-ai-recipient p, .sc-ai-scope p { margin:.5rem 0 .75rem; line-height:1.5; }
+.sc-ai-recipient ul { padding-inline-start:1.2rem; }
+.sc-ai-consent-state, .sc-ai-consent-actions { display:flex; flex-wrap:wrap; gap:.45rem; align-items:center; }
+.sc-ai-chip { display:inline-block; border:1px solid var(--sc-line); border-radius:999px; padding:.3rem .6rem; font-size:.84rem; font-weight:600; }
+.sc-ai-consent-actions { margin-top:.75rem; }
+.sc-ai-privacy-center .sc-action { white-space:normal; text-align:start; min-height:44px; max-width:100%; }
+.sc-ai-scope label { display:grid; gap:.35rem; margin:.75rem 0; font-weight:600; min-width:0; }
+.sc-ai-scope select { min-height:44px; max-width:100%; width:100%; text-overflow:ellipsis; }
+.sc-ai-privacy-center a { overflow-wrap:anywhere; }
+@media(max-width:420px){.sc-settings .sc-ai-privacy-center .sc-ai-recipient,.sc-settings .sc-ai-privacy-center .sc-ai-scope { padding:.75rem; }}

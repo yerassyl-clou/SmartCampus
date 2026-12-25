@@ -49,6 +49,11 @@ class _Answer(BaseModel):
 # Private delivery-only tolerance for the reviewed compact Cloudflare route.
 # Do not change the advertised response schema or the strict/offline decoder.
 _MAX_COMPACT_CLAIM_QUOTES = 6
+# Bounded work for the exact same metered compact CF delivery lane. The
+# advertised/offline schema and number of published claims stay at twelve.
+_MAX_COMPACT_CLAIMS = 24
+_MAX_COMPACT_VERIFIED_CLAUSES = 96
+_MAX_PUBLISHED_CLAIMS = 12
 
 
 class _CompactOverflowClaim(_Claim):
@@ -57,6 +62,12 @@ class _CompactOverflowClaim(_Claim):
 
 class _CompactOverflowAnswer(_Answer):
     claims: Annotated[list[_CompactOverflowClaim], Field(max_length=12)]
+
+
+class _CompactClaimOverflowAnswer(_Answer):
+    # Unlike quote overflow, each item must meet the original _Claim schema.
+    # The two tolerances cannot be combined.
+    claims: Annotated[list[_Claim], Field(max_length=_MAX_COMPACT_CLAIMS)]
 
 
 class AnswerRejection(Enum):
@@ -1336,13 +1347,24 @@ def _delivery_claims(
     Ordinary delivery can discard an entire incomplete item, never repair its
     evidence. Compact Cloudflare alone can retain up to six exact quotes in a
     claim; all other schema bounds, keys, types and provenance remain strict.
-    No truncation or replacement of evidence, and no combination of recoveries.
+    The same compact lane can inspect at most 24 complete claims before
+    choosing at most twelve verified assertions to deliver. No truncation of
+    an item's evidence, and no combination of recoveries.
     """
     data = _decode_json(content)
     try:
         return _strict_answer(data), None
     except ValidationError as exc:
         detail = exc.schema_detail
+        if (detail is AnswerSchemaDetail.CLAIMS_LONG
+                and allow_compact_quote_overflow is True and snapshot.coverage == "manifest_verified"
+                and type(data) is dict and data.get("status") in ("grounded", "partial")):
+            try:
+                # Validate the *entire* bounded object before looking at any
+                # prefix. A malicious/malformed tail cannot bypass validation.
+                return _CompactClaimOverflowAnswer.model_validate(data), detail
+            except (PydanticValidationError, ValueError, RecursionError):
+                raise exc from None
         if (detail is AnswerSchemaDetail.QUOTES_LONG
                 and allow_compact_quote_overflow is True and snapshot.coverage == "manifest_verified"
                 and type(data) is dict and data.get("status") in ("grounded", "partial")):
@@ -1422,6 +1444,10 @@ def _validate(
     if len(requested_week) > 1:
         raise ValidationError()  # Multi-week aggregation is not inferred.
     withheld = AnswerRejection.SCHEMA if dropped else None
+    claim_overflow = dropped is AnswerSchemaDetail.CLAIMS_LONG
+    overflow_verified_texts: list[str] = []
+    overflow_verified_clauses: list[str] = []
+    overflow_missing = AnswerRejection.SEMANTIC
     verified = False
     verified_provider_assertion = False
     translation = explicit_translation_locale(question)
@@ -1439,6 +1465,18 @@ def _validate(
             raise ValidationError(AnswerRejection.QUOTE) from None
         # Check provenance and safety for every claim, even those dropped
         # later. Do not allocate citation ordinals until the fact survives.
+        if claim_overflow:
+            # The eventual citation spans the min/max offsets within a chunk.
+            # Check this even for malformed-evidence or over-cap tail claims:
+            # disjoint safe quotes cannot hide active intervening instructions.
+            per_item: dict[int, tuple[int, int]] = {}
+            for quote in quotes:
+                for i, start, end in quote.ranges:
+                    a,b = per_item.get(i, (start,end))
+                    per_item[i] = (min(start,a),max(end,b))
+            if any(not _safe_quote_for_text(snapshot.spans[i].excerpt[a:b])
+                   for i,(a,b) in per_item.items()):
+                raise ValidationError(AnswerRejection.QUOTE)
         wrong_translation = translation is not None and not _has_translation_language(text, translation)
         excerpt_only = wrong_translation and delivery and result.status != "conflict"
         try:
@@ -1452,6 +1490,12 @@ def _validate(
         except _Unsupported as exc:
             if result.status == "conflict":
                 raise  # Never show only one side of a reported conflict.
+            if claim_overflow:
+                # Only verified assertions can survive this exceptional count
+                # recovery. Never publish the unsupported provider text or
+                # infer it from a convenient substring.
+                overflow_missing = exc.reason
+                continue
             withheld = exc.reason
             excerpt = _relevant_excerpt(question, quotes, snapshot) if delivery else None
             if not excerpt:
@@ -1465,6 +1509,20 @@ def _validate(
                 # overview or substitute original-language excerpts. Keep only
                 # positive provider assertions with every quoted fact proven.
                 continue
+            if claim_overflow:
+                if excerpt_only or not assertion_verified:
+                    continue
+                new_clauses = _clauses(text)
+                if len(overflow_verified_clauses) + len(new_clauses) > _MAX_COMPACT_VERIFIED_CLAUSES:
+                    # Never silently truncate conflict evidence to fit a
+                    # computational bound. Fail closed before publication.
+                    raise ValidationError(AnswerRejection.SCHEMA, schema_detail=AnswerSchemaDetail.LIMIT)
+                overflow_verified_clauses.extend(new_clauses)
+                overflow_verified_texts.append(text)
+                # Still verify every tail claim, including conflict evidence
+                # and quote provenance, even when the rendering cap is met.
+                if len(texts) >= _MAX_PUBLISHED_CLAIMS:
+                    continue
             if excerpt_only:
                 # The claim and citations passed the same-source proof, but
                 # the requested language did not. Publish only cited originals.
@@ -1475,21 +1533,75 @@ def _validate(
                 verified = True
                 verified_provider_assertion = verified_provider_assertion or assertion_verified
 
+        if claim_overflow:
+            # Stage a whole item; never drop part of its citation set. The
+            # normal citation identity/offset/digest checks still apply.
+            new_spans = {i for q in quotes for i, _, _ in q.ranges} - merged.keys()
+            if len(merged) + len(new_spans) > MAX_CITATIONS:
+                continue
+            item_merged, item_ordinals = merged.copy(), ordinals.copy()
+        else:
+            item_merged, item_ordinals = merged, ordinals
         used: set[int] = set()
         for quote in quotes:
             for span_index, start, end in quote.ranges:
-                if span_index not in merged:
-                    if len(merged) == MAX_CITATIONS:
+                if span_index not in item_merged:
+                    if len(item_merged) == MAX_CITATIONS:
                         raise ValidationError()
-                    merged[span_index] = (start, end)
-                    ordinals[span_index] = len(ordinals) + 1
+                    item_merged[span_index] = (start, end)
+                    item_ordinals[span_index] = len(item_ordinals) + 1
                 else:
-                    old_start, old_end = merged[span_index]
-                    merged[span_index] = min(old_start, start), max(old_end, end)
-                used.add(ordinals[span_index])
+                    old_start, old_end = item_merged[span_index]
+                    item_merged[span_index] = min(old_start, start), max(old_end, end)
+                used.add(item_ordinals[span_index])
+        line = render_text + " " + "".join(f"[{index}]" for index in sorted(used))
+        if claim_overflow:
+            # The incomplete-result notice must fit too. Merging must never
+            # hide unsafe intervening text inside an expanded citation.
+            if any(not _safe_quote_for_text(snapshot.spans[i].excerpt[start:end])
+                   for i, (start,end) in item_merged.items()):
+                raise ValidationError(AnswerRejection.QUOTE)
+            if len("\n".join([*rendered, line, notes["partial"]])) > 12_000:
+                continue
+            merged, ordinals = item_merged, item_ordinals
         texts.append(text)
-        rendered.append(render_text + " " + "".join(f"[{index}]" for index in sorted(used)))
+        rendered.append(line)
 
+    if claim_overflow:
+        # No conflict may be hidden by output selection. The complete
+        # authorized source is checked against *all* positive assertions.
+        _require_conflicts("partial", overflow_verified_texts, snapshot)
+        # The existing whole-source numeric/qualifier check does not detect
+        # positive versus explicitly negated prose or exclusive
+        # mandatory/optional policies. Apply the existing pair comparability
+        # predicate only to these opposed proof flags, not arbitrary distinct
+        # numerical values in unrelated rows.
+        # A later conflicting side must not vanish behind the output cap.
+        # The <=96 verified-clause cap gives at most 4,560 pairs, and
+        # regex work is linear in that count rather than repeated per pair.
+        clauses = [(_flags(c), _labels(c), _words(c))
+                   for c in overflow_verified_clauses]
+        for index,(flags_a, labels_a, words_a) in enumerate(clauses):
+            for flags_b, labels_b, words_b in clauses[index+1:]:
+                opposing_negation = ("negated" in flags_a) != ("negated" in flags_b)
+                opposing_obligation = (
+                    (flags_a & {"mandatory","optional"}) == {"mandatory"}
+                    and (flags_b & {"mandatory","optional"}) == {"optional"}
+                    or (flags_a & {"mandatory","optional"}) == {"optional"}
+                    and (flags_b & {"mandatory","optional"}) == {"mandatory"}
+                )
+                if not (opposing_negation or opposing_obligation):
+                    continue
+                # Exactly the existing _conflicts comparability predicate,
+                # not a new general-purpose claim similarity measure.
+                if (labels_a and labels_a == labels_b) or len(words_a & words_b) >= 2:
+                    raise ValidationError()
+        if not texts:
+            # Well-formed, bounded, structurally safe overflow with all
+            # citations located but no publishable assertion. Return the
+            # existing local missing template: the checked metered CF path
+            # may independently prove local exact excerpts, never re-send.
+            return ValidatedAnswer("missing", "insufficient", notes["missing"], (), overflow_missing)
     if dropped and (not verified or (dropped is AnswerSchemaDetail.QUOTES_LONG
                                      and not verified_provider_assertion)):
         raise ValidationError(AnswerRejection.SCHEMA, schema_detail=dropped)
@@ -1520,7 +1632,8 @@ def _validate(
         # selected PDF and at least one independently verified surviving
         # claim before offering the same bounded source-only supplement.
         # All other shape errors still leave before this branch.
-        recovered_pdf = (dropped is not None and dropped is not AnswerSchemaDetail.QUOTES_LONG
+        recovered_pdf = (dropped in (AnswerSchemaDetail.TEXT_EMPTY, AnswerSchemaDetail.QUOTES_EMPTY,
+                                     AnswerSchemaDetail.QUOTE_EMPTY)
                          and verified_provider_assertion and snapshot.coverage == "manifest_verified"
                          and snapshot.extraction_proof is not None)
         if delivery and verified and (dropped is None or recovered_pdf) and locale=="en" and not requested_week:
