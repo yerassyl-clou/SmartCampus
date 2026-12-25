@@ -8,6 +8,7 @@ const user='55555555-5555-4555-8555-555555555555'
 const assistant='66666666-6666-4666-8666-666666666666'
 const chunk='77777777-7777-4777-8777-777777777777'
 const question='What is the exam weight?'
+const owner='d4444444-4444-4444-8444-444444444444',otherOwner='d5555555-5555-4555-8555-555555555555'
 const path='/app/courses/'+course+'/chats/'+thread
 const turnsPath='/api/v2/threads/'+thread+'/turns'
 const citation={document_id:doc,chunk_id:chunk,page_or_section:'page:2',quote:'The exam counts for 40%.'}
@@ -29,7 +30,7 @@ const finished={...accepted,state:'completed',error_code:null,next_action:null,
   question:null,user_message_id:user,assistant_message_id:assistant}
 
 async function fixture(page,{outcome='success',off=false,unsupported=false,first=false,consent=true,gate,
-  allowFull=false,probeFailure=false,statusGate,fullOutcome,budgetFixture,documentTitle='One syllabus',multipleReady=false,groq=false,overviewDraft=null}={}) {
+  allowFull=false,probeFailure=false,statusGate,fullOutcome,budgetFixture,documentTitle='One syllabus',multipleReady=false,groq=false,overviewDraft=null,optIn=true,ownerId=owner}={}) {
   let created=!first, receipt, rows=[], currentConsent=consent, probeFailed=probeFailure, fullKey
   let declared=outcome!=='undeclared'
   const calls={auto:[],local:[],get:[],threads:[],external:[],consent:[],source:0,groq:[],groqReads:[],declarations:[]}
@@ -51,10 +52,10 @@ async function fixture(page,{outcome='success',off=false,unsupported=false,first
     consent:{accepted:currentConsent,notice_version:currentConsent?'assistant-v1':null},
     recipients:[{provider:'cloudflare',operator:'Cloudflare',model:'@cf/zai-org/glm-4.7-flash',privacy_summary:'Synthetic fixture.'}],
   })
-  await page.addInitScript(()=>localStorage.setItem('sb-127-auth-token',JSON.stringify({
+  await page.addInitScript(ownerId=>localStorage.setItem('sb-127-auth-token',JSON.stringify({
     access_token:'auto-test',refresh_token:'auto-refresh',token_type:'bearer',
-    expires_at:Math.floor(Date.now()/1000)+3600,user:{id:'fixture'},
-  })))
+    expires_at:Math.floor(Date.now()/1000)+3600,user:{id:ownerId},
+  })),ownerId)
   if (overviewDraft) await page.addInitScript(locale=>{
     localStorage.setItem('sc-v2-locale',locale)
     Object.defineProperty(navigator,'clipboard',{value:{writeText:async text=>{window.fixtureClipboard=text}},configurable:true})
@@ -210,6 +211,14 @@ async function fixture(page,{outcome='success',off=false,unsupported=false,first
   await page.goto(first?'/app/courses/'+course:path)
   await expect(page.getByRole('heading',{name:'Auto chat fixture'})).toBeVisible()
   await expect(page.getByRole('textbox')).toBeVisible()
+  if(optIn&&!first&&!statusGate){
+    await page.locator('.sc-v3-status').click()
+    const external=page.locator('.sc-ai-mode-choice input[type=radio]').nth(1)
+    await expect(external).toBeEnabled()
+    await external.check()
+    await expect(external).toBeChecked()
+    await page.keyboard.press('Escape')
+  }
   return calls
 }
 
@@ -917,7 +926,7 @@ test('clear filename suggests visible editable declaration, ordinary files stay 
 
 
 for (const width of [375,1440]) {
-  test('default Auto explains local-first and requires no mode change · '+width,async({page})=>{
+  test('explicitly enabled Auto explains local-first and needs no further mode change · '+width,async({page})=>{
     await page.setViewportSize({width,height:width===375?812:900})
     const calls=await fixture(page)
     const mode=answerMode(page)
@@ -992,4 +1001,270 @@ test.describe('touch privacy shortcut',()=>{
       expect(calls.consent).toHaveLength(0)
     })
   }
+})
+
+
+async function pickLocalMode(page) {
+  await page.locator('.sc-v3-status').click()
+  await page.getByRole('radio',{name:'Local search only',exact:true}).check()
+  await page.keyboard.press('Escape')
+  await expect(page.locator('.sc-v3-status')).toContainText('Local search')
+}
+
+async function explicitlyEnableAuto(page) {
+  await page.locator('.sc-v3-status').click()
+  const toggle=page.getByRole('radio',{name:'External AI when permitted',exact:true})
+  await expect(toggle).toBeEnabled()
+  await toggle.check()
+  await page.keyboard.press('Escape')
+  await expect(page.locator('.sc-v3-status')).toContainText('AI if needed')
+}
+
+test('local-only survives hard reload, new-chat Back, and a fresh explicit Auto choice without consent writes',async({page})=>{
+  const calls=await fixture(page)
+  await expect(page.locator('.sc-v3-status')).toContainText('AI if needed')
+  await pickLocalMode(page)
+  const askAt=async(index,expected)=>{
+    await ask(page,'Mode persistence question '+index)
+    await expect.poll(()=>calls.auto.length).toBe(index)
+    expect(calls.auto.at(-1).body.local_only).toBe(expected)
+    if (expected) expect(calls.auto.at(-1).body.include_recent_context).toBe(false)
+    await expect(page.getByText(localReply.text,{exact:true})).toBeVisible()
+  }
+  await askAt(1,true)
+  await page.reload()
+  await expect(page.locator('.sc-v3-status')).toContainText('Local search')
+  await askAt(2,true)
+  await page.getByRole('button',{name:'New conversation',exact:true}).click()
+  await expect(page).toHaveURL('/app/courses/'+course)
+  await page.goBack()
+  await expect(page).toHaveURL(path)
+  await expect(page.locator('.sc-v3-status')).toContainText('Local search')
+  await askAt(3,true)
+  await explicitlyEnableAuto(page)
+  await askAt(4,false)
+  await page.reload()
+  // Account-wide consent and an external click in an old page are not a
+  // durable scope grant. No positive browser-storage record can resurrect it.
+  await expect(page.locator('.sc-v3-status')).toContainText('Local search')
+  await askAt(5,true)
+  expect(new Set(calls.auto.map(row=>row.key)).size).toBe(5)
+  expect(calls.external).toHaveLength(0)
+  expect(calls.local).toHaveLength(0)
+  expect(calls.consent).toHaveLength(0)
+})
+
+test('a local preference write failure cannot restore an earlier external grant after reload',async({page})=>{
+  const calls=await fixture(page)
+  await expect(page.locator('.sc-v3-status')).toContainText('AI if needed')
+  await page.evaluate(()=>{
+    const set=Storage.prototype.setItem
+    Storage.prototype.setItem=function(key,value){
+      if (key.startsWith('sc-chat-local-mode-v1:')) throw new DOMException('Test write failed','QuotaExceededError')
+      return set.call(this,key,value)
+    }
+  })
+  await pickLocalMode(page)
+  await ask(page)
+  await expect.poll(()=>calls.auto.length).toBe(1)
+  expect(calls.auto[0].body.local_only).toBe(true)
+  await expect(page.getByText(localReply.text,{exact:true})).toBeVisible()
+  await page.reload() // storage is writable again, but no durable allow can survive
+  await expect(page.locator('.sc-v3-status')).toContainText('Local search')
+  await ask(page,'After transient storage failure')
+  await expect.poll(()=>calls.auto.length).toBe(2)
+  expect(calls.auto[1].body.local_only).toBe(true)
+  await expect(page.getByText(localReply.text,{exact:true})).toBeVisible()
+  expect(calls.external).toHaveLength(0)
+  expect(calls.consent).toHaveLength(0)
+})
+
+test('local-only preference and live grant never cross verified users even for the same fixture thread',async({page})=>{
+  const calls=await fixture(page)
+  await pickLocalMode(page)
+  const modeKey=userId=>'sc-chat-local-mode-v1:'+JSON.stringify([userId,course,thread])
+  const firstKey=modeKey(owner),secondKey=modeKey(otherOwner)
+  expect(await page.evaluate(key=>localStorage.getItem(key),firstKey)).toBe('local')
+  async function switchTo(userId) {
+    await page.route('**/auth/v1/token?**',route=>route.fulfill({json:{
+      access_token:'fixture-'+userId,refresh_token:'refresh-'+userId,token_type:'bearer',
+      expires_at:Math.floor(Date.now()/1000)+3600,expires_in:3600,user:{id:userId},
+    }}))
+    const checked=page.waitForRequest(req=>new URL(req.url()).pathname==='/api/v2/session' &&
+      req.headers().authorization==='Bearer fixture-'+userId)
+    await page.evaluate(async()=>{
+      const {authClient}=await import('/src/features/auth/client.js')
+      const {authConfig}=await import('/src/features/auth/WorkspaceAuth.jsx')
+      const {error}=await authClient(authConfig).auth.signInWithIdToken({provider:'google',token:'synthetic'})
+      if(error) throw Error('Fixture login failed')
+    })
+    await checked
+    await expect(page.locator('.sc-v3-status')).toContainText('Local search')
+  }
+  await switchTo(otherOwner)
+  expect(await page.evaluate(key=>localStorage.getItem(key),secondKey)).toBeNull()
+  await explicitlyEnableAuto(page)
+  await ask(page,'Second user explicit external choice')
+  await expect.poll(()=>calls.auto.length).toBe(1)
+  expect(calls.auto[0].body.local_only).toBe(false)
+  await expect(page.getByText(localReply.text,{exact:true})).toBeVisible()
+  expect(await page.evaluate(key=>localStorage.getItem(key),firstKey)).toBe('local')
+  expect(await page.evaluate(key=>localStorage.getItem(key),secondKey)).toBeNull()
+  await switchTo(owner)
+  await ask(page,'First user remains private')
+  await expect.poll(()=>calls.auto.length).toBe(2)
+  expect(calls.auto[1].body.local_only).toBe(true)
+  expect(calls.consent).toHaveLength(0)
+  expect(calls.external).toHaveLength(0)
+})
+
+test('local-only pending receipt is read back after reload, never upgraded or dispatched again',async({page})=>{
+  const calls=await fixture(page,{outcome:'lost'})
+  await pickLocalMode(page)
+  await ask(page)
+  await expect.poll(()=>calls.auto.length).toBe(1)
+  expect(calls.auto[0].body.local_only).toBe(true)
+  await expect(bubble(page)).toContainText(question)
+  await page.reload()
+  await expect(bubble(page)).toContainText(question)
+  expect(calls.auto).toHaveLength(1)
+  expect(calls.external).toHaveLength(0)
+  expect(calls.consent).toHaveLength(0)
+})
+
+
+const modeKey=(who=owner,id=thread)=>'sc-chat-local-mode-v1:'+JSON.stringify([who,course,id])
+async function peerOnOrigin(page){
+  const peer=await page.context().newPage()
+  await peer.route('**/*',route=>{const u=new URL(route.request().url());return u.hostname!=='127.0.0.1'?route.abort():u.pathname==='/tests/safe-mode-peer.html'?route.fulfill({status:200,contentType:'text/html',body:'<!doctype html><title>Synthetic local peer</title>'}):route.continue()})
+  await peer.goto(new URL('/tests/safe-mode-peer.html',page.url()).href)
+  return peer
+}
+
+test('D4-SAFE fresh explicit New conversation after reload is eligible Auto; restored thread never inherits allow',async({page})=>{
+ const calls=await fixture(page,{optIn:false})
+ await expect(page.locator('.sc-v3-status')).toContainText('Local search')
+ await page.reload()
+ await expect(page.locator('.sc-v3-status')).toContainText('Local search')
+ await page.getByRole('button',{name:'New conversation',exact:true}).click()
+ await expect(page).toHaveURL('/app/courses/'+course)
+ await page.locator('.sc-v3-status').click()
+ await expect(page.getByRole('radio',{name:'External AI when permitted',exact:true})).toBeChecked()
+ await page.keyboard.press('Escape')
+ await page.goBack()
+ await expect(page).toHaveURL(path)
+ await expect(page.locator('.sc-v3-status')).toContainText('Local search')
+ await page.goForward()
+ await expect(page).toHaveURL('/app/courses/'+course)
+ await expect(page.locator('.sc-v3-status')).toContainText('Local search')
+ expect(calls.auto).toHaveLength(0);expect(calls.consent).toHaveLength(0)
+})
+
+for(const [name,opts,storage] of [
+ ['invalid verified identity',{ownerId:'malformed-id'},false],
+ ['unreadable local hint storage',{},true],
+]) test('D4-SAFE fails closed on '+name,async({page})=>{
+ if(storage) await page.addInitScript(()=>{
+   const get=Storage.prototype.getItem
+   Storage.prototype.getItem=function(key){if(key.startsWith('sc-chat-local-mode-v1:'))throw new DOMException('Synthetic denied','SecurityError');return get.call(this,key)}
+ })
+ const calls=await fixture(page,{...opts,optIn:false})
+ await expect(page.locator('.sc-v3-status')).toContainText('Local search')
+ await page.locator('.sc-v3-status').click()
+ const external=page.getByRole('radio',{name:'External AI when permitted',exact:true})
+ await external.click()
+ await expect(page.getByRole('radio',{name:'Local search only',exact:true})).toBeChecked()
+ await expect(page.getByText('Chat privacy preference could not be verified or saved. Local search remains active.',{exact:true})).toBeVisible()
+ await page.keyboard.press('Escape')
+ await ask(page)
+ await expect.poll(()=>calls.auto.length).toBe(1)
+ expect(calls.auto[0].body.local_only).toBe(true)
+ expect(calls.external).toHaveLength(0);expect(calls.consent).toHaveLength(0)
+})
+
+test('D4-SAFE real same-origin peer restrictive event followed by removal never restores stale grant',async({page})=>{
+ const calls=await fixture(page)
+ const peer=await peerOnOrigin(page)
+ try{
+   await peer.evaluate(key=>{localStorage.setItem(key,'local');localStorage.removeItem(key)},modeKey())
+   await expect(page.locator('.sc-v3-status')).toContainText('Local search')
+   await ask(page,'Peer veto stays local')
+   await expect.poll(()=>calls.auto.length).toBe(1)
+   expect(calls.auto[0].body.local_only).toBe(true)
+   await expect(page.getByText(localReply.text,{exact:true})).toBeVisible()
+   await explicitlyEnableAuto(page)
+   // A real peer uses the scoped helper: local then regrant removes only the
+   // hint, but must invalidate the first tab even if both events are queued.
+   await peer.evaluate(async({owner,course,thread})=>{const {openChatMode,setChatMode}=await import('/src/features/chat/chatModePreference.js');const e={};openChatMode(e,owner,course,thread);setChatMode(e,true,owner,course,thread);setChatMode(e,false,owner,course,thread);setChatMode(e,true,owner,course,thread)},{owner,course,thread})
+   await expect(page.locator('.sc-v3-status')).toContainText('Local search')
+   expect(await peer.evaluate(k=>localStorage.getItem(k),modeKey())).toBeNull()
+   expect(await peer.evaluate(k=>localStorage.getItem(k+':veto'),modeKey())).toMatch(/^local:[0-9a-f-]{36}$/)
+   await explicitlyEnableAuto(page)
+   await ask(page,'Only a new explicit grant may use Auto')
+   await expect.poll(()=>calls.auto.length).toBe(2)
+   expect(calls.auto[1].body.local_only).toBe(false)
+   expect(calls.auto[1].key).not.toBe(calls.auto[0].key)
+   expect(calls.external).toHaveLength(0);expect(calls.consent).toHaveLength(0)
+ }finally{await peer.close()}
+})
+
+test('D4-SAFE veto during first-thread creation holds the frozen external intent without any question POST',async({page})=>{
+ let release
+ const gate=new Promise(resolve=>{release=resolve})
+ const calls=await fixture(page,{first:true,gate})
+ const peer=await peerOnOrigin(page)
+ try{
+   await ask(page,'Must not leave the browser preference boundary')
+   await expect.poll(()=>calls.threads.length).toBe(1)
+   await peer.evaluate(key=>{localStorage.setItem(key,'local');localStorage.removeItem(key)},modeKey(owner,null))
+   // The real StorageEvent is observed before thread creation is released.
+   await page.locator('.sc-v3-status').click()
+   await expect(page.getByRole('radio',{name:'Local search only',exact:true})).toBeChecked()
+   await page.keyboard.press('Escape')
+ }finally{release();await peer.close()}
+ await expect(bubble(page).getByRole('alert')).toContainText('No external request was sent')
+ expect(calls.auto).toHaveLength(0);expect(calls.external).toHaveLength(0);expect(calls.local).toHaveLength(0)
+ await ask(page,'New deliberate local question')
+ await expect.poll(()=>calls.auto.length).toBe(1)
+ expect(calls.auto[0].body.local_only).toBe(true)
+ expect(calls.consent).toHaveLength(0)
+})
+
+
+test('D4-SAFE failed unsaved local write never resurrects on Back/Forward after storage recovers',async({page})=>{
+ const calls=await fixture(page,{optIn:false})
+ await page.getByRole('button',{name:'New conversation',exact:true}).click()
+ await expect(page).toHaveURL('/app/courses/'+course)
+ await page.locator('.sc-v3-status').click()
+ await expect(page.getByRole('radio',{name:'External AI when permitted',exact:true})).toBeChecked()
+ await page.evaluate(()=>{const set=Storage.prototype.setItem;window.safeOriginalSet=set;Storage.prototype.setItem=function(k,v){if(k.startsWith('sc-chat-local-mode-v1:'))throw new DOMException('Synthetic quota failure','QuotaExceededError');return set.call(this,k,v)}})
+ await page.getByRole('radio',{name:'Local search only',exact:true}).check()
+ await expect(page.getByRole('radio',{name:'Local search only',exact:true})).toBeChecked()
+ await page.keyboard.press('Escape')
+ await page.evaluate(()=>Storage.prototype.setItem=window.safeOriginalSet)
+ await page.goBack();await expect(page).toHaveURL(path)
+ await page.goForward();await expect(page).toHaveURL('/app/courses/'+course)
+ await expect(page.locator('.sc-v3-status')).toContainText('Local search')
+ expect(calls.auto).toHaveLength(0);expect(calls.consent).toHaveLength(0)
+})
+
+
+test('D4-SAFE external unknown ACK stays exact-key readback after peer local veto and reload',async({page})=>{
+ const calls=await fixture(page,{outcome:'lost'})
+ await ask(page)
+ await expect.poll(()=>calls.auto.length).toBe(1)
+ expect(calls.auto[0].body.local_only).toBe(false)
+ const key=calls.auto[0].key
+ const peer=await peerOnOrigin(page)
+ try{await peer.evaluate(k=>localStorage.setItem(k,'local'),modeKey())}finally{await peer.close()}
+ await page.locator('.sc-v3-status').click()
+ await expect(page.getByRole('radio',{name:'Local search only',exact:true})).toBeChecked()
+ await page.keyboard.press('Escape')
+ await page.reload()
+ await expect(bubble(page)).toContainText(question)
+ expect(calls.auto).toHaveLength(1);expect(calls.auto[0].key).toBe(key)
+ calls.settle()
+ await bubble(page).getByRole('button',{name:'Check status'}).click()
+ await expect(bubble(page)).toHaveCount(0)
+ expect(calls.auto).toHaveLength(1);expect(calls.external).toHaveLength(0);expect(calls.consent).toHaveLength(0)
 })

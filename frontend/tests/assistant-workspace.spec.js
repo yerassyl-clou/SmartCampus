@@ -34,10 +34,10 @@ const result={id:message,role:'assistant',text:'The final exam is worth 40%.',lo
   outcome:'grounded',provider:'openrouter',model:'z-ai/glm-5.3:free'}
 const operatingFixture={provider:'openrouter',model:'z-ai/glm-5.3:free',operator:'Approved operator',privacy_summary:'Fixture data policy.'}
 
-async function setup(page,{multiple=false,staleInventory=false,off=false,legacy=false,accepted=false,stale=false,hiddenSource=false,followUp=true,first=false,gate,malformed=false,technical=false,terminal=null,opaqueFailure=null,qaProbe=null,loseLocal=false,localClosed=false,readyLocal=true,autoComplete=false,provisional=null,statusGate,statusFailsOnRefresh=false,pausedRevocation=false,budgetFixture}={}) {
+async function setup(page,{multiple=false,staleInventory=false,off=false,legacy=false,accepted=false,stale=false,hiddenSource=false,followUp=true,first=false,gate,malformed=false,technical=false,terminal=null,opaqueFailure=null,qaProbe=null,loseLocal=false,localClosed=false,readyLocal=true,autoComplete=false,provisional=null,statusGate,statusFailsOnRefresh=false,pausedRevocation=false,budgetFixture,optIn=true}={}) {
   await page.addInitScript(()=>localStorage.setItem('sb-127-auth-token',JSON.stringify({
     access_token:'test-access',refresh_token:'test-refresh',token_type:'bearer',
-    expires_at:Math.floor(Date.now()/1000)+3600,user:{id:'fake'},
+    expires_at:Math.floor(Date.now()/1000)+3600,user:{id:'d1111111-1111-4111-8111-111111111111'},
   })))
   const calls={assistant:[],auto:[],legacy:[],local:[],excerpts:[],consent:[],reads:0,source:0,threads:[],checks:[]}
   let current=accepted, rows=[], recentPermission=false, acknowledged=false
@@ -160,6 +160,14 @@ async function setup(page,{multiple=false,staleInventory=false,off=false,legacy=
   await page.goto(first ? '/app/courses/'+course : path)
   await expect(page.getByRole('heading',{name:'Fixture Classroom'})).toBeVisible()
   await expect(page.getByRole('textbox')).toBeVisible()
+  if (optIn && !first && !off && !legacy && !statusGate) {
+    await settings(page)
+    const external=page.locator('.sc-ai-mode-choice input[type=radio]').nth(1)
+    await expect(external).toBeEnabled()
+    await external.check()
+    await expect(external).toBeChecked()
+    await settings(page,false)
+  }
   return calls
 }
 
@@ -281,7 +289,7 @@ test('explicit consent, specific document, exact request retry and canonical sou
   await page.reload()
   await expect(page.getByText(result.text)).toBeVisible()
   await settings(page)
-  await expect(page.getByRole('radio',{name:'External AI when permitted',exact:true})).toBeChecked()
+  await expect(page.getByRole('radio',{name:'Local search only',exact:true})).toBeChecked()
   await settings(page,false)
   const details=page.getByText('AI service and model',{exact:true})
   await details.click()
@@ -315,7 +323,7 @@ test('canonical source removal is not overridden by metadata in POST',async({pag
   expect(calls.checks).toContain(calls.assistant[0][1])
 })
 
-test('old 404 backend remains ordinary, with no assistant writes',async({page})=>{
+test('old 404 backend remains explicitly local-only, with no assistant writes',async({page})=>{
   const calls=await setup(page,{legacy:true})
   await expect.poll(()=>calls.reads).toBeGreaterThan(0)
   await settings(page)
@@ -324,7 +332,7 @@ test('old 404 backend remains ordinary, with no assistant writes',async({page})=
   await page.getByRole('textbox').fill('Use the old chat')
   await page.getByRole('button',{name:'Send',exact:true}).click()
   await expect(page.getByText('Ordinary response')).toBeVisible()
-  expect(calls.legacy).toEqual([{question:'Use the old chat',locale:'en'}])
+  expect(calls.legacy).toEqual([{question:'Use the old chat',locale:'en',local_only:true}])
   expect(calls.assistant).toHaveLength(0)
 })
 
@@ -474,7 +482,7 @@ test('pending first AI question survives Back without automatic resubmission',as
   await expect(page.getByRole('textbox')).toHaveValue('')
   await expect(page.locator('.sc-chat-transcript > li[data-turn-state]')).toContainText('How much is the final exam worth?')
   await settings(page)
-  await singleSyllabus(page)
+  await expect(page.getByRole('radio',{name:'Local search only',exact:true})).toBeChecked()
   await settings(page,false)
   expect(calls.assistant).toHaveLength(1)
   calls.complete()
@@ -580,7 +588,8 @@ test('a new verified account and logout cannot recover the previous AI draft',as
   await expect(page.getByRole('textbox')).toHaveValue('')
   await expect(page.locator('.sc-chat-transcript > li[data-turn-state]')).toHaveCount(0)
   await settings(page)
-  await expect(page.getByRole('radio',{name:'External AI when permitted',exact:true})).toBeChecked()
+  await expect(page.getByRole('radio',{name:'Local search only',exact:true})).toBeChecked()
+  await page.getByRole('radio',{name:'External AI when permitted',exact:true}).check()
   await settings(page,false)
   await page.getByRole('textbox').fill('Draft for the second login')
   await page.evaluate(async()=>{
@@ -704,6 +713,9 @@ test('approved public Groq questions are course scoped and only fill an empty or
   const chip=page.getByRole('button',{name:question,exact:true})
   const box=page.getByRole('textbox')
   await expect(chip).toBeVisible()
+  await expect(chip).toBeDisabled() // restrictive local scope applies to separate public help dispatch
+  await page.getByRole('radio',{name:'External AI when permitted',exact:true}).check()
+  await expect(chip).toBeEnabled()
   await settings(page,false)
   await box.fill('Keep my own unsent draft')
   await settings(page)
@@ -716,6 +728,14 @@ test('approved public Groq questions are course scoped and only fill an empty or
   await expect(box).toHaveValue(question)
   expect(requests).toHaveLength(1)
   expect(calls.legacy).toHaveLength(0)
+  expect(calls.assistant).toHaveLength(0)
+  // A later explicit Local choice cancels the pending public-help route,
+  // not the user's draft text, even when Auto feature is not built.
+  await chooseOrdinary(page)
+  await expect(box).toHaveValue(question)
+  await page.getByRole('button',{name:'Send',exact:true}).click()
+  await expect.poll(()=>calls.legacy.length).toBe(1)
+  expect(calls.legacy[0]).toMatchObject({question,locale:'en',local_only:true})
   expect(calls.assistant).toHaveLength(0)
 })
 
@@ -957,3 +977,18 @@ for (const accepted of [false,true]) {
     expect(calls.legacy).toHaveLength(0)
   })
 }
+
+
+test('D4-SAFE unavailable primary does not misrepresent a fresh live preference; explicit Local records veto',async({page})=>{
+ const calls=await setup(page,{first:true,off:true})
+ await settings(page)
+ const external=page.getByRole('radio',{name:'External AI when permitted',exact:true})
+ const local=page.getByRole('radio',{name:'Local search only',exact:true})
+ await expect(external).toBeChecked();await expect(external).toBeDisabled()
+ await local.check();await expect(local).toBeChecked()
+ const key='sc-chat-local-mode-v1:'+JSON.stringify(['d1111111-1111-4111-8111-111111111111',course,null])
+ expect(await page.evaluate(k=>localStorage.getItem(k),key)).toBe('local')
+ await settings(page,false);await page.reload();await settings(page)
+ await expect(local).toBeChecked()
+ expect(calls.assistant).toHaveLength(0);expect(calls.consent).toHaveLength(0)
+})

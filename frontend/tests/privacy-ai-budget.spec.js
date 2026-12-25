@@ -28,7 +28,7 @@ async function fixture(page,{locale='en',role='student',status=liveStatus(),allo
   let history=[],reads=0,override=status,hold=null
   const writes=[]
   await page.addInitScript(locale=>{
-    localStorage.setItem('sb-127-auth-token',JSON.stringify({access_token:'budget-fixture',refresh_token:'budget-refresh',token_type:'bearer',expires_at:Math.floor(Date.now()/1000)+3600,user:{id:'fixture'}}))
+    localStorage.setItem('sb-127-auth-token',JSON.stringify({access_token:'budget-fixture',refresh_token:'budget-refresh',token_type:'bearer',expires_at:Math.floor(Date.now()/1000)+3600,user:{id:'d3333333-3333-4333-8333-333333333333'}}))
     localStorage.setItem('sc-v2-locale',locale)
   },locale)
   // These tests must never browse or invoke an external service, even if a

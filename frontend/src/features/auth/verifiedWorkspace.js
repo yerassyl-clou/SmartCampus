@@ -170,7 +170,7 @@ export async function openWorkspaceSession(config, session, { signal: lifetime, 
   if (eligibility.state !== authState.verified) return eligibility
 
   let geminiAccepted = false
-  async function call(method, path, { body, idempotencyKey, signal, raw } = {}) {
+  async function call(method, path, { body, idempotencyKey, signal, raw, beforeDispatch } = {}) {
     // Keep the original browser budget for idempotent writes. Document
     // recognition is asynchronous and polled via read-only requests.
     const longWrite = method === 'POST' && (/\/(?:messages|finalize|retry)$/.test(path) ||
@@ -209,6 +209,15 @@ export async function openWorkspaceSession(config, session, { signal: lifetime, 
         }
       } catch {}
       requestSignal.throwIfAborted()
+    }
+    // Question sends may have awaited region proof. A scoped, synchronous
+    // veto here is definitely pre-wire; after this boundary normal same-key
+    // receipt/recovery applies. This callback is code-owned and never sent.
+    requestSignal.throwIfAborted()
+    if (beforeDispatch!==undefined) {
+      if (typeof beforeDispatch!=='function' || method!=='POST' || !(autoWrite || assistantMessagePattern.test(path) || /^\/threads\/[^/]+\/messages$/.test(path)))
+        throw new WorkspaceApiError('invalid-input')
+      beforeDispatch()
     }
     try {
       response = await requestWorkspaceApi(apiOrigin, path, {
