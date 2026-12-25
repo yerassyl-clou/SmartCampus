@@ -193,7 +193,7 @@ export function assistantStatusRow(data) {
     followUp: data.follow_up_references === true,
     noticeVersion: data.notice_version ?? inConsent.notice_version ?? null,
     consent, recipients, used:data.used, limit:data.daily_limit,
-    resetsAt:data.resets_at,
+    resetsAt:data.resets_at, serverTime:data.server_time,
     ...(budget===undefined ? {} : {budget}),
     ...(data.qa_no_transport === undefined && data.qa_recovery === undefined ? {} : {
       qaOnly:data.qa_no_transport === true, qaRecovery:qaDrill(data,consent),
@@ -304,7 +304,7 @@ export function createChatClient(call) {
           data.daily_limit < 1 || !Number.isFinite(resetIn) || resetIn <= 0 || resetIn > 86400000) {
         throw new ChatApiError()
       }
-      return { used: data.used, limit: data.daily_limit, resetIn }
+      return { used: data.used, limit: data.daily_limit, resetIn, resetsAt:data.resets_at, serverTime:data.server_time }
     },
     async listThreads(courseId, options = {}) {
       return call('GET', '/courses/' + requireUuid(courseId) + '/threads' + pageQuery(options), { signal: options.signal })

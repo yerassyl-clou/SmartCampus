@@ -766,6 +766,7 @@ const cfBudget=(overrides={})=>({version:1,provider:'cloudflare',resource:'neuro
 
 for(const width of [375,1440]){
   test('Cloudflare personal meter in Auto and Full does not debit local questions · '+width,async({page})=>{
+    await page.clock.install({time:new Date('2026-12-22T14:00:00Z')})
     await page.setViewportSize({width,height:width===375?812:900})
     const calls=await fixture(page,{budgetFixture:cfBudget})
     const strip=page.locator('.sc-v3-quota-strip')
@@ -786,6 +787,7 @@ for(const width of [375,1440]){
 
 for(const reason of ['dormant','malformed','no-consent','limited']){
   test('Cloudflare personal meter handles '+reason+' without fake global capacity',async({page})=>{
+    await page.clock.install({time:new Date('2026-12-22T14:00:00Z')})
     await fixture(page,{consent:reason!=='no-consent',budgetFixture:reason==='dormant'?undefined:
       ()=>cfBudget(reason==='malformed'?{remaining_percent:-1}:reason==='limited'?{state:'limited',shared_burst_available:false}:{})})
     const strip=page.locator('.sc-v3-quota-strip')
@@ -803,6 +805,7 @@ for(const reason of ['dormant','malformed','no-consent','limited']){
 }
 
 test('Auto status never presents external request count as local/Auto balance',async({page})=>{
+  await page.clock.install({time:new Date('2026-12-22T14:00:00Z')})
   const calls=await fixture(page)
   const status=page.locator('.sc-v3-status')
   await expect(status).toContainText('AI if needed')

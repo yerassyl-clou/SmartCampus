@@ -454,6 +454,7 @@ for (const width of [375,1440]) {
 }
 
 test('exhausted AI allows chat; ambiguous delivery uses readback without another POST', async ({page})=>{
+  await page.clock.install({time:new Date('2026-12-18T04:00:00Z')})
   const keys = []
   const messages = []
   const reads = []
@@ -627,6 +628,7 @@ test('a failed deadline toggle rolls back, then retries only the intended assign
 })
 
 test('usage has distinct unavailable and near-limit states without blocking the draft', async ({page}) => {
+  await page.clock.install({time:new Date('2026-12-20T04:00:00Z')})
   let available = false
   await page.route('**/api/v2/**', route => {
     const path = new URL(route.request().url()).pathname
@@ -661,6 +663,7 @@ test('usage has distinct unavailable and near-limit states without blocking the 
 })
 
 test('a delayed answer respects the current reading position and a single submit', async ({page}) => {
+  await page.clock.install({time:new Date('2026-12-20T04:00:00Z')})
   await page.setViewportSize({width:1280,height:720})
   const messages = Array.from({length:40}, (_,i) => ({id:crypto.randomUUID(),role:'user',text:'Question '+i}))
   let writes = 0

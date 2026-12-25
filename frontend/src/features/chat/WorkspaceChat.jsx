@@ -2,6 +2,7 @@ import React, { useEffect, useLayoutEffect, useMemo, useRef, useState } from 're
 import {createPortal} from 'react-dom'
 import {AnswerText,ChatSheet,CopyAnswer,v3text} from './ChatV3.jsx'
 import {CompactAiBudget,AiBudgetDetails} from './ChatAiBudget.jsx'
+import {budgetClock,budgetWindowCurrent,captureBudgetReceipt} from './budgetFreshness.js'
 import {localChoice,statusFor} from './chatV3State.js'
 import {openChatMode,promoteChatMode,mayShareChatMode,closeChatMode,chatModeChannel,matchesChatModeKey} from './chatModePreference.js'
 import { Glyph } from '../../app/Glyph.jsx'
@@ -134,34 +135,60 @@ function VerifiedSource({ client, citation, t, onDenied, number, documentTitle, 
 }
 
 function Usage({ client, t, sending }) {
-  const [usage, setUsage] = useState(undefined)
+  const [usageView, setUsage] = useState(undefined)
   const [attempt, retry] = useState(0)
   useEffect(() => {
-    if (sending) return
-    let timer
-    let read
+    if (sending) {setUsage(undefined);return}
+    let timer,expiry,watchdog,read,checkReceipt
+    let alive=true
+    function clearTimers() {
+      clearTimeout(timer);clearTimeout(expiry);clearInterval(watchdog)
+      checkReceipt=null
+    }
     async function refresh() {
-      clearTimeout(timer)
+      if (!alive) return
+      clearTimers()
       read?.abort()
       read = new AbortController()
       const { signal } = read
+      setUsage(undefined)
       try {
         const next = await client.chatUsage({ signal })
         if (signal.aborted) return
-        setUsage(next)
-        timer = setTimeout(refresh, next.resetIn + 100)
+        const receipt=captureBudgetReceipt(next),clock=budgetClock(receipt)
+        if (!clock||!budgetWindowCurrent(next.resetsAt,receipt)) {setUsage(null);return}
+        setUsage({...next,receipt})
+        const at=Date.parse(next.resetsAt)
+        checkReceipt=()=>{
+          if (signal.aborted||!alive) return
+          const current=budgetClock(receipt)
+          if (!current) {clearTimers();setUsage(null)}
+          else if (current.now>=at) {
+            clearTimeout(expiry);clearInterval(watchdog);setUsage(null)
+          }
+        }
+        expiry=setTimeout(checkReceipt,Math.ceil(Math.max(0,at-clock.now)))
+        watchdog=setInterval(checkReceipt,1000)
+        // Reuse the existing reset read, not a periodic network poll. An
+        // expired/untrusted response above cannot schedule the same read.
+        timer=setTimeout(refresh,Math.ceil(Math.max(0,at+100-clock.serverNow)))
       } catch {
         if (!signal.aborted) setUsage(null)
       }
     }
+    function onVisibility(){if (!document.hidden) checkReceipt?.()}
     refresh()
     window.addEventListener('focus', refresh)
+    document.addEventListener('visibilitychange',onVisibility)
     return () => {
-      clearTimeout(timer)
+      alive=false
+      clearTimers()
       read?.abort()
       window.removeEventListener('focus', refresh)
+      document.removeEventListener('visibilitychange',onVisibility)
     }
   }, [client, sending, attempt])
+  const usage=usageView===undefined?undefined:usageView&&budgetWindowCurrent(usageView.resetsAt,usageView.receipt)?usageView:null
   const exhausted = usage && usage.used >= usage.limit
   const near = usage && !exhausted && usage.used >= .8 * usage.limit
   return <div className="sc-usage" aria-live="polite">

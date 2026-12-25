@@ -1,5 +1,6 @@
 import React from 'react'
 import './chat-ai-budget.css'
+import {budgetWindowCurrent} from './budgetFreshness.js'
 
 const labels = {
   provider:['Cloudflare personal budget','Личный бюджет Cloudflare','Cloudflare жеке бюджеті'],
@@ -23,13 +24,12 @@ const labels = {
 }
 const label=(locale,key)=>labels[key][({ru:1,kk:2})[locale]??0]
 const integer=value=>Number.isSafeInteger(value)&&value>=0
-const timeValid=value=>typeof value==='string'&&Number.isFinite(Date.parse(value))
 
 // This is a presentation-only guard. The source of truth is the existing
 // AssistantBudgetV1 own-actor wire contract, not an inferred provider limit.
 // Keep the status parser, admission, consent and request behavior untouched.
 function budgetView(value) {
-  const {status,checking=false,write={}}=value??{}
+  const {status,budgetReceipt,checking=false,write={}}=value??{}
   const hasCf=status?.recipients?.some(item=>item.provider==='cloudflare')===true
   const providerNamed=hasCf
   const pending=!!(checking || write.pending)
@@ -39,7 +39,7 @@ function budgetView(value) {
   let provider=null
   if (current && status.recipients.length===1 && hasCf && b &&
       ['available','limited'].includes(b.state) && [b.remainingPercent,b.entitlement,b.accounted,b.held].every(integer) &&
-      b.remainingPercent<=100 && b.entitlement<=7000 && typeof b.burst==='boolean' && timeValid(b.resetsAt)) {
+      b.remainingPercent<=100 && b.entitlement<=7000 && typeof b.burst==='boolean' && budgetWindowCurrent(b.resetsAt,budgetReceipt)) {
     const remaining=Math.max(0,b.entitlement-b.accounted-b.held)
     const expected=Math.min(100,Math.floor(100*remaining/Math.max(1,b.entitlement)))
     if (b.remainingPercent===expected && !(b.state==='limited' && b.burst) &&
@@ -48,7 +48,7 @@ function budgetView(value) {
   // A request-count percentage describes exactly the server's known,
   // separate 15-request fence. A synthetic rehearsal count or an unverified
   // count, over-limit/malformed value, or stale consent is not a balance.
-  const personal=current && status.limit===15 && integer(status.used) && status.used<=15 && timeValid(status.resetsAt)
+  const personal=current && status.limit===15 && integer(status.used) && status.used<=15 && budgetWindowCurrent(status.resetsAt,budgetReceipt)
     ? {used:status.used,limit:15,percent:Math.floor(100*(15-status.used)/15),resetsAt:status.resetsAt}
     : null
   return {provider,personal,providerNamed,pending,

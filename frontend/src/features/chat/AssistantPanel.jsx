@@ -5,23 +5,31 @@ import {assistantLabel,providerLabel} from './assistantCopy.js'
 import {syllabusChoice} from './chatV3State.js'
 import {assistantMode} from './assistantMode.js'
 import {mayShareChatMode,setChatMode} from './chatModePreference.js'
+import {budgetClock,budgetSchedule,budgetWindowCurrent,captureBudgetReceipt} from './budgetFreshness.js'
 
 const docState = status => status==='ready'?'ready':status==='failed'?'incomplete':'processing'
 
 /** Live state belongs to this verified client, course and thread. Only a restrictive mode hint is stored. */
 export function useAssistant({client,courseId,preferenceUser,thread,conversation,readRows,readyVersion,readyDocuments,pendingSourceId,pendingOrdinary}) {
   const scope = useMemo(()=>({client,courseId,conversation}),[client,courseId,conversation])
+  // A server can return the same pre-reset receipt after a reset read.
+  // Remember automatic attempts for this verified scope, not just one
+  // response/effect, so that old boundary cannot cause a GET loop.
+  const attemptedResetReads=useMemo(()=>new Set(),[scope])
   const [statusView,setStatus] = useState(null)
   const [docView,setDocuments] = useState(null)
   const [preference,setPreference] = useState(null)
   const [statusCycle,refresh] = useState(0)
   const [docsCycle,refreshDocs] = useState(0)
   const [writeView,setWrite] = useState(null)
+  const [,invalidateBudgetClock] = useState(0)
   const statusController = useRef(null)
   const writeController = useRef(null)
   const consentIntent = useRef(null)
   const consentEpoch = useRef(0)
   const status = statusView?.scope===scope ? statusView.data : null
+  const budgetReceipt = statusView?.scope===scope ? statusView.receipt : null
+  const schedule = statusView?.scope===scope ? statusView.schedule : null
   const checking = statusView?.scope!==scope || statusView.checking
   const primaryOffered = statusView?.scope===scope && statusView.primaryOffered===true
   const prefs = preference?.scope===scope ? preference : {}
@@ -55,10 +63,15 @@ export function useAssistant({client,courseId,preferenceUser,thread,conversation
     const controller = new AbortController()
     statusController.current = controller
     client.assistantStatus({signal:controller.signal}).then(data=>{
-      if (!controller.signal.aborted) setStatus(previous=>({scope,data,checking:false,
-        primaryOffered:data?.available===true || (previous?.scope===scope && previous.primaryOffered===true)}))
+      if (!controller.signal.aborted) {
+        const receipt=captureBudgetReceipt(data)
+        setStatus(previous=>({scope,data,checking:false,receipt,
+          schedule:budgetSchedule(data,receipt,previous?.scope===scope?previous.schedule:null),
+          primaryOffered:data?.available===true || (previous?.scope===scope && previous.primaryOffered===true)}))
+      }
     }).catch(()=>{
       if (!controller.signal.aborted) setStatus(previous=>({scope,data:null,checking:false,
+        schedule:previous?.scope===scope?previous.schedule:null,
         primaryOffered:previous?.scope===scope && previous.primaryOffered===true}))
     })
     return ()=>controller.abort()
@@ -70,18 +83,51 @@ export function useAssistant({client,courseId,preferenceUser,thread,conversation
     return ()=>window.removeEventListener('pageshow',restore)
   },[scope])
 
-  const resetAt=status?.resetsAt
-  const budgetResetAt=status?.budget?.resetsAt
   useEffect(()=>{
-    // The legacy technical request window and the provider's real daily
-    // resource window can reset at different times.
-    const now=Date.now()
-    const timers=[resetAt,budgetResetAt].map(value=>Date.parse(value)-now)
-      .filter(ms=>Number.isFinite(ms) && ms>=-1000 && ms<=86400000)
-    if (!timers.length) return
-    const timer=setTimeout(recheck,Math.max(0,Math.min(...timers))+1200)
-    return ()=>clearTimeout(timer)
-  },[scope,resetAt,budgetResetAt])
+    if (!schedule) return
+    const dates=[...new Set([schedule.personal,schedule.provider].filter(Number.isFinite))]
+    if (!dates.length) return
+    const expired=new Set()
+    let invalidated=false
+    function checkClock() {
+      if (invalidated) return
+      const clock=budgetClock(schedule.receipt)
+      if (!clock) {
+        // Wall clock jumps or suspension invalidate the receipt. One fresh
+        // status GET, never a repeated retry loop for an untrusted clock.
+        invalidated=true
+        invalidateBudgetClock(n=>n+1)
+        recheck()
+        return
+      }
+      let changed=false,refreshNeeded=false
+      for (const at of dates) {
+        if (clock.now>=at&&!expired.has(at)) {expired.add(at);changed=true}
+        // Hide exactly at the client boundary; read after the corresponding
+        // estimated server boundary plus the existing 1.2s reset grace.
+        if (clock.serverNow>=at+1200&&!attemptedResetReads.has(at)) {attemptedResetReads.add(at);refreshNeeded=true}
+      }
+      if (changed) invalidateBudgetClock(n=>n+1)
+      if (refreshNeeded) recheck()
+    }
+    const clock=budgetClock(schedule.receipt)
+    const timers=clock?dates.flatMap(at=>[
+      setTimeout(checkClock,Math.max(0,at-clock.now)),
+      setTimeout(checkClock,Math.max(0,at+1200-clock.serverNow)),
+    ]):[]
+    // No polling requests: check the local wall/monotonic clocks only, and
+    // recheck once at a boundary or a detected clock change. Focus/resume
+    // covers browsers that suspend background timers.
+    const watchdog=setInterval(checkClock,1000)
+    window.addEventListener('focus',checkClock)
+    document.addEventListener('visibilitychange',checkClock)
+    checkClock()
+    return ()=>{
+      timers.forEach(clearTimeout);clearInterval(watchdog)
+      window.removeEventListener('focus',checkClock)
+      document.removeEventListener('visibilitychange',checkClock)
+    }
+  },[scope,schedule,attemptedResetReads])
 
   useEffect(()=>()=>{
     writeController.current?.abort()
@@ -152,7 +198,7 @@ export function useAssistant({client,courseId,preferenceUser,thread,conversation
   }
 
   return {
-    eligible, readySyllabuses, staleInventory, status, checking, active, localOnly:localOnly||scopeLocal, scopeLocal, modeStorageError:conversation?.chatMode?.error, localSelected, resolvingDefault, choose, docs, selectedDoc, selected, allowRecent, includeRecent,
+    eligible, readySyllabuses, staleInventory, status, budgetReceipt, checking, active, localOnly:localOnly||scopeLocal, scopeLocal, modeStorageError:conversation?.chatMode?.error, localSelected, resolvingDefault, choose, docs, selectedDoc, selected, allowRecent, includeRecent,
     recheck, consent, write, consentEpoch,
     explicitSyllabus:prefs.selected ? {id:prefs.selected,version:prefs.selectedVersion} : null,
     clearDocs:()=>{
@@ -236,7 +282,8 @@ export function AssistantPanel({value,locale,locked,auto=false,autoAvailable=fal
     {!!write.error && <p role="alert" className="sc-error">{a('consentError')}</p>}
     {active && !status?.available && <p role="status">{a('unavailable')}</p>}
     {active && status?.available && <>
-      {status.used>=status.limit && <p role="status">{a('dailyLimit')}</p>}
+      {status.used>=status.limit && !checking && !write.pending && !write.revokedRequested && !write.revoked &&
+        budgetWindowCurrent(status.resetsAt,value.budgetReceipt) && <p role="status">{a('dailyLimit')}</p>}
       {!onlyReady && !!docs.items?.length && <label className="sc-assistant-document">
         <span className={compact?'sc-sr':undefined}>{a('document')}</span>
         <select value={selectedDoc?.id??selected} disabled={locked || !docs.items?.length}
