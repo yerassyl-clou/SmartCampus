@@ -489,3 +489,96 @@ def test_legitimate_unknown_question_and_foreign_query_stay_unanswered():
     for q in ("Какой пароль от сайта?","Какая тут разбаловка для другого курса?"):
         intent=natural_intent(q,FOLDER)
         assert local_natural_answer(source,intent,"ru",course_title=FOLDER)==(None,())
+
+@pytest.mark.parametrize("headings,expected",[
+    (("Grading of the final project",),"not_found"),
+    (("Assessment of lab work only",),"not_found"),
+    (("Course credits",),"not_found"),
+    (("Course grading","Grading of the final project","Grading breakdown"),"not_found"),
+    (("Project requirements","Overall assessment"),"not_found"),
+    (("Final project","Course grading"),"not_found"),
+    (("Lab work","Course grading"),"not_found"),
+    (("Laboratory work grading","Course grading"),"not_found"),
+    (("Lab work evaluation","Course grading"),"not_found"),
+    (("Оценивание лабораторной работы только","Распределение баллов"),"not_found"),
+    (("Только лабораторные работы","Распределение баллов"),"not_found"),
+    (("Оценивание проекта: критерии","Распределение баллов"),"not_found"),
+    (("Зертханалық жұмыстарды бағалау","Бағалау салмақтары"),"not_found"),
+    (("Тек зертханалық жұмыс","Бағалау салмақтары"),"not_found"),
+    (("Individual milestone review","Course grading"),"partial"),
+    (("Course description: The following table is only for grading the final project.","Course grading"),"not_found"),
+    (("Course description: The assessment table below covers only laboratory work.","Course grading"),"not_found"),
+    (("Описание курса: В следующей таблице только оценивание лабораторных работ.","Распределение баллов"),"not_found"),
+    (("Пәннің сипаттамасы: Келесі кестеде тек зертханалық жұмысты бағалау.","Бағалау салмақтары"),"not_found"),
+    (("Оценивание лабораторной работы","Распределение баллов"),"not_found"),
+    (("Требования к проекту","Распределение баллов"),"not_found"),
+    (("Оценивание итогового проекта","Распределение баллов"),"not_found"),
+    (("Оценка курса не рассчитывается по следующей таблице.","Распределение баллов"),"not_found"),
+    (("Жоба талаптары","Бағалау салмақтары"),"not_found"),
+    (("Жобаны бағалау","Бағалау салмақтары"),"not_found"),
+    (("Пәннің жалпы бағасы келесі кесте бойынша есептелмейді.","Бағалау салмақтары"),"not_found"),
+    (("Зертханалық жұмысты бағалау","Бағалау салмақтары"),"not_found"),
+    (("Пәннің қорытынды бағасы осы кесте бойынша есептелмейді.","Бағалау салмақтары"),"not_found"),
+    (("Кредиты курса","Распределение баллов"),"not_found"),
+    (("Пәннің кредиттері","Бағалау салмақтары"),"not_found"),
+    (("The final course grade does not use the assessment components in the following table.",),"not_found"),
+    (("Assessment values",),"partial"),
+    (("Overall assessment",),"partial"),
+    (("2.1. Course grading",),"partial"),
+    (("Course grading",),"complete"),
+    (("Course credits","Course grading"),"complete"),
+    (("Course grading","AFTER_TABLE: The preceding table is only for grading the final project."),"not_found"),
+    (("Course grading","AFTER_TABLE: The final course grade does not use the assessment components in the preceding table."),"not_found"),
+    (("Распределение баллов","AFTER_TABLE: Приведенная таблица относится только к оцениванию лабораторных работ."),"not_found"),
+    (("Course grading","AFTER_TABLE: Attendance is required above 70%."),"complete"),
+])
+def test_native_final_grade_requires_course_level_scope(monkeypatch,stage,headings,expected):
+    from backend.app.data import auto_chat_turns_pg as turns
+    from backend.app.routes.v2 import auto_turns
+    from backend.app.services.assistant import auto_broad_cf
+    import psycopg
+
+    doc=Document()
+    doc.add_paragraph("Course title: Evidence Design")
+    doc.add_paragraph("Course description: This course introduces evidence-based interface design.")
+    for heading in headings:
+        if not heading.startswith("AFTER_TABLE: "):doc.add_paragraph(heading)
+    rows=(("Component","Weight (%)"),("Labs","25"),("Project","35"),("Final exam","40"))
+    table=doc.add_table(rows=len(rows),cols=2)
+    for row,values in zip(table.rows,rows):
+        for cell,value in zip(row.cells,values):cell.text=value
+    for heading in headings:
+        if heading.startswith("AFTER_TABLE: "):doc.add_paragraph(heading.removeprefix("AFTER_TABLE: "))
+    out=BytesIO();doc.save(out)
+    source=ingest_document(out.getvalue(),"synthetic.docx",
+                           "application/vnd.openxmlformats-officedocument.wordprocessingml.document")
+    _persist_fixture(stage,source)
+    with psycopg.connect(stage[0]) as db:
+        db.execute("UPDATE public.courses SET title=%s WHERE owner_key=%s",("Evidence Design",stage[2]))
+    monkeypatch.setenv("SMARTCAMPUS_AUTO_BROAD_CF","1")
+    monkeypatch.setattr(auto_turns,"get_assistant_service",lambda *_:pytest.fail("unexpected provider"))
+    monkeypatch.setattr(auto_broad_cf,"ask_auto_cf_only",lambda *_a,**_kw:pytest.fail("unexpected provider"))
+    actual=turns.evaluate_local; observed=[]
+    def observe(*args,**kwargs):
+        value=actual(*args,**kwargs);observed.append(value);return value
+    monkeypatch.setattr(turns,"evaluate_local",observe)
+    receipt=_send(stage,"en","How is the final grade calculated?")
+    hist=_history(stage); a=observed[-1]
+    route=(receipt["state"],receipt["route"],receipt["error_code"],receipt["budget"])
+    print("F1 grading-scope",headings,a.outcome,route,"messages",len(hist))
+    _empty_wire(stage)
+    assert not a.external_eligible and a.source_fingerprint is None
+    assert a.outcome==expected
+    if expected=="not_found":
+        assert route==("needs_input","none","auto_no_evidence","none") and not hist
+    else:
+        assert route==("completed","local",None,"local_zero") and len(hist)==2
+        answer=hist[-1]["text"]
+        assert all(weight in answer for weight in WEIGHTS)
+        if expected=="complete":
+            assert a.requested==a.covered==("grading",) and not a.missing and "sum 100%" in answer
+            assert any(c["quote"]=="Course grading" for c in hist[-1]["citations"])
+        else:
+            assert not a.covered and a.missing==("grading",) and "sum 100%" not in answer
+            assert "not verified as the overall course grade" in answer
+        _verify_history_citations(stage,hist)

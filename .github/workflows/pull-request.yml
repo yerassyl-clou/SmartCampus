@@ -159,6 +159,7 @@ jobs:
               "test_fictional_ingested_equivalence_returns_all_explicit_weights_and_course_overview": 6,
               "test_isolated_native_auto_preserves_history_replay_and_zero_provider_attempts": 3,
               "test_native_reported_f1_exact_english_question_completes_local": 3,
+              "test_native_final_grade_requires_course_level_scope": 40,
               "test_native_incomplete_grade_is_honest_local_with_exact_rows_and_no_send": 3,
               "test_native_two_verified_students_cannot_select_or_read_foreign_document": 1,
               "test_reported_question_real_docx_extraction_and_literal_citation": 9,

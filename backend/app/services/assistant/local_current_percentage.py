@@ -14,7 +14,7 @@ from .local_course_root import (
     _current_root,_emit,_same,_NAMED,_TITLE,_DESCRIPTION,_plain_body,_direct_course_prose,
     _COURSE_GRADE_DECLARATION,_TABLE,
     _LABEL_HEAD,_PERCENT_HEAD,_BARE_WEIGHT_HEAD,_matrix_declared,_weekly_assessment_matrix,
-    _explicit_table,_safe_component_label,_GRADE_ROW_BAD,_embedded_structure,
+    _explicit_table,_safe_component_label,_GRADE_ROW_BAD,_embedded_structure,_blocked_grade_section,_course_grade_marker,_positive_grade_prefix,_adjacent_grade_role_conflict,
 )
 from .local_focus import _current_scope,_rows,_safe_ref,_COURSE_HEADER,_code_header
 from .local_natural_answer import source_conflict
@@ -408,14 +408,23 @@ def local_current_percent_answer(source,locale,course_title,*,allow_partial=Fals
     course_context=any(_COURSE_HEADER.fullmatch(_head(text)) or _DESCRIPTION.fullmatch(_head(text))
         or _NAMED.fullmatch(text) or _direct_course_prose(text) for text in prior)
     grade_markers=[text for text in prior if _COURSE_LEVEL_GRADE_HEAD.fullmatch(_head(text))
-                   or _COURSE_GRADE_DECLARATION.match(_head(text))]
+                   or _course_grade_marker(text)]
     if not course_context or not grade_markers:return None
+    # Arithmetic proof does not establish the table's role. The complete
+    # label is reserved for a positive course-grade marker, with no
+    # subordinate/negated boundary before the rows.
+    preceding=source.full_text[begin:grade_start].rstrip().splitlines()
+    course_percent=not partial and bool(preceding and _course_grade_marker(preceding[-1])
+                                      and _positive_grade_prefix(source.full_text[begin:grade_start],course_title))
     # Inspect the real original interval, including repeated or otherwise
     # uncitable same-span headings omitted from positive structural records.
     # A subordinate rubric never becomes the course's overall grading just
     # because a later heading says generic "Grading". Reject rather than
     # re-open the current root or choose the convenient complete run.
-    if any(_SUBGRADE_HEAD.match(_head(raw)) for raw in source.full_text[begin:grade_start].splitlines()):
+    prefix=source.full_text[begin:grade_start]
+    if (_blocked_grade_section(prefix)
+            or _adjacent_grade_role_conflict(source,max(bounds[1] for bounds in grade_bounds))
+            or any(_SUBGRADE_HEAD.match(_head(raw)) for raw in prefix.splitlines())):
         return None
     # Do not ignore a second malformed explicitly %-declared assessment
     # table. Workload/points matrices are not percentage tables and cannot
@@ -473,14 +482,17 @@ def local_current_percent_answer(source,locale,course_title,*,allow_partial=Fals
     heading=({"en":"Confirmed assessment percentages; the complete breakdown could not be verified:",
               "ru":"Подтверждённые доли оценивания; полное распределение не подтверждено:",
               "kk":"Расталған бағалау үлестері; толық бөлініс расталмады:"} if partial else
+             {"en":"Confirmed assessment percentages (not verified as the overall course grade):",
+              "ru":"Подтверждённые доли оценивания (не подтверждены как общая оценка курса):",
+              "kk":"Расталған бағалау үлестері (пәннің жалпы бағасы екені расталмады):"} if not course_percent else
              {"en":"Confirmed assessment percentages in this syllabus (sum 100%):",
              "ru":"Подтверждённые доли оценивания из силлабуса (сумма 100%):",
              "kk":"Силлабустағы расталған бағалау үлестері (жалпы 100%):"})[locale]
     answer=_emit(source,locale,heading,output,scope)
     if answer is not None:
-        if partial and incomplete_fields is not None:
+        if not course_percent and incomplete_fields is not None:
             incomplete_fields.add("grading")
-        elif not partial and complete_percent_fields is not None:
+        elif course_percent and complete_percent_fields is not None:
             # The complete candidate passed _explicit_percentage_rows:
             # original percentage rows, arithmetic sum 100 and safe scope.
             complete_percent_fields.add("grading")

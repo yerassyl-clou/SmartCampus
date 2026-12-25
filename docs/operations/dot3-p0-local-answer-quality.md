@@ -125,3 +125,42 @@ raw source SHA-256 and extracted text digest in all three cases.
   remains partial with missing grading and no external eligibility.
 - Follow-up pure relevant regression: 289 passed; 99 native-only skips
   in that separate pure run. Exact core runner: 129 passed, zero skips.
+
+### Independent HOLD follow-up: course-level grading proof
+
+The exact previous draft head 726a22d46509a4e68bb2ca4201e5426bb1444ed8
+incorrectly labeled a 25/35/40 DOCX table complete when its heading was
+"Grading of the final project", "Assessment of lab work only" or
+"Course credits". Real native Auto on these synthetic cases reproduced
+completed/local/local_zero with an inappropriate overall-grade claim;
+the original hosted source was not accessed.
+
+The table reader now separates exact percentage arithmetic from verified
+course-level semantics. Require a positive original, standalone heading
+immediately preceding the actual table with exact heading citation; known
+subordinate/credits/negative sections veto, numeric front-matter credits
+do not. A nested heading or unknown table role cannot imply full grade:
+when appropriate, exact individual values are explicitly not verified
+as the overall course grade. The percentage reader also requires a
+positive nearest original heading for complete status. No change to
+provider admission, source ownership, or routes. Original F1 3/3 retains
+complete with cited 25/35/40 and no provider calls. Native CI exercises
+40 new scoped cases, including the three reported cases, intervening
+subordinate/requirements/negated claims, unknown/nested scope, and
+positive explicitly named current course grade.
+
+Independent Astra additionally reproduced English bare-task and RU/KK
+subordinate/negative-section counterexamples. The bounded task-heading
+veto is persistent within the selected source root in all three languages;
+legitimate numeric assessment component rows are not section headings.
+Generic local-language grading headings cannot reopen an explicit credits
+section; a positively course-named heading may re-establish scope.
+A positive front-matter path is required for completeness: unrecognized
+intervening sections stay partial, task-scoped grading/requirements/only
+headings veto in EN/RU/KK, and ordinary numeric component values are
+not section headings.
+An explicit table/task/assessment role contradiction, even within a
+typed course-description line, cannot be waived by a metadata label.
+Bounded adjacent original table-suffix contradictions also veto; a
+separate later assignment section or the ordinary attendance note is not
+misclassified as an overall grading table.
