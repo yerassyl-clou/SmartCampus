@@ -167,6 +167,46 @@ for(const [locale,width] of [['en',390],['kk',320]])test('mobile '+locale+' miss
  onlyLookupWrites(f)
 })
 
+for(const [locale,width,count,missing,caption,help,action,mark,tip] of [
+  ['en',1440,'Pages with recovered text: 2/3','Unreadable PDF pages: 2','search them locally','Need information from a missing page?','Add missing pages as material','This is a syllabus','For a file part'],
+  ['ru',375,'Страниц с распознанным текстом: 2/3','Нераспознанные страницы PDF: 2','локальным поиском','Нужна информация с нераспознанной страницы?','Добавить недостающие страницы как материал','Это силлабус','Для части файла'],
+  ['kk',320,'Мәтіні танылған беттер: 2/3','Танылмаған PDF беттері: 2','жергілікті іздеумен','Танылмаған беттен ақпарат қажет пе?','Жетіспейтін беттерді материал ретінде қосу','Бұл силлабус','Файлдың бөлігі үшін'],
+])test('partial recovery guidance '+locale+' keeps source and adds optional material without a write',async({page})=>{
+  await page.setViewportSize({width,height:900})
+  const old={...partialRow(legacy,undefined,'Legacy.pdf'),partial_ocr:coverage}
+  const f=await fixture(page,{locale,documents:[partialRow(),old]})
+  await expect(row(page).getByText(count,{exact:true})).toBeVisible()
+  await expect(row(page).getByText(missing,{exact:true})).toBeVisible()
+  await expect(row(page)).toContainText(caption)
+  await expect(row(page).getByRole('button',{name:launchNames[locale]})).toBeVisible()
+  await expect(row(page,'Legacy.pdf').getByText(count,{exact:true})).toBeVisible()
+  await expect(row(page,'Legacy.pdf').getByRole('button',{name:launchNames[locale]})).toHaveCount(0)
+  await expect(row(page,'Legacy.pdf')).not.toContainText(caption)
+  const details=row(page).locator('.sc-partial-recovery')
+  await expect(details.locator('summary')).toHaveText(help)
+  await details.locator('summary').focus()
+  await page.keyboard.press('Enter')
+  await expect(details).toHaveAttribute('open','')
+  const add=details.getByRole('button',{name:action,exact:true})
+  await expect(add).toBeVisible()
+  await capture(page,'recovery-partial-'+locale+'-'+width)
+  // Opening optional help or the material picker must not cause a lookup,
+  // ordinary answer, file reservation, declaration, or other mutation.
+  expect(f.calls.filter(c=>c.path.endsWith('/partial-source'))).toHaveLength(0)
+  const before=f.calls.filter(c=>c.method!=='GET').length
+  await add.focus();await page.keyboard.press('Enter')
+  const picker=page.locator('#documents [data-document-picker]')
+  await expect(picker).toBeFocused()
+  const [chooser]=await Promise.all([page.waitForEvent('filechooser'),picker.press('Enter')])
+  await chooser.setFiles({name:'Recovered-syllabus.pdf',mimeType:'application/pdf',buffer:Buffer.from('%PDF-1.7 synthetic')})
+  await expect(page.getByRole('checkbox',{name:mark,exact:true})).not.toBeChecked()
+  await expect(page.locator('#documents .sc-upload')).toContainText(tip)
+  await expect(row(page)).toContainText(count)
+  expect(f.calls.filter(c=>c.method!=='GET')).toHaveLength(before)
+  expect(await page.evaluate(()=>document.documentElement.scrollWidth)).toBeLessThanOrEqual(width)
+  await capture(page,'recovery-partial-material-'+locale+'-'+width)
+  onlyLookupWrites(f)
+})
 test('legacy, malformed and ready receipt cannot launch; old read-only viewer remains available',async({page})=>{
  const f=await fixture(page,{documents:[partialRow(),partialRow(legacy,undefined,'Legacy.pdf'),partialRow(other,'A'.repeat(64),'Malformed.pdf'),{...readyRow,partial_ocr:{...coverage,receipt}}].map(x=>x.id===legacy?{...x,partial_ocr:coverage}:x)})
  for(const title of ['Legacy.pdf','Malformed.pdf','Ready sibling.pdf'])await expect(row(page,title).getByRole('button',{name:launchNames.en,exact:true})).toHaveCount(0)

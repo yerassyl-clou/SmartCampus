@@ -1529,11 +1529,11 @@ test('partial PDF shows only owner-read OCR excerpts and missing original pages'
   const availability=page.locator('.sc-availability')
   for (const fixture of [
     {locale:'en', status:'Partly recognized', action:'Course materials', send:'Send',
-      note:'Recovered excerpts are available in Course materials. This incomplete file is not used for course answers.'},
+      note:'Open Course materials to read recovered excerpts and, if available, search those pages locally. This incomplete PDF is not used for ordinary course answers.'},
     {locale:'ru', status:'Распознано частично', action:'Материалы курса', send:'Отправить',
-      note:'Распознанные фрагменты доступны в материалах курса. Неполный файл не используется для ответов по курсу.'},
+      note:'В материалах курса можно прочитать распознанные фрагменты и, если доступно, найти информацию локальным поиском по этим страницам. Неполный PDF не используется для обычных ответов по курсу.'},
     {locale:'kk', status:'Ішінара танылды', action:'Курс материалдары', send:'Жіберу',
-      note:'Танылған үзінділер курс материалдарында қолжетімді. Толық емес файл курс бойынша жауаптарға пайдаланылмайды.'},
+      note:'Курс материалдарында танылған үзінділерді оқып, қолжетімді болса, сол беттерден жергілікті іздеумен ақпарат табуға болады. Толық емес PDF курс бойынша әдеттегі жауаптарға қолданылмайды.'},
   ]) {
     await page.locator('header select').selectOption(fixture.locale)
     await expect(availability).toContainText(fixture.status)
@@ -1550,8 +1550,9 @@ test('partial PDF shows only owner-read OCR excerpts and missing original pages'
   await page.locator('header select').selectOption('en')
   await availability.getByRole('button',{name:'Course materials',exact:true}).click()
   await expect(page.getByText('Partly recognized',{exact:true})).toBeVisible()
+  await expect(page.getByText(/Pages with recovered text: 2\/3/)).toBeVisible()
   await expect(page.getByText(/Unreadable PDF pages: 2/)).toBeVisible()
-  await expect(page.getByText(/not used for AI answers or deadline suggestions/)).toBeVisible()
+  await expect(page.getByText(/not used for ordinary AI answers or deadline suggestions/)).toBeVisible()
   expect(reads).toEqual([])
   await page.getByText('View recovered excerpts',{exact:true}).click()
   await expect(page.locator('.sc-partial-excerpts blockquote').first()).toHaveText(first[0].excerpt)
