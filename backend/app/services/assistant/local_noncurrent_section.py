@@ -47,11 +47,11 @@ _PAST = re.compile(
     r"(?:past|previous|prior|last|former|earlier|old|historical|archive(?:d)?|archival|"
     r"obsolete|superseded|outdated|expired|draft|"
     r"прошл\w*|прошедш\w*|предыдущ\w*|предшеств\w*|прежн\w*|стар(?:ый|ого|ому|ым|ая|ой|ую|ое|ые|ых|ыми)|историческ\w*|"
-    r"архивн\w*|устарев\w*|неактуальн\w*|чернов\w*|"
+    r"архивн\w*|устарев\w*|неактуальн\w*|устарел(?:а|о|и)?|чернов\w*|"
     r"өткен|алдыңғы|бұрынғы|бұрын|былтырғы|ескі|ескірген|мұрағат\w*|тарихи)", re.I
 )
 _PERIOD_OR_RESOURCE = re.compile(
-    r"(?:semesters?|terms?|trimesters?|years?|versions?|editions?|revisions?|syllabus|syllabi|"
+    r"(?:semesters?|terms?|trimesters?|years?|versions?|editions?|revisions?|syllab(?:us(?:es)?|i)|curricul(?:um|a)|"
     r"materials?|notes?|documents?|sources?|content|handouts?|references?|programmes?|programs?|"
     r"outlines?|schedules?|calendars?|assessments?|grading|grades?|weights?|assignments?|"
     r"projects?|deadlines?|examples?|samples?|courses?|lectures?|workshops?|reports?|"
@@ -69,7 +69,7 @@ _PERIOD_OR_RESOURCE = re.compile(
 # project", "Historical methods", and bare current lesson titles remain
 # instructional headings, not historical versions.
 _SOURCE_OR_EPOCH = re.compile(
-    r"(?:semesters?|terms?|trimesters?|years?|versions?|editions?|revisions?|syllabus|syllabi|"
+    r"(?:semesters?|terms?|trimesters?|years?|versions?|editions?|revisions?|syllab(?:us(?:es)?|i)|curricul(?:um|a)|"
     r"materials?|notes?|documents?|sources?|content|handouts?|references?|programmes?|programs?|"
     r"outlines?|calendars?|schedules?|records?|polic(?:y|ies)|texts?|"
     r"семестр\w*|триместр\w*|год\w*|лет|верс\w*|редакци\w*|период\w*|силлабус\w*|"
@@ -78,6 +78,28 @@ _SOURCE_OR_EPOCH = re.compile(
     r"тоқсан\w*|жыл\w*|нұсқа\w*|редакци\w*|кезең\w*|силлабус\w*|"
     r"материал\w*|құжат\w*|дереккөз\w*|жазба\w*|бағдарлама\w*|кесте\w*)", re.I
 )
+# Derived-source nouns/participles describe an excerpt, copy, extract or
+# adaptation of another source. They are structural vocabulary only;
+# unlike a bare occurrence of "excerpt", a past/invalid epoch of the
+# source (or an explicit stale status of the derivative itself) is still
+# required. This handles inflected genitives and suffixes without a
+# catalogue of exact translated heading strings.
+_DERIVED_SOURCE_ROLE = re.compile(
+    r"(?:excerpts?|extracts?|quotations?|quotes?|fragments?|copies|copy|reprints?|reproductions?|"
+    r"transcripts?|transcriptions?|adaptations?|translations?|summar(?:y|ies)|"
+    r"выдержк\w*|выписк\w*|отрыв(?:ок|к\w*)|цитат\w*|фрагмент\w*|копи\w*|перепечатк\w*|"
+    r"извлечен\w*|адаптаци\w*|перевод\w*|үзінді\w*|көшірме\w*|дәйексөз\w*|аударма\w*)", re.I
+)
+_DERIVATION_WORD = re.compile(
+    r"(?:excerpted|extracted|copied|quoted|reproduced|reprinted|transcribed|adapted|translated|derived|"
+    r"taken|drawn|based|annotated|взят\w*|извлеч[её]н\w*|заимствован\w*|скопирован\w*|"
+    r"привед[её]н\w*|адаптирован\w*|перевед[её]н\w*|келтірілген|алынған|көшірілген|бейімделген)", re.I
+)
+_DIRECT_STALE_MODIFIER = re.compile(
+    r"(?:old|outdated|superseded|obsolete|archiv(?:ed|al)?|draft|"
+    r"стар(?:ый|ого|ому|ым|ая|ой|ую|ое|ые|ых|ыми)|устарев\w*|устарел(?:а|о|и)?|архивн\w*|неактуальн\w*|"
+    r"ескі|ескірген|мұрағат\w*)", re.I
+)
 # Connectors, metadata qualifiers, and copulas only: not instructional
 # subject/verbs such as students use/compare/study/discuss materials.
 _METADATA_WORD = re.compile(
@@ -85,7 +107,7 @@ _METADATA_WORD = re.compile(
     r"these|this|that|those|preceding|following|below|above|attached|not|current|valid|active|"
     r"official|approved|academic|teaching|learning|original|updated|revised|used|carried|over|retained|reused|prepared|compiled|issued|written|supplementary|supplemental|additional|instructional|educational|by|"
     r"is|are|was|were|belong(?:s)?|appl(?:y|ies)|s|source|copy|copies|date|dated|effective|spring|fall|autumn|winter|summer|"
-    r"из|за|для|по|и|или|с|со|на|в|от|к|этот|это|эти|этого|"
+    r"из|за|для|по|и|или|с|со|на|в|от|к|этот|эта|это|эти|этого|"
     r"данн\w*|текущ\w*|действующ\w*|не|только|учебн\w*|академическ\w*|справк\w*|дополнительн\w*|методическ\w*|"
     r"официальн\w*|утвержд[её]н\w*|обновл[её]н\w*|использован\w*|использовавш\w*|применявш\w*|актуальн\w*|справочн\w*|источник\w*|копи\w*|относится|относятся|относил\w*|составлен\w*|подготовлен\w*|осенн\w*|весенн\w*|зимн\w*|летн\w*|"
     r"осы|бұл|тек|үшін|бойынша|және|немесе|оқу|қазіргі|емес|ресми|бекітілген|"
@@ -109,6 +131,36 @@ _STATUS_WORD = re.compile(
 )
 
 
+# Direct demonstrative source-status assertions can qualify the preceding
+# content even when its noun is not in the heading vocabulary. Keep this
+# a bounded, complete negative declaration (not arbitrary past-tense prose).
+_DEICTIC_STALE = re.compile(
+    r"(?:this|that|these|those|the preceding|the above)\s+[^\W\d_]+(?:\s+[^\W\d_]+){0,3}\s+"
+    r"(?:is|are|was|were)\s+(?:obsolete|outdated|superseded|not current|not valid|no longer current|no longer applicable)|"
+    r"(?:этот|эта|это|эти|данн\w*)\s+[^\W\d_]+(?:\s+[^\W\d_]+){0,3}\s+"
+    r"(?:устарел(?:а|о|и)?|не актуальн\w*|больше не действу\w*)|"
+    r"(?:бұл|осы)\s+[^\W\d_]+(?:\s+[^\W\d_]+){0,3}\s+"
+    r"(?:ескірген|өзекті емес|қолданылмайды)", re.I
+)
+
+
+def _temporal_source_attachment(words):
+    """In a derivative phrase the temporal marker must qualify a source
+    or academic period, not an intervening topical word such as project.
+    """
+    for i,word in enumerate(words):
+        if not _PAST.fullmatch(word):
+            continue
+        if i>0 and _SOURCE_OR_EPOCH.fullmatch(words[i-1]):
+            return True
+        for following in words[i+1:i+5]:
+            if _SOURCE_OR_EPOCH.fullmatch(following):
+                return True
+            if not (_METADATA_WORD.fullmatch(following) or following.isdecimal()):
+                break
+    return False
+
+
 def _epoch_heading_start(line):
     """Beginning of a delimited old-version/resource qualifier, or None."""
     # Token precheck on the original normalized line makes ordinary
@@ -117,7 +169,9 @@ def _epoch_heading_start(line):
         return None
     for lead in _HEADING_START.finditer(line):
         pos = lead.end()
-        head = _HEAD_END.split(line[pos:], maxsplit=1)[0].strip()
+        tail = line[pos:]
+        endmark = _HEAD_END.search(tail)
+        head = (tail[:endmark.start()] if endmark else tail).strip().strip('"«»“”„').strip()
         variants = (head, head.split("(", 1)[0].strip()) if "(" in head else (head,)
         for candidate in variants:
             if not 2 <= len(candidate) <= 200:
@@ -127,13 +181,37 @@ def _epoch_heading_start(line):
                 continue
             if re.sub(r"[\s()'’/,‐‑-]+", "", _TOKEN.sub("", candidate)):
                 continue
+            if _DEICTIC_STALE.fullmatch(candidate):
+                return lead.start()
             status = bool(_STATUS.search(candidate))
             if not (any(_PAST.fullmatch(w) for w in words) or status):
                 continue
-            if not any(_SOURCE_OR_EPOCH.fullmatch(w) for w in words):
+            derived = any(_DERIVED_SOURCE_ROLE.fullmatch(w) or _DERIVATION_WORD.fullmatch(w)
+                          for w in words)
+            source = any(_SOURCE_OR_EPOCH.fullmatch(w) for w in words)
+            direct_stale_derivative = any(
+                _DERIVED_SOURCE_ROLE.fullmatch(w) and
+                (status or (i > 0 and _DIRECT_STALE_MODIFIER.fullmatch(words[i-1]))
+                 or (i+1<len(words) and _DIRECT_STALE_MODIFIER.fullmatch(words[i+1]))
+                 or (i+2<len(words) and words[i+1] in {"is","are","was","were"}
+                     and _DIRECT_STALE_MODIFIER.fullmatch(words[i+2])))
+                for i,w in enumerate(words))
+            if not (source or direct_stale_derivative):
+                continue
+            if derived and not (status or direct_stale_derivative or _temporal_source_attachment(words)):
+                continue
+            # A colon/dash in ordinary teaching prose does not make its
+            # subordinate derived-source object a new section. A derived
+            # noun phrase is structural only at a real line start, after
+            # completed sentence/cell delimiter, or with its own header
+            # delimiter. E.g. "Students compare: excerpts ..." is prose.
+            if (derived and lead.start()>0 and line[lead.start()] not in ".!?|"
+                    and not (endmark and endmark[0] in ":|")):
                 continue
             if all(w.isdecimal() or _PAST.fullmatch(w) or _PERIOD_OR_RESOURCE.fullmatch(w)
-                   or _METADATA_WORD.fullmatch(w) or status and _STATUS_WORD.fullmatch(w) for w in words):
+                   or _METADATA_WORD.fullmatch(w) or _DERIVED_SOURCE_ROLE.fullmatch(w)
+                   or _DERIVATION_WORD.fullmatch(w) or status and _STATUS_WORD.fullmatch(w)
+                   for w in words):
                 return lead.start()
     return None
 
@@ -148,6 +226,35 @@ def _section_start(line):
 
 def _key(line):
     return " ".join(v._FOCUSED_HEADING_FORMAT.sub("", normalize("NFKC", line)).casefold().split())
+
+
+def standalone_noncurrent_boundary(source, boundary):
+    """A pure forward section label, not a mixed qualifier/claim line.
+
+    Used only to prevent the neighbor veto for the preceding independently
+    verified fact from treating a later heading as its own qualifier.
+    Never allow a mixed line, a split fragment or a nonphysical offset.
+    """
+    full=source.full_text
+    if boundary is None or not 0<boundary<len(full) or full[boundary-1]!="\n":
+        return False
+    end=full.find("\n",boundary)
+    line=_key(full[boundary:end if end>=0 else len(full)])
+    head=line.rstrip(" :.")
+    if not head or len(head)>200:
+        return False
+    # The exact old-role regex consumes heading decorations; semantic
+    # headings must be complete structural phrases, without trailing body.
+    if _SECTION.fullmatch(head):
+        return True
+    # A direct status declaration (e.g. "This material is obsolete.")
+    # can qualify the preceding source itself, not prove a new section.
+    # Only an explicitly delimited, nominal semantic header is safe here.
+    words=_TOKEN.findall(head)
+    return bool(line.endswith(":") and not _STATUS.search(head)
+                and not any(w in {"is","are","was","were","this","these","это","данный","данная","бұл","осы"}
+                            for w in words)
+                and not re.search(r"[:|;–—.!?]",head) and _epoch_heading_start(head)==0)
 
 
 def noncurrent_section_end(source, scope, alive):

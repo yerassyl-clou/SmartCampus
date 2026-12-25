@@ -434,3 +434,131 @@ def test_native_epoch_current_fact_before_later_prior_section(monkeypatch,stage,
         "Materials from the previous semester:","Reading for the class."))
     _configure(monkeypatch)
     _check_answer(stage,_send(stage,"ru",question),ingested,question,quote)
+
+_DERIVED_EXACT=("Выдержка из силлабуса прошлого семестра:","Excerpt from the previous syllabus:",
+                "Өткен семестр силлабусынан үзінді:")
+
+@pytest.mark.parametrize("heading",_DERIVED_EXACT)
+@pytest.mark.parametrize("locale,question,quote",_SEMESTER_QUESTIONS)
+@pytest.mark.parametrize("recent",(False,True))
+def test_native_stale_derived_scope_consented_hold(monkeypatch,stage,heading,locale,question,quote,recent):
+    from backend.tests.test_auto_natural import _cf_consent
+    from backend.app.data import auto_chat_turns_pg as turns
+    ingested=_reference_stage(stage,"docx",(*_REFERENCE_FRONT,heading,*_REFERENCE_GAP,quote))
+    _configure(monkeypatch);_cf_consent(stage)
+    observed=[];actual=turns.evaluate_local
+    def observe(*args,**kwargs):
+        found=actual(*args,**kwargs);observed.append(found);return found
+    monkeypatch.setattr(turns,"evaluate_local",observe)
+    state=_record(stage,_send(stage,locale,question,include_recent_context=recent),ingested,question)
+    assert state[0] in ("needs_input","rejected") and state[1]=="none" and state[3]=="none"
+    assert not _history(stage) and observed
+    assert all(not a.external_eligible and a.source_fingerprint is None for a in observed)
+
+
+@pytest.mark.parametrize("kind",MEDIA)
+def test_native_current_deadline_before_for_reference(monkeypatch,stage,kind):
+    quote=_OCR_DUE if kind=="scan_pdf" else DUE
+    ingested=_reference_stage(stage,kind,(*_REFERENCE_FRONT,*_REFERENCE_GAP,quote,
+                               "For reference:","Reading for the class."))
+    assert quote in "\n".join(t for _,t in ingested.chunks)
+    _configure(monkeypatch)
+    _check_answer(stage,_send(stage,"ru",DUE_Q),ingested,DUE_Q,quote)
+
+
+_DERIVED_HEADINGS=(
+    ("docx",("Copy of last year's syllabus:",)),
+    ("docx",("Extracts from the previous term's course notes:",)),
+    ("docx",("Adapted from previous syllabuses:",)),
+    ("docx",("Материал заимствован из силлабуса прошлого семестра:",)),
+    ("docx",("Фрагмент предыдущей версии программы:",)),
+    ("docx",("«Выдержка из силлабуса прошлого семестра»:",)),
+    ("docx",("Өткен семестрдің силлабусынан алынған үзінді:",)),
+    ("docx",("Алдыңғы нұсқадан көшірілген материал:",)),
+    ("docx",("Archived copy:",)),
+    ("docx",("This excerpt is obsolete.",)),
+    ("docx",("Excerpt from","the previous","syllabus:")),
+    ("docx",("Выдержка из","силлабуса прошлого семестра:",*_REFERENCE_FRONT)),
+    ("native_pdf",("Excerpt from the previous syllabus:",)),
+    ("scan_pdf",("Excerpt from the previous syllabus:",)),
+)
+
+
+@pytest.mark.parametrize("question,quote",[(DUE_Q,DUE),(METHOD_Q,METHOD)])
+@pytest.mark.parametrize("kind,heading",_DERIVED_HEADINGS)
+def test_native_derived_source_semantic_scope(monkeypatch,stage,kind,heading,question,quote):
+    from backend.tests.test_auto_natural import _cf_consent
+    if kind=="scan_pdf" and question==DUE_Q:quote=_OCR_DUE
+    ingested=_reference_stage(stage,kind,(*_REFERENCE_FRONT,*heading,*_REFERENCE_GAP,quote))
+    assert quote in "\n".join(t for _,t in ingested.chunks)
+    _configure(monkeypatch);_cf_consent(stage)
+    state=_record(stage,_send(stage,"ru",question),ingested,question)
+    assert state[0] in ("needs_input","rejected") and state[1]=="none" and state[3]=="none"
+    assert not _history(stage)
+
+
+@pytest.mark.parametrize("ordinary",[
+    "Students compare excerpts from previous syllabi.",
+    "Students compare: excerpts from previous syllabi.",
+    "Students use — excerpts from previous syllabi — for comparison.",
+    "The excerpt from previous syllabus is discussed in class.",
+    "Excerpt from the current syllabus:",
+    "Last project syllabus excerpt:",
+    "Historical method excerpt:",
+    "Previous excerpt from current syllabus:",
+])
+@pytest.mark.parametrize("question,quote",[(DUE_Q,DUE),(METHOD_Q,METHOD)])
+def test_native_derived_source_ordinary_teaching_controls(monkeypatch,stage,ordinary,question,quote):
+    ingested=_reference_stage(stage,"docx",(*_REFERENCE_FRONT,ordinary,*_REFERENCE_GAP,quote))
+    _configure(monkeypatch)
+    _check_answer(stage,_send(stage,"ru",question),ingested,question,quote)
+
+
+@pytest.mark.parametrize("parts",[
+    ("Отменено.", "For reference:","Reading for the class."),
+    ("Cancelled. For reference:","Reading for the class."),
+    ("For reference: Cancelled.","Reading for the class."),
+    ("For reference:","Cancelled."),
+    ("For reference:","This date is not applicable."),
+    ("This material is no longer current.","Reading for the class."),
+    ("For reference:","Срок сдачи прототипа отменён."),
+    ("For reference:","Прототип проекта: до 19 марта 2027, 16:00 по Алматы."),
+    ("For reference:","Дата сдачи: 19 марта 2027."),
+])
+def test_native_forward_reference_does_not_waive_actual_ambiguity(monkeypatch,stage,parts):
+    from backend.tests.test_auto_natural import _cf_consent
+    ingested=_reference_stage(stage,"docx",(*_REFERENCE_FRONT,*_REFERENCE_GAP,DUE,*parts))
+    _configure(monkeypatch);_cf_consent(stage)
+    state=_record(stage,_send(stage,"ru",DUE_Q,include_recent_context=True),ingested,DUE_Q)
+    assert state[0] in ("needs_input","rejected") and state[1]=="none" and state[3]=="none"
+    assert not _history(stage)
+
+
+@pytest.mark.parametrize("question,quote",[(DUE_Q,DUE),(METHOD_Q,METHOD)])
+@pytest.mark.parametrize("status",[
+    ("This excerpt is obsolete.",),
+    ("Данная выдержка не актуальна.",),
+    ("Этот фрагмент устарел.",),
+    ("Эта выдержка устарела.",),
+    ("Данная выдержка устарела.",),
+    ("Этот текст устарел.",),
+    ("This text is obsolete.",),
+    ("Бұл мәтін ескірген.",),
+    ("Teaching notes","Weekly activities","This excerpt is obsolete."),
+    ("For reference:","This excerpt is obsolete."),
+])
+def test_native_backward_source_status_never_certifies_prior_fact(monkeypatch,stage,question,quote,status):
+    from backend.tests.test_auto_natural import _cf_consent
+    ingested=_reference_stage(stage,"docx",(*_REFERENCE_FRONT,*_REFERENCE_GAP,quote,*status))
+    _configure(monkeypatch);_cf_consent(stage)
+    state=_record(stage,_send(stage,"ru",question),ingested,question)
+    assert state[0] in ("needs_input","rejected") and state[1]=="none" and state[3]=="none"
+    assert not _history(stage)
+
+
+@pytest.mark.parametrize("kind",MEDIA)
+def test_native_current_method_before_pure_reference(monkeypatch,stage,kind):
+    ingested=_reference_stage(stage,kind,(*_REFERENCE_FRONT,*_REFERENCE_GAP,METHOD,
+                               "For reference:","Reading for the class."))
+    _configure(monkeypatch)
+    _check_answer(stage,_send(stage,"ru",METHOD_Q),ingested,METHOD_Q,METHOD)

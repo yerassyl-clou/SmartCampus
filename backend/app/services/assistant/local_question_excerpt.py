@@ -12,7 +12,7 @@ from unicodedata import normalize
 from . import validate as v
 from .context import FullSyllabusContext
 from .local_focus import _current_scope
-from .local_noncurrent_section import noncurrent_section_end
+from .local_noncurrent_section import noncurrent_section_end, standalone_noncurrent_boundary, _section_start, _key as _scope_key
 from .local_natural_answer import broad_identity_clear, source_conflict
 from .local_natural_intents import natural_intent
 
@@ -281,7 +281,7 @@ def _method_clear(sentence,label,tokens,kind):
     return False
 
 
-def _adjacent_cancel(source, absolute_start, absolute_end):
+def _adjacent_cancel(source, absolute_start, absolute_end, *, following_limit=None):
     # Screen the immediate original context, including split qualifications
     # on neighboring stored lines. Do not include it in the returned quote.
     full=source.full_text
@@ -290,7 +290,20 @@ def _adjacent_cancel(source, absolute_start, absolute_end):
     if line_end<0:line_end=len(full)
     after=full[line_end+1:].splitlines()[:4]
     before=full[:line_start].splitlines()[-4:]
-    return bool(_CANCEL.search(" ".join((*before,full[line_start:line_end],*after))))
+    if _CANCEL.search(" ".join((*before,full[line_start:line_end],*after))):
+        return True
+    # A later pure heading can delimit the current answer, but an
+    # adjacent direct stale/obsolete note must not be silently clipped.
+    cursor=line_end+1
+    for n,match in enumerate(re.finditer(r"[^\r\n]+",full[cursor:])):
+        if n==4:
+            break
+        pos=cursor+match.start()
+        if pos==following_limit:
+            continue  # only the independently classified pure heading
+        if _section_start(_scope_key(match[0])) is not None:
+            return True
+    return False
 
 
 def general_topic_question(question, locale, course_title):
@@ -315,9 +328,14 @@ def selected_question_excerpt(source, *, question, locale, document_id, course_t
     scope=_current_scope(source)
     if scope is None or not alive():
         return None
-    scope=noncurrent_section_end(source,scope,alive)
-    if scope is None:
+    cut=noncurrent_section_end(source,len(source.full_text),alive)
+    if cut is None:
         return None
+    scope=min(scope,cut)
+    pure_forward=standalone_noncurrent_boundary(source,cut)
+    if cut<len(source.full_text) and not pure_forward:
+        return None  # an ambiguous direct qualification can modify the prior excerpt
+    following_limit=cut if pure_forward and cut==scope else None
     root=False; blocked_section=False; candidate=None; nonempty=0
     for i,span in enumerate(source.spans):
         if not alive():return None
@@ -391,8 +409,9 @@ def selected_question_excerpt(source, *, question, locale, document_id, course_t
                 if len(detail)<5:
                     continue
                 if (span.excerpt.count(quote)!=1 or source.full_text.count(quote)!=1
-                        or not v._focused_neighbors_clear(source,i,start,stop)
-                        or _adjacent_cancel(source,span.start+start,span.start+stop)):
+                        or not v._focused_neighbors_clear(source,i,start,stop,following_limit=following_limit)
+                        or _adjacent_cancel(source,span.start+start,span.start+stop,
+                                            following_limit=following_limit)):
                     continue
                 # Verify exact sentence offsets within the full original
                 # stored line. Never echo nonselected context or repair OCR.
