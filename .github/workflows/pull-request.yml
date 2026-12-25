@@ -214,7 +214,13 @@ jobs:
           report="$(mktemp "$RUNNER_TEMP/sc-local-quality.XXXXXX")"
           trap 'rm -f "$report"' EXIT
           .venv/bin/python -B -m pytest -q --junitxml="$report" \
-            backend/tests/test_d4_prereq_grade.py backend/tests/test_general_question_excerpt.py
+            backend/tests/test_d4_prereq_grade.py backend/tests/test_general_question_excerpt.py \
+            backend/tests/test_s16_grade_safety.py \
+            'backend/tests/test_auto_compose.py::test_native_compose_ambiguous_source_never_resolves_sender[foreign_appendix]' \
+            'backend/tests/test_auto_compose.py::test_native_positive_scope_foreign_heading_zero_child_and_no_foreign_claim[mixed-False]' \
+            'backend/tests/test_auto_compose.py::test_native_positive_scope_foreign_heading_zero_child_and_no_foreign_claim[mixed-True]' \
+            'backend/tests/test_auto_compose.py::test_native_positive_scope_foreign_heading_zero_child_and_no_foreign_claim[mixed_missing_deliverable-False]' \
+            'backend/tests/test_auto_compose.py::test_native_positive_scope_foreign_heading_zero_child_and_no_foreign_claim[mixed_missing_deliverable-True]'
           .venv/bin/python -B - "$report" <<'PYTHON'
           import sys
           from xml.etree import ElementTree
@@ -229,6 +235,19 @@ jobs:
               "test_reported_question_real_docx_extraction_and_literal_citation": 9,
               "test_native_auto_local_zero_exact_source_history_and_replay": 3,
               "test_native_accounted_invalid_origin_recovers_exact_local_once": 1,
+              "test_native_s16_foreign_example_grade_alias_never_publishes_or_sends": 12,
+              "test_native_s16_current_own_grade_positive": 3,
+              "test_native_s16_current_own_exam_positive": 2,
+              "test_native_s16_compose_current_prefix_with_consent_preserved": 1,
+              "test_native_s16_existing_gemini_course_criteria_terminal_positive": 2,
+              "test_native_s16_closed_course_criteria_does_not_reopen_scope": 4,
+              "test_native_s16_subordinate_grade_never_claims_course_complete": 6,
+              "test_native_s16_exam_weight_suffix_veto": 4,
+              "test_native_legacy_pdf_incomplete_layout_no_broad_child": 4,
+              "test_native_legacy_pdf_no_new_historical_or_named_foreign_grant": 4,
+              "test_native_legacy_unclassified_percentage_question_no_wire": 2,
+              "test_native_compose_ambiguous_source_never_resolves_sender": 1,
+              "test_native_positive_scope_foreign_heading_zero_child_and_no_foreign_claim": 4,
           }
           if any(sum(case.attrib.get("name","").split("[",1)[0] == name for case in cases) != count
                  for name,count in required.items()) or any(
