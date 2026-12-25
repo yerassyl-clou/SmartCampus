@@ -110,11 +110,17 @@ function requireOwnedPath(method, path) {
   }
 }
 
-async function readEnvelope(response, signal) {
-  const payload = await response.json().catch(() => null)
+async function readEnvelope(response, signal, onMalformed) {
+  const payload = await response.json().catch(error => {
+    // A failed response-body transport is not a known malformed JSON reply.
+    // Preserve the existing behavior for other workspace endpoints.
+    if (onMalformed && (response.ok||response.status===503) && error?.name!=='SyntaxError') throw error
+    return null
+  })
   signal?.throwIfAborted()
   const requestId = typeof payload?.request_id === 'string' && payload.request_id ? payload.request_id : undefined
   if (!response.ok) {
+    if(response.status===503)onMalformed?.(payload)
     const error = payload?.error
     const code = typeof error?.code === 'string' && error.code ? error.code : 'http'
     throw new WorkspaceApiError(code, {
@@ -126,6 +132,7 @@ async function readEnvelope(response, signal) {
     })
   }
   if (!requestId || !Object.hasOwn(payload, 'data')) {
+    onMalformed?.(payload)
     throw new WorkspaceApiError('protocol', { status: response.status })
   }
   return payload
@@ -177,29 +184,60 @@ export async function openWorkspaceSession(config, session, { signal: lifetime, 
   // nonlocal Auto request. Revisions/epochs fence concurrent reads/writes;
   // they never retain a usable positive recipient grant or proof.
   const geminiPath='/assistant/gemini-consent'
-  let geminiMutation=0,geminiRead=0,geminiWrites=0,geminiRevision=-1,geminiVote=null,geminiWithdrawalUnconfirmed=false
+  let geminiMutation=0,geminiRead=0,geminiWrites=0,geminiRevision=-1,geminiVote=null,geminiReady=false,geminiWithdrawalUnconfirmed=false
+  let geminiMutationUnconfirmed=false
+  const attemptedAutoParents=new Set()
   const readCurrent=ticket=>ticket && ticket.mutation===geminiMutation && ticket.read===geminiRead && !geminiWrites
-  const validNotice=(data,ticket)=>{
-    let next
-    try{next=parseGeminiNotice(data)}catch{throw new WorkspaceApiError('gemini_notice_unavailable')}
-    if ((ticket.write ? ticket.mutation!==geminiMutation : !readCurrent(ticket)||ticket.pending) ||
-        next.revision<geminiRevision || next.revision===geminiRevision && next.accepted!==geminiVote)
+  // Prior state can only restrict the local fallback. It is never sufficient
+  // to permit an externally eligible Auto request or produce a region proof.
+  const stableFallback=ticket=>readCurrent(ticket)&&ticket.revision>=0&&ticket.accepted&&ticket.ready&&
+    ticket.revision===geminiRevision&&geminiVote===true&&geminiReady&&!ticket.withdrawal&&!geminiWithdrawalUnconfirmed&&
+    !ticket.unconfirmed&&!geminiMutationUnconfirmed
+  const consentDriftCode=code=>['gemini_notice_stale','consent_version_changed','assistant_consent_required','provider_privacy_revoked','denied'].includes(code)
+  const observedDrift=data=>consentDriftCode(data?.code)||data?.accepted===false||data?.ready===false||
+    typeof data?.notice==='string'&&data.notice!=='workspace-gemini-free-v1'||
+    Number.isSafeInteger(data?.revision)&&data.revision>=0&&data.revision!==geminiRevision
+  const rejectMalformedDrift=(data,ticket)=>{
+    if(readCurrent(ticket)&&observedDrift(data)){
+      geminiReady=false
       throw new WorkspaceApiError('gemini_notice_stale')
-    geminiRevision=next.revision;geminiVote=next.accepted
+    }
+  }
+  const validNotice=(data,ticket,status)=>{
+    if(ticket.write ? ticket.mutation!==geminiMutation : !readCurrent(ticket)||ticket.pending)
+      throw new WorkspaceApiError('gemini_notice_stale')
+    let next
+    try{next=parseGeminiNotice(data)}catch{
+      if(!ticket.write)rejectMalformedDrift(data,ticket)
+      throw new WorkspaceApiError('gemini_notice_unavailable',{status})
+    }
+    if(next.revision<geminiRevision || next.revision===geminiRevision && next.accepted!==geminiVote){
+      if(!ticket.write)geminiReady=false
+      throw new WorkspaceApiError('gemini_notice_stale')
+    }
+    geminiRevision=next.revision;geminiVote=next.accepted;geminiReady=next.ready
+    if(!ticket.write||geminiWrites===1)geminiMutationUnconfirmed=false
     if(!next.accepted||ticket.write&&ticket.affirmative)geminiWithdrawalUnconfirmed=false
     return next
   }
   async function freshGemini(signal){
-    const ticket={mutation:geminiMutation,read:geminiRead+1}
-    if (geminiWrites) return null
+    const ticket={mutation:geminiMutation,read:geminiRead+1,revision:geminiRevision,accepted:geminiVote===true,
+      ready:geminiReady,withdrawal:geminiWithdrawalUnconfirmed,unconfirmed:geminiMutationUnconfirmed}
+    if (geminiWrites) return {}
     try{
       const {data}=await call('GET',geminiPath,{signal:AbortSignal.any([signal,AbortSignal.timeout(2500)])})
       const notice=parseGeminiNotice(data)
-      return readCurrent(ticket)&&notice.ready&&notice.accepted&&!geminiWithdrawalUnconfirmed?ticket:null
+      return readCurrent(ticket)&&notice.ready&&notice.accepted&&!geminiWithdrawalUnconfirmed?{current:ticket}:{}
     }catch(error){
       // An authoritative access denial is not an optional recipient outage.
       if([401,403].includes(error?.status))throw error
-      return null
+      // Only an actual response (503, or malformed successful JSON/DTO)
+      // can permit this narrow local-only first POST. A network error,
+      // abort, stale ticket, changed/negative notice or uncertain write
+      // never turns an abandoned intent into another request.
+      const unavailable=error?.status===503&&!consentDriftCode(error.code)
+      const malformed=error?.status>=200&&error.status<300&&['protocol','gemini_notice_unavailable'].includes(error.code)
+      return (unavailable||malformed)&&stableFallback(ticket)?{fallback:ticket}:{}
     }
   }
   async function call(method, path, { body, idempotencyKey, signal, raw, beforeDispatch, beforePreflight, geminiRequired=false } = {}) {
@@ -229,48 +267,81 @@ export async function openWorkspaceSession(config, session, { signal: lifetime, 
     if(path===geminiPath){
       if(method==='POST'){
         if(body?.accepted===false)geminiWithdrawalUnconfirmed=true
+        geminiMutationUnconfirmed=true
         geminiWrites++;geminiMutation++;geminiRead++;ticket={write:true,mutation:geminiMutation,affirmative:body?.accepted===true}
       }
       else ticket={write:false,mutation:geminiMutation,read:++geminiRead,pending:geminiWrites>0}
     }
     try {
-    let response, regionProof
+    let response, regionProof, fallbackTicket, wireBody=body, geminiLocalFallback=false
     if (geminiMainEnabled && autoWrite && body?.local_only!==true && body?.include_recent_context!==true &&
         globalThis.location?.origin==='https://smartcampus.live') {
       beforePreflight?.()
-      const current=await freshGemini(requestSignal)
+      const {current,fallback}=await freshGemini(requestSignal)
+      fallbackTicket=fallback
       requestSignal.throwIfAborted();beforePreflight?.()
       if(readCurrent(current)) {
+        let classifiedFailure=false
+        const proofSignal=AbortSignal.any([requestSignal,AbortSignal.timeout(1500)])
         try {
           const proofResponse=await fetch('/api/gemini-region',{
             method:'POST',headers:{'Content-Type':'application/json',Authorization:'Bearer '+accessToken},
             body:JSON.stringify({thread:path.split('/')[2].toLowerCase(),parent:key.toLowerCase()}),
             cache:'no-store',credentials:'same-origin',redirect:'error',referrerPolicy:'no-referrer',
-            signal:AbortSignal.any([requestSignal,AbortSignal.timeout(1500)]),
+            signal:proofSignal,
           })
+          if(geminiRequired&&[401,403].includes(proofResponse.status))
+            throw new WorkspaceApiError('denied',{status:proofResponse.status})
           if (proofResponse.ok) {
-            const data=await proofResponse.json()
-            if (typeof data?.proof==='string' && data.proof.length<=2500 && /^[A-Za-z0-9_-]+\.[A-Za-z0-9_-]{43}$/.test(data.proof))
-              regionProof=data.proof
+            try{
+              const data=await proofResponse.json()
+              rejectMalformedDrift(data,current)
+              rejectMalformedDrift(data?.data,current)
+              rejectMalformedDrift(data?.error,current)
+              if (typeof data?.proof==='string' && data.proof.length<=2500 && /^[A-Za-z0-9_-]+\.[A-Za-z0-9_-]{43}$/.test(data.proof))
+                regionProof=data.proof
+              else classifiedFailure=true
+            }catch(error){if(error?.name==='SyntaxError')classifiedFailure=true}
+          }else if(geminiRequired&&proofResponse.status===503){
+            // 503 itself is a definite response, not proof of unchanged
+            // consent. A contradictory body or interrupted body read holds.
+            try{
+              const data=await proofResponse.json()
+              rejectMalformedDrift(data,current)
+              rejectMalformedDrift(data?.data,current)
+              rejectMalformedDrift(data?.error,current)
+              classifiedFailure=true
+            }catch(error){if(error?.name==='SyntaxError')classifiedFailure=true}
           }
-        }catch{}
+        }catch(error){if(geminiRequired&&[401,403].includes(error?.status))throw error}
         requestSignal.throwIfAborted();beforePreflight?.()
         if(!readCurrent(current))regionProof=undefined
+        if(classifiedFailure&&!proofSignal.aborted&&stableFallback(current))fallbackTicket=current
       }
     }
-    // Gemini-only Auto was explicitly chosen with an independent readiness
-    // signal. Never guess another nonlocal route when that proof is absent.
-    // For the existing CF-permitted Auto lane, the server can still decide
-    // its own eligible local/CF outcome without a Gemini proof.
-    if(geminiRequired&&!regionProof)throw new WorkspaceApiError('gemini_preflight_unavailable')
+    // The only permitted transformation is the FIRST actual Auto POST
+    // after a positively classified Gemini-only prewire outage. The exact
+    // question, locale, optional source, thread and parent key stay fixed.
+    // Never infer a local retry from a backend/unknown question POST result.
+    const autoParent=autoWrite?path.toLowerCase()+':'+key.toLowerCase():null
+    if(geminiRequired&&!regionProof){
+      if(attemptedAutoParents.has(autoParent)||!stableFallback(fallbackTicket)||typeof beforePreflight!=='function'||typeof beforeDispatch!=='function')
+        throw new WorkspaceApiError('gemini_preflight_unavailable')
+      wireBody={...body,local_only:true,include_recent_context:false}
+      geminiLocalFallback=true
+    }
     // Question sends may have awaited region proof. A scoped, synchronous
     // veto here is definitely pre-wire; after this boundary normal same-key
     // receipt/recovery applies. This callback is code-owned and never sent.
     requestSignal.throwIfAborted()
-    beforeDispatch?.()
+    if(geminiLocalFallback)beforeDispatch({geminiLocalFallback:true})
+    else beforeDispatch?.()
+    // Attempted keys are lifetime-only, never stored with question/source
+    // contents. An uncertain prior wire cannot be converted on a later call.
+    if(autoParent)attemptedAutoParents.add(autoParent)
     try {
       response = await requestWorkspaceApi(apiOrigin, path, {
-        method, accessToken, body, signal: requestSignal, idempotencyKey: key, regionProof,
+        method, accessToken, body:wireBody, signal: requestSignal, idempotencyKey: key, regionProof,
       })
     } catch {
       requestSignal.throwIfAborted()
@@ -288,9 +359,19 @@ export async function openWorkspaceSession(config, session, { signal: lifetime, 
     if (raw && response.ok && ['/admin/metrics/export','/admin/metrics/accounts/export'].includes(path.split('?')[0])) return response
     if (method==='DELETE' && path==='/account' && response.ok && response.status!==202)
       throw new WorkspaceApiError('protocol',{status:response.status})
-    const envelope=await readEnvelope(response, requestSignal)
+    const envelope=await readEnvelope(response, requestSignal,ticket&&!ticket.write?payload=>{
+      rejectMalformedDrift(payload,ticket)
+      rejectMalformedDrift(payload?.data,ticket)
+      rejectMalformedDrift(payload?.error,ticket)
+    }:undefined)
     if(ticket){
-      validNotice(envelope.data,ticket)
+      // A syntactically valid positive DTO does not erase explicit drift
+      // on a contradictory response envelope.
+      if(!ticket.write){
+        rejectMalformedDrift(envelope,ticket)
+        rejectMalformedDrift(envelope.error,ticket)
+      }
+      validNotice(envelope.data,ticket,response.status)
       // Local restrictive hint only; never modify the backend notice DTO.
       if(geminiWithdrawalUnconfirmed)return {...envelope,geminiWithdrawalUnconfirmed:true}
     }

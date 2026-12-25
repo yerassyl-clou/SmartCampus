@@ -295,6 +295,8 @@ export function CourseChat({client, courseId, requested, t, locale, draftRef, ma
   const assistantProblem = turn?.issue?.assistant ? turn.issue.key : ''
   const titles=useMemo(()=>new Map(materials?.documents?.map(doc=>[doc.id,doc.title])),[materials?.documents])
   const readyVersion = JSON.stringify(ready.map(row=>[row.id,row.version,row.is_syllabus]).sort())
+  const liveScope=useRef(null)
+  liveScope.current={requested,ready,readyVersion}
   const assistant = useAssistant({client,courseId,preferenceUser,thread:active,conversation:slot.current,readRows,readyVersion,readyDocuments:ready,
     pendingSourceId:pending?.fullSyllabus ? pending.input.document_id : undefined,
     pendingOrdinary:!!pending && !pending.autoCandidate && pending.fullSyllabus===false})
@@ -964,6 +966,8 @@ export function CourseChat({client, courseId, requested, t, locale, draftRef, ma
       modeGrant:mayShare?entry.chatMode.grant:null,
       autoMayShare:sendAuto && !autoLocal,
       geminiRequired:sendAuto && !autoLocal && !cfAutoMayShare && geminiAutoMayShare,
+      autoSourceVersion:sendAuto&&autoSource?ready.find(row=>row.id===autoSource)?.version:undefined,
+      autoReadyVersion:sendAuto?readyVersion:undefined,
       autoInput:sendAuto ? Object.freeze({question:text,locale,
         ...(autoSource?{document_id:autoSource}:{}),local_only:!!autoLocal,
         include_recent_context:!autoLocal && cfAutoMayShare && assistant.status?.followUp===true &&
@@ -1016,12 +1020,26 @@ export function CourseChat({client, courseId, requested, t, locale, draftRef, ma
     const mayCallExternal=fullSyllabus || operation.autoMayShare ||
       (!operation.autoCandidate && operation.input.local_only!==true)
     const checkModeBeforeWire=()=>{
+      if(signal.aborted||controller.current?.signal!==signal||slot.current!==entry||entry.intent!==operation||operation.dispatched||
+          (requested?liveScope.current.requested!==requested:liveScope.current.requested&&liveScope.current.requested!==id))
+        throw Object.assign(new Error('Question scope changed before dispatch'),{code:'mode_local_hold'})
       if (mayCallExternal && !mayShareChatMode(entry,preferenceUser,courseId,id,operation.modeGrant))
         throw Object.assign(new Error('Scoped mode changed before dispatch'),{code:'mode_local_hold'})
       if ((fullSyllabus||operation.autoMayShare) && consentEpoch!==assistant.consentEpoch.current)
         throw Object.assign(new Error('Consent changed before dispatch'),{code:'mode_consent_hold'})
     }
-    const beforeDispatch=()=>{checkModeBeforeWire();operation.dispatched=true}
+    const beforeDispatch=({geminiLocalFallback=false}={})=>{
+      checkModeBeforeWire()
+      if(geminiLocalFallback){
+        if(operation.autoReadyVersion!==liveScope.current.readyVersion||
+            operation.autoInput?.document_id && !liveScope.current.ready.some(row=>
+            row.id===operation.autoInput.document_id&&row.version===operation.autoSourceVersion))
+          throw Object.assign(new Error('Source changed before local dispatch'),{code:'mode_source_hold'})
+        operation.autoRoute='local'
+        noteTurn(operation,'geminiLocalFallback',true,{status:true})
+      }
+      operation.dispatched=true
+    }
     try {
       if (mayCallExternal && !mayShareChatMode(entry,preferenceUser,courseId,id,operation.modeGrant)) return noteTurn(operation,'modeLocalHold',true,{terminal:true})
       if (!id) {
@@ -1089,6 +1107,7 @@ export function CourseChat({client, courseId, requested, t, locale, draftRef, ma
       await refreshHistory(id)
     } catch (error) {
       if (signal.aborted) return
+      if(!operation.dispatched&&error?.code==='mode_source_hold')return noteTurn(operation,'autoChangedSource',false,{terminal:true})
       if (!operation.dispatched && ['mode_local_hold','mode_consent_hold','gemini_preflight_unavailable'].includes(error?.code))
         return noteTurn(operation,error.code==='mode_local_hold'?'modeLocalHold':error.code==='gemini_preflight_unavailable'?'geminiPreflightHold':'needConsent',true,{terminal:true})
       const access=accessProblem(error)
