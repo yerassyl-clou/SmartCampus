@@ -314,13 +314,14 @@ def selected_question_excerpt(source, *, question, locale, document_id, course_t
     scope=_current_scope(source)
     if scope is None or not alive():
         return None
-    root=False; blocked_section=False; candidate=None
+    root=False; blocked_section=False; candidate=None; nonempty=0
     for i,span in enumerate(source.spans):
         if not alive():return None
         for match in re.finditer(r"[^\r\n]+",span.excerpt):
             if not alive():return None
             raw=match[0];line=raw.strip()
             if not line:continue
+            nonempty+=1
             key=" ".join(line.casefold().split())
             start=match.start()+len(raw)-len(raw.lstrip());stop=start+len(line)
             # Competing claims about this exact topic (even beyond our local
@@ -333,6 +334,13 @@ def selected_question_excerpt(source, *, question, locale, document_id, course_t
             title=v._LOCAL_OVERVIEW_TITLE.fullmatch(key)
             if (title and title["title"]) or (course_title and key==" ".join(course_title.casefold().split())):
                 root=True;continue
+            # The already-reviewed exact no-prerequisite front-matter role
+            # is not a material section. It cannot establish/reopen root or
+            # excuse named/qualified/later prerequisites; only skip the same
+            # standalone leading metadata before a positive current title.
+            if (not root and not blocked_section and nonempty<=4
+                    and v._LOCAL_NO_PREREQ_METADATA.fullmatch(key)):
+                continue
             if _NON_CURRENT_SECTION.fullmatch(key) or _QUALIFIER.search(line) and len(line)<100:
                 # Do not promote a subordinate/reference section into
                 # course content, even when its own text matches a topic.

@@ -150,7 +150,8 @@ jobs:
           report="$(mktemp "$RUNNER_TEMP/sc-local-quality.XXXXXX")"
           trap 'rm -f "$report"' EXIT
           .venv/bin/python -B -m pytest -q --junitxml="$report" \
-            backend/tests/test_d4_prereq_grade.py backend/tests/test_general_question_excerpt.py
+            backend/tests/test_d4_prereq_grade.py backend/tests/test_general_question_excerpt.py \
+            backend/tests/test_p0_prototype_followups.py
           .venv/bin/python -B - "$report" <<'PYTHON'
           import sys
           from xml.etree import ElementTree
@@ -165,6 +166,12 @@ jobs:
               "test_reported_question_real_docx_extraction_and_literal_citation": 9,
               "test_native_auto_local_zero_exact_source_history_and_replay": 3,
               "test_native_accounted_invalid_origin_recovers_exact_local_once": 1,
+              "test_native_prototype_extended_fictional_standalone": 6,
+              "test_native_prototype_followup_after_grading_same_thread": 3,
+              "test_native_original_f1_without_prototype_facts_never_invents": 3,
+              "test_native_date_only_or_unzoned_clock_does_not_infer": 2,
+              "test_native_named_deadline_denies_wrong_unresolved_foreign_or_competing_targets": 16,
+              "test_native_qualitative_scope_does_not_reopen_foreign_prerequisite_or_invent_method": 7,
           }
           if any(sum(case.attrib.get("name","").split("[",1)[0] == name for case in cases) != count
                  for name,count in required.items()) or any(

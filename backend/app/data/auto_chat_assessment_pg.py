@@ -535,6 +535,35 @@ def evaluate_local(db, actor, active, body):
     if catalogue_identity_conflict(source):
         return LocalAssessment("conflict",document)
     locale = resolve_effective_locale(clean, body.locale)
+    from ..services.assistant.local_named_deadline import named_prototype_deadline_question, selected_prototype_deadline
+    if named_prototype_deadline_question(clean):
+        # Named submission requests must never fall back to the generic
+        # course cutoff, lexical dates, previous answer or a new child.
+        requested=("deadlines",)
+        if clean!=body.question or plan(clean,locale).target:
+            return LocalAssessment("clarify",document,requested=requested,missing=requested)
+        # The complete named target is self-contained. An optional recent
+        # context toggle supplies no facts: no history read/use or egress.
+        if not selected["is_syllabus"]:
+            return LocalAssessment("source_ineligible",document,requested=requested,missing=requested)
+        if source.coverage!="manifest_verified":
+            return LocalAssessment("legacy_source",document,requested=requested,missing=requested)
+        proof=selected_prototype_deadline(source,question=clean,locale=locale,
+                                          document_id=document,course_title=active["course_title"])
+        if proof is not None:
+            from ..services.assistant.local_focus import _current_scope
+            answer,complete=proof
+            cite,=answer.citations
+            span=next(s for s in source.spans if s.chunk_id==cite.chunk_id)
+            row=next(r for r in rows if r["chunk_id"]==str(cite.chunk_id))
+            result=dict(kind="grounded",locale=locale,text=answer.text,citations=[
+                dict(row,quote=span.excerpt[cite.quote_start:cite.quote_end])])
+            scope=_current_scope(source)
+            if scope is not None and _verified_local(result,rows,source=source,scope_end=scope):
+                return LocalAssessment("complete" if complete else "partial",document,requested=requested,
+                    covered=requested if complete else (),missing=() if complete else requested,
+                    result=result,rows=rows,overview_scoped=True)
+        return LocalAssessment("not_found",document,requested=requested,missing=requested)
     compose = compose_intent(body.question)
     if compose is not None:
         # Raw full match: a filename removed by a local selector cannot
