@@ -1,4 +1,5 @@
 import {assistantLabel} from './assistantCopy.js'
+import {parseGeminiNotice} from './geminiNotice.js'
 const uuidPattern = /^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/i
 const locales = new Set(['en', 'ru', 'kk'])
 const publicGroqHelp = new Map([
@@ -286,12 +287,7 @@ function pageQuery({ cursor, limit }) {
 
 // The caller supplies a verified, session-scoped workspace transport.
 export function geminiNotice(data) {
-  if (!data || data.notice!=='workspace-gemini-free-v1' || typeof data.ready!=='boolean' ||
-      typeof data.accepted!=='boolean' || !Number.isSafeInteger(data.revision) || data.revision<0 || !data.text || typeof data.text!=='object' ||
-      Object.keys(data.text).sort().join(',')!=='en,kk,ru' ||
-      !['en','ru','kk'].every(l=>typeof data.text[l]==='string' && data.text[l].trim().length>=80 && data.text[l].length<=1600))
-    throw new ChatApiError()
-  return {ready:data.ready,accepted:data.accepted,notice:data.notice,revision:data.revision,text:{...data.text}}
+  try {return parseGeminiNotice(data)} catch {throw new ChatApiError()}
 }
 
 export function createChatClient(call) {
@@ -335,15 +331,15 @@ export function createChatClient(call) {
     },
 
     async geminiPrivacy({signal}={}) {
-      const {data}=await call('GET','/assistant/gemini-consent',{signal})
-      return geminiNotice(data)
+      const {data,geminiWithdrawalUnconfirmed}=await call('GET','/assistant/gemini-consent',{signal})
+      return {...geminiNotice(data),...(geminiWithdrawalUnconfirmed===true?{withdrawalUnconfirmed:true}:{})}
     },
     async geminiConsent(accepted,{idempotencyKey,expectedRevision,signal}={}) {
       if (typeof accepted!=='boolean' || !Number.isSafeInteger(expectedRevision) || expectedRevision<0 ||
           expectedRevision>=Number.MAX_SAFE_INTEGER) throw new ChatApiError()
-      const {data}=await call('POST','/assistant/gemini-consent',
+      const {data,geminiWithdrawalUnconfirmed}=await call('POST','/assistant/gemini-consent',
         {body:{notice:'workspace-gemini-free-v1',accepted,expected_revision:expectedRevision},idempotencyKey:requireUuid(idempotencyKey),signal})
-      return geminiNotice(data)
+      return {...geminiNotice(data),...(geminiWithdrawalUnconfirmed===true?{withdrawalUnconfirmed:true}:{})}
     },
     async listAutoTurns(threadId,{signal}={}) {
       const {data}=await call('GET',turnPath(threadId),{signal})
@@ -362,7 +358,7 @@ export function createChatClient(call) {
       if (turnId!==undefined && row.id!==requireUuid(turnId)) throw new ChatApiError()
       return row
     },
-    async sendAutoTurn(threadId,input,{idempotencyKey,signal,beforeDispatch}={}) {
+    async sendAutoTurn(threadId,input,{idempotencyKey,signal,beforeDispatch,beforePreflight,geminiRequired}={}) {
       const {question,locale,document_id,local_only,include_recent_context}=input??{}
       if (!cleanTurnQuestion(question) || !locales.has(locale) ||
           [local_only,include_recent_context].some(value=>value!==undefined && typeof value!=='boolean') ||
@@ -371,7 +367,8 @@ export function createChatClient(call) {
         ...(document_id===undefined?{}:{document_id:requireUuid(document_id)}),
         ...(local_only===undefined?{}:{local_only}),
         ...(include_recent_context===undefined?{}:{include_recent_context})}
-      const {data}=await call('POST',turnPath(threadId),{body,idempotencyKey:requireUuid(idempotencyKey),signal,beforeDispatch})
+      const {data}=await call('POST',turnPath(threadId),{body,idempotencyKey:requireUuid(idempotencyKey),signal,beforeDispatch,
+        ...(beforePreflight!==undefined?{beforePreflight}:{}),...(geminiRequired!==undefined?{geminiRequired}:{})})
       return autoTurnRow(data)
     },
 
