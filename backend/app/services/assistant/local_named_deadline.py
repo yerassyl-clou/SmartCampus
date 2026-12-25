@@ -12,6 +12,7 @@ import time
 from ..deadline_candidates import extract_candidates, _VETO, _calendar_matches
 from .context import FullSyllabusContext
 from .local_focus import _current_scope
+from .local_noncurrent_section import noncurrent_section_end
 from .local_natural_answer import broad_identity_clear, source_conflict
 from . import validate as v
 
@@ -67,6 +68,8 @@ def selected_prototype_deadline(source, *, question, locale, document_id, course
         return None
     scope=_current_scope(source)
     if scope is None or not alive():return None
+    scope=noncurrent_section_end(source,scope,alive)
+    if scope is None:return None
     # Positive titled course root in the real current interval (including
     # native/OCR one-page flattened lines), independent of folder name.
     lines=[];title_end=None

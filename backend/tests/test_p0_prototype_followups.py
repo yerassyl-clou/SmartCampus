@@ -191,3 +191,128 @@ def test_native_qualitative_scope_does_not_reopen_foreign_prerequisite_or_invent
     state=_record(stage,_send(stage,"ru",METHOD_Q),ingested,METHOD_Q)
     assert state[0] in ("needs_input","rejected") and state[1]=="none" and state[3]=="none"
     assert not _history(stage)
+
+# The integrator's exact source descriptor, not a course-title mismatch.
+_REFERENCE_FRONT=("Course title: Evidence Design",
+                  "Course description: Students design civic interfaces.")
+_REFERENCE_GAP=("Teaching format","Weekly classroom workshops","Methods of research")
+_OCR_DUE="Prototype submission deadline: 18 March 2027, 17:00 Almaty time."
+_REFERENCE_HEADS=("Reference materials:","For reference:","Historical material:",
+                  "Reference materials","For reference","Historical material",
+                  "Справочные материалы:","Для справки:","Исторические материалы:",
+                  "Анықтамалық материалдар:","Анықтама үшін:","Тарихи материалдар:",
+                  "Historical syllabus:","Previous course:","Examples only:","Samples only:",
+                  "Образцы:","Мысалдар:","Үлгілер:","Reference materials for illustration:",
+                  "Only for reference:","For information only:","Только для справки:","Тек анықтама үшін:")
+
+
+def _reference_fixture(kind, lines):
+    if kind=="docx":
+        doc=Document()
+        for line in lines:doc.add_paragraph(line)
+        out=BytesIO();doc.save(out)
+        return ingest_document(out.getvalue(),"scope.docx","application/vnd.openxmlformats-officedocument.wordprocessingml.document")
+    raw=_native_pdf(lines) if kind=="native_pdf" else _scan_pdf(lines)
+    result=ingest_document(raw,"scope.pdf","application/pdf",partial_ocr=True,include_source_proof=True)
+    assert result.page_count==1 and not result.missing_pages
+    return result
+
+
+def _reference_stage(stage,kind,lines):
+    import psycopg
+    ingested=_reference_fixture(kind,lines)
+    _persist_fixture(stage,ingested)
+    with psycopg.connect(stage[0]) as db:
+        db.execute("UPDATE public.courses SET title=%s WHERE owner_key=%s",("Evidence Design",stage[2]))
+    return ingested
+
+
+@pytest.mark.parametrize("question,quote",[(DUE_Q,DUE),(METHOD_Q,METHOD)])
+@pytest.mark.parametrize("heading",_REFERENCE_HEADS)
+def test_native_reference_section_is_persistent(monkeypatch,stage,heading,question,quote):
+    ingested=_reference_stage(stage,"docx",(*_REFERENCE_FRONT,heading,*_REFERENCE_GAP,quote))
+    _configure(monkeypatch)
+    state=_record(stage,_send(stage,"ru",question),ingested,question)
+    assert state[0] in ("needs_input","rejected") and state[1]=="none" and state[3]=="none"
+    assert not _history(stage)
+
+
+@pytest.mark.parametrize("question,quote",[(DUE_Q,DUE),(METHOD_Q,METHOD)])
+@pytest.mark.parametrize("kind,heading",[
+    ("docx",("Reference","materials:")),
+    ("docx",("For","reference:")),
+    ("docx",("Historical","material:")),
+    ("docx",("## 2. Reference materials:",)),
+    ("docx",("Section 2: Historical material:",)),
+    ("docx",("For reference: background examples",)),
+    ("docx",("Background notes. Reference materials:",)),
+    ("docx",("Background notes. For","reference:")),
+    ("docx",("Background notes|Reference materials:",)),
+    ("docx",("Reference materials:",*_REFERENCE_FRONT)),  # same title is no re-entry
+    ("native_pdf",("Reference materials:",)),
+    ("native_pdf",("For","reference:")),
+    ("scan_pdf",("Historical material:",)),
+])
+def test_native_reference_boundary_across_layouts(monkeypatch,stage,kind,heading,question,quote):
+    if kind=="scan_pdf" and question==DUE_Q:quote=_OCR_DUE
+    ingested=_reference_stage(stage,kind,(*_REFERENCE_FRONT,*heading,*_REFERENCE_GAP,quote))
+    assert quote in "\n".join(text for _,text in ingested.chunks)
+    _configure(monkeypatch)
+    state=_record(stage,_send(stage,"ru",question),ingested,question)
+    assert state[0] in ("needs_input","rejected") and state[1]=="none" and state[3]=="none"
+    assert not _history(stage)
+
+
+@pytest.mark.parametrize("question,quote",[(DUE_Q,DUE),(METHOD_Q,METHOD)])
+@pytest.mark.parametrize("kind",MEDIA)
+def test_native_current_reference_boundary_controls(monkeypatch,stage,kind,question,quote):
+    # Normal teaching headings and ordinary reference-material mentions
+    # are not a veto. A later actual reference section does not invalidate
+    # a prior independently verified, noncompeting current-course fact.
+    if kind=="scan_pdf" and question==DUE_Q:quote=_OCR_DUE
+    ingested=_reference_stage(stage,kind,(*_REFERENCE_FRONT,
+        "Students use reference materials in class.",*_REFERENCE_GAP,quote,
+        "Reference materials:","Reading for the class."))
+    _configure(monkeypatch)
+    _check_answer(stage,_send(stage,"ru",question),ingested,question,quote)
+
+
+@pytest.mark.parametrize("question,quote",[(DUE_Q,DUE),(METHOD_Q,METHOD)])
+def test_native_inline_reference_section(monkeypatch,stage,question,quote):
+    ingested=_reference_stage(stage,"docx",(*_REFERENCE_FRONT,
+        "For reference: "+quote,*_REFERENCE_GAP))
+    _configure(monkeypatch)
+    state=_record(stage,_send(stage,"ru",question),ingested,question)
+    assert state[0] in ("needs_input","rejected") and state[1]=="none" and state[3]=="none"
+    assert not _history(stage)
+
+@pytest.mark.parametrize("heading",("Reference materials:","For reference:","Historical material:"))
+@pytest.mark.parametrize("recent",(False,True))
+def test_native_reference_miss_never_admits_consented_cf(monkeypatch,stage,heading,recent):
+    from backend.tests.test_auto_natural import _cf_consent
+    from backend.app.data import auto_chat_turns_pg as turns
+    ingested=_reference_stage(stage,"docx",(*_REFERENCE_FRONT,heading,*_REFERENCE_GAP,METHOD))
+    _configure(monkeypatch)
+    _cf_consent(stage)
+    observed=[];actual=turns.evaluate_local
+    def observe(*args,**kwargs):
+        found=actual(*args,**kwargs);observed.append(found);return found
+    monkeypatch.setattr(turns,"evaluate_local",observe)
+    state=_record(stage,_send(stage,"ru",METHOD_Q,include_recent_context=recent),ingested,METHOD_Q)
+    assert state==("needs_input","none","auto_no_evidence","none")
+    assert not _history(stage) and observed
+    assert all(a.outcome=="not_found" and not a.external_eligible and a.source_fingerprint is None
+               for a in observed)
+
+
+def test_native_long_split_reference_label(monkeypatch,stage):
+    long_method=("Students evaluate prototype usability through continuous observation during task-based "
+                 "testing exercises in collaborative classroom workshops focused on clear navigation "
+                 "patterns interaction clarity visual hierarchy feedback cycles accessibility practical "
+                 "learning and structured interface improvements.")
+    ingested=_reference_stage(stage,"docx",(*_REFERENCE_FRONT,"Background notes. Historical",
+                              "material: "+long_method,*_REFERENCE_GAP))
+    _configure(monkeypatch)
+    state=_record(stage,_send(stage,"ru",METHOD_Q),ingested,METHOD_Q)
+    assert state[0] in ("needs_input","rejected") and state[1]=="none" and state[3]=="none"
+    assert not _history(stage)

@@ -401,12 +401,13 @@ def _natural_assessment(db,actor,active,selected,source,rows,body,clean,locale,r
     # For an otherwise unknown single question, a strong current-source hit
     # is useful as a partial answer even without consent/capacity. The same
     # read-only assessment is reused by native accounted terminal recovery.
+    recognized_literal=False
     literal_query=False
     if (intent.unknown and not intent.fields and not intent.blocked
-            and clean==body.question and selected["is_syllabus"]
-            and not body.include_recent_context and not request.target):
+            and clean==body.question and selected["is_syllabus"]):
         from ..services.assistant.local_question_excerpt import general_topic_question,selected_question_excerpt
-        literal_query=general_topic_question(clean,locale,active["course_title"])
+        recognized_literal=general_topic_question(clean,locale,active["course_title"])
+        literal_query=recognized_literal and not body.include_recent_context and not request.target
         checked=(selected_question_excerpt(source,question=clean,locale=locale,
             document_id=source.document_id,course_title=active["course_title"])
             if literal_query else None)
@@ -419,6 +420,16 @@ def _natural_assessment(db,actor,active,selected,source,rows,body,clean,locale,r
             if _verified_local(result,rows,source=source,scope_end=_current_scope(source)):
                 return LocalAssessment("partial",source.document_id,requested=("other",),missing=("other",),
                                        result=result,rows=rows,overview_scoped=True)
+    if recognized_literal and source.coverage=="manifest_verified":
+        # A local reference/history scope miss is not authorization to send
+        # that same qualifying section to the broad CF child, even with
+        # current consent or the optional recent-context toggle. Preserve
+        # unrelated broad-miss policies and ordinary unqualified sources.
+        import time
+        from ..services.assistant.local_noncurrent_section import noncurrent_section_end
+        limit=time.monotonic()+.3
+        if noncurrent_section_end(source,len(source.full_text),lambda:time.monotonic()<limit)!=len(source.full_text):
+            return LocalAssessment("not_found",source.document_id,requested=("other",),missing=("other",))
     if not intent.fields and not broad and not intent.blocked and not literal_query:
         return None  # prior Auto behavior outside the new recognized frames
     document=source.document_id

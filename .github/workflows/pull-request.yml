@@ -172,6 +172,12 @@ jobs:
               "test_native_date_only_or_unzoned_clock_does_not_infer": 2,
               "test_native_named_deadline_denies_wrong_unresolved_foreign_or_competing_targets": 16,
               "test_native_qualitative_scope_does_not_reopen_foreign_prerequisite_or_invent_method": 7,
+              "test_native_reference_section_is_persistent": 48,
+              "test_native_reference_boundary_across_layouts": 26,
+              "test_native_current_reference_boundary_controls": 6,
+              "test_native_inline_reference_section": 2,
+              "test_native_reference_miss_never_admits_consented_cf": 6,
+              "test_native_long_split_reference_label": 1,
           }
           if any(sum(case.attrib.get("name","").split("[",1)[0] == name for case in cases) != count
                  for name,count in required.items()) or any(

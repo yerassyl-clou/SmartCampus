@@ -12,6 +12,7 @@ from unicodedata import normalize
 from . import validate as v
 from .context import FullSyllabusContext
 from .local_focus import _current_scope
+from .local_noncurrent_section import noncurrent_section_end
 from .local_natural_answer import broad_identity_clear, source_conflict
 from .local_natural_intents import natural_intent
 
@@ -313,6 +314,9 @@ def selected_question_excerpt(source, *, question, locale, document_id, course_t
         return None
     scope=_current_scope(source)
     if scope is None or not alive():
+        return None
+    scope=noncurrent_section_end(source,scope,alive)
+    if scope is None:
         return None
     root=False; blocked_section=False; candidate=None; nonempty=0
     for i,span in enumerate(source.spans):
