@@ -3,6 +3,9 @@ export const providerLabel = {
 }
 
 const copy = {
+  scopeLocalModeHelp:['Only local search in this chat. To use external AI again, explicitly enable it in chat settings.','В этом чате только локальный поиск. Чтобы снова использовать внешний ИИ, явно включите его в настройках чата.','Бұл чатта тек жергілікті іздеу. Сыртқы ЖИ-ді қайта пайдалану үшін оны чат параметрлерінде қосыңыз.'],
+  modeStorageError:['Chat privacy preference could not be verified or saved. Local search remains active.','Не удалось проверить или сохранить настройку конфиденциальности чата. Локальный поиск остаётся включённым.','Чаттың құпиялылық параметрін тексеру немесе сақтау мүмкін болмады. Жергілікті іздеу белсенді.'],
+  modeLocalHold:['Local-only mode was selected before the AI request was sent. No external request was sent.','До отправки запроса ИИ был выбран локальный режим. Внешний запрос не отправлен.','ЖИ сұрауы жіберілмей тұрып жергілікті режим таңдалды. Сыртқы сұрау жіберілген жоқ.'],
   localSource:['Local source','Локальный источник','Жергілікті дереккөз'],
   localSourceChoose:['Choose a document or name its exact filename','Выберите документ или укажите точное имя файла','Құжатты таңдаңыз немесе файлдың нақты атауын көрсетіңіз'],
   offlineLocalMode:['Syllabus AI is unavailable. Search course materials locally; no question or document is sent to external AI.','ИИ по силлабусу недоступен. Поиск по материалам курса выполняется локально: вопрос и документ не передаются внешнему ИИ.','Силлабус ЖИ қолжетімсіз. Курс материалдарынан жергілікті іздеу жүргізіледі: сұрақ пен құжат сыртқы ЖИ-ге жіберілмейді.'],

@@ -193,7 +193,7 @@ export function assistantStatusRow(data) {
     followUp: data.follow_up_references === true,
     noticeVersion: data.notice_version ?? inConsent.notice_version ?? null,
     consent, recipients, used:data.used, limit:data.daily_limit,
-    resetsAt:data.resets_at,
+    resetsAt:data.resets_at, serverTime:data.server_time,
     ...(budget===undefined ? {} : {budget}),
     ...(data.qa_no_transport === undefined && data.qa_recovery === undefined ? {} : {
       qaOnly:data.qa_no_transport === true, qaRecovery:qaDrill(data,consent),
@@ -304,7 +304,7 @@ export function createChatClient(call) {
           data.daily_limit < 1 || !Number.isFinite(resetIn) || resetIn <= 0 || resetIn > 86400000) {
         throw new ChatApiError()
       }
-      return { used: data.used, limit: data.daily_limit, resetIn }
+      return { used: data.used, limit: data.daily_limit, resetIn, resetsAt:data.resets_at, serverTime:data.server_time }
     },
     async listThreads(courseId, options = {}) {
       return call('GET', '/courses/' + requireUuid(courseId) + '/threads' + pageQuery(options), { signal: options.signal })
@@ -318,14 +318,14 @@ export function createChatClient(call) {
       return call('GET', '/threads/' + requireUuid(threadId) + '/messages' + pageQuery(options),
         {signal:options.signal, idempotencyKey:options.idempotencyKey})
     },
-    async sendMessage(threadId, input, { idempotencyKey, signal } = {}) {
+    async sendMessage(threadId, input, { idempotencyKey, signal, beforeDispatch } = {}) {
       const { question, locale = 'en', local_only = false, local_document_id } = input ?? {}
       if (typeof question !== 'string' || !question.trim() || [...question].length > 600 || !locales.has(locale) ||
           typeof local_only !== 'boolean' || (local_document_id!==undefined && !local_only)) {
         throw new ChatApiError()
       }
       const result=await call('POST', '/threads/' + requireUuid(threadId) + '/messages', {
-        body: { question, locale, ...(local_only ? {local_only:true,...(local_document_id!==undefined ? {local_document_id:requireUuid(local_document_id)} : {})} : {}) }, idempotencyKey: requireUuid(idempotencyKey), signal,
+        body: { question, locale, ...(local_only ? {local_only:true,...(local_document_id!==undefined ? {local_document_id:requireUuid(local_document_id)} : {})} : {}) }, idempotencyKey: requireUuid(idempotencyKey), signal,beforeDispatch,
       })
       if (result.data?.status==='ordinary_groq_provisional_excerpt') {
         if (local_only || locale!=='en' || question!==ordinaryGroqHelpQuestion) throw new ChatApiError()
@@ -362,7 +362,7 @@ export function createChatClient(call) {
       if (turnId!==undefined && row.id!==requireUuid(turnId)) throw new ChatApiError()
       return row
     },
-    async sendAutoTurn(threadId,input,{idempotencyKey,signal}={}) {
+    async sendAutoTurn(threadId,input,{idempotencyKey,signal,beforeDispatch}={}) {
       const {question,locale,document_id,local_only,include_recent_context}=input??{}
       if (!cleanTurnQuestion(question) || !locales.has(locale) ||
           [local_only,include_recent_context].some(value=>value!==undefined && typeof value!=='boolean') ||
@@ -371,7 +371,7 @@ export function createChatClient(call) {
         ...(document_id===undefined?{}:{document_id:requireUuid(document_id)}),
         ...(local_only===undefined?{}:{local_only}),
         ...(include_recent_context===undefined?{}:{include_recent_context})}
-      const {data}=await call('POST',turnPath(threadId),{body,idempotencyKey:requireUuid(idempotencyKey),signal})
+      const {data}=await call('POST',turnPath(threadId),{body,idempotencyKey:requireUuid(idempotencyKey),signal,beforeDispatch})
       return autoTurnRow(data)
     },
 
@@ -559,7 +559,7 @@ export function createChatClient(call) {
           row.citations.some(c => c.document_id !== input.document_id)) throw new ChatApiError()
       return row
     },
-    async sendAssistantMessage(threadId, input, {idempotencyKey,signal} = {}) {
+    async sendAssistantMessage(threadId, input, {idempotencyKey,signal,beforeDispatch} = {}) {
       const {question,locale,document_id,include_recent_context} = input ?? {}
       if (!textValue(question,600) || !locales.has(locale) ||
           [...question].some(char => /[\p{Cc}\p{Cs}\u202a-\u202e\u2066-\u2069]/u.test(char) && !['\n','\t'].includes(char)) ||
@@ -569,7 +569,7 @@ export function createChatClient(call) {
       const body = {question:question.trim(),locale,document_id:requireUuid(document_id)}
       if (include_recent_context !== undefined) body.include_recent_context = include_recent_context
       const response = await call('POST','/threads/' + requireUuid(threadId) + '/assistant/messages', {
-        body,idempotencyKey:requireUuid(idempotencyKey),signal,
+        body,idempotencyKey:requireUuid(idempotencyKey),signal,beforeDispatch,
       })
       if (response?.data?.pending === true || ['pending','sending','uncertain'].includes(response?.data?.state)) {
         const error = new ChatApiError()

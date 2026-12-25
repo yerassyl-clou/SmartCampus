@@ -1,5 +1,6 @@
 import { allowedReturn, v2Routes } from '../../app/v2Routes.js'
 import { authState } from './config.js'
+import { settingsPath, validReauthBinding } from './accountLifecycle.js'
 
 export const callbackPath = v2Routes.callback.path
 const pendingKey = 'sc-v2-oauth-pending'
@@ -20,9 +21,12 @@ export function clearPendingSignIn() {
   } catch { /* Storage can be disabled. */ }
 }
 
-export function rememberSignIn(flowId, next) {
+export function rememberSignIn(flowId, next, accountDeletion) {
   if (!flowIdPattern.test(flowId)) throw new Error('Missing OAuth flow')
-  sessionStorage.setItem(pendingKey, JSON.stringify({flowId, next: allowedReturn(next)}))
+  if (accountDeletion !== undefined && (!validReauthBinding(accountDeletion) || next !== settingsPath))
+    throw new Error('Invalid account reauthentication')
+  sessionStorage.setItem(pendingKey, JSON.stringify({flowId, next: allowedReturn(next),
+    ...(accountDeletion ? {accountDeletion} : {})}))
 }
 
 function consumeSignIn() {
@@ -46,15 +50,21 @@ export function readCallback() {
   const pending = consumeSignIn()
   const error = params.get('error_code') || params.get('error') ||
     fragment.get('error_code') || fragment.get('error')
-  if (error) return {state: callbackError(error)}
+  // A cancelled or invalid reauthentication must never become a normal
+  // sign-in continuation or leave a deletion confirmation behind.
+  const deletionFlow = !!pending?.accountDeletion
+  if (error) return {state: callbackError(error), deletionFlow}
+  if (deletionFlow && (!validReauthBinding(pending.accountDeletion) || pending.next!==settingsPath))
+    return {state:authState.expired, deletionFlow:true}
   if (!pending || !flowIdPattern.test(pending.flowId)) return {state: authState.expired}
 
   const codes = params.getAll('code')
   const flowIds = params.getAll('sb_flow_id')
-  if (!codes.length && !hash) return {state: authState.expired}
+  if (!codes.length && !hash) return {state: authState.expired, deletionFlow}
   if (hash || codes.length !== 1 || !/^[A-Za-z0-9._~-]{1,2048}$/.test(codes[0]) ||
     flowIds.length > 1 || (flowIds.length === 1 && flowIds[0] !== pending.flowId)) {
-    return {state: authState.failed}
+    return {state: authState.failed, deletionFlow}
   }
-  return {code: codes[0], flowId: pending.flowId, next: allowedReturn(pending.next)}
+  return {code: codes[0], flowId: pending.flowId, next: allowedReturn(pending.next),
+    ...(deletionFlow ? {deletionFlow,accountDeletion:pending.accountDeletion} : {})}
 }

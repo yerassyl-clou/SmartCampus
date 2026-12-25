@@ -1,17 +1,25 @@
-"""Disposable Unix-socket native PG16, exact prior Ax V3 fixture, no external calls.
+"""Disposable native PostgreSQL, exact prior Ax V3 fixture, no external calls.
 
 Actual claim/mark/settlement/publication receipts and concurrent same-parent
 bridge attempts. Synthetic fixture only; never point at a hosted DSN.
 """
 from pathlib import Path
+from contextlib import contextmanager
 from concurrent.futures import ThreadPoolExecutor
 from threading import Barrier
 from uuid import uuid4, UUID
 from hashlib import sha256
 import json
+import os
+import secrets
+import socket
+import subprocess
+import sys
+import tempfile
 import psycopg
 
-from tools.full_syllabus.check_axforge_standing_v2_postgres import DB,ROOT,postgres,val
+from tools.full_syllabus.check_axforge_standing_v2_postgres import DB,ROOT,PG,postgres as socket_postgres,val,install
+from backend.app.services.assistant.auto_public_axforge import _BRIDGE_READY_SQL
 
 # Reuse exact deterministic existing V3 authority fixture before first dispatch.
 raw=(ROOT/"tools/full_syllabus/check_axforge_public_standing_v3_single.py").read_text()
@@ -28,6 +36,53 @@ WIRE="c"*64
 Q="Give me a brief overview of this course"
 QUOTE="Understand academic design."
 CHUNK=UUID("1b5994f1-c10a-4665-8dab-93fdc027de25")
+
+@contextmanager
+def loopback_postgres():
+    """Only an initialized disposable loopback cluster; no existing DSN.
+
+    Some cloud environments permit localhost TCP but not Unix sockets.
+    Use random SCRAM credentials, no Unix socket, and verify the cluster
+    directory and address before installing synthetic native fixtures.
+    """
+    with tempfile.TemporaryDirectory(dir="/tmp",prefix="sc-ax-auto-loopback-") as scratch:
+        home=Path(scratch)
+        data=home/"data"
+        password=secrets.token_hex(32)
+        pw=home/"pw"
+        pw.write_text(password+"\n")
+        pw.chmod(0o600)
+        env={"PATH":"/usr/bin:/bin","LC_ALL":"C","HOME":str(home)}
+        subprocess.run([PG/"initdb","-D",data,"-U","postgres","-E","UTF8",
+                        "--auth-local=reject","--auth-host=scram-sha-256",
+                        "--pwfile",pw],check=True,env=env,stdout=subprocess.DEVNULL)
+        pw.unlink()
+        with socket.socket(socket.AF_INET,socket.SOCK_STREAM) as sock:
+            sock.bind(("127.0.0.1",0))
+            port=sock.getsockname()[1]
+        start=subprocess.run([PG/"pg_ctl","-D",data,"-l",home/"postgres.log","-o",
+            f"-k '' -h 127.0.0.1 -p {port}","-w","start"],env=env,
+            stdout=subprocess.DEVNULL)
+        if start.returncode:
+            raise RuntimeError((home/"postgres.log").read_text())
+        try:
+            def conn():
+                return psycopg.connect(host="127.0.0.1",hostaddr="127.0.0.1",port=port,dbname="postgres",user="postgres",
+                    password=password,autocommit=True,connect_timeout=5,sslmode="disable")
+            with conn() as db:
+                assert val(db,"select host(inet_server_addr())")=="127.0.0.1"
+                assert val(db,"show listen_addresses")=="127.0.0.1"
+                assert Path(val(db,"show data_directory")).resolve()==data.resolve()
+                install(db)
+                yield db,conn
+        finally:
+            subprocess.run([PG/"pg_ctl","-D",data,"-m","immediate","-w","stop"],
+                env=env,check=True,stdout=subprocess.DEVNULL)
+
+
+def postgres():
+    return loopback_postgres() if "--tcp-loopback" in sys.argv[2:] else socket_postgres()
+
 
 def actor(db): db.execute(role)
 def parent(db,*,question=Q):
@@ -114,10 +169,22 @@ def setup(db):
         db.execute(f"set smartcampus.{setting}='xfixvobhhzdvxajjwjlj'")
         db.execute((DB/"operations"/name).read_text())
     print("PASS combined CF R3, Gemini V4 and dormant Groq R4/R5 native preimages")
+    with db.transaction():
+        actor(db)
+        assert val(db,_BRIDGE_READY_SQL) is False
     db.execute("set smartcampus.auto_public_bridge_install_ref='xfixvobhhzdvxajjwjlj'")
     db.execute((DB/"operations/assistant_auto_public_bridge_held.sql").read_text())
     assert val(db,"select count(*) from sc_auto_public_bridge.turn")==0
     assert not val(db,"select has_schema_privilege('smartcampus_workspace_api','sc_auto_public_bridge','USAGE')")
+    with db.transaction():
+        actor(db)
+        assert val(db,_BRIDGE_READY_SQL) is True
+    db.execute("alter table smartcampus_private.auto_chat_turns disable trigger auto_public_bridge_local_guard")
+    with db.transaction():
+        actor(db)
+        assert val(db,_BRIDGE_READY_SQL) is False
+    db.execute("alter table smartcampus_private.auto_chat_turns enable trigger auto_public_bridge_local_guard")
+    print("PASS exact bridge availability check: missing false, installed true, disabled trigger false")
     print("PASS dormant schema and no direct application table access")
     import ast
     src=ast.parse((ROOT/"backend/app/services/assistant/gemini_main_auto.py").read_text())
@@ -140,6 +207,22 @@ def setup(db):
 def run():
     with postgres() as (db,conn):
         guard=setup(db)
+        # Synthetic mutations roll back. DOCX and non-native/unverified
+        # page proof must never acquire the existing public PDF edition.
+        for source_kind in ("docx","non_native_pdf","changed_source"):
+            with db.transaction(force_rollback=True):
+                if source_kind=="docx":
+                    db.execute("update public.documents set source_format='docx',page_count=null where id=%s",(D,))
+                elif source_kind=="non_native_pdf":
+                    db.execute("""update smartcampus_private.document_text_manifests
+                        set source_proof=null where document_id=%s""",(D,))
+                else:
+                    db.execute("update public.documents set is_syllabus=false where id=%s",(D,))
+                bad=parent(db)
+                actor(db)
+                assert claim(db,bad,guard)[0]=="bridge_unavailable",source_kind
+            assert val(db,"select count(*) from smartcampus_private.axp_charge")==0
+        print("PASS native DOCX, absent native-text PDF proof and changed source denied; zero charge")
         p=parent(db)
         with db.transaction():
             actor(db)
@@ -306,6 +389,16 @@ def run():
         with db.transaction():
             actor(db);r=mark(db,op,guard,"d"*64)
             assert r[0]=="newly_marked",r
+        # Mere mark/timeout label cannot create a terminal unknown parent.
+        try:
+            with db.transaction():
+                actor(db)
+                db.execute("""update smartcampus_private.auto_chat_turns set state='uncertain',
+                  error_code='assistant_delivery_uncertain',next_action='check_status',budget='unknown'
+                  where id=%s""",(p[0],))
+            raise AssertionError("unknown parent before Ax settlement")
+        except psycopg.errors.InsufficientPrivilege:
+            pass
         # Parent expiry after the physical mark closes *the existing native
         # live wrapper*, not just an earlier independent Python check.
         db.execute("update smartcampus_private.auto_chat_turns set check_until=clock_timestamp()-interval '1 second' where id=%s",(p[0],))
@@ -321,8 +414,50 @@ def run():
             assert val(db,"select smartcampus_private.close_auto_axforge_local(%s)",(op,)) is None
             assert claim(db,p,guard)[0]=="bridge_held"
             assert mark(db,op,guard,"d"*64)[0]!="newly_marked"
+            # No new writer or native meter: status only after linked receipt.
+            db.execute("""update smartcampus_private.auto_chat_turns set state='uncertain',
+              error_code='assistant_delivery_uncertain',next_action='check_status',budget='unknown'
+              where id=%s""",(p[0],))
+        assert val(db,"select state from smartcampus_private.auto_chat_turns where id=%s",(p[0],))=="uncertain"
         assert val(db,"select count(*) from smartcampus_personal.attempt")==1
         assert val(db,"select count(*) from public.messages")==0
         print("PASS unknown Ax delivery retains usage, no local pair, no repeat")
 
-if __name__=="__main__":run()
+    # Different parent keys contend for one same-account claim/mark.
+    # Both are fixture claims for the one admitted actor/edition; broad
+    # multi-user admission is not implied by this account-level invariant.
+    with postgres() as (db,conn):
+        guard=setup(db)
+        parents=[parent(db),parent(db)]
+        barrier=Barrier(2)
+        def compete_parent(p):
+            with conn() as c,c.transaction():
+                actor(c)
+                pid=val(c,"select pg_backend_pid()")
+                barrier.wait(timeout=5)
+                r=claim(c,p,guard)
+                return pid,p,r
+        with ThreadPoolExecutor(max_workers=2) as ex:
+            rows=list(ex.map(compete_parent,parents))
+        assert len({r[0] for r in rows})==2
+        assert sum(row[2][0]=="newly_claimed" for row in rows)==1,rows
+        winner=next(row for row in rows if row[2][0]=="newly_claimed")
+        loser=next(row for row in rows if row[2][0]!="newly_claimed")
+        assert loser[2][0] in ("bridge_held","bridge_unavailable")
+        op=winner[2][1]
+        with db.transaction():
+            actor(db)
+            assert mark(db,op,guard)[0]=="newly_marked"
+            assert claim(db,loser[1],guard)[0] in ("bridge_held","bridge_unavailable")
+        assert val(db,"select count(*) from smartcampus_private.axp_charge")==1
+        assert val(db,"select count(*) from smartcampus_personal.mark_binding")==1
+        assert val(db,"select sum(input_hold+output_hold) from smartcampus_private.axp_charge")==1396
+        print("PASS distinct parents, two native sessions, one admitted claim/mark and shared gross debit; loser no charge")
+
+
+if __name__=="__main__":
+    # Test fixture never honors a pre-existing libpq service/host.
+    for name in tuple(os.environ):
+        if name.startswith("PG"):
+            del os.environ[name]
+    run()

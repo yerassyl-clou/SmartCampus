@@ -9,8 +9,11 @@ async function settings(page, open=true) {
   const sheet=page.locator('dialog.sc-v3-sheet')
   if(open && !await sheet.isVisible()) await page.locator('.sc-v3-status').click()
   if(!open && await sheet.isVisible()) await page.keyboard.press('Escape')
-  if(open) await expect(sheet).toBeVisible()
-  else await expect(sheet).toBeHidden()
+  if(open) {
+    await expect(sheet).toBeVisible()
+    const legacy=sheet.locator('.sc-ai-menu-providers > details').filter({has:page.locator('.sc-usage')})
+    if(await legacy.count()&&!await legacy.evaluate(el=>el.open)) await legacy.locator(':scope > summary').click()
+  } else await expect(sheet).toBeHidden()
 }
 
 
@@ -26,7 +29,7 @@ test.beforeEach(async ({page}) => {
   await page.addInitScript(() => {
     localStorage.setItem('sb-127-auth-token', JSON.stringify({
       access_token:'test-access', refresh_token:'test-refresh', token_type:'bearer',
-      expires_at:Math.floor(Date.now()/1000)+3600, user:{id:'test'},
+      expires_at:Math.floor(Date.now()/1000)+3600, user:{id:'d2222222-2222-4222-8222-222222222222'},
     }))
   })
 })
@@ -451,6 +454,7 @@ for (const width of [375,1440]) {
 }
 
 test('exhausted AI allows chat; ambiguous delivery uses readback without another POST', async ({page})=>{
+  await page.clock.install({time:new Date('2026-12-18T04:00:00Z')})
   const keys = []
   const messages = []
   const reads = []
@@ -624,6 +628,7 @@ test('a failed deadline toggle rolls back, then retries only the intended assign
 })
 
 test('usage has distinct unavailable and near-limit states without blocking the draft', async ({page}) => {
+  await page.clock.install({time:new Date('2026-12-20T04:00:00Z')})
   let available = false
   await page.route('**/api/v2/**', route => {
     const path = new URL(route.request().url()).pathname
@@ -658,6 +663,7 @@ test('usage has distinct unavailable and near-limit states without blocking the 
 })
 
 test('a delayed answer respects the current reading position and a single submit', async ({page}) => {
+  await page.clock.install({time:new Date('2026-12-20T04:00:00Z')})
   await page.setViewportSize({width:1280,height:720})
   const messages = Array.from({length:40}, (_,i) => ({id:crypto.randomUUID(),role:'user',text:'Question '+i}))
   let writes = 0
@@ -1461,4 +1467,249 @@ test('partial PDF shows only owner-read OCR excerpts and missing original pages'
   expect(reads).toEqual([0,12,0])
   expect(writes).toEqual([])
   expect(await page.evaluate(()=>document.documentElement.scrollWidth)).toBeLessThanOrEqual(360)
+})
+
+// D4-DUE-05: the API calendar contract is a calendar date, not an instant.
+// All document/time values and network replies in these cases are synthetic.
+async function deadlineCalendarFixture(page,{candidateDate='2027-03-18',savedDate,conflict=false}={}) {
+  const document=crypto.randomUUID()
+  const timed={
+    id:crypto.randomUUID(),course_id:course,title:'Submit the prototype',
+    date:candidateDate,literal:'18 March 2027',
+    source:{document_id:document,chunk_id:crypto.randomUUID(),page_or_section:'paragraph:3',
+      quote:'Submit the prototype by 18 March 2027, 17:00 Almaty (UTC+5).'},
+  }
+  const relative={
+    id:crypto.randomUUID(),course_id:course,title:'Discuss the draft',date:null,literal:'Week 8',
+    source:{document_id:document,chunk_id:crypto.randomUUID(),page_or_section:'paragraph:6',
+      quote:'Discuss the draft in Week 8; no calendar date is specified.'},
+  }
+  const row={id:crypto.randomUUID(),course_id:course,title:timed.title,date:candidateDate,
+    origin:'document',completed:false,state:'upcoming'}
+  const state={timed,relative,conflict,candidates:[timed,relative],rows:savedDate?[{...row,date:savedDate}]:[],
+    writes:[],sourceReads:[]}
+  await page.route('**/*', route => {
+    const url = new URL(route.request().url())
+    return url.hostname==='127.0.0.1' ? route.continue() : route.abort()
+  })
+  await page.route('**/api/v2/**',async route=>{
+    const req=route.request(),url=new URL(req.url()),path=url.pathname
+    const reply=(data,status=200)=>route.fulfill({status,json:{request_id:'deadline-calendar-fixture',data}})
+    const rows=items=>reply({items,next_cursor:null})
+    if (path.endsWith('/session')) return reply(acceptedSession)
+    if (path.endsWith('/courses/'+course)) return reply({id:course,name:'Calendar fixture'})
+    if (path.endsWith('/courses') && req.method()==='GET') return rows([{id:course,name:'Calendar fixture'}])
+    if (path.endsWith('/documents')) return rows([{id:document,title:'Schedule.docx',status:'ready',version:1,is_syllabus:true}])
+    if (path.endsWith('/candidates')) return rows(state.candidates)
+    if (path.endsWith('/source')) {
+      expect(req.method()).toBe('GET')
+      expect(path).toBe('/api/v2/documents/'+document+'/source')
+      const chunkId=url.searchParams.get('chunk_id')
+      const source=[timed,relative].find(candidate=>candidate.source.chunk_id===chunkId)?.source
+      expect(source).toBeTruthy()
+      state.sourceReads.push(chunkId)
+      return reply(state.conflict?{...source,quote:'Replacement fragment with a different time.'}:source)
+    }
+    if (path.endsWith('/candidates/'+timed.id+'/confirm')) {
+      expect(req.method()).toBe('POST')
+      expect(req.postDataJSON()).toEqual({})
+      expect(req.headers()['idempotency-key']).toMatch(/^[a-f0-9-]{36}$/)
+      state.writes.push('confirm')
+      if (state.conflict) return route.fulfill({status:404,json:{error:{code:'resource_missing'}}})
+      state.candidates=[relative]
+      state.rows=[...state.rows,{...row,date:timed.date}]
+      return reply({...row,date:timed.date},201)
+    }
+    if(path.endsWith('/courses/'+course+'/deadlines') && req.method()==='POST') {
+      const body=req.postDataJSON()
+      expect(body).toEqual({title:'Independent manual date',date:'2027-04-08'})
+      state.writes.push('manual')
+      const manual={id:crypto.randomUUID(),course_id:course,title:body.title,date:body.date,
+        origin:'manual',completed:false,state:'upcoming'}
+      state.rows=[...state.rows,manual]
+      return reply(manual,201)
+    }
+    if (path.endsWith('/deadlines')) {
+      expect(req.method()).toBe('GET')
+      return rows(state.rows)
+    }
+    expect(req.method()).toBe('GET')
+    return rows([])
+  })
+  return state
+}
+
+async function assertCalendarDay(page,locator,day,locale) {
+  await expect(locator).toHaveAttribute('datetime',day)
+  // The comparison uses the day in a fixed UTC calendar formatter rather
+  // than the formatter under test or the browser's local time zone.
+  const expected=await page.evaluate(({day,locale})=>
+    new Intl.DateTimeFormat(locale,{dateStyle:'medium',timeZone:'UTC'})
+      .format(new Date(day+'T00:00:00Z')),{day,locale})
+  await expect(locator).toHaveText(expected)
+}
+
+for (const timezoneId of ['America/Los_Angeles','Pacific/Honolulu','Pacific/Kiritimati']) {
+  test.describe('calendar date across '+timezoneId,()=>{
+    test.use({timezoneId})
+    test('D4-DUE-05 exact time remains in source and confirmation saves the Almaty day only',async({page})=>{
+      const fixture=await deadlineCalendarFixture(page)
+      await page.goto('/app/courses/'+course)
+      await page.getByRole('button',{name:'Materials',exact:true}).click()
+      const candidates=page.locator('#work-documents .sc-work-result')
+      const timed=candidates.locator('li').filter({hasText:fixture.timed.title})
+      const relative=candidates.locator('li').filter({hasText:fixture.relative.title})
+      await expect(timed).toBeVisible()
+      await assertCalendarDay(page,timed.locator('time'),fixture.timed.date,'en')
+      await expect(relative.locator('time')).toHaveCount(0)
+      await expect(relative.getByRole('button',{name:'Confirm',exact:true})).toBeDisabled()
+      await expect(relative).toContainText('Relative date · confirmation unavailable')
+      await expect(candidates).toContainText('Only the calendar date is saved (Almaty)')
+      expect(fixture.writes).toEqual([])
+      // Start the source read from the exact candidate, never the generic document reader.
+      await timed.getByRole('button',{name:'Source excerpt',exact:true}).click()
+      const reader=page.getByRole('dialog',{name:'Source excerpt',exact:true})
+      await expect(reader.locator('blockquote')).toHaveText(fixture.timed.source.quote)
+      await expect(reader).toContainText('17:00 Almaty (UTC+5)')
+      expect(fixture.sourceReads).toEqual([fixture.timed.source.chunk_id])
+      await page.keyboard.press('Escape')
+      expect(fixture.writes).toEqual([])
+      await timed.getByRole('button',{name:'Confirm',exact:true}).click()
+      const confirm=page.getByRole('dialog',{name:'Confirm',exact:true})
+      await expect(confirm).toContainText('Only the calendar date is saved (Almaty)')
+      await expect(confirm).toContainText('Mar 18, 2027')
+      expect(fixture.writes).toEqual([])
+      await confirm.getByRole('button',{name:'Cancel',exact:true}).click()
+      expect(fixture.writes).toEqual([])
+      await timed.getByRole('button',{name:'Confirm',exact:true}).click()
+      await confirm.getByRole('button',{name:'Confirm',exact:true}).click()
+      await expect(timed).toHaveCount(0)
+      expect(fixture.writes).toEqual(['confirm'])
+      await page.getByRole('button',{name:'Course deadlines',exact:true}).click()
+      const panel=page.locator('#work-deadlines')
+      const task=panel.locator('li').filter({hasText:fixture.timed.title})
+      await assertCalendarDay(page,task.locator('time'),fixture.timed.date,'en')
+      await expect(task).toContainText('Confirmed extraction')
+      await expect(panel).toContainText('The calendar records dates in Almaty, not times')
+      await expect(task).not.toContainText('17:00')
+      // A manually entered date also has a date-only request body and explicit submit.
+      await panel.getByRole('button',{name:'New deadline',exact:true}).click()
+      const manualDialog=page.getByRole('dialog',{name:'New deadline',exact:true})
+      await manualDialog.getByLabel('Title').fill('Independent manual date')
+      await manualDialog.getByLabel('Due date (Almaty)').fill('2027-04-08')
+      expect(fixture.writes).toEqual(['confirm'])
+      await manualDialog.getByRole('button',{name:'Save',exact:true}).click()
+      const manual=panel.locator('li').filter({hasText:'Independent manual date'})
+      await assertCalendarDay(page,manual.locator('time'),'2027-04-08','en')
+      await expect(manual).toContainText('Manual')
+      expect(fixture.writes).toEqual(['confirm','manual'])
+
+      // The all-courses index reads the date-only receipt after a fresh navigation/reload.
+      await page.goto('/app/deadlines')
+      await page.reload()
+      for (const [locale,note] of [
+        ['en','The calendar records dates in Almaty, not times'],
+        ['ru','Календарь сохраняет даты по Алматы, а не время'],
+        ['kk','Күнтізбе Алматы бойынша күнді сақтайды, уақытты емес'],
+      ]) {
+        await page.locator('header select').selectOption(locale)
+        await assertCalendarDay(page,task.locator('time'),fixture.timed.date,locale)
+        await assertCalendarDay(page,manual.locator('time'),'2027-04-08',locale)
+        await expect(panel).toContainText(note)
+        expect(await page.evaluate(()=>document.documentElement.scrollWidth)).toBeLessThanOrEqual(360)
+      }
+      expect(await page.evaluate(()=>Intl.DateTimeFormat().resolvedOptions().timeZone)).toBe(timezoneId)
+      expect(fixture.writes).toEqual(['confirm','manual'])
+    })
+  })
+}
+
+test('D4-DUE-05 conflicting quote cannot replace candidate source, and stale confirm refusal adds no deadline',async({page})=>{
+  const fixture=await deadlineCalendarFixture(page,{conflict:true})
+  await page.goto('/app/courses/'+course)
+  await page.getByRole('button',{name:'Materials',exact:true}).click()
+  const candidate=page.locator('#work-documents .sc-work-result li').filter({hasText:fixture.timed.title})
+  await candidate.getByRole('button',{name:'Source excerpt',exact:true}).click()
+  await expect(page.locator('#work-documents').getByRole('alert')).toHaveText('Source unavailable')
+  await expect(page.getByRole('dialog')).toHaveCount(0)
+  await expect(page.getByText('Replacement fragment with a different time.')).toHaveCount(0)
+  expect(fixture.writes).toEqual([])
+  // The explicit confirmation is revalidated by the server. A simulated
+  // stale receipt must never create or optimistically show a deadline.
+  await candidate.getByRole('button',{name:'Confirm',exact:true}).click()
+  const confirm=page.getByRole('dialog',{name:'Confirm',exact:true})
+  expect(fixture.writes).toEqual([])
+  await confirm.getByRole('button',{name:'Confirm',exact:true}).click()
+  await expect(confirm.getByRole('alert')).toContainText('The changes could not be confirmed')
+  await expect(candidate).toBeVisible()
+  await confirm.getByRole('button',{name:'Cancel',exact:true}).click()
+  await page.getByRole('button',{name:'Course deadlines',exact:true}).click()
+  await expect(page.locator('#work-deadlines')).toContainText('No confirmed deadlines for this course yet.')
+  expect(fixture.writes).toEqual(['confirm'])
+  expect(fixture.rows).toEqual([])
+  expect(fixture.sourceReads).toEqual([fixture.timed.source.chunk_id])
+})
+
+test('D4-DUE-05 impossible candidate calendar date is not normalized or confirmable',async({page})=>{
+  const fixture=await deadlineCalendarFixture(page,{candidateDate:'2027-02-30'})
+  await page.goto('/app/courses/'+course)
+  await page.getByRole('button',{name:'Materials',exact:true}).click()
+  const panel=page.locator('#work-documents')
+  await expect(panel.getByRole('alert')).toHaveText('Deadline suggestions could not be loaded.')
+  await expect(panel.locator('time')).toHaveCount(0)
+  await expect(panel.getByRole('button',{name:'Confirm',exact:true})).toHaveCount(0)
+  expect(fixture.writes).toEqual([])
+  fixture.timed.date='2028-02-29'
+  fixture.timed.source={...fixture.timed.source,quote:'Submit 29 February 2028.'}
+  fixture.timed.literal='29 February 2028'
+  await panel.getByRole('button',{name:'Retry',exact:true}).click()
+  await assertCalendarDay(page,panel.locator('time'),'2028-02-29','en')
+})
+
+test('D4-DUE-05 malformed confirmed date cannot render a different calendar day',async({page})=>{
+  const fixture=await deadlineCalendarFixture(page,{savedDate:'2027-02-30'})
+  await page.goto('/app/deadlines')
+  await expect(page.getByRole('alert')).toHaveText('The workspace could not be loaded.')
+  await expect(page.locator('time')).toHaveCount(0)
+  fixture.rows[0].date='2028-02-29'
+  await page.getByRole('button',{name:'Retry',exact:true}).click()
+  await assertCalendarDay(page,page.locator('time'),'2028-02-29','en')
+  expect(fixture.writes).toEqual([])
+})
+
+test('D4-DUE-05 rejects empty or non-verbatim candidate literal, then preserves exact multiline evidence',async({page})=>{
+  const fixture=await deadlineCalendarFixture(page)
+  fixture.timed.literal='19 March 2027'
+  await page.goto('/app/courses/'+course)
+  await page.getByRole('button',{name:'Materials',exact:true}).click()
+  const panel=page.locator('#work-documents')
+  async function expectCandidateError() {
+    await expect(panel.getByRole('alert')).toHaveText('Deadline suggestions could not be loaded.')
+    await expect(panel.locator('time')).toHaveCount(0)
+    await expect(panel.getByRole('button',{name:'Confirm',exact:true})).toHaveCount(0)
+    expect(fixture.writes).toEqual([])
+    expect(fixture.sourceReads).toEqual([])
+  }
+  await expectCandidateError()
+  for (const literal of ['', ' \n\t ', '18 March\n2027']) {
+    fixture.timed.literal=literal
+    const response=page.waitForResponse(r=>new URL(r.url()).pathname.endsWith('/candidates'))
+    await panel.getByRole('button',{name:'Retry',exact:true}).click()
+    await response
+    await expectCandidateError()
+  }
+  // Matching line breaks must be retained, not rejected by or repaired
+  // through whitespace normalization.
+  fixture.timed.source={...fixture.timed.source,quote:'Submit the prototype by 18 March\n2027, 17:00 Almaty (UTC+5).'}
+  await panel.getByRole('button',{name:'Retry',exact:true}).click()
+  const candidate=panel.locator('.sc-work-result li').filter({hasText:fixture.timed.title})
+  await assertCalendarDay(page,candidate.locator('time'),fixture.timed.date,'en')
+  await candidate.getByRole('button',{name:'Source excerpt',exact:true}).click()
+  const reader=page.getByRole('dialog',{name:'Source excerpt',exact:true})
+  await expect(reader.locator('blockquote')).toBeVisible()
+  expect(await reader.locator('blockquote').textContent()).toBe(fixture.timed.source.quote)
+  await page.keyboard.press('Escape')
+  await expect(candidate.getByRole('button',{name:'Confirm',exact:true})).toBeEnabled()
+  expect(fixture.writes).toEqual([])
+  expect(fixture.sourceReads).toEqual([fixture.timed.source.chunk_id])
 })

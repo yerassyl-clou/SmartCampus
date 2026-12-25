@@ -17,7 +17,8 @@ from .context import FullSyllabusContext
 from .local_focus import (_rows, _safe_ref, _code_header, _COURSE_CODE_LABEL, _APPENDIX,
                           _SUBORDINATE_HEAD, _FOCUSED_HEADING_FORMAT, _LOCAL_OVERVIEW_TITLE,
                           _LOCAL_OVERVIEW_OTHER_SYLLABUS, _LOCAL_OVERVIEW_ALTERNATE_COURSE, _focused_stale_section)
-from .validate import Citation, ValidatedAnswer, known_prompt_directive, local_course_overview_scope_quote_safe
+from .validate import (Citation, ValidatedAnswer, known_prompt_directive, local_course_overview_scope_quote_safe,
+                       _LOCAL_NO_PREREQ_METADATA)
 from ..grading import (CATEGORY, TOTAL, NUMBER, WEIGHT, category, _legacy_complete_candidates,
                        _grade_signature, _grade_label, _NONCURRENT_GRADE_CONTEXT)
 from ..syllabus_evidence import Passage, Fact, passages, lines
@@ -38,6 +39,7 @@ _BODY = re.compile(r"^(?:(?:the|this) (?:course|discipline|subject)\s+(?:aims?|i
     r"(?:to\s+)?(?:learn|build|develop|understand|apply|design|create|study|explore|analy[sz]e|compare|evaluate|"
     r"introduce|acquire|demonstrate|practice|practise|investigate|interpret|identify|explain)\b|"
     r"(?:курс|дисциплина)\s+(?:направлен\w*|предназначен\w*|знакомит|охватывает)|"
+    r"(?:студенты|обучающиеся)\s+(?:будут|научатся|смогут|освоят|изучат)\b|"
     r"(?:изучить|освоить|развить|научиться|сформировать)|(?:бұл|осы) пән\b)",re.I)
 _DIRECT_COURSE_SUBJECT = re.compile(r"^(?:(?:the|this) (?:course|discipline|subject)\s+(?P<body>.+)|"
                                     r"(?:the )?(?:aim|purpose|objective) of (?:this|the) (?:course|discipline|subject) is\s+(?P<aim>.+))$",re.I)
@@ -61,8 +63,8 @@ _NAMED = re.compile(r'["“«]([^"”»\r\n]+)["”»]\s+(?:course|subject|disci
 _TABLE = re.compile(r"^table:(\d+),row:(\d+)$")
 _PARAGRAPH = re.compile(r"^paragraph:(\d+)$")
 _LABEL_HEAD = re.compile(r"^(?:(?:course )?(?:assessment|grading|evaluation)(?: component| components| criteria| criterion| type| item| items| activity| activities)?|"
-                         r"component|components|activity|activities|type of (?:assessment|work)|criteria|assessment methods?)$",re.I)
-_PERCENT_HEAD = re.compile(r"^(?:%|percentage|percent|(?:grade |assessment )?weight(?:s)?\s*[,(:]?\s*%\s*\)?|share\s*\(\s*%\s*\))$",re.I)
+                         r"component|components|activity|activities|type of (?:assessment|work)|criteria|assessment methods?|компонент(?:ы)?(?: оценивания)?|вид(?:ы)? (?:работ|оценивания|контроля))$",re.I)
+_PERCENT_HEAD = re.compile(r"^(?:%|percentage|percent|процент(?:ы)?|(?:grade |assessment )?weight(?:s)?\s*[,(:]?\s*%\s*\)?|share\s*\(\s*%\s*\)|(?:вес|доля)\s*\(\s*%\s*\))$",re.I)
 _BARE_WEIGHT_HEAD = re.compile(r"^(?:weight|weights)$",re.I)
 _STRONG_COMPONENT_HEAD = re.compile(r"^(?:course )?(?:assessment components?|assessment methods?|type of assessment|evaluation criteria)$",re.I)
 _POINTS_HEAD = re.compile(r"^(?:points?|marks?|max(?:imum)?\s+(?:(?:number of|score in)\s+)?(?:points?|marks?))$",re.I)
@@ -72,11 +74,157 @@ _SUBORDINATE_CONTEXT = re.compile(
 _SUBORDINATE_GRADE = re.compile(
     r"^(?:(?:final|term|coursework)\s+)?(?:project|assignment|lab(?:oratory)?|exercise|practicum|tutorial|lesson|module|homework)"
     r"\s+(?:assessment|grading|evaluation|rubric|scoring|marks)\b",re.I)
+# Course identity and arithmetic are independent of the table's role.
+# A whole original heading immediately before a native table must name
+# the course grade; an assignment/credits section cannot lend that scope.
+_COURSE_LEVEL_GRADE_MARKER = re.compile(
+    r"^(?:(?:course|overall course|final course) (?:assessment|grading|evaluation)(?: (?:criteria|parameters|breakdown|components?|weights?|system|policy))?|"
+    r"(?:final|overall) course grade(?: (?:calculation|breakdown|weights?))?|"
+    r"распределение баллов(?: курса)?|веса оценивания(?: курса)?|система оценивания(?: курса)?|(?:пәннің )?бағалау салмақтары|пәннің бағалау жүйесі)\s*[:.]?$",re.I)
+_SUBGRADE_INVERSE = re.compile(
+    r"^(?:grading|assessment|evaluation|scoring|marking|rubric|weights?) (?:of|for) "
+    r"(?:(?:the|a|an|this|final|term|individual|separate) )*"
+    r"(?:project|lab(?:oratory)?|assignment|exercise|exam(?:ination)?|lesson|module|homework|practicum|tutorial)\b",re.I)
+_SUBGRADE_REQUIREMENTS = re.compile(
+    r"^(?:(?:final|term|individual) )?(?:project|lab(?:oratory)?|assignment|exercise) "
+    r"(?:requirements?|instructions?|deliverables?)\s*[:.]?$",re.I)
+# Standalone task headings establish a subordinate region even when a
+# later generic "assessment" or local-language "distribution" follows.
+# Explicit percentage-bearing component rows are not headings.
+_BARE_TASK_GRADE_SECTION = re.compile(
+    r"^(?:(?:(?:final|term|individual|coursework) )?(?:project|lab(?:oratory)?(?: work)?|assignment|exercise|exam(?:ination)?|homework|practicum|tutorial)|"
+    r"(?:(?:итоговый|финальный|курсовой|индивидуальный) )?(?:проект|задание|экзамен)|"
+    r"лабораторная работа|лабораторные работы|"
+    r"(?:(?:қорытынды|аралық|жеке) )?(?:жоба|зертханалық жұмыс|тапсырма|емтихан))\s*[:.]?$",re.I)
+_SUBGRADE_LOCAL_SECTION = re.compile(
+    r"^(?:(?:оценивани[ея]|оценка|критерии (?:оценки|оценивания)|баллы за|требования к|инструкции к) "
+    r"(?:(?:итогов\w+|финальн\w+|курсов\w+|индивидуальн\w+) )?"
+    r"(?:проект\w*|лабораторн\w+ работ\w*|задани\w*|экзамен\w*|упражнени\w*)|"
+    r"(?:(?:қорытынды|аралық|жеке) )?(?:жоба|зертханалық жұмыс|тапсырма|емтихан) (?:талаптары|нұсқаулары|нұсқаулығы|бағасы|бағалау)|"
+    r"(?:(?:қорытынды|аралық|жеке) )?(?:жобаны|зертханалық жұмысты|тапсырманы|емтиханды) бағалау|"
+    r"(?:жобаға|зертханалық жұмысқа|тапсырмаға) қойылатын талаптар)\s*[:.]?$",re.I)
+# Recognize task-scoped heading language compositionally rather than
+# enumerating every word order, suffix or inflection. Only header-like
+# nonnumeric lines, not real percentage-bearing component rows or
+# explicitly labelled current-course descriptions, enter this veto.
+_GRADE_TASK_WORD = re.compile(
+    r"\b(?:labs?|laborator\w*|project\w*|assignment\w*|exercise\w*|exam\w*|homework|"
+    r"лабораторн\w*|проект\w*|задани\w*|экзамен\w*|упражнени\w*|"
+    r"зертханал\w*|жоба\w*|тапсырма\w*|емтихан\w*)\b",re.I)
+_GRADE_TASK_ROLE = re.compile(
+    r"\b(?:only|grading|assessment|evaluation|scoring|marking|rubric\w*|criterion|criteria|requirements?|instructions?|"
+    r"только|оцениван\w*|оценк\w*|критери\w*|требован\w*|инструкц\w*|"
+    r"тек|бағала\w*|талап\w*|нұсқа\w*)\b",re.I)
+_TABLE_ROLE_WORD = re.compile(r"\b(?:table\w*|таблиц\w*|кесте\w*)\b",re.I)
+# Typed course-description metadata can still carry an explicit conflicting
+# table role. No metadata label may waive that contradiction. A table
+# associated with an individual task is not proved course-level.
+def _task_table_role(text):
+    return bool(_TABLE_ROLE_WORD.search(text) and _GRADE_TASK_WORD.search(text)
+                and _GRADE_TASK_ROLE.search(text))
+
+
+_CREDIT_METADATA = re.compile(
+    r"^(?:(?:course|academic|ects) credits?|credits?|кредиты курса|академические кредиты|пәннің кредиттері)"
+    r"\s*[:|–—-]\s*\d{1,3}(?:[.,]\d+)?(?:\s*(?:ects|credits?|кредит\w*))?\s*[.]?$",re.I)
+
+
+def _task_scoped_heading(text):
+    return (2<=len(text)<=160 and not any(ch.isdigit() or ch in "%|" for ch in text)
+            and not _DESCRIPTION.fullmatch(text) and not _TITLE.fullmatch(text)
+            and _GRADE_TASK_WORD.search(text) and _GRADE_TASK_ROLE.search(text))
+
+
+_POSITIVE_GRADE_DECLARATION = re.compile(
+    r"^(?:the )?(?:final|overall) course grade (?:combines|uses|is calculated from|is based on) "
+    r"(?:the )?(?:assessment components?|grading weights?|weights?) (?:in|of) the following table[.:]?$",re.I)
+_NEGATED_GRADE_DECLARATION = re.compile(
+    r"^(?:(?:the )?(?:final|overall) course grade\b[^\r\n]{0,100}\b(?:not|never|unrelated|except)\b|"
+    r"(?:оценка (?:курса|по курсу)|(?:итоговая|общая) оценка(?: курса)?)\b[^\r\n]{0,100}\b(?:не|никогда)\b|"
+    r"(?:пәннің (?:жалпы |қорытынды )?бағасы|(?:жалпы|қорытынды) баға)\b[^\r\n]{0,100}\b(?:есептелмейді|анықталмайды|қолданылмайды|емес)\b)",re.I)
+_CREDIT_SECTION = re.compile(
+    r"^(?:(?:course|academic|ects) credits?|credits?|кредиты курса|академические кредиты|пәннің кредиттері)"
+    r"\s*[.:]?$",re.I)
+_GRADE_SECTION_NUMBER = re.compile(r"^\s*\d{1,2}(?:\.\d{1,2})*\s*[.)-]?\s+")
+
+
+def _grade_heading(text):
+    return _GRADE_SECTION_NUMBER.sub("",normalize("NFKC",text)).strip()
+
+
+def _course_grade_marker(text):
+    # A nested heading does not positively establish course-level scope.
+    if re.match(r"^\s*\d{1,2}\.\d",normalize("NFKC",text)):return False
+    text=_grade_heading(text)
+    return bool(_COURSE_LEVEL_GRADE_MARKER.fullmatch(text)
+                or _POSITIVE_GRADE_DECLARATION.fullmatch(text))
+
+
+def _course_named_grade_marker(text):
+    # A generic grade heading cannot reopen an explicitly credits-only
+    # section; require direct course-level semantics.
+    return _course_grade_marker(text) and bool(re.match(
+        r"^(?:course |(?:the )?(?:overall|final) course |пәннің )|"
+        r"^(?:распределение баллов|веса оценивания|система оценивания) курса\b",
+        _grade_heading(text),re.I))
+
+
+def _positive_grade_prefix(prefix,course_name):
+    # Completion requires a positively identified front-matter/grade
+    # path, not just the absence of a known bad heading. Unknown
+    # intervening sections stay partial even if the later table sums to
+    # 100. Current root, typed course metadata and exact grade markers
+    # are sufficient for the deliberately narrow F1 proof.
+    if not prefix.strip():return False
+    for raw in prefix.splitlines():
+        line=raw.strip()
+        if not line:continue
+        if (_course_grade_marker(line) or _TITLE.fullmatch(line)
+                or _DESCRIPTION.fullmatch(line) or _UNTITLED_SYLLABUS.fullmatch(line)
+                or _LOCAL_NO_PREREQ_METADATA.fullmatch(line) or _CREDIT_METADATA.fullmatch(line)
+                or _CREDIT_SECTION.fullmatch(line) or _EARLY_MODULE_CODE.fullmatch(line)
+                or course_name and _key(line)==_key(course_name)):
+            continue
+        return False
+    return True
+
+
+def _adjacent_grade_role_conflict(source,end):
+    # A note immediately after the same table can contradict an earlier
+    # grade marker. Check bounded original suffix, never traverse another
+    # table or borrow a later unrelated assignment section.
+    for raw in tuple(t.strip() for t in source.full_text[end:end+600].splitlines()
+                     if t.strip())[:3]:
+        if _task_table_role(raw) or (_TABLE_ROLE_WORD.search(raw) and _NEGATED_GRADE_DECLARATION.match(raw)):
+            return True
+        if ("|" in raw or _course_grade_marker(raw) or _BARE_TASK_GRADE_SECTION.fullmatch(raw)
+                or _SUBGRADE_REQUIREMENTS.fullmatch(raw) or _SUBGRADE_LOCAL_SECTION.fullmatch(raw)):
+            break
+    return False
+
+
+def _blocked_grade_section(prefix):
+    credits=False
+    for line in prefix.splitlines():
+        heading=_grade_heading(line)
+        if (_SUBORDINATE_GRADE.match(heading) or _SUBGRADE_INVERSE.match(heading)
+                or _SUBGRADE_REQUIREMENTS.fullmatch(heading) or _BARE_TASK_GRADE_SECTION.fullmatch(heading)
+                or _SUBGRADE_LOCAL_SECTION.fullmatch(heading) or _task_scoped_heading(heading)
+                or _task_table_role(heading) or _NEGATED_GRADE_DECLARATION.match(heading)):
+            return True
+        if _CREDIT_SECTION.fullmatch(heading):
+            credits=True
+        elif _course_named_grade_marker(line):
+            credits=False
+    return credits
+
+
 _ASSESSMENT_FOR = re.compile(r"^(?:the|this) (?:next |following )?(?:assessment|grading|evaluation) table "
                              r"(?:is for|applies to) (?P<name>[^.!?]{2,120})[.!?]?$",re.I)
 _STRUCTURAL_TAIL = re.compile(r"(?:[.!?;]\s+|\|\s*)(?=\S)")
 _OVERVIEW_SUBSECTION = re.compile(r"^(?:week|section|chapter|unit|module|lab(?:oratory)?|lesson|assignment|(?:course )?prerequisites?|недел\w*|раздел\w*|модул\w*|апта)\b",re.I)
-_GRADE_ROW_BAD = re.compile(r"\b(?:penalt\w*|minimum|threshold|bonus|late|missed|at least|pass|fail|example|sample|obsolete|old)\b",re.I)
+_GRADE_ROW_BAD = re.compile(r"\b(?:penalt\w*|minimum|threshold|bonus|late|missed|at least|pass|fail|example|sample|obsolete|old|"
+    r"минимум|порог\w*|не менее|не более|выше|больше|должн\w*|обязательн\w*|штраф\w*|пропуск\w*)\b|[<>≥≤]",re.I)
 _SCOPE_STOP = re.compile(r"^(?:prerequisite|co-requisite|course schedule|calendar|weekly plan|assessment|grading|evaluation|"
                          r"learning outcomes|attendance policy|references|literature|contact|instructor)\b",re.I)
 
@@ -719,7 +867,7 @@ def _weekly_assessment_matrix(group):
     return facts
 
 
-def local_table_grade_answer(source,locale,course_title=None):
+def local_table_grade_answer(source,locale,course_title=None,*,incomplete_fields=None,complete_percent_fields=None):
     """Coherent current assessment table, no guessed points-to-% conversion.
 
     Exact selected-document identity and root scope stop on foreign material.
@@ -759,7 +907,27 @@ def local_table_grade_answer(source,locale,course_title=None):
     if current:groups.append(current)
     candidates={}
     for group in groups:
-        cells=[v.strip() for v in group[0].text.split("|")]
+        first=group[0]
+        group_index=root.blocks.index(first)
+        start=min(by_id[r["chunk_id"]][1].start for r in first.refs)
+        root_start=(max(by_id[r["chunk_id"]][1].end for r in root.anchor.refs)
+                    if root.anchor is not None else 0)
+        # Scan the original interval, not only citable headings: a buried
+        # subordinate grading heading is still a boundary. An unrelated
+        # credits section is not the grade even if its rows add to 100.
+        prefix=source.full_text[root_start:start]
+        group_end=max(by_id[r["chunk_id"]][1].end for row in group for r in row.refs)
+        if _blocked_grade_section(prefix) or _adjacent_grade_role_conflict(source,group_end):continue
+        before=(root.blocks[group_index-1] if group_index>root.index+1 else None)
+        marker=(before if (before is not None and _TABLE.fullmatch(first.locator)[2]=="1"
+                           and "\n" not in before.text and _PARAGRAPH.fullmatch(before.locator)
+                           and _course_grade_marker(before.text)
+                           and _refs_before(source,before,root.scope,by_id)
+                           and len(before.refs)==1
+                           and by_id[before.refs[0]["chunk_id"]][1].end<=start
+                           and not source.full_text[by_id[before.refs[0]["chunk_id"]][1].end:start].strip()
+                           and _positive_grade_prefix(prefix,root.name)) else None)
+        cells=[v.strip() for v in first.text.split("|")]
         matrix=_matrix_declared(cells)
         declared=(matrix or (len(cells)>=2 and bool(_LABEL_HEAD.fullmatch(cells[0])) and
                   any(_PERCENT_HEAD.fullmatch(v) or _POINTS_HEAD.fullmatch(v) or _BARE_WEIGHT_HEAD.fullmatch(v) for v in cells[1:])))
@@ -791,20 +959,39 @@ def local_table_grade_answer(source,locale,course_title=None):
             if signature is None or any(not _safe_component_label(f.text.rpartition(" — ")[0],
                     declared and (matrix or bool(_STRONG_COMPONENT_HEAD.fullmatch(cells[0])))) for f in facts):continue
             if len({v[0] for v in signature})!=len(signature):continue
-            candidates.setdefault(signature,facts)
+            candidates.setdefault(signature,(facts,marker))
     if len(candidates)!=1:return None
-    facts=next(iter(candidates.values())); output=[]
+    facts,marker=next(iter(candidates.values())); output=[]
     for i,fact in enumerate(facts):
         label,_,value=fact.text.rpartition(" — ")
         refs=tuple(r for evidence in fact.evidence for r in evidence.refs)
-        if i==0 and root.anchor is not None:refs=root.anchor.refs+refs
+        if i==0:
+            if marker is not None:refs=marker.refs+refs
+            if root.anchor is not None:refs=root.anchor.refs+refs
         output.append((f"{category(label,locale=='ru')} — {value}",refs))
-    heading={"en":"Confirmed values from an assessment table in the selected document (may be incomplete):",
-             "ru":"Подтверждённые значения из таблицы оценивания в выбранном документе (возможно, не все компоненты):",
-             "kk":"Таңдалған құжаттағы бағалау кестесінің расталған мәндері (толық болмауы мүмкін):"}[locale]
+    signature=_grade_signature(facts)
+    full_percent=bool(signature and all(unit=="%" for _,unit,_ in signature)
+                      and sum(value for _,_,value in signature)==Decimal(100))
+    course_percent=full_percent and marker is not None
+    # Summing the published weights alone does not prove their course role.
+    heading=({"en":"Confirmed assessment values in the selected document (sum 100%):",
+              "ru":"Подтверждённые доли оценивания из выбранного документа (сумма 100%):",
+              "kk":"Таңдалған құжаттағы расталған бағалау үлестері (жалпы 100%):"} if course_percent else
+             {"en":"Confirmed values in an assessment table (not verified as the overall course grade):",
+              "ru":"Подтверждённые значения из таблицы оценивания (не подтверждены как общая оценка курса):",
+              "kk":"Бағалау кестесіндегі расталған мәндер (пәннің жалпы бағасы екені расталмады):"} if full_percent else
+             {"en":"Confirmed values from an assessment table in the selected document (may be incomplete):",
+              "ru":"Подтверждённые значения из таблицы оценивания в выбранном документе (возможно, не все компоненты):",
+              "kk":"Таңдалған құжаттағы бағалау кестесінің расталған мәндері (толық болмауы мүмкін):"})[locale]
     title_label={"en":"Course named in the document","ru":"Название курса в документе","kk":"Құжаттағы пән атауы"}[locale]
     if root.name is not None:output.insert(0,(title_label+": «"+root.name+"»",root.anchor.refs))
-    return _emit(source,locale,heading,output,root.scope)
+    answer=_emit(source,locale,heading,output,root.scope)
+    if answer is not None and course_percent and complete_percent_fields is not None:
+        complete_percent_fields.add("grading")
+    if (answer is not None and incomplete_fields is not None and signature
+            and all(unit=="%" for _,unit,_ in signature) and not course_percent):
+        incomplete_fields.add("grading")
+    return answer
 
 def local_root_evidence(source,field,locale,course_title):
     """Only separately verified root-local overview/grade, never external scope."""

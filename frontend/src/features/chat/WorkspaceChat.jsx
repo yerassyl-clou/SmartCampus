@@ -1,7 +1,10 @@
 import React, { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import {createPortal} from 'react-dom'
-import {AiBudget,CompactCfBudget,AnswerText,ChatSheet,CopyAnswer,v3text} from './ChatV3.jsx'
+import {AnswerText,ChatSheet,CopyAnswer,v3text} from './ChatV3.jsx'
+import {CompactAiBudget,AiBudgetDetails} from './ChatAiBudget.jsx'
+import {budgetClock,budgetWindowCurrent,captureBudgetReceipt} from './budgetFreshness.js'
 import {localChoice,statusFor} from './chatV3State.js'
+import {openChatMode,promoteChatMode,mayShareChatMode,closeChatMode,chatModeChannel,matchesChatModeKey} from './chatModePreference.js'
 import { Glyph } from '../../app/Glyph.jsx'
 import { Action, Loading, Reader } from '../../app/components.jsx'
 import { autoTurnsEnabled, geminiMainEnabled, geminiPrivacyEnabled, publicAxForgeEnabled, publicAxForgePrivacyEnabled, v2Routes } from '../../app/v2Routes.js'
@@ -12,6 +15,7 @@ import {GeminiPrivacy} from './GeminiPrivacy.jsx'
 import {AxForgePublicPanel} from './AxForgePublicPanel.jsx'
 import {AxForgePrivacyPanel} from './AxForgePrivacyPanel.jsx'
 import {assistantLabel,providerLabel} from './assistantCopy.js'
+import {PrivacyModeChoice,PrivacyPolicyLink,privacyMenuText} from '../auth/AIPrivacyMenu.jsx'
 import {useUploadDraft} from '../documents/UploadDraft.jsx'
 import './workspace-chat.css'
 import './chat-v3.css'
@@ -131,34 +135,60 @@ function VerifiedSource({ client, citation, t, onDenied, number, documentTitle, 
 }
 
 function Usage({ client, t, sending }) {
-  const [usage, setUsage] = useState(undefined)
+  const [usageView, setUsage] = useState(undefined)
   const [attempt, retry] = useState(0)
   useEffect(() => {
-    if (sending) return
-    let timer
-    let read
+    if (sending) {setUsage(undefined);return}
+    let timer,expiry,watchdog,read,checkReceipt
+    let alive=true
+    function clearTimers() {
+      clearTimeout(timer);clearTimeout(expiry);clearInterval(watchdog)
+      checkReceipt=null
+    }
     async function refresh() {
-      clearTimeout(timer)
+      if (!alive) return
+      clearTimers()
       read?.abort()
       read = new AbortController()
       const { signal } = read
+      setUsage(undefined)
       try {
         const next = await client.chatUsage({ signal })
         if (signal.aborted) return
-        setUsage(next)
-        timer = setTimeout(refresh, next.resetIn + 100)
+        const receipt=captureBudgetReceipt(next),clock=budgetClock(receipt)
+        if (!clock||!budgetWindowCurrent(next.resetsAt,receipt)) {setUsage(null);return}
+        setUsage({...next,receipt})
+        const at=Date.parse(next.resetsAt)
+        checkReceipt=()=>{
+          if (signal.aborted||!alive) return
+          const current=budgetClock(receipt)
+          if (!current) {clearTimers();setUsage(null)}
+          else if (current.now>=at) {
+            clearTimeout(expiry);clearInterval(watchdog);setUsage(null)
+          }
+        }
+        expiry=setTimeout(checkReceipt,Math.ceil(Math.max(0,at-clock.now)))
+        watchdog=setInterval(checkReceipt,1000)
+        // Reuse the existing reset read, not a periodic network poll. An
+        // expired/untrusted response above cannot schedule the same read.
+        timer=setTimeout(refresh,Math.ceil(Math.max(0,at+100-clock.serverNow)))
       } catch {
         if (!signal.aborted) setUsage(null)
       }
     }
+    function onVisibility(){if (!document.hidden) checkReceipt?.()}
     refresh()
     window.addEventListener('focus', refresh)
+    document.addEventListener('visibilitychange',onVisibility)
     return () => {
-      clearTimeout(timer)
+      alive=false
+      clearTimers()
       read?.abort()
       window.removeEventListener('focus', refresh)
+      document.removeEventListener('visibilitychange',onVisibility)
     }
   }, [client, sending, attempt])
+  const usage=usageView===undefined?undefined:usageView&&budgetWindowCurrent(usageView.resetsAt,usageView.receipt)?usageView:null
   const exhausted = usage && usage.used >= usage.limit
   const near = usage && !exhausted && usage.used >= .8 * usage.limit
   return <div className="sc-usage" aria-live="polite">
@@ -207,7 +237,7 @@ function AddMaterial({t, upload, close, trigger}) {
 }
 
 export function CourseChat({client, courseId, requested, t, locale, draftRef, materials, ready,
-  upload, openMaterials, retryMaterials, setHasHistory, chatToolbar}) {
+  upload, openMaterials, retryMaterials, setHasHistory, chatToolbar, preferenceUser}) {
   const draft = useUploadDraft()
   const [history, setHistory] = useState([])
   const [historyPhase,setHistoryPhase]=useState('loading')
@@ -223,10 +253,13 @@ export function CourseChat({client, courseId, requested, t, locale, draftRef, ma
   const [refreshing, setRefreshing] = useState(false)
   const controller = useRef(null)
   const slot = useRef(null)
-  const routeId = useRef()
+  const routeId = useRef(),newConversationIntent=useRef(false),initialEntry=useRef(true)
   const menu = useRef(null)
   const [sheet,setSheet] = useState('')
-  const sheetTrigger=useRef(null)
+  const sheetTrigger=useRef(null), syllabusDisclosure=useRef(null), axDisclosure=useRef(null)
+  useEffect(()=>{
+    if(sheet!=='settings' && axDisclosure.current) axDisclosure.current.open=false
+  },[sheet])
   const openSheet=(name,event)=>{sheetTrigger.current=event.currentTarget;setSheet(name)}
   const addButton = useRef(null)
   const [options, setOptions] = useState(false)
@@ -261,7 +294,7 @@ export function CourseChat({client, courseId, requested, t, locale, draftRef, ma
   const assistantProblem = turn?.issue?.assistant ? turn.issue.key : ''
   const titles=useMemo(()=>new Map(materials?.documents?.map(doc=>[doc.id,doc.title])),[materials?.documents])
   const readyVersion = JSON.stringify(ready.map(row=>[row.id,row.version,row.is_syllabus]).sort())
-  const assistant = useAssistant({client,courseId,conversation:slot.current,readRows,readyVersion,readyDocuments:ready,
+  const assistant = useAssistant({client,courseId,preferenceUser,thread:active,conversation:slot.current,readRows,readyVersion,readyDocuments:ready,
     pendingSourceId:pending?.fullSyllabus ? pending.input.document_id : undefined,
     pendingOrdinary:!!pending && !pending.autoCandidate && pending.fullSyllabus===false})
   const localDocument=localChoice(ready,assistant.localSelected,assistant.selectedDoc)
@@ -269,7 +302,7 @@ export function CourseChat({client, courseId, requested, t, locale, draftRef, ma
   const autoReady=autoBuild && !assistant.checking
   // The choice belongs to this conversation's in-memory unsent draft.
   // It is not an inference about the question, nor a permission grant.
-  const explicitFull=autoBuild && slot.current?.answerMode==='full'
+  const explicitFull=autoBuild && !assistant.scopeLocal && slot.current?.answerMode==='full'
   const autoCandidate=autoReady && !explicitFull
   const autoProbe=slot.current?.autoProbe
   const autoReadbackSettled=autoProbe?.id===active && autoProbe.settled===true
@@ -425,10 +458,13 @@ export function CourseChat({client, courseId, requested, t, locale, draftRef, ma
 
   // A canonical URL promotion belongs to the running operation. Only a real
   // conversation switch should cancel it and read a different transcript.
-  useEffect(()=>()=>controller.current?.abort(),[])
+  useEffect(()=>()=>{closeChatMode(slot.current);controller.current?.abort()},[])
   useEffect(()=>{setSheet('')},[courseId,requested])
   useEffect(() => {
     if (requested === routeId.current && controller.current && !controller.current.signal.aborted) return
+    const explicitlyFresh=requested===null && newConversationIntent.current
+    newConversationIntent.current=false
+    closeChatMode(slot.current)
     controller.current?.abort()
     const scope = new AbortController()
     const {signal} = scope
@@ -458,7 +494,14 @@ export function CourseChat({client, courseId, requested, t, locale, draftRef, ma
         deny('chatMissing')
         return
       }
+      const existed=draftRef.current.has(keyFor(id))
       const entry = draftRef.current.get(keyFor(id)) ?? {text:''}
+      const firstDocumentEntry=initialEntry.current&&!existed
+      initialEntry.current=false
+      // A restored thread without a verified in-memory opt-in stays local.
+      // A reload/back-forward into an unsaved draft is not a fresh entry.
+      const navType=performance.getEntriesByType?.('navigation')?.[0]?.type
+      openChatMode(entry,preferenceUser,courseId,id,!id && (explicitlyFresh || firstDocumentEntry&&navType==='navigate'))
       draftRef.current.set(keyFor(id),entry)
       slot.current = entry
       setActive(id)
@@ -485,7 +528,36 @@ export function CourseChat({client, courseId, requested, t, locale, draftRef, ma
       setHistoryPhase('error')
       setProblem('chatHistoryUnavailable')
     })
-  }, [client, courseId, requested, attempt])
+  }, [client, courseId, requested, attempt, preferenceUser])
+
+  useEffect(()=>{
+    const close=entry=>{
+      if (!entry?.chatMode) return
+      closeChatMode(entry)
+      entry.answerMode='auto'
+      entry.groqHelpDraft=false
+      redrawTurn()
+    }
+    const sync=event=>{
+      const entry=slot.current
+      if (!entry?.chatMode || (event.key!==null && !matchesChatModeKey(entry,event.key))) return
+      // A queued restrictive event must close the live grant even when a
+      // later removal has already happened. Removal never grants access.
+      if (event.key===null || event.newValue!==null) close(entry)
+    }
+    const restored=event=>{if(event.persisted)close(slot.current)}
+    let channel
+    try {
+      channel=new BroadcastChannel(chatModeChannel)
+      channel.onmessage=event=>{
+        const entry=slot.current
+        if(event.data?.local===true && entry?.chatMode?.key && event.data.key===entry.chatMode.key) close(entry)
+      }
+    } catch { /* storage events remain available when storage writes work */ }
+    window.addEventListener('storage',sync)
+    window.addEventListener('pageshow',restored)
+    return ()=>{window.removeEventListener('storage',sync);window.removeEventListener('pageshow',restored);channel?.close()}
+  },[client,courseId,preferenceUser])
 
   function probeAuto(entry,id,signal) {
     const known=entry.autoProbe
@@ -826,7 +898,7 @@ export function CourseChat({client, courseId, requested, t, locale, draftRef, ma
   function chooseLocalAnswerMode() {
     // Explicit privacy/ordinary-mode action changes only the next draft;
     // a running or accepted operation keeps its frozen namespace.
-    if (autoBuild && slot.current) {
+    if (slot.current) {
       slot.current.groqHelpDraft=false
       slot.current.answerMode='auto'
       redrawTurn()
@@ -848,10 +920,17 @@ export function CourseChat({client, courseId, requested, t, locale, draftRef, ma
     if (signal.aborted || assistant.resolvingDefault || (entry.intent && !entry.intent.terminal)) return
     // Freeze the user's explicit route selection before the first await.
     // No text inspection, and no Auto response can trigger a legacy send.
-    const groqHelp=entry.groqHelpDraft===true && locale==='en' && text===ordinaryGroqHelpQuestion && !assistant.status?.qaOnly
-    const selectedFull=!groqHelp && autoBuild && entry.answerMode==='full'
+    const mayShare=mayShareChatMode(entry,preferenceUser,courseId,active)
+    if (!mayShare && (entry.groqHelpDraft || autoBuild && entry.answerMode==='full')) {
+      entry.groqHelpDraft=false
+      entry.answerMode='auto'
+      redrawTurn()
+      return
+    }
+    const groqHelp=mayShare && entry.groqHelpDraft===true && locale==='en' && text===ordinaryGroqHelpQuestion && !assistant.status?.qaOnly
+    const selectedFull=mayShare && !groqHelp && autoBuild && entry.answerMode==='full'
     const sendAuto=!groqHelp && autoReady && !selectedFull
-    const fullSyllabus=!groqHelp && (selectedFull || (!autoBuild && assistant.active))
+    const fullSyllabus=mayShare && !groqHelp && (selectedFull || (!autoBuild && assistant.active))
     if (autoBuild && active) {
       const probe=entry.autoProbe
       if (!probe?.settled || probe.failed || probe.id!==active ||
@@ -865,9 +944,13 @@ export function CourseChat({client, courseId, requested, t, locale, draftRef, ma
     const explicitAutoSource=assistant.active?assistant.explicitSyllabus:assistant.localSelected
     const autoSource=explicitAutoSource?.id ??
       (assistant.active && selectedReady ? assistant.selectedDoc.id : localDocument||undefined)
-    const autoLocal=assistant.localOnly || !assistant.status || !assistant.active || assistant.write.revokedRequested || !!assistant.write.pending
+    // Auto admission is decided by the server per recipient (including
+    // independently consented Gemini); a missing syllabus consent is not a
+    // blanket provider veto. A scoped Local choice is always a hard veto.
+    const autoLocal=!mayShare || assistant.localOnly || !assistant.status || !assistant.active || assistant.write.revokedRequested || !!assistant.write.pending
     const operation=entry.intent={
       threadKey:crypto.randomUUID(),key:drillKey??crypto.randomUUID(),fullSyllabus,autoCandidate:sendAuto,ordinaryGroqHelp:groqHelp,
+      modeGrant:mayShare?entry.chatMode.grant:null,
       autoMayShare:sendAuto && !autoLocal,
       autoInput:sendAuto ? Object.freeze({question:text,locale,
         ...(autoSource?{document_id:autoSource}:{}),local_only:!!autoLocal,
@@ -879,7 +962,7 @@ export function CourseChat({client, courseId, requested, t, locale, draftRef, ma
       input:Object.freeze(fullSyllabus ? {
         question:text,locale,document_id:assistant.selectedDoc.id,
         include_recent_context:assistant.status.followUp && assistant.status.consent.recent && assistant.includeRecent,
-      } : {question:text,locale,...(!groqHelp && (sendAuto || assistant.localOnly) ?
+      } : {question:text,locale,...(!groqHelp && (sendAuto || !mayShare || assistant.localOnly) ?
         {local_only:true,...(sendAuto && autoSource ? {local_document_id:autoSource} :
           localDocument ? {local_document_id:localDocument} : {})} : {})}),
     }
@@ -918,7 +1001,17 @@ export function CourseChat({client, courseId, requested, t, locale, draftRef, ma
     setSending(true)
     setProblem('')
     let id=active
+    const mayCallExternal=fullSyllabus || operation.autoMayShare ||
+      (!operation.autoCandidate && operation.input.local_only!==true)
+    const beforeDispatch=()=>{
+      if (mayCallExternal && !mayShareChatMode(entry,preferenceUser,courseId,id,operation.modeGrant))
+        throw Object.assign(new Error('Scoped mode changed before dispatch'),{code:'mode_local_hold'})
+      if ((fullSyllabus||operation.autoMayShare) && consentEpoch!==assistant.consentEpoch.current)
+        throw Object.assign(new Error('Consent changed before dispatch'),{code:'mode_consent_hold'})
+      operation.dispatched=true
+    }
     try {
+      if (mayCallExternal && !mayShareChatMode(entry,preferenceUser,courseId,id,operation.modeGrant)) return noteTurn(operation,'modeLocalHold',true,{terminal:true})
       if (!id) {
         // Reuse only our idempotent thread-creation key. No question POST
         // has begun, and another conversation is never guessed from history.
@@ -926,6 +1019,7 @@ export function CourseChat({client, courseId, requested, t, locale, draftRef, ma
         signal.throwIfAborted()
         const row=threadRow(data,courseId)
         id=row.id
+        promoteChatMode(entry,preferenceUser,courseId,id)
         draftRef.current.delete(keyFor(null))
         draftRef.current.set(keyFor(id),entry)
         setActive(id)
@@ -935,11 +1029,14 @@ export function CourseChat({client, courseId, requested, t, locale, draftRef, ma
         promote(id)
       }
       signal.throwIfAborted()
+      // A preference change before the first wire dispatch closes the
+      // external operation; a dispatched/accepted key is only observed.
       // Revocation remains possible while a new thread is being created.
       if ((fullSyllabus || operation.autoMayShare) && consentEpoch!==assistant.consentEpoch.current) {
         noteTurn(operation,'needConsent',true,{terminal:true})
         return
       }
+      if (mayCallExternal && !mayShareChatMode(entry,preferenceUser,courseId,id,operation.modeGrant)) return noteTurn(operation,'modeLocalHold',true,{terminal:true})
       if (operation.autoCandidate) {
         let verified
         try {
@@ -953,20 +1050,19 @@ export function CourseChat({client, courseId, requested, t, locale, draftRef, ma
         if (operation.autoMayShare && consentEpoch!==assistant.consentEpoch.current) {
           return noteTurn(operation,'needConsent',true,{terminal:true})
         }
+        if (operation.autoMayShare && !mayShareChatMode(entry,preferenceUser,courseId,id,operation.modeGrant)) return noteTurn(operation,'modeLocalHold',true,{terminal:true})
         if (verified.enabled) {
           // Pin the namespace before invoking its POST. Neither an HTTP
           // error nor missing readback may retry or switch to legacy.
           operation.auto=true
-          operation.dispatched=true
-          const row=await client.sendAutoTurn(id,operation.autoInput,{signal,idempotencyKey:operation.key})
+          const row=await client.sendAutoTurn(id,operation.autoInput,{signal,idempotencyKey:operation.key,beforeDispatch})
           await acceptAutoRow(entry,operation,id,row,signal)
           return
         }
         // Feature off/older API before any Auto attempt: the already-frozen
         // legacy input is explicitly local-only. Never use ordinary Groq.
       }
-      operation.dispatched=true
-      const options={signal,idempotencyKey:operation.key}
+      const options={signal,idempotencyKey:operation.key,beforeDispatch}
       const response=await (fullSyllabus ? client.sendAssistantMessage(id,operation.input,options)
         : client.sendMessage(id,operation.input,options))
       signal.throwIfAborted()
@@ -980,6 +1076,8 @@ export function CourseChat({client, courseId, requested, t, locale, draftRef, ma
       await refreshHistory(id)
     } catch (error) {
       if (signal.aborted) return
+      if (!operation.dispatched && ['mode_local_hold','mode_consent_hold'].includes(error?.code))
+        return noteTurn(operation,error.code==='mode_local_hold'?'modeLocalHold':'needConsent',true,{terminal:true})
       const access=accessProblem(error)
       if (operation.auto) {
         if ([401,403].includes(error.status)) return deny('denied')
@@ -1109,30 +1207,39 @@ export function CourseChat({client, courseId, requested, t, locale, draftRef, ma
       ['sendPending','localReady'].includes(key) || key.startsWith('auto') ? v(key) : t(key)
   }
   const statusKey=statusFor(assistant,{pending,sending,error:assistantProblem,readyCount:ready.length})
-  // Show the request-count fallback only in the explicit external workflow.
-  // The native CF allowance is separate: it applies to the same signed-in
-  // learner regardless of the draft mode, not to local work or Gemini.
-  const showExternalCount=!autoBuild || explicitFull
-  const showCfBudget=!assistant.checking && !assistant.write.pending && !assistant.write.revokedRequested &&
-    assistant.status?.available && assistant.status.consent.current && !assistant.status.qaOnly &&
-    assistant.status.recipients.some(recipient=>recipient.provider==='cloudflare')
   const statusLabel=statusKey==='needReady' && !ready.length && hasFailed ? (hasPartial?'needPartial':'needReadable') :
     statusKey==='needReady' && undeclaredReady ? 'needDeclaration' : autoBuild && !explicitFull ?
     ['ordinary','local','consent'].includes(statusKey) ? 'local' :
       statusKey==='active' ? (autoReadbackFailed ? 'retry' : autoReadbackSettled && autoProbe.enabled===false ? 'local' :
         autoReadbackSettled && autoProbe.enabled===true ? 'autoEligible' : 'autoMode') : statusKey : statusKey
-  const autoModeHelp=autoReadbackSettled && autoProbe.enabled===false ? 'autoAnswerModeOffHelp' : 'autoAnswerModeHelp'
+  const autoModeHelp=assistant.scopeLocal ? 'scopeLocalModeHelp' : autoReadbackSettled && autoProbe.enabled===false ? 'autoAnswerModeOffHelp' : 'autoAnswerModeHelp'
   const modeHelp=explicitFull ? 'fullAnswerModeHelp' : autoModeHelp
   const sendWaiting=!composerLocked && !pending && !autoReadbackFailed && !!question.trim() && (
     autoHydrating || (autoBuild && assistant.checking) || assistant.resolvingDefault)
   const fullSetup=!composerLocked && !pending && !autoReadbackFailed && !sendWaiting && !!question.trim() &&
     explicitFull && (!assistant.canSend || !selectedReady)
   const composerNote=autoReadbackFailed || sendWaiting || fullSetup
-  const sheetTitle=sheet==='history' ? t('savedChats') : v('settings')
+  const p=key=>privacyMenuText(locale,key)
+  const sheetTitle=sheet==='history' ? t('savedChats') : p('title')
+  const privacyModeLocked=!showEditor || composerLocked || retrying
+  const externalModeAvailable=!!assistant.status?.available && !assistant.checking &&
+    !assistant.write.pending && !assistant.write.revokedRequested
+  const modeSelection=assistant.resolvingDefault ? null : !assistant.scopeLocal
+  const syllabusAvailable=assistant.checking ? p('checking') : !assistant.status ? p('unknown') :
+    p(assistant.status.available?'available':'unavailable')+' · '+p(assistant.status.consent.current?'accepted':
+      assistant.status.consent.hasUnrevoked?'stale':'noConsent')
+  // A route can change before its saved-thread inventory is verified.
+  // Never offer a privacy action for the previous chat under the new URL.
+  const axControls=active&&(!requested||active===requested)&&(publicAxForgePrivacyEnabled || showEditor&&publicAxForgeEnabled)
+  const canShareNow=()=>{
+    const allowed=mayShareChatMode(slot.current,preferenceUser,courseId,active)
+    if(!allowed)redrawTurn()
+    return allowed
+  }
   const toolbar=<div className="sc-v3-toolbar">
     <Action className="sc-v3-history" aria-label={t('savedChats')} title={t('savedChats')} onClick={event=>openSheet('history',event)}
       aria-haspopup="dialog"><Glyph n="history"/><span className="sc-v3-toolbar-label">{t('savedChats')}</span></Action>
-    <Action aria-label={t('newChat')} title={t('newChat')} disabled={sending || !active} onClick={()=>navigate(courseHref(courseId),false,true)}>
+    <Action aria-label={t('newChat')} title={t('newChat')} disabled={sending || !active} onClick={()=>{newConversationIntent.current=true;navigate(courseHref(courseId),false,true)}}>
       <Glyph n="plus"/><span className="sc-v3-toolbar-label">{t('newChat')}</span></Action>
   </div>
   return <div className="sc-workspace-chat sc-thread sc-chat-v3">
@@ -1246,9 +1353,6 @@ export function CourseChat({client, courseId, requested, t, locale, draftRef, ma
           <Action className="sc-v3-status" aria-haspopup="dialog" data-state={statusKey}
             title={v('settings')} onClick={event=>openSheet('settings',event)}>
             <Glyph n="settings"/><span>{v(statusLabel)}</span>
-            {showExternalCount && statusKey==='active' && assistant.status.budget===undefined &&
-              <small aria-label={v('externalCount').replace('{used}',assistant.status.used).replace('{limit}',assistant.status.limit)}
-                title={v('externalCount').replace('{used}',assistant.status.used).replace('{limit}',assistant.status.limit)}>{assistant.status.used}/{assistant.status.limit}</small>}
           </Action>
           {showEditor && autoBuild && <span className="sc-v3-mode">
             <span className="sc-v3-mode-face" aria-hidden="true">{a(explicitFull?'fullAnswerModeShort':'autoAnswerModeShort')}</span>
@@ -1274,7 +1378,7 @@ export function CourseChat({client, courseId, requested, t, locale, draftRef, ma
             onClick={event=>openSheet('settings',event)} title={[sourceBadge(selectedSourceRow),assistant.selectedDoc.title].filter(Boolean).join(' · ')}>
             <Glyph n="file"/>{sourceBadge(selectedSourceRow) && <small className="sc-v3-doc-kind">{sourceBadge(selectedSourceRow)}</small>}<bdi>{assistant.selectedDoc.title}</bdi></button>}
         </div>
-        {showEditor && showCfBudget && <CompactCfBudget budget={assistant.status.budget} locale={locale}/>}
+        {showEditor && <CompactAiBudget value={assistant} locale={locale}/>}
         {showEditor && composerNote && <div className="sc-v3-composer-note">
           <span id="sc-v3-composer-note" role="status">{a(autoReadbackFailed?'autoReadbackFailed':
             sendWaiting?'composerChecking':'fullModeSetup')}</span>
@@ -1341,42 +1445,45 @@ export function CourseChat({client, courseId, requested, t, locale, draftRef, ma
           <p>{v('historyEmpty')}</p>}
       </div>
       <div className="sc-v3-settings-content" hidden={sheet==='history'}>
-        <h3>{v('aiPrivacy')}</h3>
-        <Action href="/app/settings#ai-privacy" onClick={event=>{
-          if(event.metaKey||event.ctrlKey||event.shiftKey||event.altKey)return
-          event.preventDefault();setSheet('');navigate('/app/settings#ai-privacy')
-        }}>{v('accountAIPrivacy')}</Action>
-        {assistant.localOnly && <p role="status">{a('offlineLocalMode')}</p>}
-        {!assistant.status && !assistant.checking && <p role="status">{v('unknownDetail')}</p>}
-        {showEditor && autoBuild && <details className="sc-v3-mode-guide">
-          <summary>{a('answerModesGuide')}</summary>
-          <p><strong>{a('autoAnswerMode')}:</strong> {a(autoModeHelp)}</p>
-          <p><strong>{a('fullAnswerMode')}:</strong> {a('fullAnswerModeHelp')}</p>
-        </details>}
-        <Action disabled={assistant.checking || assistant.write.pending || sending} onClick={assistant.recheck}>{v('refresh')}</Action>
-        <AiBudget budget={assistant.status?.budget} active={showCfBudget} locale={locale}/>
-        {(showEditor || messages && assistant.status?.consent.hasUnrevoked) && <AssistantPanel value={assistant} locale={locale} auto={autoCandidate && slot.current?.autoProbe?.enabled===true}
-          autoAvailable={autoBuild} onChooseLocal={chooseLocalAnswerMode} locked={!showEditor || composerLocked || retrying}/>}
+        <PrivacyModeChoice locale={locale} active={modeSelection} checking={assistant.checking}
+          canChooseExternal={externalModeAvailable} locked={privacyModeLocked}
+          onLocal={()=>{chooseLocalAnswerMode();assistant.choose({active:false,includeRecent:false})}}
+          onExternal={()=>{assistant.choose({active:true,includeRecent:false});if(syllabusDisclosure.current)syllabusDisclosure.current.open=true}}/>
+        {assistant.scopeLocal&&<p role="status">{a(assistant.modeStorageError?'modeStorageError':'scopeLocalModeHelp')}</p>}
+        <PrivacyPolicyLink locale={locale} recipients={assistant.status?.qaOnly?[]:assistant.status?.recipients}/>
+        <div className="sc-ai-menu-providers">
+        <h3>{p('providerTitle')}</h3><p className="sc-muted">{p('providerNote')}</p>
+        <details ref={syllabusDisclosure} className="sc-ai-menu-provider">
+          <summary>{p('syllabus')}<span className="sc-ai-menu-state">{syllabusAvailable}</span></summary>
+          {!assistant.scopeLocal&&assistant.localOnly&&<p role="status">{a('offlineLocalMode')}</p>}
+          {(showEditor || messages && assistant.status?.consent.hasUnrevoked) && <AssistantPanel value={assistant} locale={locale} auto={autoCandidate && slot.current?.autoProbe?.enabled===true}
+            autoAvailable={autoBuild} onChooseLocal={chooseLocalAnswerMode} locked={privacyModeLocked} hideModeControls/>}
+          {!assistant.status?.qaOnly && assistant.active && selectedReady && assistant.selectedDoc?.status==='ready' && assistant.status?.recipients.length>0 &&
+            <p className="sc-assistant-dispatch" dir="auto">{a('dispatch')}{' '}
+              {assistant.status.recipients.map(({provider,operator})=>providerLabel[provider]+' · '+operator).join(' → ')}</p>}
+        </details>
         {geminiPrivacyEnabled && <GeminiPrivacy client={client} locale={locale}
-          wireEnabled={geminiMainEnabled && !assistant.status?.qaOnly && autoCandidate && slot.current?.autoProbe?.enabled===true}
+          wireEnabled={geminiMainEnabled && !assistant.scopeLocal && !assistant.status?.qaOnly && autoCandidate && slot.current?.autoProbe?.enabled===true}
           locked={!showEditor || assistant.localOnly || composerLocked || retrying}
           draftLocked={submitBlocked || retrying || !!pending || !!question.trim()}
           onChooseQuestion={value => {
-            if (assistant.status?.qaOnly || explicitFull || !autoCandidate || slot.current?.autoProbe?.enabled!==true ||
+            if (!canShareNow() || assistant.status?.qaOnly || explicitFull || !autoCandidate || slot.current?.autoProbe?.enabled!==true ||
                 !slot.current || slot.current.intent || slot.current.text?.trim() || submitBlocked || retrying) return
             editQuestion(value);setSheet('')
             requestAnimationFrame(()=>questionField.current?.focus())
           }}/>}
-        {!assistant.status?.qaOnly && assistant.active && selectedReady && assistant.selectedDoc?.status==='ready' && assistant.status?.recipients.length>0 &&
-          <p className="sc-assistant-dispatch" dir="auto">
-            {a('dispatch')}{' '}
-            {assistant.status.recipients.map(({provider,operator})=>providerLabel[provider]+' · '+operator).join(' → ')}
-          </p>}
-        {publicAxForgePrivacyEnabled && active && <AxForgePrivacyPanel key={active} client={client} thread={active} locale={locale}/>}
-        {showEditor && publicAxForgeEnabled && active && <AxForgePublicPanel key={active} client={client} thread={active}
+        {axControls&&<details ref={axDisclosure} className="sc-ai-menu-provider" key={'ax:'+active} onToggle={event=>{
+          if (event.target===event.currentTarget && !event.currentTarget.open)
+            event.currentTarget.querySelectorAll(':scope > details[open]').forEach(disclosure=>{disclosure.open=false})
+        }}>
+        <summary>AxForge<span className="sc-ai-menu-state">{p('axScope')}</span></summary>
+        {publicAxForgePrivacyEnabled && <AxForgePrivacyPanel key={'privacy:'+active} client={client} thread={active} locale={locale} accordionName={'ax-controls-'+active}/>}
+        {showEditor && publicAxForgeEnabled && <AxForgePublicPanel key={'public:'+active} client={client} thread={active} accordionName={'ax-controls-'+active}
+          lazyOffer separateWithdrawal={publicAxForgePrivacyEnabled}
           readyDocuments={ready}
           selectedDocumentId={selectedReady && assistant.selectedDoc?.status==='ready' ? assistant.selectedDoc.id : null}
-          locale={locale} locked={composerLocked || retrying}
+          locale={locale} locked={composerLocked || retrying || assistant.scopeLocal}
+          canShareNow={canShareNow}
           renderSource={(citation,index)=><VerifiedSource client={client} citation={citation} t={t} number={index+1}
             documentTitle={titles.get(citation.document_id)} modal onDenied={()=>deny('denied')}/>}
           onReceipt={async (operation, receipt, signal)=>{
@@ -1392,12 +1499,14 @@ export function CourseChat({client, courseId, requested, t, locale, draftRef, ma
             remember(verified.rows,active)
             return true
           }} />}
+        </details>}
         {showEditor && <>
-            {!assistant.active && upload && <Usage client={client} t={t} sending={sending}/>}
+            {!assistant.active && upload && <details><summary>{p('legacyBudget')}</summary>
+              <Usage client={client} t={t} sending={sending}/></details>}
             <GroqPrivacy client={client} locale={locale} courseId={courseId} readyVersion={readyVersion} localOnly={assistant.status?.qaOnly===true} visible={sheet==='settings'}
-              draftLocked={composerLocked || retrying || !!pending || !!question.trim() || explicitFull || autoHydrating || autoReadbackFailed || assistant.checking}
+              draftLocked={assistant.scopeLocal || composerLocked || retrying || !!pending || !!question.trim() || explicitFull || autoHydrating || autoReadbackFailed || assistant.checking}
               onChooseQuestion={value => {
-                if (!slot.current || slot.current.intent || slot.current.text?.trim() ||
+                if (!canShareNow() || !slot.current || slot.current.intent || slot.current.text?.trim() ||
                     explicitFull || composerLocked || retrying || autoHydrating || autoReadbackFailed ||
                     assistant.checking || locale!=='en' || value!==ordinaryGroqHelpQuestion || assistant.status?.qaOnly) return
                 editQuestion(value)
@@ -1407,6 +1516,19 @@ export function CourseChat({client, courseId, requested, t, locale, draftRef, ma
                 requestAnimationFrame(()=>questionField.current?.focus())
               }}/>
         </>}
+        </div>
+        <Action href="/app/settings#ai-privacy" onClick={event=>{
+          if(event.metaKey||event.ctrlKey||event.shiftKey||event.altKey)return
+          event.preventDefault();setSheet('');navigate('/app/settings#ai-privacy')
+        }}>{v('accountAIPrivacy')}</Action>
+        {!assistant.status && !assistant.checking && <p role="status">{v('unknownDetail')}</p>}
+        {showEditor && autoBuild && <details className="sc-v3-mode-guide">
+          <summary>{a('answerModesGuide')}</summary>
+          <p><strong>{a('autoAnswerMode')}:</strong> {a(autoModeHelp)}</p>
+          <p><strong>{a('fullAnswerMode')}:</strong> {a('fullAnswerModeHelp')}</p>
+        </details>}
+        <Action disabled={assistant.checking || assistant.write.pending || sending} onClick={assistant.recheck}>{v('refresh')}</Action>
+        <AiBudgetDetails value={assistant} locale={locale}/>
       </div>
     </ChatSheet>
   </div>

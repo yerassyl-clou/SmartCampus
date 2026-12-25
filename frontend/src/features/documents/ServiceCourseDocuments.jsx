@@ -4,6 +4,9 @@ import {Glyph} from '../../app/Glyph.jsx'
 import { Action, Card, Loading, MoreActions } from '../../app/components.jsx'
 import { requireWorkspaceUuid } from '../auth/verifiedWorkspace.js'
 import { formatDemoDate } from '../demo/syntheticReplay.js'
+import { isCalendarDate } from '../../lib/deadlines.js'
+import PartialOcrLookup,{partialLookupLabel} from './PartialOcrLookup.jsx'
+import {partialCoverage,validPartialReceipt} from './partialOcrContract.js'
 
 async function pages(read, parse, signal) {
   const seen = new Set()
@@ -36,29 +39,20 @@ function excerpt(row) {
 }
 
 function parseCandidate(row, courseId, documentIds) {
-  if (row?.course_id !== courseId || typeof row.literal !== 'string' ||
+  if (row?.course_id !== courseId || typeof row.literal !== 'string' || !row.literal.trim() ||
       typeof row.title !== 'string' || (row.date !== null &&
-        (typeof row.date !== 'string' || !/^\d{4}-\d{2}-\d{2}$/.test(row.date)))) {
+        !isCalendarDate(row.date))) {
     throw new Error('Invalid deadline candidate')
   }
   const source = excerpt(row.source)
   if (!documentIds.has(source.document_id)) throw new Error('Unknown candidate document')
+  // The server-supplied literal must appear verbatim in the same source.
+  // Do not normalize whitespace: the literal may span exact line breaks.
+  if (!source.quote.includes(row.literal)) throw new Error('Candidate source mismatch')
   return { ...row, id: requireWorkspaceUuid(row.id), source }
 }
 
-// Partial PDF excerpts are not ordinary source/citation DTOs. A mixed
-// deployment must not reinterpret them as complete course or AI evidence.
-function partialCoverage(value) {
-  const pages = value?.missing_pages, total = value?.page_count
-  if (!Number.isSafeInteger(total) || total < 2 || total > 500 ||
-      !Array.isArray(pages) || pages.length < 1 || pages.length >= total ||
-      pages.some((v,i) => !Number.isSafeInteger(v) || v < 1 || v > total || (i > 0 && pages[i-1] >= v))) {
-    throw new Error('Invalid partial OCR coverage')
-  }
-  return {page_count:total,missing_pages:pages}
-}
-
-function PartialDocumentExcerpts({client,row,t,denied}) {
+function PartialDocumentExcerpts({client,row,t,denied,onSelected}) {
   const [open,setOpen] = useState(false)
   const [offset,setOffset] = useState(0)
   const [request,setRequest] = useState(null)
@@ -94,6 +88,7 @@ function PartialDocumentExcerpts({client,row,t,denied}) {
   const current = request?.offset===offset && request?.coverage===coverage ? request : null
   return <details className="sc-partial-excerpts" onToggle={event=>{
     setOpen(event.currentTarget.open)
+    if(event.currentTarget.open)onSelected?.()
     if (!event.currentTarget.open) setRequest(null)
   }}>
     <summary>{t('partialOcrExcerpts')}</summary>
@@ -140,6 +135,7 @@ function CandidateSuggestions({client, courseId, documents, decided, locale, t, 
   const items = current.items.filter(row=>!decided.has(row.id))
   return items.length > 0 && <section className="sc-work-result">
   <h3>{t('suggestions')}</h3>
+  <p className="sc-muted">{t('candidateDateOnly')}</p>
   <ul className="sc-work-list">
     {items.map(row => <li key={row.id}>
       <strong>{row.title}</strong>
@@ -162,7 +158,7 @@ function CandidateSuggestions({client, courseId, documents, decided, locale, t, 
 }
 
 export default function ServiceCourseDocuments({
-  active, client, courseId, locale, t, upload, ask, hasHistory, revision, denied, perform, openSource, openMutation, updateDeadline, documentRemoved, documentDeclared, pending, onMaterials,
+  active, client, courseId, locale, t, upload, ask, hasHistory, revision, denied, perform, openSource, openMutation, updateDeadline, documentRemoved, documentDeclared, pending, onMaterials, partialOwner, partialThread,
 }) {
   const draft = useUploadDraft()
   const [snapshot, setSnapshot] = useState(null)
@@ -170,6 +166,54 @@ export default function ServiceCourseDocuments({
   const [problem, setProblem] = useState('')
   const [decided,setDecided] = useState(()=>new Set())
   const generation = revision + ':' + attempt
+  // Reupload/added/deleted inventory creates a new explicit selection.
+  // Status polls of the same unrelated IDs do not discard a valid lookup.
+  const inventoryKey=snapshot?.documents.map(row=>row.id).sort().join(',')
+  const [partialSelection,setPartialSelection]=useState(null)
+  const [invalidPartial,setInvalidPartial]=useState(()=>new Map())
+  const partialOpener=useRef(null),materialsHeading=useRef(null),citationRefresh=useRef(null)
+  const pt=key=>partialLookupLabel(locale,key)
+  function partialSource(row){
+    if(row?.status!=='failed'||!/\.pdf$/i.test(row.title)||!validPartialReceipt(row.partial_ocr?.receipt))return null
+    let owner,course
+    try{owner=requireWorkspaceUuid(partialOwner);course=requireWorkspaceUuid(courseId)}catch{return null}
+    const coverage=row.partial_ocr
+    const sourceKey=JSON.stringify([owner,course,row.id,row.version,row.title,coverage.receipt,coverage.page_count,coverage.missing_pages])
+    return {id:row.id,title:row.title,...coverage,sourceKey}
+  }
+  function partialScope(row){
+    if(!active||pending||problem||snapshot?.generation!==generation)return null
+    const source=partialSource(row);if(!source)return null
+    let thread
+    try{thread=partialThread===null?null:requireWorkspaceUuid(partialThread)}catch{return null}
+    return {...source,viewKey:JSON.stringify([source.sourceKey,thread,generation,inventoryKey])}
+  }
+  const selectedPartial=partialSelection&&snapshot?.documents.map(partialScope).find(scope=>scope?.viewKey===partialSelection.viewKey)
+  useLayoutEffect(()=>{if(partialSelection&&!selectedPartial)setPartialSelection(null)},[partialSelection,selectedPartial])
+  function closePartial(restore=false){
+    const old=partialOpener.current
+    setPartialSelection(null);partialOpener.current=null
+    if(restore)requestAnimationFrame(()=>{
+      const refresh=old&&document.getElementById('sc-partial-refresh-'+old.id)
+      const launch=old&&document.getElementById('sc-partial-launch-'+old.id)
+      const target=old?.element?.isConnected&&!old.element.disabled?old.element:launch||refresh||materialsHeading.current
+      if(target?.isConnected&&target.getClientRects().length)target.focus()
+    })
+  }
+  function launchPartial(event,scope){
+    if(!scope||invalidPartial.has(scope.sourceKey))return
+    partialOpener.current={element:event.currentTarget,id:scope.id}
+    setPartialSelection(scope)
+  }
+  function refreshPartial(scope){
+    // A selector revision can invalidate a citation while the retained PDF
+    // receipt itself is still current. Only an explicit successful fresh
+    // inventory read can authorize another *new* lookup in that case.
+    citationRefresh.current=scope&&invalidPartial.get(scope.sourceKey)==='citation_unavailable'
+      ?{key:scope.sourceKey,generation:revision+':'+(attempt+1)}:null
+    closePartial(false);setAttempt(value=>value+1)
+    requestAnimationFrame(()=>{if(materialsHeading.current?.getClientRects().length)materialsHeading.current.focus()})
+  }
 
   useEffect(() => {
     const controller = new AbortController()
@@ -205,6 +249,14 @@ export default function ServiceCourseDocuments({
       const paused = processing && remaining-- <= 0
       onMaterials({documents,paused})
       setSnapshot({documents,paused,generation})
+      const retry=citationRefresh.current
+      if(retry?.generation===generation){
+        citationRefresh.current=null
+        if(documents.some(row=>partialSource(row)?.sourceKey===retry.key))setInvalidPartial(previous=>{
+          if(previous.get(retry.key)!=='citation_unavailable')return previous
+          const next=new Map(previous);next.delete(retry.key);return next
+        })
+      }
       if (processing && !paused) {
         timer = setTimeout(() => load().catch(failed), interval)
         interval = Math.min(interval + 600, 4500)
@@ -228,6 +280,7 @@ export default function ServiceCourseDocuments({
   }, [active])
 
   async function showSource(event, documentId, original) {
+    closePartial(false)
     const view = reader.current
     if (!view || view.signal.aborted) return
     const trigger = event.currentTarget
@@ -246,6 +299,7 @@ export default function ServiceCourseDocuments({
   }
 
   function remove(event,row) {
+    closePartial(false)
     openMutation(event, 'delete-document:' + row.id, {
       title:t('deleteDoc'), text:row.title + ' · ' + t('confirmServiceDoc'), action:t('deleteDoc'),
     }, () => null, (_, options) => client.deleteDocument(row.id,options), data => {
@@ -256,6 +310,7 @@ export default function ServiceCourseDocuments({
   }
 
   function declare(event,row) {
+    closePartial(false)
     openMutation(event,'declare-syllabus:'+row.id,{
       title:t('declareSyllabus'),text:row.title+' · '+t('confirmSyllabus'),action:t('declareSyllabus'),
     },()=>({syllabus:true}),(_,options)=>client.declareSyllabus(row.id,options),data=>{
@@ -267,9 +322,12 @@ export default function ServiceCourseDocuments({
   }
 
   function decide(event, row, confirm) {
+    closePartial(false)
     const action = confirm ? 'confirm' : 'reject'
     openMutation(event, action + ':' + row.id, {
-      title: t(action), text: row.title, action: t(action),
+      title: t(action), text: confirm ?
+        row.title + ' · ' + formatDemoDate(row.date, locale) + '. ' + t('candidateDateOnly') : row.title,
+      action: t(action),
     }, () => null, (_, options) => confirm ? client.confirmCandidate(row.id, options)
       : client.rejectCandidate(row.id, options), data => {
       if (confirm) updateDeadline(data)
@@ -285,8 +343,8 @@ export default function ServiceCourseDocuments({
     (snapshot.paused || !snapshot.documents.some(row=>row.status==='processing'))
   return <Card className="sc-work-pane" id="documents">
     <div className="sc-heading">
-      <h2>{t('documents')}{snapshot && ' (' + count + ')'}</h2>
-      {!!count && !draft.file && !draft.problem && <Action aria-expanded={!!adding} onClick={()=>draft.setExpanded(!adding)}>
+      <h2 ref={materialsHeading} tabIndex={-1}>{t('documents')}{snapshot && ' (' + count + ')'}</h2>
+      {!!count && !draft.file && !draft.problem && <Action aria-expanded={!!adding} onClick={()=>{closePartial(false);draft.setExpanded(!adding)}}>
         <Glyph n="plus"/>{t(adding?'cancel':'addMaterial')}
       </Action>}
     </div>
@@ -294,13 +352,16 @@ export default function ServiceCourseDocuments({
     {ready && !hasHistory && !adding && <div className="sc-ready" role="status">
       <Glyph n="check"/>{t('ready')}<Action onClick={ask}>{t('askNow')}</Action>
     </div>}
-    {snapshot?.paused && <Action onClick={()=>setAttempt(n=>n+1)}>{t('refreshDocs')}</Action>}
+    {snapshot?.paused && <Action onClick={()=>{closePartial(false);setAttempt(n=>n+1)}}>{t('refreshDocs')}</Action>}
     {problem && <p role="alert" className="sc-error">{t(problem)}</p>}
     {!snapshot && !problem && <Loading>{t('loading')}</Loading>}
     {problem === 'serviceDocumentsError' && <Action onClick={() => setAttempt(value => value + 1)}>{t('retry')}</Action>}
     {snapshot && <>
       <ul className="sc-work-list">
-        {snapshot.documents.map(row => <li key={row.id}>
+        {snapshot.documents.map(row => {
+          const scope=partialScope(row),selected=!!scope&&selectedPartial?.viewKey===scope.viewKey
+          const blocked=scope&&invalidPartial.get(scope.sourceKey)
+          return <li key={row.id}>
           <div><small className="sc-file-type">{/\.(pdf|docx)$/i.exec(row.title)?.[1].toUpperCase() ?? t('serviceDocument')}</small>
             <strong dir="auto">{row.title}</strong>
             {row.is_syllabus!==undefined && <small className="sc-muted">{t(row.is_syllabus?'syllabusType':'materialType')}</small>}</div>
@@ -317,9 +378,20 @@ export default function ServiceCourseDocuments({
           </div>
           {row.partial_ocr && <div className="sc-partial-ocr">
             <p>{t('partialOcrMissing')}: {row.partial_ocr.missing_pages.join(', ')}. {t('partialOcrUnavailable')}</p>
-            {active && <PartialDocumentExcerpts {...{client,row,t,denied}}/>}
+            {active&&!selectedPartial && <PartialDocumentExcerpts {...{client,row,t,denied}} onSelected={()=>closePartial(false)}/>}
+            {scope&&!blocked&&<Action id={'sc-partial-launch-'+scope.id} className="sc-partial-launch" aria-expanded={selected}
+              onClick={event=>selected?closePartial(true):launchPartial(event,scope)}>
+              {pt('launch')}</Action>}
+            {scope&&blocked&&!selected&&<div className="sc-partial-invalid">
+              <p role="status">{pt(blocked)}</p>
+              {blocked!=='citation_unavailable'&&<p>{pt('blockedVersion')}</p>}
+              <Action id={'sc-partial-refresh-'+scope.id} onClick={()=>refreshPartial(scope)}>{pt('refresh')}</Action>
+            </div>}
+            {selected&&<PartialOcrLookup key={scope.viewKey} {...{client,courseId,scope,locale,denied}}
+              onClose={closePartial} onRefresh={()=>refreshPartial(scope)}
+              onInvalidated={kind=>setInvalidPartial(previous=>new Map(previous).set(scope.sourceKey,kind))}/>}
           </div>}
-        </li>)}
+        </li>})}
       </ul>
       {candidatesReady && <CandidateSuggestions documents={snapshot.documents}
         {...{client,courseId,decided,locale,t,denied,pending,showSource,decide}}/>}

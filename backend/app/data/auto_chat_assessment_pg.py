@@ -67,6 +67,12 @@ _WEEK = re.compile(
     r"|(?:какая )?тема недели (?P<ru>[0-9]{1,2})"
     r"|(?P<kk>[0-9]{1,2})[- ]аптаның тақырыбы қандай)", re.I,
 )
+# Exact one-field arithmetic/point-distribution frames within the already
+# recognized natural grading grammar. Advice, criteria, whole assessment
+# systems and compound requests are deliberately not part of this set.
+_WEIGHT_CALCULATION = re.compile(r"(?:how is (?:the )?(?:final |overall )?grade calculated"
+    r"|как рассчитывается (?:итоговая |финальная |общая )?оценка"
+    r"|балл(?:дар)? қалай (?:есептеледі|бөлінеді))", re.I)
 _CLAUSES = re.compile(
     r"[?;!\n]+|(?:,|\s+and|\s+и|\s+және)\s+(?=what\b|how\b|who\b|which\b|"
     r"что\b|как\b|сколько\b|кто\b|какая\b|қанша\b|қандай\b)", re.I,
@@ -291,11 +297,15 @@ def _common_local_rescue(intent,source,rows,course_title):
     if scope is None or source_conflict(source,local_prefix=True):
         return None
     requested=(intent.topic,)
-    result,covered=local_natural_answer(source,NaturalIntent(requested),intent.language,course_title=course_title)
+    incomplete=set()
+    result,covered=local_natural_answer(source,NaturalIntent(requested),intent.language,
+                                        course_title=course_title,incomplete_fields=incomplete)
     if covered!=requested or not _verified_local(result,rows,source=source,scope_end=scope):
         return None
     return LocalAssessment("partial",source.document_id,requested=requested,
-                           covered=covered,result=result,rows=rows,overview_scoped=True)
+                           covered=tuple(f for f in covered if f not in incomplete),
+                           missing=tuple(f for f in requested if f in incomplete),
+                           result=result,rows=rows,overview_scoped=True)
 
 
 def _common_assessment(intent, selected, source, rows, body, *, db=None, actor=None, active=None):
@@ -310,6 +320,12 @@ def _common_assessment(intent, selected, source, rows, body, *, db=None, actor=N
         # admission remains blocked exactly as before; only a fresh
         # independently scoped local answer may be published.
         if local:=_common_local_rescue(intent,source,rows,active["course_title"] if active is not None else ""):
+            return local
+    if intent.topic=="grading" and not proof.complete and proof.state not in {"legacy","conflict"}:
+        # A positively headed, literal but incomplete set of percentages is
+        # useful first-party evidence, not a reason to call another sender.
+        local=_common_local_rescue(intent,source,rows,active["course_title"] if active is not None else "")
+        if local is not None and "grading" in local.missing:
             return local
     if proof.state == "unproved" and intent.topic == "overview":
         from .assistant_local_fallback import exact_generic_overview_request
@@ -416,9 +432,19 @@ def _natural_assessment(db,actor,active,selected,source,rows,body,clean,locale,r
     if source_conflict(source,local_prefix=True) or scope is None:
         return LocalAssessment("conflict",document)
     requested=intent.fields+(("other",) if intent.unknown or not intent.fields else ())
-    result,covered=local_natural_answer(source,intent,locale,course_title=active["course_title"])
+    incomplete=set();complete_percent=set()
+    result,covered=local_natural_answer(source,intent,locale,course_title=active["course_title"],
+                                        incomplete_fields=incomplete,complete_percent_fields=complete_percent)
     if not _verified_local(result,rows,source=source,scope_end=scope):
         result,covered=None,()
+    if result and incomplete:
+        # Only the new independently verified incomplete percentage/table
+        # evidence takes this local-only branch. Never turn its field into
+        # a complete claim or an external-admission signal.
+        proved=tuple(f for f in covered if f not in incomplete)
+        return LocalAssessment("partial",document,requested=requested,covered=proved,
+                               missing=tuple(f for f in requested if f not in proved),
+                               result=result,rows=rows,overview_scoped=True)
     # The typed plan already understands ordinary phrasing that a natural
     # alias may not. Preserve independently scoped non-grading typed facts
     # (e.g. credits) before broad unknown. A new generic grading fallback
@@ -451,7 +477,14 @@ def _natural_assessment(db,actor,active,selected,source,rows,body,clean,locale,r
     # provider path and all current consent/scope/budget checks.
     if (result and intent.fields in {("grading",),("topics",),("assignments",)}
             and covered==intent.fields and not intent.unknown):
-        return LocalAssessment("partial",document,requested=requested,covered=covered,
+        # A positively proved complete percentage sum answers the narrowly
+        # requested calculation/distribution, not eligibility, rubric or
+        # the whole assessment policy. This branch was already local-only:
+        # keep its unchanged no-fingerprint/no-egress decision.
+        complete=(requested==("grading",) and "grading" in complete_percent
+                  and not body.include_recent_context and not request.target
+                  and _WEIGHT_CALCULATION.fullmatch(clean.strip(" ?.!")) is not None)
+        return LocalAssessment("complete" if complete else "partial",document,requested=requested,covered=covered,
                                result=result,rows=rows,overview_scoped=True)
     # A conversational request asking what this course covers/teaches is
     # satisfied for now by a positively scoped, directly quoted description.
@@ -569,6 +602,15 @@ def evaluate_local(db, actor, active, body):
             and not coverage.missing):
         return LocalAssessment("complete", document, requested=request.fields, covered=coverage.covered,
                                result=typed, rows=rows)
+    if (required==("grading",) and selected["is_syllabus"] and source.coverage=="manifest_verified"
+            and not body.include_recent_context and not request.target and clean==body.question):
+        # Exact single grading queries bypass the natural-intent path above.
+        # Preserve the SAME narrow verified partial evidence rather than
+        # treating an incomplete published set as an external-only miss.
+        from ..services.assistant.auto_common_intents import CommonIntent
+        local=_common_local_rescue(CommonIntent("grading",locale,False),source,rows,active["course_title"])
+        if local is not None and "grading" in local.missing:
+            return local
     if not safe and is_overview:
         if (explicit_overview or exact_generic) and not request.target:
             # R4 literal rescue only, never loose lexical hits for a

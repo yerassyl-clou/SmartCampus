@@ -1,0 +1,55 @@
+.sc-ai-policy-link { display:grid; gap:5px; margin-block:10px; min-width:0 }
+.sc-ai-policy-link > a { color:var(--sc-accent); text-decoration:underline; text-underline-offset:4px; font-weight:650; min-height:44px; display:inline-flex; align-items:center; justify-self:start; overflow-wrap:anywhere }
+.sc-ai-policy-link > small { line-height:1.45; display:block }
+.sc-ai-mode-choice { min-width:0; margin:0 0 12px; padding:0; border:0 }
+.sc-ai-mode-choice legend { font-size:1rem; font-weight:680; margin-block:0 10px; line-height:1.3 }
+.sc-ai-mode-choice .sc-ai-mode-option { display:flex; align-items:flex-start; gap:12px; border:1px solid var(--sc-line);
+  background:var(--sc-surface); border-radius:12px; padding:12px; margin:0 0 8px; min-height:44px; cursor:pointer; overflow-wrap:anywhere }
+.sc-ai-mode-choice .sc-ai-mode-option:has(input:checked) { border-color:var(--sc-accent); background:var(--sc-tint) }
+.sc-ai-mode-choice .sc-ai-mode-option:has(input:focus-visible) { outline:3px solid var(--sc-focus); outline-offset:2px }
+.sc-ai-mode-choice .sc-ai-mode-option:has(input:disabled) { cursor:default }
+.sc-ai-mode-choice .sc-ai-mode-option:has(input:disabled:not(:checked)) { opacity:.72 }
+.sc-ai-mode-choice input[type=radio] { width:20px; height:20px; flex:none; margin:2px 0 0; accent-color:var(--sc-accent) }
+.sc-ai-mode-option strong,.sc-ai-mode-option small { display:block; line-height:1.4 }
+.sc-ai-mode-option small { margin-top:3px }
+.sc-ai-mode-choice p { margin:0; line-height:1.45; font-size:14px }
+.sc-ai-menu-providers { display:grid; gap:8px; margin-block:12px; min-width:0 }
+.sc-ai-menu-providers > h3 { margin:0; font-size:1.05rem }
+.sc-ai-menu-providers > p { margin:0; font-size:.875rem }
+.sc-ai-menu-providers > details,.sc-ai-menu-provider { padding:0 12px; border:1px solid var(--sc-line); border-radius:12px; background:var(--sc-surface); min-width:0; overflow-wrap:anywhere }
+.sc-ai-menu-providers > details > summary,.sc-ai-menu-provider > summary { min-height:44px; font-size:.94rem; line-height:1.4; font-weight:650; cursor:pointer }
+.sc-ai-menu-provider > summary .sc-ai-menu-state { display:block; margin-inline-start:1.15em; font-weight:500; color:var(--sc-muted); font-size:.8rem }
+.sc-ai-menu-providers > details[open],.sc-ai-menu-provider[open] { padding-bottom:12px }
+.sc-ai-menu-provider[open] > summary { border-bottom:1px solid var(--sc-line); margin-bottom:10px }
+.sc-ai-menu-provider .sc-assistant-panel { border:0!important; max-height:none!important; overflow:visible!important; margin:0; padding:0!important }
+.sc-ai-menu-provider .sc-assistant-dispatch { margin:0; font-size:.875rem }
+.sc-ai-menu-provider > details { padding:0 8px; border:1px solid var(--sc-line); border-radius:8px; margin-block:8px }
+.sc-ai-menu-provider > details[open] { padding-bottom:8px }
+.sc-ai-menu-providers :is(button,select,summary) { min-height:44px; max-width:100% }
+.sc-ai-menu-providers .sc-action { white-space:normal; overflow-wrap:anywhere; text-align:start }
+.sc-ai-policy-dialog { margin:auto; width:min(750px,calc(100vw - 24px)); max-height:min(88dvh,850px); max-width:none; padding:0;
+  border:1px solid var(--sc-line); background:var(--sc-surface); color:var(--sc-ink); border-radius:18px; overflow:hidden; min-width:0 }
+.sc-ai-policy-dialog[open] { display:flex; flex-direction:column }
+.sc-ai-policy-dialog::backdrop { background:#081e1c85 }
+.sc-ai-policy-header { display:flex; align-items:center; justify-content:space-between; gap:12px; padding:14px 18px; border-bottom:1px solid var(--sc-line); flex:none }
+.sc-ai-policy-header h2 { margin:0; font-size:1.18rem; line-height:1.3; overflow-wrap:anywhere }
+.sc-ai-policy-header button { min-width:44px; min-height:44px }
+.sc-ai-policy-body { overflow:auto; min-height:0; padding:16px 18px 22px; line-height:1.55; font-size:15px; overflow-wrap:anywhere }
+.sc-ai-policy-body section+section { border-top:1px solid var(--sc-line); padding-top:16px; margin-top:16px }
+.sc-ai-policy-body h3 { font-size:1.05rem; margin:0 0 .75rem; line-height:1.3 }
+.sc-ai-policy-body p { margin:.55rem 0 .8rem }
+.sc-ai-policy-callout { background:var(--sc-tint); padding:12px; border-radius:10px }
+.sc-ai-policy-providers { margin:0 }
+.sc-ai-policy-providers > div { padding:10px 0; border-bottom:1px solid var(--sc-line) }
+.sc-ai-policy-providers dt { font-weight:680; color:var(--sc-ink) }
+.sc-ai-policy-providers dd { margin:.25rem 0 0 }
+.sc-settings .sc-ai-privacy-center .sc-ai-recipient > details > summary { min-height:44px; line-height:1.35; cursor:pointer; font-size:1rem; padding:.25rem 0 }
+.sc-settings .sc-ai-recipient > details > summary > span:first-child { font-weight:680 }
+.sc-settings .sc-ai-recipient > details > summary .sc-ai-consent-state { margin:.35rem 0 0 1rem; font-size:.8rem; font-weight:500 }
+.sc-settings .sc-ai-recipient > details[open] > summary { border-bottom:1px solid var(--sc-line); padding-bottom:.65rem }
+.sc-settings .sc-ai-recipient-body { padding-top:.5rem; min-width:0 }
+@media(min-width:960px){.sc-settings .sc-ai-privacy-grid { grid-template-columns:repeat(2,minmax(0,1fr)); align-items:start }}
+@media(max-width:600px){
+  .sc-ai-policy-dialog { width:100%; max-height:94dvh; inset:auto 0 0; margin:0; border-radius:18px 18px 0 0 }
+  .sc-ai-policy-header,.sc-ai-policy-body { padding-inline:14px }
+}
