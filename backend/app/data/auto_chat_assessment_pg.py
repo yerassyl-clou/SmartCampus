@@ -194,11 +194,13 @@ def _broad_source_clear(source,course_title):
     from ..services.assistant.local_natural_answer import source_conflict,broad_identity_clear
     from ..services.assistant.local_focus import _current_scope
     from ..services.assistant.local_explicit_paragraph_grade import native_explicit_grade_prefix_conflict
+    from ..services.assistant.local_legacy_grade_shape import recognizable_legacy_grade_layout
     # Whole native manifest and actual source identity, not the local
     # front-matter/schedule boundary length. Retain the explicit native
     # ambiguous grade prefix guard already reviewed on mixed-document cases.
     return (source.coverage=="manifest_verified" and _current_scope(source) is not None
             and not source_conflict(source) and not native_explicit_grade_prefix_conflict(source)
+            and not recognizable_legacy_grade_layout(source)
             and broad_identity_clear(source,course_title))
 
 

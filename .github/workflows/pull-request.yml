@@ -245,6 +245,7 @@ jobs:
               "test_native_s16_exam_weight_suffix_veto": 4,
               "test_native_legacy_pdf_incomplete_layout_no_broad_child": 4,
               "test_native_legacy_pdf_no_new_historical_or_named_foreign_grant": 4,
+              "test_native_legacy_unclassified_percentage_question_no_wire": 2,
               "test_native_compose_ambiguous_source_never_resolves_sender": 1,
               "test_native_positive_scope_foreign_heading_zero_child_and_no_foreign_claim": 4,
           }

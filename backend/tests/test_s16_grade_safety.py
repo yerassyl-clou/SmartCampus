@@ -238,3 +238,18 @@ def test_native_s16_closed_course_criteria_does_not_reopen_scope(monkeypatch,sta
     assert receipt["state"] in ("needs_input","rejected") and receipt["route"]=="none"
     assert not _history(stage) and observed and not observed[-1].external_eligible
     _empty_wire(stage)
+
+
+@pytest.mark.parametrize("chunks",(NATIVE,OCR),ids=("native","ocr"))
+def test_native_legacy_unclassified_percentage_question_no_wire(monkeypatch,stage,chunks):
+    from backend.tests.test_auto_natural import _cf_consent
+    from backend.app.services.assistant.local_natural_intents import natural_intent
+    question="What percentage does each component contribute?"
+    assert not natural_intent(question,LEGACY_TITLE).fields
+    body="Students compare the assessment weights awarded in 2019."
+    _persist_layout(stage,tuple((loc,text.replace(BODY,body)) for loc,text in chunks))
+    observed=_configured(monkeypatch);_cf_consent(stage)
+    receipt=_send(stage,"en",question,local_only=False,include_recent_context=True)
+    assert (receipt["state"],receipt["route"],receipt["budget"])==("needs_input","none","none")
+    assert observed and all(not a.external_eligible and a.source_fingerprint is None for a in observed)
+    assert not _history(stage);_empty_wire(stage)
