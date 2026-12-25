@@ -14,6 +14,8 @@ const documentSyllabusPath = '/documents/' + uuidSegment + '/syllabus'
 const documentSyllabusPattern = new RegExp('^' + documentSyllabusPath + '$')
 const documentPartialSourcePath = '/documents/' + uuidSegment + '/partial-source'
 const documentPartialSourcePattern = new RegExp('^' + documentPartialSourcePath + '$')
+const partialLookupPath = '/courses/' + uuidSegment + '/documents/' + uuidSegment + '/(?:partial-search|partial-citation)'
+const partialLookupPattern = new RegExp('^' + partialLookupPath + '$')
 const assistantLocalExcerptPath = '/threads/' + uuidSegment + '/assistant/local-excerpt'
 
 const autoTurnPath = '/threads/' + uuidSegment + '/turns'
@@ -80,6 +82,7 @@ const routes = [
   [documentSyllabusPath, ['PATCH']],
   ['/documents/' + uuidSegment + '/source', ['GET']],
   [documentPartialSourcePath, ['GET']],
+  [partialLookupPath, ['POST']],
   ['/documents/' + uuidSegment + '/(finalize|retry)', ['POST']],
   ['/candidates/' + uuidSegment + '/(confirm|reject)', ['POST']],
   ['/threads/' + uuidSegment + '/messages', ['GET', 'POST']],
@@ -95,7 +98,7 @@ function requireOwnedPath(method, path) {
       !/^\?offset=(?:0|[1-9][0-9]?|[1-4][0-9]{2})$/.test(path.slice(pathname.length))) {
     throw new WorkspaceApiError('invalid-input')
   }
-  if (pathname !== path && (pathname.startsWith('/assistant/') || pathname.endsWith('/assistant/messages') ||
+  if (pathname !== path && (partialLookupPattern.test(pathname) || pathname.startsWith('/assistant/') || pathname.endsWith('/assistant/messages') ||
       pathname.endsWith('/assistant/local-answer') || pathname.endsWith('/assistant/local-excerpt') ||
       pathname.includes('/assistant/public-material') || pathname==='/chat/privacy/groq' || pathname.startsWith('/_ops/phase2/') ||
       pathname.endsWith('/chat/groq-questions') || pathname.endsWith('/chat/groq-public-help') || pathname.endsWith('/chat/groq-local-excerpt') || autoTurnStatusPattern.test(pathname) || documentSyllabusPattern.test(pathname))) {

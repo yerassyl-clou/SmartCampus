@@ -60,7 +60,8 @@ export default function ServicePage({ session, authConfig, route, t, locale, sig
   const workspaceRoute = thread ? {id:'course',params:{id:route.params.courseId}} : route
   return <ServiceWorkspace route={workspaceRoute} paneRef={session.paneRef} {...{client,locale}}
     translate={t} inspectDocuments
-    documentProps={{accessToken,recheck,consentGranted,noticeVersion}}
+    documentProps={{accessToken,recheck,consentGranted,noticeVersion,
+      partialOwner:session.identity?.user,partialThread:thread ? route.params.threadId.toLowerCase() : null}}
     courseContent={(course, options) => <React.Suspense fallback={<p role="status">{t('loading')}</p>}>
       <CourseChat key={session.identity?.user} call={call} courseId={course.id} locale={locale}
         preferenceUser={session.identity?.user} draftRef={session.draftRef} requested={thread ? route.params.threadId.toLowerCase() : null} {...options}/>
