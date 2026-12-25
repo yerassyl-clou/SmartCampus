@@ -29,7 +29,7 @@ const finished={...accepted,state:'completed',error_code:null,next_action:null,
   question:null,user_message_id:user,assistant_message_id:assistant}
 
 async function fixture(page,{outcome='success',off=false,unsupported=false,first=false,consent=true,gate,
-  allowFull=false,probeFailure=false,statusGate,fullOutcome,documentTitle='One syllabus',multipleReady=false,groq=false}={}) {
+  allowFull=false,probeFailure=false,statusGate,fullOutcome,budgetFixture,documentTitle='One syllabus',multipleReady=false,groq=false}={}) {
   let created=!first, receipt, rows=[], currentConsent=consent, probeFailed=probeFailure, fullKey
   let declared=outcome!=='undeclared'
   const calls={auto:[],local:[],get:[],threads:[],external:[],consent:[],source:0,groq:[],groqReads:[],declarations:[]}
@@ -45,6 +45,7 @@ async function fixture(page,{outcome='success',off=false,unsupported=false,first
     rows=[]
   }
   const assistantStatus=()=>({
+    ...(budgetFixture?{budget:budgetFixture()}:{}),
     available:true,notice_version:'assistant-v1',used:0,daily_limit:15,
     resets_at:'2026-12-23T00:00:00+05:00',server_time:'2026-12-22T19:00:00+05:00',
     consent:{accepted:currentConsent,notice_version:currentConsent?'assistant-v1':null},
@@ -666,6 +667,48 @@ for (const outcome of ['choose-source','no-evidence']) {
     expect(calls.auto).toHaveLength(1)
     expect(calls.external).toHaveLength(0)
     expect(calls.local).toHaveLength(0)
+  })
+}
+
+const cfBudget=(overrides={})=>({version:1,provider:'cloudflare',resource:'neurons',state:'available',
+  remaining_percent:73,entitlement_units:100,accounted_units:12,held_units:15,
+  shared_burst_available:true,resets_at:'2026-12-23T00:00:00Z',...overrides})
+
+for(const width of [375,1440]){
+  test('Cloudflare personal meter in Auto and Full does not debit local questions · '+width,async({page})=>{
+    await page.setViewportSize({width,height:width===375?812:900})
+    const calls=await fixture(page,{budgetFixture:cfBudget})
+    const strip=page.locator('.sc-v3-quota-strip')
+    const meter=strip.getByRole('meter',{name:'Cloudflare personal budget'})
+    await expect(strip).toContainText('73%')
+    await expect(meter).toHaveAttribute('value','73')
+    const box=await strip.boundingBox()
+    expect(box).not.toBeNull()
+    expect(box.x+box.width).toBeLessThanOrEqual(width+1)
+    await ask(page)
+    await expect(page.getByText(localReply.text,{exact:true})).toBeVisible()
+    await expect(meter).toHaveAttribute('value','73')
+    await answerMode(page).selectOption('full')
+    await expect(meter).toHaveAttribute('value','73')
+    expect(calls.external).toHaveLength(0)
+  })
+}
+
+for(const reason of ['dormant','malformed','no-consent','limited']){
+  test('Cloudflare personal meter handles '+reason+' without fake global capacity',async({page})=>{
+    await fixture(page,{consent:reason!=='no-consent',budgetFixture:reason==='dormant'?undefined:
+      ()=>cfBudget(reason==='malformed'?{remaining_percent:-1}:reason==='limited'?{state:'limited'}:{})})
+    const strip=page.locator('.sc-v3-quota-strip')
+    if(reason==='no-consent'){await expect(strip).toHaveCount(0);return}
+    if(reason==='limited'){
+      await expect(strip.getByRole('meter')).toHaveAttribute('value','73')
+      await expect(strip).toHaveAttribute('data-state','limited')
+      await expect(strip.locator('small')).toBeVisible()
+      return
+    }
+    await expect(strip).toContainText('Balance not reported')
+    await expect(strip.getByRole('meter')).toHaveCount(0)
+    await expect(strip).not.toContainText('%')
   })
 }
 

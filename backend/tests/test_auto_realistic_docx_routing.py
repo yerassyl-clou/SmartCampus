@@ -365,3 +365,63 @@ def test_generic_typed_plan_does_not_guess_grading_units_and_preserves_other_fie
     proved=assess._natural_assessment(None,None,active,selected,source,rows,credit,q,"en",plan(q,"en"))
     assert proved.result and proved.covered==("credits",) and not proved.external_eligible
     assert any(c["quote"]=="Credits: 4" for c in proved.result["citations"])
+
+def _catalogue_docx(*, interrupt=None, description=True, preface=None, gap=False, instructor_row=None):
+    """Novel synthetic course; no originals or student records."""
+    doc=Document()
+    if preface:doc.add_paragraph(preface)
+    for text in ("Campus science school", "Syllabus", *(("",) if gap else ()), "SCI 320, Light Measurement",
+                 "(code, name of the discipline)"):
+        doc.add_paragraph(text)
+    for rows in ((("Semester", "Spring"), ("Number of Credits","3"),
+                  ("Prerequisite discipline","Foundations of Science")),
+                 (("Information on the Instructor","Contact"),(instructor_row or ("Course faculty","Office hours by appointment")))):
+        table=doc.add_table(rows=len(rows),cols=2)
+        for row,values in zip(table.rows,rows):
+            for cell,value in zip(row.cells,values):cell.text=value
+    if interrupt:doc.add_paragraph(interrupt)
+    doc.add_paragraph("Course description, objectives and learning outcomes")
+    doc.add_paragraph("Brief course description (in accordance with the educational programme passport)")
+    doc.add_paragraph("This course explores measurement of light with lenses and calibrated detectors." if description
+                      else "See the supplemental handbook.")
+    doc.add_paragraph("Appendix")
+    doc.add_paragraph("Course objectives:")
+    doc.add_paragraph("This course explores laboratory lamp calibration in controlled conditions.")
+    data=BytesIO();doc.save(data)
+    return ingest_document(data.getvalue(),"synthetic.docx",
+        "application/vnd.openxmlformats-officedocument.wordprocessingml.document")
+
+
+@pytest.mark.parametrize("question",[
+    "что проходит курс?", "привет, расскажи вкратце о курсе", "что полезного мы будем проходить"])
+def test_coded_cover_natural_turn_returns_grounded_local_without_any_external_call(stage,monkeypatch,question):
+    insert_docx(stage,_catalogue_docx())
+    monkeypatch.setenv("SMARTCAMPUS_AUTO_BROAD_CF","1")
+    monkeypatch.setattr(auto_turns,"get_assistant_service",lambda *_:pytest.fail("provider"))
+    monkeypatch.setattr(auto_broad_cf,"ask_auto_cf_only",lambda *a,**kw:pytest.fail("CF"))
+    receipt=_send(stage,"ru",question)
+    assert (receipt["state"],receipt["route"],receipt["budget"])==("completed","local","local_zero")
+    history=_history(stage)
+    assert len(history)==2 and "calibrated detectors" in history[1]["text"]
+    assert "lamp calibration" not in history[1]["text"].lower() and "instructor" not in history[1]["text"].lower()
+    cites=history[1]["citations"]
+    assert len(cites)==2 and all(c["document_id"]==str(stage[7]) for c in cites)
+    _empty_wire(stage)
+
+
+@pytest.mark.parametrize("kwargs",[
+    {"interrupt":"Prerequisite course: a different subject"},
+    {"interrupt":"Closing exercise"},
+    {"interrupt":"Appendix: additional course"},
+    {"interrupt":"Week 2: course descriptions"},
+    {"preface":"Course name: Literature of Spain"},
+    {"preface":"HIS 110, World History"},
+    {"gap":True},
+    {"instructor_row":("Subject of instruction","LIT 211, Literature of Spain")},
+    {"instructor_row":("Course name","Literature of Spain")},
+    {"interrupt":"Course title: Literature of Spain"},
+    {"description":False}])
+def test_coded_cover_fails_closed_when_section_identity_or_prose_is_unproved(kwargs):
+    from backend.app.services.assistant.local_course_root import local_root_overview_answer
+    source=source_for(_catalogue_docx(**kwargs))
+    assert local_root_overview_answer(source,"ru",FOLDER) is None

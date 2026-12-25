@@ -743,7 +743,7 @@ test('fair-share meter refreshes at the actual 05:00 Almaty reset, not only the 
       remaining_percent:next?100:73,entitlement_units:100,accounted_units:next?0:12,held_units:next?0:15,
       shared_burst_available:true,resets_at:next?'2026-12-24T00:00:00Z':'2026-12-23T00:00:00Z'},
   })})
-  const status=page.locator('.sc-v3-status')
+  const status=page.locator('.sc-v3-quota-strip')
   await expect(status).toContainText('73%')
   const before=calls.reads
   next=true

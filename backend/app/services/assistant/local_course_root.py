@@ -435,9 +435,121 @@ def _after_plain_prerequisites(source,root,index,by_id):
     return None
 
 
+
+
+_CATALOGUE_COVER = re.compile(r"(?P<code>[A-Z]{2,10}[ -]?\d{2,5}[A-Z]?)\s*[,–—]\s*(?P<name>[^\W\d_][^|;\n]{2,100})")
+_CATALOGUE_CAPTION = "(code, name of the discipline)"
+_CATALOGUE_SECTION = "course description, objectives and learning outcomes"
+_CATALOGUE_SUBJECT = re.compile(r"^(?:subject of instruction|course identifier|course of study)\s*(?:[:|–—]\s*(?P<title>.+))?$",re.I)
+
+
+def catalogue_identity_conflict(source):
+    """Negative identity check only; never supplies a remote scope or answer."""
+    # The tagged cover is early. All unrelated layouts retain their existing policy.
+    if not any(_key(span.excerpt)==_CATALOGUE_CAPTION for span in source.spans[:24]):return False
+    blocks=tuple(passages(_rows(source)))
+    anchors=[i for i,b in enumerate(blocks[:24]) if _key(b.text)==_CATALOGUE_CAPTION]
+    if len(anchors)!=1 or anchors[0]<2:return True
+    i=anchors[0]
+    cover,code,caption=blocks[i-2:i+1]
+    identity=_CATALOGUE_COVER.fullmatch(code.text.strip())
+    if identity is None or not _UNTITLED_SYLLABUS.fullmatch(cover.text.strip()):return True
+    locs=[_PARAGRAPH.fullmatch(b.locator) for b in (cover,code,caption)]
+    if not all(locs) or [int(x[1]) for x in locs]!=list(range(int(locs[0][1]),int(locs[0][1])+3)):return True
+    def same_code(val):
+        return re.sub(r"[ -]","",val.strip()).casefold()==re.sub(r"[ -]","",identity["code"]).casefold()
+    def same_title(val):
+        if not val:return False
+        coded=_CATALOGUE_COVER.fullmatch(val.strip())
+        return (_same(coded["name"],identity["name"]) and same_code(coded["code"])) if coded else _same(val,identity["name"])
+    for j,b in enumerate(blocks[:i+24]):
+        if j in (i-2,i-1,i):continue
+        raw=b.text.strip()
+        if j>i and _key(raw)==_CATALOGUE_SECTION:break
+        if _UNTITLED_SYLLABUS.fullmatch(raw):return True
+        cells=[c.strip() for c in raw.split("|")]
+        if len(cells)==2 and _key(cells[0]) in {"prerequisite discipline","prerequisites"}:
+            # A prerequisite need not be this course. It is not a target.
+            continue
+        for text in (raw,*cells):
+            if other:=_CATALOGUE_COVER.fullmatch(text):
+                if not same_title(text):return True
+        lhs=cells[0]
+        for pattern in (_TITLE,_LOCAL_OVERVIEW_TITLE,_CATALOGUE_SUBJECT,_COURSE_CODE_LABEL):
+            match=pattern.fullmatch(raw) or pattern.fullmatch(lhs)
+            if not match:continue
+            field="value" if pattern is _COURSE_CODE_LABEL else "title"
+            val=match.groupdict().get(field) or (cells[1] if len(cells)==2 else "")
+            if not (same_code(val) if field=="value" else same_title(val)):return True
+    return False
+
+def _catalogue_description(source,root,by_id):
+    """Identify the coded university cover, metadata tables and section as a unit.
+
+    This selected-document fallback is local only. Do not traverse free-form
+    prerequisite text or infer that the rest of the document is safe to send.
+    """
+    blocks=root.blocks
+    label=_CATALOGUE_CAPTION
+    first=_CATALOGUE_SECTION
+    formal=re.compile(r"(?:brief|short) course description(?: \(in accordance with the educational program(?:me)? passport\))?[:.]?",re.I)
+    coded=_CATALOGUE_COVER
+    valid=[]
+    for i in range(2,min(len(blocks),13)):
+        caption,cover,code=blocks[i],blocks[i-2],blocks[i-1]
+        identity=coded.fullmatch(code.text.strip())
+        if (identity is None or (root.name is not None and not _same(root.name,identity["name"]))
+                or _key(caption.text)!=label or not _UNTITLED_SYLLABUS.fullmatch(cover.text.strip())
+                or not all(_PARAGRAPH.fullmatch(b.locator) and _refs_before(source,b,root.scope,by_id)
+                           for b in (cover,code,caption))):
+            continue
+        nums=[int(_PARAGRAPH.fullmatch(b.locator)[1]) for b in (cover,code,caption)]
+        if nums!=list(range(nums[0],nums[0]+3)):continue
+        if any(coded.fullmatch(block.text.strip()) or _TITLE.fullmatch(block.text.strip())
+               or _LOCAL_OVERVIEW_TITLE.fullmatch(block.text.strip()) or _COURSE_CODE_LABEL.fullmatch(block.text.strip())
+               or _UNTITLED_SYLLABUS.fullmatch(block.text.strip()) or _DESCRIPTION.match(block.text.strip())
+               or _APPENDIX.match(_key(block.text)) or _direct_course_prose(block.text.strip())
+               for block in blocks[:i-2]):continue
+        # Original contiguous metadata tables only. A named prerequisite is
+        # a field VALUE; it is never eligible as a quotation or a course title.
+        prior=None; groups=0; table_role=None
+        for j in range(i+1,min(i+21,len(blocks)-2)):
+            b=blocks[j]
+            if not _inside_root(source,b,root.scope,by_id):break
+            table=_TABLE.fullmatch(b.locator)
+            if table:
+                k,row=map(int,table.groups())
+                lhs=_key(b.text.split("|",1)[0])
+                if prior is None or k!=prior[0]:
+                    if row!=1 or groups>=2 or (prior and k!=prior[0]+1):break
+                    groups+=1
+                    if groups==1 and lhs in {"semester / year of study","semester","term"}:table_role="course"
+                    elif groups==2 and lhs in {"information on the instructor","instructor information"}:table_role="instructor"
+                    else:break
+                elif row!=prior[1]+1:break
+                if table_role=="course" and lhs not in {"semester / year of study","semester","term","educational programme","educational program","number of credits","prerequisite discipline","prerequisites"}:break
+                prior=(k,row);continue
+            h,body=blocks[j+1:j+3]
+            if (groups and _key(b.text)==first and formal.fullmatch(h.text.strip())
+                    and _PARAGRAPH.fullmatch(b.locator) and (p:=_PARAGRAPH.fullmatch(h.locator))
+                    and (q:=_PARAGRAPH.fullmatch(body.locator)) and int(q[1])==int(p[1])+1
+                    and all(_refs_before(source,v,root.scope,by_id) for v in (b,h,body))
+                    and _direct_course_prose(body.text.strip())):
+                # A second standalone description in the same block would
+                # be ambiguous. Do not choose between adjacent alternatives.
+                for other in blocks[j+3:j+12]:
+                    if not _inside_root(source,other,root.scope,by_id):break
+                    raw=other.text.strip()
+                    if formal.fullmatch(raw) or _key(raw)==first:return None
+                    if _DESCRIPTION.fullmatch(raw) or _SCOPE_STOP.match(_key(raw)) or _TABLE.fullmatch(other.locator):break
+                valid.append((body.text.strip(),h.refs+body.refs))
+            break
+    return valid[0] if len(valid)==1 else None
+
 def local_root_overview_answer(source,locale,course_title):
     """Explicit early current-course heading + exact original prose only."""
     if locale not in ("en","ru","kk"):return None
+    if catalogue_identity_conflict(source):return None
     root=_current_root(source,course_title,allow_untitled=True)
     if root is None:return None
     candidates=[]; direct=[]; by_id={str(span.chunk_id):(idx,span) for idx,span in enumerate(source.spans)}
@@ -493,7 +605,10 @@ def local_root_overview_answer(source,locale,course_title):
         for text,refs in direct:
             if text not in seen:excerpts.append((text,refs));seen.add(text)
             if len(excerpts)==2:break
-        if not excerpts:return None
+        if not excerpts:
+            form=_catalogue_description(source,root,by_id)
+            if form is None:return None
+            excerpts=[form]
     heading={"en":"Confirmed description from the selected course document:","ru":"Подтверждённое описание из выбранного документа курса:",
              "kk":"Таңдалған пән құжатындағы расталған сипаттама:"}[locale]
     title_label={"en":"Course named in the document","ru":"Название курса в документе","kk":"Құжаттағы пән атауы"}[locale]

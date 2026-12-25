@@ -170,6 +170,13 @@
 .sc-v3-budget :is(p,dl) { margin-block: 6px; }
 .sc-v3-budget dl > div { display: flex; justify-content: space-between; gap: 8px; }
 .sc-v3-budget dd { margin-inline-start: 0; }
+.sc-chat-v3 .sc-v3-quota-strip {
+  display: flex; align-items: center; flex-wrap: wrap; gap: .25rem .5rem;
+  min-width: 0; font-size: .78rem; line-height: 1.35; color: var(--sc-muted);
+}
+.sc-v3-quota-strip meter { inline-size: clamp(3rem,13vw,6rem); max-inline-size: 25%; accent-color: var(--sc-accent); }
+.sc-v3-quota-strip strong { font-variant-numeric: tabular-nums; color: var(--sc-ink); }
+.sc-v3-quota-strip small { font-size: inherit; }
 .sc-v3-budget-meter { display: grid; gap: 4px; padding-top: 6px; }
 .sc-v3-budget-meter meter { width: 100%; }
 .sc-chat-v3 .sc-v3-turn {
