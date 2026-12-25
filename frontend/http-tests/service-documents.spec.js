@@ -148,7 +148,7 @@ test('account removal requires explicit confirmation and reports only a pending 
     return route.fulfill({status:202,json:{request_id:'test',data:{status:'pending',receipt_id:receipt}}})
   })
   await page.goto('/app/settings')
-  await expect(page.getByRole('heading',{name:'AI and privacy'})).toBeVisible()
+  await expect(page.getByRole('heading',{name:'Privacy and AI',exact:true})).toBeVisible()
   await expect.poll(()=>new Set(privacyReads).size).toBe(3)
   expect(keys).toHaveLength(0)
   const action=name=>page.getByRole('button',{name,exact:true})
