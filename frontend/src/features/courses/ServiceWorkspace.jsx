@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useRef, useState } from 'react'
+import React, { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react'
 import campusImage from '../../assets/campus.webp'
 import { Glyph } from '../../app/Glyph.jsx'
 import { Action, Card, CourseTabs, Loading, MoreActions } from '../../app/components.jsx'
@@ -74,6 +74,7 @@ function ServiceWorkspaceView({ client, route, paneRef, locale, translate, inspe
   const [pane,selectPane] = useState(() => courseId && paneRef?.current?.courseId === courseId
     ? paneRef.current.pane : 'chat')
   function setPane(value) {
+    if (value!==pane) cancelToggleFocus()
     if (paneRef && courseId) paneRef.current = {courseId, pane:value}
     if (courseId && value==='deadlines' && pane!=='deadlines') setDatesState('loading')
     selectPane(value)
@@ -95,12 +96,65 @@ function ServiceWorkspaceView({ client, route, paneRef, locale, translate, inspe
   const [changing, setChanging] = useState(null)
   const [failedToggle, setFailedToggle] = useState(null)
   const mutations = useRef(new Map())
+  const toggleFocus = useRef(null)
+  const [focusCommit, commitFocus] = useState(0)
+
+  function cancelToggleFocus(intent = toggleFocus.current) {
+    if (!intent) return
+    intent.cleanup()
+    if (toggleFocus.current===intent) toggleFocus.current=null
+  }
+
+  // During the mutation the native disabled button may lose focus, and its
+  // row may move to another React section. Restore only that exact control
+  // after the settled DOM commit, unless the user navigated elsewhere.
+  function rememberToggleFocus(row, origin) {
+    cancelToggleFocus()
+    const intent={id:row.id,pane,settled:false,cleanup:()=>{}}
+    function belongs(target) {
+      const toggle=document.getElementById('service-deadline-'+intent.id)
+      return target instanceof Node && ((origin!==document.body && origin?.contains(target)) || toggle?.contains(target))
+    }
+    function onFocus(event) {
+      if (event.target!==document.body && !belongs(event.target)) cancelToggleFocus(intent)
+    }
+    function onPointer(event) {if (!belongs(event.target)) cancelToggleFocus(intent)}
+    function onNavigation() {cancelToggleFocus(intent)}
+    function onVisibility() {if (document.hidden) cancelToggleFocus(intent)}
+    document.addEventListener('focusin',onFocus,true)
+    document.addEventListener('pointerdown',onPointer,true)
+    document.addEventListener('visibilitychange',onVisibility)
+    window.addEventListener('popstate',onNavigation)
+    window.addEventListener('blur',onNavigation)
+    window.addEventListener('pagehide',onNavigation)
+    intent.cleanup=()=>{
+      document.removeEventListener('focusin',onFocus,true)
+      document.removeEventListener('pointerdown',onPointer,true)
+      document.removeEventListener('visibilitychange',onVisibility)
+      window.removeEventListener('popstate',onNavigation)
+      window.removeEventListener('blur',onNavigation)
+      window.removeEventListener('pagehide',onNavigation)
+    }
+    toggleFocus.current=intent
+    return intent
+  }
+
+  useLayoutEffect(()=>()=>cancelToggleFocus(),[])
+  useLayoutEffect(()=>{
+    const intent=toggleFocus.current
+    if (!intent?.settled || pending || changing!==null) return
+    cancelToggleFocus(intent)
+    if (revoked.current || pane!==intent.pane || (courseId && pane!=='deadlines') || !document.hasFocus() || document.activeElement!==document.body) return
+    const target=document.getElementById('service-deadline-'+intent.id)
+    if (target?.isConnected && !target.disabled && target.closest('#work-deadlines')?.dataset.active==='true' && target.getClientRects().length) target.focus()
+  },[focusCommit,pending,changing,pane,courseId])
 
   const recheck = useRef()
   recheck.current = documentProps?.recheck
   const deny = useCallback(error => {
     if (![401, 403].includes(error.status)) return false
     revoked.current = true
+    cancelToggleFocus()
     controller.current?.abort()
     setSnapshot(null)
     setSpec(null)
@@ -290,8 +344,9 @@ function ServiceWorkspaceView({ client, route, paneRef, locale, translate, inspe
       }, 'invalidDeadline', 'removed')
   }
 
-  async function toggleDeadline(row, completed = !row.completed) {
+  async function toggleDeadline(row, completed = !row.completed, origin = document.activeElement) {
     if (running.current || revoked.current) return
+    const focusIntent=rememberToggleFocus(row,origin)
     setFailedToggle(null)
     setChanging(row.id)
     const intent = row.id + ':' + completed
@@ -315,11 +370,10 @@ function ServiceWorkspaceView({ client, route, paneRef, locale, translate, inspe
       setNotice('saved')
     }, error => setFailedToggle({ id:row.id, completed, reason:saveProblem(error, 'invalidDeadline') }))
     setChanging(null)
-    requestAnimationFrame(() => {
-      if (document.activeElement === document.body) {
-        document.getElementById('service-deadline-' + row.id)?.focus()
-      }
-    })
+    if (toggleFocus.current===focusIntent) {
+      focusIntent.settled=true
+      commitFocus(value=>value+1)
+    }
   }
 
   const course = courseId && snapshot?.courses?.[0]
@@ -422,7 +476,7 @@ function ServiceWorkspaceView({ client, route, paneRef, locale, translate, inspe
               {rows.map(row=><li key={row.id}>
                 <Action className="sc-complete" id={'service-deadline-'+row.id} disabled={pending}
                   aria-label={t(row.completed?'reopen':'complete')+' — '+row.title}
-                  title={t(row.completed?'reopen':'complete')} aria-busy={changing === row.id} onClick={()=>toggleDeadline(row)}>
+                  title={t(row.completed?'reopen':'complete')} aria-busy={changing === row.id} onClick={event=>toggleDeadline(row,!row.completed,event.currentTarget)}>
                   <span data-checked={changing === row.id ? !row.completed : row.completed}
                     data-changing={changing === row.id}><Glyph n="check"/></span>
                 </Action>
@@ -430,7 +484,7 @@ function ServiceWorkspaceView({ client, route, paneRef, locale, translate, inspe
                   {changing === row.id && <span className="sc-sr" role="status">{t('savingDeadline')}</span>}
                   {failedRow === row && <div className="sc-toggle-error" role="alert">
                     {t(failedToggle.reason)}
-                    <Action disabled={pending} onClick={() => toggleDeadline(row, failedToggle.completed)}>{t('retry')}</Action>
+                    <Action disabled={pending} onClick={event => toggleDeadline(row, failedToggle.completed,event.currentTarget)}>{t('retry')}</Action>
                   </div>}
                   <div className="sc-details">
                     {!courseId && <a href={'/app/courses/'+row.course_id}>{coursesById.get(row.course_id) ?? t('courseDetails')}</a>}

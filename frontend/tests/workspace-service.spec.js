@@ -311,6 +311,101 @@ test('a same-day neighbor is never mutated, and course management returns focus'
   expect(writes).toEqual([['/api/v2/deadlines/'+rows[1].id,{completed:true}]])
 })
 
+async function gatedDeadlineFixture(page) {
+  let rows = ['Interviews','Fieldwork'].map((title,i)=>({
+    id:'00000000-0000-4000-8000-00000000000'+(i+6), course_id:course,
+    date:'2027-01-15', state:'upcoming', completed:false, title, origin:'manual',
+  }))
+  const target=rows[1].id, pathForTarget='/api/v2/deadlines/'+target
+  const writes=[],releases=[]
+  await page.route('**/api/v2/**',async route=>{
+    const req=route.request(), path=new URL(req.url()).pathname
+    const reply=data=>route.fulfill({json:{request_id:'test',data}})
+    if(path.endsWith('/session')) return reply(acceptedSession)
+    if(path.endsWith('/courses/'+course)) return reply({id:course,name:'Research'})
+    if(req.method()==='PATCH') {
+      const payload=req.postDataJSON()
+      expect(path).toBe(pathForTarget)
+      writes.push([path,payload])
+      await new Promise(resolve=>releases.push(resolve))
+      const saved={...rows[1],completed:payload.completed,state:payload.completed?'completed':'upcoming'}
+      rows=[rows[0],saved]
+      return reply(saved)
+    }
+    return reply({items:path.endsWith('/deadlines')?rows:[],next_cursor:null})
+  })
+  await page.goto('/app/courses/'+course)
+  await page.getByRole('button',{name:'Course deadlines',exact:true}).click()
+  return {writes,releases,pathForTarget}
+}
+
+test('keyboard completion and reopening restore the exact moved row after a gated receipt',async({page})=>{
+  const {writes,releases,pathForTarget}=await gatedDeadlineFixture(page)
+  const complete=page.getByRole('button',{name:/Mark complete.*Fieldwork/})
+  const reopen=page.getByRole('button',{name:/Reopen deadline.*Fieldwork/})
+  try {
+    await complete.focus()
+    await page.keyboard.press('Enter')
+    await expect(complete).toBeDisabled()
+    await expect.poll(()=>writes.length).toBe(1)
+    releases[0]()
+    await expect(reopen).toBeFocused()
+    await expect(reopen).toBeEnabled()
+    await page.keyboard.press('Enter')
+    await expect(reopen).toBeDisabled()
+    await expect.poll(()=>writes.length).toBe(2)
+    releases[1]()
+    await expect(complete).toBeFocused()
+    await expect(complete).toBeEnabled()
+    await expect(page.getByRole('button',{name:/Mark complete.*Interviews/})).toBeVisible()
+    expect(writes).toEqual([[pathForTarget,{completed:true}],[pathForTarget,{completed:false}]])
+  } finally {releases.forEach(release=>release())}
+})
+
+for(const move of ['focus-then-blur','outside-pointer','window-blur','pane-navigation']) {
+  test(`gated deadline receipt respects deliberate ${move} instead of restoring stale focus`,async({page})=>{
+    const {writes,releases,pathForTarget}=await gatedDeadlineFixture(page)
+    const complete=page.getByRole('button',{name:/Mark complete.*Fieldwork/})
+    const reopen=page.getByRole('button',{name:/Reopen deadline.*Fieldwork/})
+    try {
+      await complete.click()
+      await expect(complete).toBeDisabled()
+      await expect.poll(()=>writes.length).toBe(1)
+      if(move==='focus-then-blur') {
+        const other=page.getByRole('button',{name:'Course actions',exact:true})
+        await other.focus()
+        await expect(other).toBeFocused()
+        await other.evaluate(el=>el.blur())
+        await expect.poll(()=>page.evaluate(()=>document.activeElement?.tagName)).toBe('BODY')
+      } else if(move==='outside-pointer') {
+        await page.getByText('Interviews',{exact:true}).click()
+        // Chromium may focus the enclosing tabindex=-1 main after the
+        // pointer gesture. Blur it to exercise a genuine lost-focus BODY.
+        await page.evaluate(()=>document.activeElement?.blur())
+        await expect.poll(()=>page.evaluate(()=>document.activeElement?.tagName)).toBe('BODY')
+      } else if(move==='window-blur') {
+        await page.evaluate(()=>window.dispatchEvent(new Event('blur')))
+        await expect.poll(()=>page.evaluate(()=>document.activeElement?.tagName)).toBe('BODY')
+      } else {
+        await page.getByRole('button',{name:'Chat',exact:true}).click()
+        await expect(page.locator('#work-chat')).toHaveAttribute('data-active','true')
+      }
+      releases[0]()
+      if(move==='pane-navigation') {
+        await expect(page.locator('.sc-notice')).toBeVisible()
+        await expect(page.locator('#work-chat')).toHaveAttribute('data-active','true')
+        await page.getByRole('button',{name:'Course deadlines',exact:true}).click()
+      }
+      await expect(reopen).toBeVisible()
+      await expect(reopen).toBeEnabled()
+      await expect(reopen).not.toBeFocused()
+      if(move!=='pane-navigation') await expect.poll(()=>page.evaluate(()=>document.activeElement?.tagName)).toBe('BODY')
+      await expect(page.getByRole('button',{name:/Mark complete.*Interviews/})).toBeVisible()
+      expect(writes).toEqual([[pathForTarget,{completed:true}]])
+    } finally {releases.forEach(release=>release())}
+  })
+}
+
 test('wide passage rejects mismatches, retries and restores the transcript and draft', async ({page})=>{
   await page.setViewportSize({width:1440,height:900})
   const citation = {document_id:course,chunk_id:thread,quote:'Check section four.',page_or_section:'page:4'}
@@ -617,8 +712,10 @@ test('a failed deadline toggle rolls back, then retries only the intended assign
   await expect(toggle.locator('span')).toHaveAttribute('data-checked','false')
   await page.getByRole('button',{name:'Retry'}).click()
   await expect(page.getByRole('alert')).toContainText('changed')
+  await expect(toggle).toBeFocused()
   await toggle.click()
   await expect(toggle).toHaveAttribute('aria-label', /Reopen deadline/)
+  await expect(toggle).toBeFocused()
   await expect(page.getByRole('alert')).toHaveCount(0)
   expect(attempts).toHaveLength(3)
   expect(attempts[2]).not.toBe(attempts[1])
