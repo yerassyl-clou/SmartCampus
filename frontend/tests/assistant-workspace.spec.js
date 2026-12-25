@@ -223,7 +223,7 @@ for (const question of [
 
 test('status outage after selection never sends a draft through the ordinary route',async({page})=>{
   await page.clock.install({time:new Date('2026-12-22T18:59:55Z')})
-  const calls=await setup(page,{accepted:true,statusFailsOnRefresh:true})
+  const calls=await setup(page,{accepted:true,statusFailsOnRefresh:true,budgetFixture:()=>({server_time:'2026-12-22T18:59:55Z'})})
   const field=page.getByRole('textbox')
   const send=page.getByRole('button',{name:'Send',exact:true})
   await field.fill('Check the draft during a status outage')
@@ -244,6 +244,7 @@ test('status outage after selection never sends a draft through the ordinary rou
 })
 
 test('explicit consent, specific document, exact request retry and canonical source history',async({page})=>{
+  await page.clock.install({time:new Date('2026-12-22T14:00:00Z')})
   const calls=await setup(page,{autoComplete:true,multiple:true})
   await settings(page)
   await page.getByRole('radio',{name:'External AI when permitted',exact:true}).check()

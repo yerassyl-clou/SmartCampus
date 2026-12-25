@@ -24,11 +24,12 @@ const requestName={en:'Personal request slots left',ru:'Остаток личн�
 const unknownName={en:'Balance not reported',ru:'Остаток недоступен',kk:'Қалдық көрсетілмеген'}
 const detailsName={en:'Budget details',ru:'Подробнее о бюджете',kk:'Бюджет туралы толығырақ'}
 
-async function fixture(page,{locale='en',role='student',status=liveStatus(),allowLocal=false,expectWorkspace=true}={}) {
-  let history=[],reads=0,override=status,hold=null
+async function fixture(page,{locale='en',role='student',status=liveStatus(),allowLocal=false,expectWorkspace=true,clockTime='2026-12-22T14:00:00Z',usageStatus=status}={}) {
+  let history=[],reads=0,override=status,hold=null,usageReads=0,usageOverride=usageStatus,usageHold=null
   const writes=[]
+  await page.clock.install({time:new Date(clockTime)})
   await page.addInitScript(locale=>{
-    localStorage.setItem('sb-127-auth-token',JSON.stringify({access_token:'budget-fixture',refresh_token:'budget-refresh',token_type:'bearer',expires_at:Math.floor(Date.now()/1000)+3600,user:{id:'d3333333-3333-4333-8333-333333333333'}}))
+    localStorage.setItem('sb-127-auth-token',JSON.stringify({access_token:'budget-fixture',refresh_token:'budget-refresh',token_type:'bearer',expires_at:Math.floor(Date.now()/1000)+86400*3,user:{id:'d3333333-3333-4333-8333-333333333333'}}))
     localStorage.setItem('sc-v2-locale',locale)
   },locale)
   // These tests must never browse or invoke an external service, even if a
@@ -56,7 +57,12 @@ async function fixture(page,{locale='en',role='student',status=liveStatus(),allo
     if (path.endsWith('/turns')) return reply({enabled:true,items:[]})
     if (path.endsWith('/messages')) return reply({items:history,next_cursor:null})
     if (path.endsWith('/documents')) return reply({items:[{id:doc,title:'One syllabus',status:'ready',version:1,is_syllabus:true}],next_cursor:null})
-    if (path.endsWith('/usage')) return reply({used:status?.used??0,daily_limit:15,resets_at:status?.resets_at??liveStatus().resets_at,server_time:status?.server_time??liveStatus().server_time})
+    if (path.endsWith('/usage')) {
+      usageReads++
+      if(usageHold) await usageHold
+      if(usageOverride===null) return reply(null,503)
+      return reply({used:usageOverride?.used??0,daily_limit:usageOverride?.daily_limit??15,resets_at:usageOverride?.resets_at??liveStatus().resets_at,server_time:usageOverride?.server_time??liveStatus().server_time})
+    }
     if (path.endsWith('/courses/'+course)) return reply({id:course,name:'Budget fixture'})
     return reply({items:[],next_cursor:null})
   })
@@ -66,7 +72,11 @@ async function fixture(page,{locale='en',role='student',status=liveStatus(),allo
     await expect(page.getByRole('textbox')).toBeVisible()
     await expect.poll(()=>reads).toBeGreaterThan(0)
   }
-  return {writes,get reads(){return reads},setStatus(next){override=next},holdStatus(){
+  return {writes,get reads(){return reads},get usageReads(){return usageReads},setStatus(next){override=next},setUsage(next){usageOverride=next},holdUsage(){
+    let resume
+    usageHold=new Promise(resolve=>{resume=resolve})
+    return ()=>{usageHold=null;resume()}
+  },holdStatus(){
     let resume
     hold=new Promise(resolve=>{resume=resolve})
     return ()=>{hold=null;resume()}
@@ -264,5 +274,244 @@ test('pending refresh and failed refresh never leave a stale numeric balance vis
   await expect(budget).toContainText('Balance not reported')
   await expect(budget.getByRole('meter')).toHaveCount(0)
   await expect(strip(page)).toHaveCount(0)
+  expect(calls.writes).toHaveLength(0)
+})
+
+for(const [name,status] of [['provider',liveStatus()],['personal',liveStatus({budget:undefined})]]) {
+  test(`stale past receipt ${name} is unknown, not an old percentage`,async({page})=>{
+    const calls=await fixture(page,{status,clockTime:'2026-12-25T20:00:00Z'})
+    await expect(strip(page)).toContainText('Balance not reported')
+    await expect(strip(page).getByRole('meter')).toHaveCount(0)
+    const budget=await menu(page)
+    await expect(budget).not.toContainText(/\d+%|\d+\/15/)
+    expect(calls.writes).toHaveLength(0)
+  })
+}
+
+for (const [name,status,clockTime] of [
+  ['old receipt even with future resets',liveStatus(), '2026-12-22T14:02:00Z'],
+  ['future server timestamp',liveStatus({server_time:'2026-12-22T14:05:00Z'}), '2026-12-22T14:00:00Z'],
+  ['server timestamp missing timezone',liveStatus({server_time:'2026-12-22T14:00:00'}), '2026-12-22T14:00:00Z'],
+  ['normalized malformed calendar timestamp',liveStatus({server_time:'2026-11-31T14:00:00Z',resets_at:'2026-12-02T00:00:00+05:00',budget:cfBudget({resets_at:'2026-12-02T00:00:00Z'})}), '2026-12-01T14:00:00Z'],
+]) {
+  test(`untrusted clock receipt: ${name}`,async({page})=>{
+    const calls=await fixture(page,{status,clockTime})
+    await expect(strip(page)).toContainText('Balance not reported')
+    await expect(strip(page).getByRole('meter')).toHaveCount(0)
+    const budget=await menu(page)
+    await expect(budget).not.toContainText(/\d+%|\d+\/15/)
+    await page.clock.runFor(2000)
+    expect(calls.reads).toBe(1)
+    expect(calls.writes).toHaveLength(0)
+  })
+}
+
+test('personal midnight in Almaty expires only its request count while CF share remains known',async({page})=>{
+  const calls=await fixture(page,{clockTime:'2026-12-22T19:00:00Z',status:liveStatus({server_time:'2026-12-22T18:59:55Z'})})
+  await exactMeter(strip(page),providerName.en,73)
+  const budget=await menu(page)
+  await expect(budget).not.toContainText('3/15')
+  await expect(budget.locator('details')).toContainText('Personal request count unavailable')
+  expect(calls.writes).toHaveLength(0)
+})
+
+test('UTC CF midnight expires provider reading while exact personal fence is still valid',async({page})=>{
+  const calls=await fixture(page,{clockTime:'2026-12-23T00:00:00Z',status:liveStatus({server_time:'2026-12-22T23:59:55Z',resets_at:'2026-12-24T00:00:00+05:00'})})
+  await expect(strip(page)).toContainText('Balance not reported')
+  await expect(strip(page).getByRole('meter',{name:providerName.en})).toHaveCount(0)
+  await exactMeter(strip(page),requestName.en,80)
+  expect(calls.writes).toHaveLength(0)
+})
+
+const personalMidnight='2026-12-22T19:00:00Z'
+const cfMidnight='2026-12-23T00:00:00Z'
+const advanceTo=async(page,time,fast=false)=>{
+  const delta=Date.parse(time)-await page.evaluate(()=>Date.now())
+  expect(delta).toBeGreaterThanOrEqual(0)
+  await (fast?page.clock.fastForward(delta):page.clock.runFor(delta))
+}
+const afterPersonal=()=>liveStatus({server_time:personalMidnight,resets_at:'2026-12-24T00:00:00+05:00',used:1})
+const afterCf=()=>liveStatus({server_time:cfMidnight,resets_at:'2026-12-24T00:00:00+05:00',used:1,budget:cfBudget({resets_at:'2026-12-24T00:00:00Z',remaining_percent:52,accounted_units:33,held_units:15})})
+
+test('independent Almaty and Cloudflare reset timers hide expired windows and fetch only fresh status',async({page})=>{
+  const calls=await fixture(page,{clockTime:'2026-12-22T18:59:45Z',status:liveStatus({server_time:'2026-12-22T18:59:45Z'})})
+  await exactMeter(strip(page),providerName.en,73)
+  await page.clock.pauseAt(new Date('2026-12-22T18:59:55Z'))
+  const budget=await menu(page)
+  await expect(budget.locator('details')).toContainText('3/15')
+  calls.setStatus(afterPersonal())
+  await advanceTo(page,personalMidnight)
+  await exactMeter(strip(page),providerName.en,73)
+  await expect(budget).not.toContainText('3/15')
+  await page.clock.runFor(4000)
+  await expect.poll(()=>calls.reads).toBe(2)
+  await expect(budget.locator('details')).toContainText('1/15')
+  await exactMeter(strip(page),providerName.en,73)
+  await advanceTo(page,'2026-12-22T23:59:58Z',true)
+  await exactMeter(strip(page),providerName.en,73)
+  calls.setStatus(afterCf())
+  const release=calls.holdStatus()
+  try {
+    await advanceTo(page,cfMidnight)
+    await expect(strip(page)).toContainText('Balance not reported')
+    await expect(strip(page).getByRole('meter',{name:providerName.en})).toHaveCount(0)
+    await exactMeter(strip(page),requestName.en,93)
+    await page.clock.runFor(15000)
+    await expect.poll(()=>calls.reads).toBe(3)
+    await expect(budget).toContainText('Checking balance…')
+    await expect(budget.getByRole('meter')).toHaveCount(0)
+  } finally {release()}
+  await exactMeter(strip(page),providerName.en,52)
+  expect(calls.writes).toHaveLength(0)
+})
+
+test('failed first reset refresh does not discard the independently known second reset',async({page})=>{
+  const calls=await fixture(page,{clockTime:'2026-12-22T18:59:45Z',status:liveStatus({server_time:'2026-12-22T18:59:45Z'})})
+  await exactMeter(strip(page),providerName.en,73)
+  await page.clock.pauseAt(new Date('2026-12-22T18:59:55Z'))
+  const budget=await menu(page)
+  calls.setStatus(null)
+  await advanceTo(page,personalMidnight)
+  await page.clock.runFor(4000)
+  await expect.poll(()=>calls.reads).toBe(2)
+  await expect(budget).toContainText('Balance not reported')
+  await expect(budget.getByRole('meter')).toHaveCount(0)
+  calls.setStatus(afterCf())
+  await advanceTo(page,'2026-12-22T23:59:58Z',true)
+  await advanceTo(page,cfMidnight)
+  await page.clock.runFor(15000)
+  await expect.poll(()=>calls.reads).toBe(3)
+  await exactMeter(strip(page),providerName.en,52)
+  expect(calls.writes).toHaveLength(0)
+})
+
+test('same pre-reset response cannot start a status GET loop, later CF boundary still refreshes',async({page})=>{
+  const calls=await fixture(page,{clockTime:'2026-12-22T18:59:45Z',status:liveStatus({server_time:'2026-12-22T18:59:45Z'})})
+  await exactMeter(strip(page),providerName.en,73)
+  await page.clock.pauseAt(new Date('2026-12-22T18:59:55Z'))
+  const budget=await menu(page)
+  calls.setStatus(liveStatus({server_time:'2026-12-22T18:59:59.500Z'}))
+  await advanceTo(page,personalMidnight)
+  await page.clock.runFor(4000)
+  await expect.poll(()=>calls.reads).toBe(2)
+  await exactMeter(strip(page),providerName.en,73)
+  await expect(budget).not.toContainText('3/15')
+  for(let i=0;i<4;i++) {
+    await page.clock.runFor(3000)
+    await exactMeter(strip(page),providerName.en,73)
+    expect(calls.reads).toBe(2)
+  }
+  calls.setStatus(afterCf())
+  await advanceTo(page,'2026-12-22T23:59:58Z',true)
+  await advanceTo(page,cfMidnight)
+  await page.clock.runFor(15000)
+  await expect.poll(()=>calls.reads).toBe(3)
+  await exactMeter(strip(page),providerName.en,52)
+  expect(calls.writes).toHaveLength(0)
+})
+
+for(const [name,changed] of [['forward','2026-12-25T20:00:00Z'],['backward','2026-12-22T13:55:00Z']]) {
+  test(`clock ${name} jump invalidates a previously valid receipt, no stale fallback or retry loop`,async({page})=>{
+    const calls=await fixture(page)
+    await exactMeter(strip(page),providerName.en,73)
+    const budget=await menu(page)
+    const release=calls.holdStatus()
+    try {
+      await page.clock.setSystemTime(new Date(changed))
+      await page.evaluate(()=>window.dispatchEvent(new Event('focus')))
+      await expect.poll(()=>calls.reads).toBe(2)
+      await expect(budget).toContainText('Checking balance…')
+      await expect(budget.getByRole('meter')).toHaveCount(0)
+      await expect(budget).not.toContainText(/\d+%|\d+\/15/)
+    } finally {release()}
+    await expect(budget).toContainText('Balance not reported')
+    await expect(budget.getByRole('meter')).toHaveCount(0)
+    await page.clock.runFor(3000)
+    expect(calls.reads).toBe(2)
+    expect(calls.writes).toHaveLength(0)
+  })
+}
+
+for(const [name,clockTime,fresh] of [['fresh exhausted','2026-12-22T14:00:00Z',true],['expired exhausted','2026-12-25T20:00:00Z',false]]) {
+  test(`daily limit warning represents only a ${name} receipt`,async({page})=>{
+    const calls=await fixture(page,{clockTime,status:liveStatus({used:15,budget:undefined})})
+    const budget=await menu(page)
+    await page.getByRole('radio',{name:'External AI when permitted',exact:true}).check()
+    const warning=page.getByText('You have reached your AI limit for today.',{exact:true})
+    if(fresh) {
+      await expect(warning).toBeVisible()
+      await exactMeter(budget,requestName.en,0)
+    } else {
+      await expect(warning).toHaveCount(0)
+      await expect(budget).toContainText('Balance not reported')
+      await expect(budget.getByRole('meter')).toHaveCount(0)
+    }
+    expect(calls.writes).toHaveLength(0)
+  })
+}
+
+async function legacyUsage(page) {
+  await menu(page)
+  const usage=page.locator('.sc-usage')
+  const group=page.locator('.sc-ai-menu-providers > details').filter({has:usage})
+  if (!await group.evaluate(el=>el.open)) await group.locator(':scope > summary').click()
+  await expect(usage).toBeVisible()
+  return usage
+}
+
+test('stale legacy request count is explicitly unavailable, not old 15/15 or exhaustion',async({page})=>{
+  const calls=await fixture(page,{clockTime:'2026-12-25T20:00:00Z',status:liveStatus({used:15,budget:undefined})})
+  const usage=await legacyUsage(page)
+  await expect(usage).toContainText('AI usage unavailable')
+  await expect(usage).not.toContainText(/\d+\/15|AI limit reached/)
+  await page.clock.runFor(2000)
+  expect(calls.usageReads).toBe(1)
+  expect(calls.writes).toHaveLength(0)
+})
+
+test('fresh legacy count becomes unknown on clock jump without stale exhaustion',async({page})=>{
+  const calls=await fixture(page,{status:liveStatus({used:15,budget:undefined})})
+  const usage=await legacyUsage(page)
+  await expect(usage).toContainText('15/15')
+  await expect(usage).toContainText('AI limit reached until midnight in Almaty.')
+  await page.clock.setSystemTime(new Date('2026-12-25T20:00:00Z'))
+  await page.clock.runFor(1100)
+  await expect(usage).toContainText('AI usage unavailable')
+  await expect(usage).not.toContainText(/\d+\/15|AI limit reached/)
+  expect(calls.writes).toHaveLength(0)
+})
+
+test('pending and failed legacy usage refresh do not display old exact count',async({page})=>{
+  const calls=await fixture(page)
+  const usage=await legacyUsage(page)
+  await expect(usage).toContainText('3/15')
+  const before=calls.usageReads,release=calls.holdUsage()
+  try {
+    await page.evaluate(()=>window.dispatchEvent(new Event('focus')))
+    await expect.poll(()=>calls.usageReads).toBeGreaterThan(before)
+    await expect(usage).toContainText('Checking AI usage…')
+    await expect(usage).not.toContainText('3/15')
+    calls.setUsage(null)
+  } finally {release()}
+  await expect(usage).toContainText('AI usage unavailable')
+  await expect(usage).not.toContainText('3/15')
+  expect(calls.writes).toHaveLength(0)
+})
+
+test('legacy usage expires at personal reset and refreshes without repeating an old window',async({page})=>{
+  const old=liveStatus({server_time:'2026-12-22T18:59:45Z',used:15,budget:undefined})
+  const calls=await fixture(page,{clockTime:'2026-12-22T18:59:45Z',status:old})
+  const usage=await legacyUsage(page)
+  await expect(usage).toContainText('15/15')
+  await page.clock.pauseAt(new Date('2026-12-22T18:59:55Z'))
+  calls.setUsage(liveStatus({server_time:'2026-12-22T18:59:59.500Z',used:15,budget:undefined}))
+  await advanceTo(page,personalMidnight)
+  await expect(usage).toContainText('AI usage unavailable')
+  await expect(usage).not.toContainText('15/15')
+  await page.clock.runFor(4000)
+  await expect.poll(()=>calls.usageReads).toBe(2)
+  await expect(usage).toContainText('AI usage unavailable')
+  await page.clock.runFor(8000)
+  expect(calls.usageReads).toBe(2)
   expect(calls.writes).toHaveLength(0)
 })
