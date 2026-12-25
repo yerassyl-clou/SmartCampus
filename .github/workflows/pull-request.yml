@@ -301,7 +301,7 @@ jobs:
           .venv/bin/python -B -m tools.full_syllabus.check_axforge_public_standing_v3_single "$PG_BIN"
           .venv/bin/python -B -m tools.full_syllabus.check_auto_public_local_recovery_postgres "$PG_BIN"
       - name: Verify Auto turns and fair-share in disposable PostgreSQL
-        if: github.ref == 'refs/heads/main' || github.ref == 'refs/heads/integration/smartcampus-assistant-phase2' || github.head_ref == 'integration/smartcampus-assistant-phase2' || github.ref == 'refs/heads/integration/smartcampus-assistant-reliability' || github.head_ref == 'integration/smartcampus-assistant-reliability'
+        if: github.ref == 'refs/heads/main' || (github.event_name == 'pull_request' && github.base_ref == 'main') || github.ref == 'refs/heads/integration/smartcampus-assistant-phase2' || github.head_ref == 'integration/smartcampus-assistant-phase2' || github.ref == 'refs/heads/integration/smartcampus-assistant-reliability' || github.head_ref == 'integration/smartcampus-assistant-reliability'
         env:
           SMARTCAMPUS_CHAT_TEST: '1'
           PYTHON_DOTENV_DISABLED: '1'
@@ -316,19 +316,7 @@ jobs:
           report="$(mktemp "$RUNNER_TEMP/sc-auto-turns.XXXXXX")"
           trap 'rm -f "$report"' EXIT
           .venv/bin/python -B -m pytest -q --junitxml="$report" backend/tests/test_auto_chat_turns.py backend/tests/test_general_question_excerpt.py
-          .venv/bin/python -B - "$report" <<'PYTHON'
-          import sys
-          from xml.etree import ElementTree
-          cases = ElementTree.parse(sys.argv[1]).findall(".//testcase")
-          native = [case for case in cases if case.attrib.get("name", "").startswith("test_native_")]
-          required = {"test_native_auto_local_zero_exact_source_history_and_replay", "test_native_accounted_invalid_origin_recovers_exact_local_once"}
-          if not required.issubset({case.attrib.get("name", "") for case in native}):
-              raise SystemExit("General-query native cases must both execute.")
-          if not native or any(case.find(result) is not None for case in native
-              for result in ("skipped", "error", "failure")):
-              raise SystemExit("Auto native cases must execute without skips.")
-          print(f"Verified {len(native)} Auto native cases.")
-          PYTHON
+          .venv/bin/python -B tools/full_syllabus/check_auto_turns_junit.py "$report"
           .venv/bin/python -B tools/full_syllabus/check_cf_fair_share_postgres.py "$PG_BIN"
       - name: Verify standing CF and composed fair-share native gates without provider traffic
         env:
