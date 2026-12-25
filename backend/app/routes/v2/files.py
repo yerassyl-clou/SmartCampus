@@ -79,6 +79,34 @@ def partial_ocr_readable(db):
     return bool(row and row["ready"] is True)
 
 
+def partial_chat_readable(db):
+    # A partial viewer may predate the manifest reader grant. Preserve the
+    # older read-only listing/viewer; never imply new search is available.
+    row = db.execute("""
+        SELECT coalesce(pg_catalog.has_table_privilege(
+            pg_catalog.to_regclass('smartcampus_private.document_text_manifests'), 'SELECT'), false) AS proof_ready
+    """).fetchone()
+    return bool(row and row["proof_ready"] is True)
+
+
+# Identical proof conditions for the new list capability and read endpoint.
+# All aliases refer to the selected owned native rows. Existing partial-source
+# viewer stays read-only and unchanged when this stronger proof is absent.
+_PARTIAL_CHAT_PROOF = """
+    t.intent_id IS NOT NULL AND i.media_type='application/pdf'
+    AND (i.sha256 IS NULL OR i.sha256=p.source_sha256)
+    AND (t.expected_sha256 IS NULL OR t.expected_sha256=p.source_sha256)
+    AND d.ingestion_status='failed' AND d.deleted_at IS NULL AND c.deleted_at IS NULL
+    AND d.source_bytes IS NULL AND d.source_sha256 IS NULL AND d.source_format IS NULL AND d.page_count IS NULL
+    AND i.error_code='document_ocr_partial'
+    AND (i.status='failed' OR (i.status='expired' AND i.object_absent_at IS NOT NULL))
+    AND NOT EXISTS (SELECT 1 FROM smartcampus_private.document_text_manifests m
+                    WHERE (m.owner_key,m.document_id)=(p.owner_key,p.document_id))
+    AND NOT EXISTS (SELECT 1 FROM public.document_chunks x
+                    WHERE (x.owner_key,x.document_id)=(p.owner_key,p.document_id) AND x.deleted_at IS NULL)
+"""
+
+
 @router.get("/courses/{ident}/documents")
 def documents(ident: UUID, request: Request, actor=Depends(require_actor)):
     with pg.transaction(actor) as db:
@@ -91,11 +119,36 @@ def documents(ident: UUID, request: Request, actor=Depends(require_actor)):
             ORDER BY created_at,id""", (actor, ident)).fetchall()
         failed = [row["id"] for row in items if row["status"] == "failed"]
         if failed and partial_ocr_readable(db):
-            coverage = {r["document_id"]: {"page_count": r["page_count"], "missing_pages": r["missing_pages"]}
-                        for r in db.execute("""
-                SELECT document_id,page_count,missing_pages FROM smartcampus_private.partial_pdf_ocr
-                WHERE owner_key=%s AND document_id=ANY(%s::uuid[])
-            """, (actor, failed)).fetchall()}
+            from ...services.partial_pdf_search import receipt_version
+            coverage = {}
+            if not partial_chat_readable(db):
+                # Exact original reader contract if this deployment lacks the
+                # separate full-source proof reader; no search receipt.
+                coverage={r["document_id"]:{"page_count":r["page_count"],"missing_pages":r["missing_pages"]}
+                          for r in db.execute("""
+                    SELECT document_id,page_count,missing_pages FROM smartcampus_private.partial_pdf_ocr
+                    WHERE owner_key=%s AND document_id=ANY(%s::uuid[])
+                """,(actor,failed)).fetchall()}
+                items=[dict(row,partial_ocr=coverage[row["id"]]) if row["id"] in coverage else row for row in items]
+                return response(request,{"items":items,"next_cursor":None})
+            for r in db.execute(f"""
+                SELECT p.document_id,p.intent_id,p.source_sha256,p.page_count,p.missing_pages,
+                       CASE WHEN {_PARTIAL_CHAT_PROOF}
+                            THEN encode(sha256(convert_to(p.chunks::text,'UTF8')),'hex') END AS chunks_sha
+                FROM smartcampus_private.partial_pdf_ocr p
+                JOIN public.documents d ON (d.owner_key,d.id)=(p.owner_key,p.document_id)
+                JOIN public.courses c ON (c.owner_key,c.id)=(d.owner_key,d.course_id)
+                JOIN public.upload_intents i ON (i.id,i.owner_key,i.document_id,i.course_id)=(p.intent_id,d.owner_key,d.id,d.course_id)
+                LEFT JOIN smartcampus_private.text_uploads t ON t.intent_id=i.id
+                WHERE p.owner_key=%s AND d.course_id=%s AND p.document_id=ANY(%s::uuid[])
+            """, (actor, ident, failed)).fetchall():
+                proof={"page_count": r["page_count"], "missing_pages": r["missing_pages"]}
+                try:
+                    proof["receipt"]=receipt_version(r["document_id"],r["intent_id"],r["source_sha256"],
+                                                     r["page_count"],r["missing_pages"],r["chunks_sha"])
+                except ValueError:
+                    pass  # Legacy read-only viewer; never enable new search.
+                coverage[r["document_id"]]=proof
             items = [dict(row, partial_ocr=coverage[row["id"]]) if row["id"] in coverage else row for row in items]
         return response(request, {"items": items, "next_cursor": None})
 
@@ -121,6 +174,80 @@ def partial_source(ident: UUID, request: Request, offset: int = Query(0, ge=0, l
         return response(request, {"id": str(ident), "items": row["items"], "page_count": row["page_count"],
             "missing_pages": row["missing_pages"],
             "next_offset": offset+12 if offset+12 < row["chunk_count"] else None})
+
+
+# Separate read-only partial OCR lane. It must never create a thread, writer
+# receipt, ordinary source chunk, provider operation, or AI budget event.
+class PartialSearchQuestion(Payload):
+    receipt: str = Field(pattern=r"^[a-f0-9]{64}$",strict=True)
+    question: str = Field(strict=True,min_length=1,max_length=180)
+    locale: Literal["en","ru","kk"]
+
+
+class PartialCitationRequest(PartialSearchQuestion):
+    chunk_index: int = Field(strict=True,ge=0,le=499)
+    quote_start: int = Field(strict=True,ge=0,le=1199)
+    quote_end: int = Field(strict=True,ge=1,le=1200)
+    quote_sha256: str = Field(pattern=r"^[a-f0-9]{64}$",strict=True)
+
+
+def _load_partial_chat_source(db,actor,course,document,receipt):
+    from ...services.partial_pdf_search import checked_partial_source
+    if not partial_ocr_readable(db) or not partial_chat_readable(db):
+        raise HTTPException(404,"resource_missing")
+    db.execute("SET LOCAL statement_timeout='2500ms'")
+    row=db.execute(f"""
+        SELECT p.intent_id,p.source_sha256,p.page_count,p.missing_pages,p.chunks,c.title AS course_title,
+               encode(sha256(convert_to(p.chunks::text,'UTF8')),'hex') AS chunks_sha
+        FROM smartcampus_private.partial_pdf_ocr p
+        JOIN public.documents d ON (d.owner_key,d.id)=(p.owner_key,p.document_id)
+        JOIN public.courses c ON (c.owner_key,c.id)=(d.owner_key,d.course_id)
+        JOIN public.upload_intents i ON (i.id,i.owner_key,i.document_id,i.course_id)=(p.intent_id,d.owner_key,d.id,d.course_id)
+        JOIN smartcampus_private.text_uploads t ON t.intent_id=i.id
+        WHERE p.owner_key=%s AND d.course_id=%s AND p.document_id=%s AND {_PARTIAL_CHAT_PROOF}
+        FOR SHARE OF d,c,i
+    """,(actor,course,document)).fetchone()
+    if not row:
+        raise HTTPException(404,"resource_missing")
+    try:
+        source=checked_partial_source(document,row)
+    except (ValueError,KeyError,TypeError,UnicodeError):
+        raise HTTPException(409,"text_incomplete") from None
+    if source.receipt!=receipt:
+        raise HTTPException(409,"partial_source_changed")
+    return source,row["course_title"]
+
+
+@router.post("/courses/{course}/documents/{document}/partial-search")
+def partial_search(course: UUID,document: UUID,body: PartialSearchQuestion,request: Request,actor=Depends(require_actor)):
+    from ...services.partial_pdf_search import search
+    from .pg_chat import search_slot
+    with pg.transaction(actor,consent=True) as db:
+        source,title=_load_partial_chat_source(db,actor,course,document,body.receipt)
+        # Prove source/owner first: a foreign/arbitrary UUID may not occupy
+        # the shared local-only concurrency stripes. This is not an AI quota.
+        db.execute("SET LOCAL lock_timeout='1500ms'")
+        if not search_slot(db,document,local=True):
+            raise HTTPException(429,"chat_rate_limit")
+        data=search(source,body.question,body.locale,title)
+    return JSONResponse(response(request,data),headers={"Cache-Control":"private, no-store","Vary":"Authorization"})
+
+
+@router.post("/courses/{course}/documents/{document}/partial-citation")
+def partial_citation(course: UUID,document: UUID,body: PartialCitationRequest,request: Request,actor=Depends(require_actor)):
+    from ...services.partial_pdf_search import open_citation
+    from .pg_chat import search_slot
+    with pg.transaction(actor,consent=True) as db:
+        source,title=_load_partial_chat_source(db,actor,course,document,body.receipt)
+        db.execute("SET LOCAL lock_timeout='1500ms'")
+        if not search_slot(db,document,local=True):
+            raise HTTPException(429,"chat_rate_limit")
+        try:
+            data=open_citation(source,body.chunk_index,body.quote_start,body.quote_end,body.quote_sha256,
+                               question=body.question,locale=body.locale,course_title=title)
+        except ValueError:
+            raise HTTPException(409,"partial_citation_unavailable") from None
+    return JSONResponse(response(request,data),headers={"Cache-Control":"private, no-store","Vary":"Authorization"})
 
 
 class SyllabusDeclaration(Payload):

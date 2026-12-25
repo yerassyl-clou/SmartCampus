@@ -102,7 +102,8 @@ jobs:
           export PATH="$(pg_config --bindir):$PATH"
           .venv/bin/python tools/closed_stage/compatibility.py
           SMARTCAMPUS_CHAT_TEST=1 SMARTCAMPUS_POSTGRES_TEST=1 .venv/bin/python -m pytest -q \
-            backend/tests/test_pg_chat.py backend/tests/test_groq_chat.py backend/tests/test_text_uploads.py backend/tests/test_account_control.py
+            backend/tests/test_pg_chat.py backend/tests/test_groq_chat.py backend/tests/test_text_uploads.py backend/tests/test_account_control.py \
+            backend/tests/test_partial_pdf_search.py
       - name: Verify local recovery on native PostgreSQL without provider traffic
         if: github.ref == 'refs/heads/main' || github.ref == 'refs/heads/integration/smartcampus-assistant-local-recovery' || github.head_ref == 'integration/smartcampus-assistant-local-recovery' || github.ref == 'refs/heads/integration/smartcampus-assistant-phase2' || github.head_ref == 'integration/smartcampus-assistant-phase2' || github.ref == 'refs/heads/integration/smartcampus-assistant-reliability' || github.head_ref == 'integration/smartcampus-assistant-reliability'
         env:
