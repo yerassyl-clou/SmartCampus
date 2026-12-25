@@ -268,6 +268,44 @@ def _grade_role_conflict(source,result=None):
     return False
 
 
+def _scoped_current_grade_after_role_hold(source,rows,clean,locale,body,request,fields,scope,course_title):
+    """A later unrelated grade-role heading cannot revoke an already proved
+    current grade. Recover only the existing independently scoped local
+    grade renderer, never the raw typed renderer or delivery eligibility.
+    Explicit role/status contradictions and legacy layouts remain held.
+    """
+    import time
+    from ..services.assistant.local_course_root import _task_table_role,_NEGATED_GRADE_DECLARATION,_grade_heading
+    from ..services.assistant.local_natural_answer import local_natural_answer,source_conflict,broad_identity_clear
+    from ..services.assistant.local_natural_intents import NaturalIntent
+    from ..services.assistant.local_noncurrent_section import noncurrent_section_end
+    if (fields!=("grading",) or clean!=body.question or request.target
+            or source_conflict(source) or not broad_identity_clear(source,course_title)):
+        return None
+    # Distinguish a standalone later Lab/Credits heading from a direct
+    # task-only or negated-table assertion, including adjacent split text.
+    # A distant direct assertion may invalidate the earlier literal table.
+    lines=tuple(line.strip() for line in source.full_text.splitlines() if line.strip())
+    for line in (*lines,*(a+" "+b for a,b in zip(lines,lines[1:]))):
+        if _task_table_role(line) or _NEGATED_GRADE_DECLARATION.match(_grade_heading(line)):
+            return None
+    deadline=time.monotonic()+.3
+    if noncurrent_section_end(source,len(source.full_text),lambda:time.monotonic()<deadline)!=len(source.full_text):
+        return None
+    incomplete=set(); complete_percent=set()
+    result,covered=local_natural_answer(source,NaturalIntent(("grading",)),locale,
+        course_title=course_title,incomplete_fields=incomplete,complete_percent_fields=complete_percent)
+    if (covered!=("grading",) or not _verified_local(result,rows,source=source,scope_end=scope)
+            or _grade_role_conflict(source,result)):
+        return None
+    proved=("grading",) if "grading" in complete_percent and not incomplete else ()
+    complete=bool(proved and not body.include_recent_context and
+                  (_exact_requirements(clean)==("grading",) or _WEIGHT_CALCULATION.fullmatch(clean.strip(" ?.!"))))
+    return LocalAssessment("complete" if complete else "partial",source.document_id,
+                           requested=fields,covered=proved,missing=() if proved else fields,
+                           result=result,rows=rows,overview_scoped=True)
+
+
 def _closed_course_grade_assessment(selected,source,rows,request,scope,course_title):
     """Preserve the standing single-paragraph explicit COURSE assessment
     positive, without restoring arbitrary typed grade scope or legacy PDFs.
@@ -740,7 +778,11 @@ def evaluate_local(db, actor, active, body):
             grade_scope=_current_scope(source)
             if grade_scope is None or source_conflict(source,local_prefix=True):
                 return LocalAssessment("conflict",document,requested=fields,missing=fields)
-            if recognizable_legacy_grade_layout(source) or _grade_role_conflict(source):
+            legacy_hold=recognizable_legacy_grade_layout(source)
+            if legacy_hold or _grade_role_conflict(source):
+                if not legacy_hold and (local:=_scoped_current_grade_after_role_hold(
+                        source,rows,clean,locale,body,planned,fields,grade_scope,active["course_title"])):
+                    return local
                 # No new legacy literal grant or grade/child on contradicted
                 # hierarchy. Independent non-grade fields may still help.
                 if local:=_non_grade_partial(selected,source,rows,planned,fields,grade_scope,active["course_title"]):

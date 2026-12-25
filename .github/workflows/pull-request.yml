@@ -220,6 +220,7 @@ jobs:
             backend/tests/test_p0_prototype_followups.py \
             backend/tests/test_auto_broad_deadline.py backend/tests/test_assistant_local_broad_deadline.py \
             backend/tests/test_s16_grade_safety.py \
+            backend/tests/test_p0_grade_role_regression.py \
             'backend/tests/test_auto_compose.py::test_native_compose_ambiguous_source_never_resolves_sender[foreign_appendix]' \
             'backend/tests/test_auto_compose.py::test_native_positive_scope_foreign_heading_zero_child_and_no_foreign_claim[mixed-False]' \
             'backend/tests/test_auto_compose.py::test_native_positive_scope_foreign_heading_zero_child_and_no_foreign_claim[mixed-True]' \
@@ -276,6 +277,8 @@ jobs:
               "test_native_legacy_pdf_incomplete_layout_no_broad_child": 4,
               "test_native_legacy_pdf_no_new_historical_or_named_foreign_grant": 4,
               "test_native_legacy_unclassified_percentage_question_no_wire": 2,
+              "test_native_p0_later_non_grade_sections_preserve_current_grade": 3,
+              "test_native_p0_distant_direct_table_role_still_denies_grade": 1,
               "test_native_compose_ambiguous_source_never_resolves_sender": 1,
               "test_native_positive_scope_foreign_heading_zero_child_and_no_foreign_claim": 4,
               "test_native_auto_objective_terminal_local_receipt_and_zero_egress": 37,
