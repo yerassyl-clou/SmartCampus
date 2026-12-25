@@ -53,6 +53,10 @@ _MAX_COMPACT_CLAIM_QUOTES = 6
 # Bounded work for the exact same metered compact CF delivery lane. The
 # advertised/offline schema and number of published claims stay at twelve.
 _MAX_COMPACT_CLAIMS = 24
+# Only the separately reviewed compact CF complete-response salvage can
+# enter this parser, after checking every original item and the total work.
+_MAX_EXTENDED_CF_CLAIMS = 48
+_MAX_EXTENDED_CF_QUOTES = 96
 _MAX_COMPACT_VERIFIED_CLAUSES = 96
 _MAX_PUBLISHED_CLAIMS = 12
 
@@ -69,6 +73,13 @@ class _CompactClaimOverflowAnswer(_Answer):
     # Unlike quote overflow, each item must meet the original _Claim schema.
     # The two tolerances cannot be combined.
     claims: Annotated[list[_Claim], Field(max_length=_MAX_COMPACT_CLAIMS)]
+
+
+class _ExtendedCFClaimOverflowAnswer(_Answer):
+    # Internal normalized payload only, never an advertised provider schema.
+    # All claims/quotes remain bounded and every retained assertion is
+    # proven by the ordinary locator and semantic validator below.
+    claims: Annotated[list[_CompactOverflowClaim], Field(max_length=_MAX_EXTENDED_CF_CLAIMS)]
 
 
 class AnswerRejection(Enum):
@@ -1425,6 +1436,7 @@ def _relevant_excerpt(
 
 def _delivery_claims(
     content: str, snapshot: FullSyllabusContext, *, allow_compact_quote_overflow: bool = False,
+    allow_extended_cf_overflow: bool = False,
 ) -> tuple[_Answer, AnswerSchemaDetail | None]:
     """Validate strict JSON first; permit only the narrow bounded delivery recoveries.
 
@@ -1436,6 +1448,22 @@ def _delivery_claims(
     an item's evidence, and no combination of recoveries.
     """
     data = _decode_json(content)
+    if allow_extended_cf_overflow is True:
+        # The independent CF complete-response normalizer can remove
+        # malformed/duplicated rows, so even <=12 survivors need the
+        # same all-items conflict-aware overflow loop. This flag never
+        # changes the advertised or any default decoder contract.
+        detail = AnswerSchemaDetail.CLAIMS_LONG
+        if (allow_compact_quote_overflow is not True or snapshot.coverage != "manifest_verified"
+                or type(data) is not dict or data.get("status") != "partial"):
+            raise ValidationError(AnswerRejection.SCHEMA, schema_detail=detail)
+        try:
+            extended = _ExtendedCFClaimOverflowAnswer.model_validate(data)
+            if sum(len(item.quotes) for item in extended.claims) > _MAX_EXTENDED_CF_QUOTES:
+                raise ValueError()
+        except (PydanticValidationError, ValueError, RecursionError):
+            raise ValidationError(AnswerRejection.SCHEMA, schema_detail=detail) from None
+        return extended, detail
     try:
         return _strict_answer(data), None
     except ValidationError as exc:
@@ -1500,12 +1528,14 @@ def _validate(
     question: str,
     delivery: bool,
     allow_compact_quote_overflow: bool = False,
+    allow_extended_cf_overflow: bool = False,
 ) -> ValidatedAnswer:
     """Return only verified text and stable citation offsets; ignore all model notes."""
     if locale not in _NOTES:
         raise ValidationError()
     result, dropped = (_delivery_claims(content, snapshot,
-                                        allow_compact_quote_overflow=allow_compact_quote_overflow)
+                                        allow_compact_quote_overflow=allow_compact_quote_overflow,
+                                        allow_extended_cf_overflow=allow_extended_cf_overflow)
                        if delivery else (_decode(content), None))
     if result.note.strip() and not _safe_quote_for_text(result.note):
         raise ValidationError()
@@ -1593,6 +1623,16 @@ def _validate(
                 continue
             text = excerpt
             render_text = notes["quote"] + ": «" + excerpt + "»"
+        except ValidationError as exc:
+            # Every pointer was located and merged-range checked above.
+            # An independent assertion with extraneous (safe but unused)
+            # evidence may be omitted, never published with only a convenient
+            # subset of its pointers. No new treatment of unsafe locations,
+            # malformed schema, or conflict states.
+            if claim_overflow and allow_extended_cf_overflow is True and exc.reason is AnswerRejection.DEFAULT:
+                overflow_missing = AnswerRejection.SEMANTIC
+                continue
+            raise
         else:
             if (dropped is AnswerSchemaDetail.QUOTES_LONG and len(claim.quotes) > 3
                     and (excerpt_only or not assertion_verified)):
@@ -1601,6 +1641,12 @@ def _validate(
                 # positive provider assertions with every quoted fact proven.
                 continue
             if claim_overflow:
+                # Exact source equality alone cannot prove relevance to
+                # the user's question. The extended count recovery retains
+                # only positively verified provider assertions, never a
+                # foreign-language or overview source substitute. If no
+                # assertion survives, independently proved local evidence
+                # may be considered by the publication caller.
                 if excerpt_only or not assertion_verified:
                     continue
                 new_clauses = _clauses(text)

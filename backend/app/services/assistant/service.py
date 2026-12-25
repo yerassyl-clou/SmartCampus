@@ -314,8 +314,13 @@ class SynchronousAssistant:
             try:
                 compact = (result.provider == "cloudflare" and set(routes) == {"cloudflare"}
                            and (self._canonical_cf_long_read or self._preview_cf_compact))
-                checked = validate_delivery(prepared, payload, result,
-                                            **({"allow_compact_quote_overflow": True} if compact else {}))
+                delivery_opts = {"allow_compact_quote_overflow": True} if compact else {}
+                # Only the server-selected canonical CF lane may attempt a
+                # bounded local supplement after a metered complete reply.
+                # The countdown is evaluated at that point, not before parsing.
+                if compact and self._canonical_cf_long_read:
+                    delivery_opts["general_source_budget"] = remaining_ms
+                checked = validate_delivery(prepared, payload, result, **delivery_opts)
             except ValidationError as exc:
                 diagnostic(result.provider, "validation", exc.reason.value, usage_known=result.usage_known)
                 if exc.quote_detail is not None:

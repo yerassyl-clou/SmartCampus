@@ -489,11 +489,25 @@
 [data-short] .sc-chat-v3 .sc-chat-transcript { gap: 12px; padding-block: 8px; }
 [data-short] .sc-chat-v3 .sc-v3-footer { padding-bottom: max(4px,env(safe-area-inset-bottom)); }
 
-/* One quiet toolbar for status, answer mode, and the source. */
+/* One quiet toolbar for status, answer mode, privacy, and the source. */
 .sc-chat-v3 .sc-v3-context {
   display: flex;
   align-items: center;
   gap: clamp(2px,1vw,8px);
+}
+.sc-chat-v3 .sc-v3-context .sc-v3-privacy-shortcut {
+  width: 44px;
+  min-height: 44px;
+  padding: 0;
+  border: 0;
+  border-radius: 8px;
+  background: transparent;
+  color: var(--sc-muted);
+}
+.sc-chat-v3 .sc-v3-privacy-shortcut svg { width: 16px; height: 16px; }
+.sc-chat-v3 .sc-v3-context .sc-v3-privacy-shortcut:is(:hover,:focus-visible) {
+  background: var(--sc-bg);
+  color: var(--sc-accent);
 }
 .sc-chat-v3 .sc-v3-context .sc-v3-status {
   flex: 0 1 auto;
@@ -698,5 +712,3 @@
     overscroll-behavior-y: contain;
   }
 }
-
-.sc-chat-v3 .sc-v3-privacy-center-link { display:flex; flex-wrap:wrap; align-items:center; gap:.5rem; margin-block: .4rem; }

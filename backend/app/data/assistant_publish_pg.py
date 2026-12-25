@@ -41,7 +41,8 @@ def _axforge_lane_valid(lane, prepared, payload, provider, model):
 
 
 def validate_delivery(source: PreparedRequest, payload, result: ProviderResult, *, axforge_lane=None,
-                      allow_compact_quote_overflow: bool = False) -> CheckedDelivery:
+                      allow_compact_quote_overflow: bool = False,
+                      general_source_budget=None) -> CheckedDelivery:
     axforge_ok = _axforge_lane_valid(axforge_lane, source, payload, result.provider, result.model)
     if ((not axforge_ok and result.provider not in ("openrouter", "gemini", "cloudflare"))
             or axforge_ok and result.usage_known is not True
@@ -125,22 +126,52 @@ def validate_delivery(source: PreparedRequest, payload, result: ProviderResult, 
         # current explicitly selected authorized source. The same writer
         # still revalidates notice, owner, epoch, source, route and receipt.
         if (not compact_overflow or source.consent_epoch is None
-                or payload.include_recent_context or source.include_tasks
-                or rejected.reason is not AnswerRejection.QUOTE):
+                or payload.include_recent_context or source.include_tasks):
             raise
-        from ..services.assistant.cf_quote_delivery import LOCAL, recover
-        try:
-            recovered = recover(result.content, source.source, locale=payload.locale,
-                                question=payload.question, validation_question=validation_question, rejected=rejected)
-        except ValidationError:
-            recovered = None
+        recovered = None
+        if rejected.reason is AnswerRejection.QUOTE:
+            from ..services.assistant.cf_quote_delivery import LOCAL, recover
+            try:
+                recovered = recover(result.content, source.source, locale=payload.locale,
+                                    question=payload.question, validation_question=validation_question, rejected=rejected)
+            except ValidationError:
+                recovered = None
+            if recovered is not None:
+                diagnostic(result.provider, "validation_quote", rejected.quote_detail.value, usage_known=True)
+                detail=("unverified_overview" if recovered.status=="unverified" else "local_source_excerpt"
+                        if recovered.text.startswith(LOCAL[payload.locale]+"\n") else "verified_subset")
+                diagnostic(result.provider, "quote_delivery", detail, usage_known=True)
+        if recovered is None:
+            from ..services.assistant.cf_complete_delivery import recover_formatting
+            try:
+                recovered = recover_formatting(result.content, source.source, locale=payload.locale,
+                                               question=payload.question, validation_question=validation_question,
+                                               rejected=rejected)
+            except ValidationError:
+                recovered = None
         if recovered is None:
             raise
         body = recovered
-        diagnostic(result.provider, "validation_quote", rejected.quote_detail.value, usage_known=True)
-        detail=("unverified_overview" if body.status=="unverified" else "local_source_excerpt"
-                if body.text.startswith(LOCAL[payload.locale]+"\n") else "verified_subset")
-        diagnostic(result.provider, "quote_delivery", detail, usage_known=True)
+    if (compact_overflow and source.consent_epoch is not None and not payload.include_recent_context
+            and not source.include_tasks and body.status == "missing"
+            and body.withheld in (AnswerRejection.SEMANTIC, AnswerRejection.NUMERIC_DATE)):
+        from ..services.assistant.cf_complete_delivery import recover_formatting, recover_qualitative_sentences
+        try:
+            # The old count-overflow parser could return all-missing even
+            # with exact qualitative original-language evidence.
+            # Re-evaluate locally on the SAME bounded completion only.
+            recovered = recover_formatting(result.content, source.source, locale=payload.locale,
+                                question=payload.question, validation_question=validation_question, rejected=None)
+        except ValidationError:
+            recovered = None
+        if recovered is None and body.withheld is AnswerRejection.SEMANTIC:
+            try:
+                recovered = recover_qualitative_sentences(result.content, source.source, locale=payload.locale,
+                                        question=payload.question, validation_question=validation_question)
+            except ValidationError:
+                recovered = None
+        if recovered is not None:
+            body = recovered
     # No second inference or repair of unsupported provider text. Only
     # an exact metered known-stop CF result that the strict validator turns
     # into missing may use independently verified local excerpts. Fatal
@@ -176,6 +207,21 @@ def validate_delivery(source: PreparedRequest, payload, result: ProviderResult, 
                     supplement=replace(local,status="partial",text=intro+"\n"+local.text,withheld=body.withheld)
             except (ImportError,ValidationError,ValueError,KeyError,TypeError,AttributeError):
                 supplement=None
+        # In the exact canonical metered CF lane, a complete but semantically
+        # missing qualitative response can still leave a useful local answer.
+        # The topic and excerpt are independently identified from the current
+        # verified manifest, NEVER from the vendor's choice of words. The
+        # supplied budget callback is server-only; reserve time for publication.
+        if (supplement is None and compact_overflow and not broad_alias
+                and validation_question == payload.question
+                and body.withheld in (None,AnswerRejection.SEMANTIC)
+                and callable(general_source_budget) and general_source_budget()>=750):
+            from ..services.assistant.local_question_excerpt import selected_question_excerpt
+            local = selected_question_excerpt(source.source,question=payload.question,
+                locale=payload.locale,document_id=payload.document_id,course_title="")
+            if (type(local) is ValidatedAnswer and local.status=="partial" and local.kind=="grounded"
+                    and local.citations and local.withheld is None):
+                supplement=replace(local,withheld=body.withheld)
         if supplement is not None:
             body = supplement
     if (compose is not None or common is not None) and body.status == "grounded":

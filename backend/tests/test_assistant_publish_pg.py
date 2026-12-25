@@ -563,8 +563,7 @@ def test_real_pg_success_atomic_rollback_and_duplicate(monkeypatch, synthetic_ch
 @pytest.mark.parametrize("withheld",[False,True])
 def test_exact_metered_missing_local_focus_publication_guard(monkeypatch,withheld):
     import json
-    import sys
-    import types
+    from backend.app.services.assistant import local_focus as focus_module
     from datetime import datetime,timezone
     from hashlib import sha256
     from backend.app.data.assistant_release_pg import ReleaseSequencePin
@@ -578,12 +577,11 @@ def test_exact_metered_missing_local_focus_publication_guard(monkeypatch,withhel
     prep=PreparedRequest("fixture",("cf",),False,False,"f"*64,source,datetime.now(timezone.utc),
                          declared_syllabus=True,production_scope=True,release_pin=ReleaseSequencePin("dpl_fixture123",1,1,2000000000))
     candidate=ValidatedAnswer("grounded","grounded","«"+body_text+"» [1]",(Citation(chunk,"page:1",0,len(body_text),pub.digest("page:1",body_text)),))
-    calls=[];module=types.ModuleType("backend.app.services.assistant.local_focus")
+    calls=[]
     def local_focus(s,*,question,locale):
         assert s is source and question==q and locale=="ru"
         calls.append(True);return candidate
-    module.local_focused_answer=local_focus
-    monkeypatch.setitem(sys.modules,module.__name__,module)
+    monkeypatch.setattr(focus_module,"local_focused_answer",local_focus)
     content=(json.dumps(dict(status="grounded",claims=[dict(text="Неподтверждённое объяснение.",quotes=[body_text])],note=""),ensure_ascii=False)
              if withheld else '{"status":"missing","claims":[],"note":""}')
     result=ProviderResult("cloudflare",CF,finish_reason="stop",content=content,input_tokens=100,output_tokens=20,usage_known=True)
