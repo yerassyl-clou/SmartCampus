@@ -214,7 +214,8 @@ jobs:
           report="$(mktemp "$RUNNER_TEMP/sc-local-quality.XXXXXX")"
           trap 'rm -f "$report"' EXIT
           .venv/bin/python -B -m pytest -q --junitxml="$report" \
-            backend/tests/test_d4_prereq_grade.py backend/tests/test_general_question_excerpt.py
+            backend/tests/test_d4_prereq_grade.py backend/tests/test_general_question_excerpt.py \
+            backend/tests/test_p1_legacy_pdf_grade.py
           .venv/bin/python -B - "$report" <<'PYTHON'
           import sys
           from xml.etree import ElementTree
@@ -229,6 +230,13 @@ jobs:
               "test_reported_question_real_docx_extraction_and_literal_citation": 9,
               "test_native_auto_local_zero_exact_source_history_and_replay": 3,
               "test_native_accounted_invalid_origin_recovers_exact_local_once": 1,
+              "test_legacy_pdf_narrow_guard_rejects_ambiguous_layout": 46,
+              "test_legacy_pdf_legacy_manifest_denied": 1,
+              "test_legacy_pdf_exact_two_page_layout_stays_partial": 2,
+              "test_legacy_pdf_literal_distinct_equal_and_incomplete_weights": 2,
+              "test_native_legacy_pdf_grade_returns_literal_partial_no_send": 12,
+              "test_native_legacy_pdf_grade_rejects_ambiguous_or_qualified_source": 20,
+              "test_native_legacy_pdf_cannot_select_foreign_document": 1,
           }
           if any(sum(case.attrib.get("name","").split("[",1)[0] == name for case in cases) != count
                  for name,count in required.items()) or any(
