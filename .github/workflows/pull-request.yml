@@ -214,7 +214,10 @@ jobs:
           report="$(mktemp "$RUNNER_TEMP/sc-local-quality.XXXXXX")"
           trap 'rm -f "$report"' EXIT
           .venv/bin/python -B -m pytest -q --junitxml="$report" \
-            backend/tests/test_d4_prereq_grade.py backend/tests/test_general_question_excerpt.py
+            backend/tests/test_d4_prereq_grade.py backend/tests/test_general_question_excerpt.py \
+            backend/tests/test_p0_prototype_followups.py \
+            backend/tests/test_auto_local_course_objective.py backend/tests/test_auto_broad_deadline.py \
+            backend/tests/test_assistant_local_broad_deadline.py
           .venv/bin/python -B - "$report" <<'PYTHON'
           import sys
           from xml.etree import ElementTree
@@ -229,6 +232,32 @@ jobs:
               "test_reported_question_real_docx_extraction_and_literal_citation": 9,
               "test_native_auto_local_zero_exact_source_history_and_replay": 3,
               "test_native_accounted_invalid_origin_recovers_exact_local_once": 1,
+              "test_native_prototype_extended_fictional_standalone": 6,
+              "test_native_prototype_followup_after_grading_same_thread": 3,
+              "test_native_original_f1_without_prototype_facts_never_invents": 3,
+              "test_native_date_only_or_unzoned_clock_does_not_infer": 2,
+              "test_native_named_deadline_denies_wrong_unresolved_foreign_or_competing_targets": 16,
+              "test_native_qualitative_scope_does_not_reopen_foreign_prerequisite_or_invent_method": 7,
+              "test_native_reference_section_is_persistent": 48,
+              "test_native_reference_boundary_across_layouts": 26,
+              "test_native_current_reference_boundary_controls": 6,
+              "test_native_inline_reference_section": 2,
+              "test_native_reference_miss_never_admits_consented_cf": 6,
+              "test_native_long_split_reference_label": 1,
+              "test_native_past_semester_exact_consented_hold": 24,
+              "test_native_semantic_past_epoch_scope_across_layout": 90,
+              "test_native_epoch_ordinary_teaching_prose_not_a_boundary": 18,
+              "test_native_epoch_current_fact_before_later_prior_section": 2,
+              "test_native_stale_derived_scope_consented_hold": 24,
+              "test_native_current_deadline_before_for_reference": 3,
+              "test_native_auto_objective_terminal_local_receipt_and_zero_egress": 27,
+              "test_native_broad_deadline_actual_extraction_no_egress": 9,
+              "test_native_broad_deadline_miss_cannot_egress_with_consent_or_recent_context": 5,
+              "test_native_derived_source_semantic_scope": 28,
+              "test_native_derived_source_ordinary_teaching_controls": 16,
+              "test_native_forward_reference_does_not_waive_actual_ambiguity": 9,
+              "test_native_backward_source_status_never_certifies_prior_fact": 20,
+              "test_native_current_method_before_pure_reference": 3,
           }
           if any(sum(case.attrib.get("name","").split("[",1)[0] == name for case in cases) != count
                  for name,count in required.items()) or any(
