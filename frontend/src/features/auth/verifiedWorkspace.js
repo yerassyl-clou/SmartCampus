@@ -221,9 +221,15 @@ export async function openWorkspaceSession(config, session, { signal: lifetime, 
     requestSignal.throwIfAborted()
     if ([401, 403].includes(response.status)) {
       const reason = await response.clone().json().catch(() => null)
-      onAccessDenied?.(reason?.error?.code)
+      // A fresh-deletion preflight failure requests reauthentication, not
+      // a global workspace access denial. Other authorization errors retain
+      // the existing fail-closed access lifetime.
+      if (!(method==='DELETE' && path==='/account' && response.status===403 &&
+          reason?.error?.code==='reauthentication_required')) onAccessDenied?.(reason?.error?.code)
     }
     if (raw && response.ok && ['/admin/metrics/export','/admin/metrics/accounts/export'].includes(path.split('?')[0])) return response
+    if (method==='DELETE' && path==='/account' && response.ok && response.status!==202)
+      throw new WorkspaceApiError('protocol',{status:response.status})
     const envelope=await readEnvelope(response, requestSignal)
     if (path==='/assistant/gemini-consent') {
       const d=envelope?.data

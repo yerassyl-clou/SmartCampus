@@ -167,15 +167,27 @@ def transaction(actor, consent=True, *, repeatable=False):
 
 
 def cleanup_enabled():
-    return not os.getenv("VERCEL") and os.getenv("SMARTCAMPUS_ACCOUNT_CLEANUP") == "1"
+    # Hosted activation is deliberately held until the managed Auth, worker
+    # and quota-continuity review. An environment flag alone cannot enable it.
+    return (not os.getenv("VERCEL") and os.getenv("VERCEL_ENV") != "production"
+            and os.getenv("SMARTCAMPUS_ACCOUNT_CLEANUP") == "1")
+
+
+def cleanup_ready(db):
+    if not cleanup_enabled():
+        return False
+    installed = db.execute("""SELECT
+        to_regprocedure('smartcampus_private.account_lifecycle_mounted()') IS NOT NULL
+        AND to_regprocedure('smartcampus_private.account_lifecycle_available()') IS NOT NULL
+        AND to_regprocedure('public.verify_account_cleanup_scope(uuid,uuid)') IS NOT NULL
+        AND to_regprocedure('public.verify_account_cleanup_ready(uuid,uuid)') IS NOT NULL
+        AS installed""").fetchone()["installed"]
+    return installed and db.execute("SELECT smartcampus_private.account_lifecycle_mounted() AS enabled").fetchone()["enabled"] is True
 
 
 def may_delete_account(db):
-    if not cleanup_enabled():
-        return False
-    ready = db.execute("SELECT to_regprocedure('smartcampus_private.api_account_cleanup_allowed()') "
-                       "IS NOT NULL AS installed").fetchone()["installed"]
-    return ready and db.execute("SELECT smartcampus_private.api_account_cleanup_allowed() AS allowed").fetchone()["allowed"]
+    return cleanup_ready(db) and db.execute(
+        "SELECT smartcampus_private.account_lifecycle_available() AS allowed").fetchone()["allowed"] is True
 
 
 def session_info(actor):
