@@ -221,6 +221,27 @@ jobs:
           PG_BIN="$(pg_config --bindir)"
           .venv/bin/python -B tools/full_syllabus/check_standing_cf_runtime_v2_postgres.py "$PG_BIN"
           .venv/bin/python -B tools/full_syllabus/check_standing_cf_runtime_v2_postgres.py "$PG_BIN" --with-fairshare
+      - name: Verify Gemini Main native standing, owner-static and terminal local recovery (no provider)
+        env:
+          PYTHON_DOTENV_DISABLED: '1'
+          SMARTCAMPUS_RELEASE_MODE: fixture
+          OPENAI_API_KEY: ''
+          GROQ_API_KEY: ''
+          CLOUDFLARE_API_TOKEN: ''
+          AXFORGE_API_KEY: ''
+          GEMINI_API_KEY: ''
+          SMARTCAMPUS_GEMINI_MAIN_PRODUCTION_KEY: ''
+          SMARTCAMPUS_GEMINI_REGION_SIGNING_KEY: ''
+        run: |
+          set -euo pipefail
+          unset SMARTCAMPUS_DATABASE_URL DATABASE_URL SUPABASE_DB_URL PGHOST PGHOSTADDR PGSERVICE PGDATABASE PGPORT PGUSER PGPASSWORD
+          export PYTHONPATH="$PWD:$PWD/backend"
+          PG_BIN="$(pg_config --bindir)"
+          .venv/bin/python -B tools/full_syllabus/check_gemini_production_postgres.py "$PG_BIN"
+          .venv/bin/python -B tools/closed_stage/gemini_main_auto.py --pg-bin "$PG_BIN"
+          .venv/bin/python -B tools/closed_stage/gemini_main_auto.py --pg-bin "$PG_BIN" --standing
+          .venv/bin/python -B tools/closed_stage/gemini_main_auto.py --pg-bin "$PG_BIN" --owner-static
+          .venv/bin/python -B tools/closed_stage/gemini_main_auto.py --pg-bin "$PG_BIN" --owner-static --terminal-recovery
       - working-directory: frontend
         run: |
           npm ci
