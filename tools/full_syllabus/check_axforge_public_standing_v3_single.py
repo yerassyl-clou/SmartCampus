@@ -83,12 +83,37 @@ parts.append("set local role smartcampus_ax_contract_v3_reader;"+check(refresh,"
 parts.append("update smartcampus_private.axp_standing_contract_v3 set checked_at=checked_at-86401 where sequence=4")
 parts.append(role+check(f"{read} is null","stale contract denies despite unexpired owner grant"))
 parts.append("set local role smartcampus_ax_contract_v3_reader;"+check(refresh,"fresh contract proof after stale interval"))
-# Save the native lease only, do not derive a wallet claim from the reader.
-parts.append(role+f"""select set_config('fixture.static_v3',({base}||jsonb_build_object(
- 'base_expires',({read}->'lease'->>'expires_at')::bigint,'ax_expires',({read}->'lease'->>'expires_at')::bigint,
- 'ax_issue',4,'ax_revoke',2,'approval_sha',{read}->'lease'->>'approval_sha',
- 'notice_sha',{sg}->>'notice_sha'))::text,false);""")
+# A real second boundary changes the rolling V3 lease expiry. Two separate
+# volatile reads can produce unequal guard expiries even with unchanged
+# account/authority. Exercise the real reader and admission fence, not a
+# mocked clock or a relaxation of the native equal-expiry rule.
+parts.append(role+f"""do $lease_boundary$ declare first_lease jsonb; second_lease jsonb; coherent jsonb; mixed jsonb; begin
+ first_lease:={read}->'lease';
+ if first_lease is null or (first_lease->>'expires_at')::bigint is distinct from (first_lease->>'checked_at')::bigint+900
+ then raise exception 'fixture expected a rolling V3 lease'; end if;
+ perform pg_sleep_until(to_timestamp((first_lease->>'checked_at')::bigint+1)+interval '50 milliseconds');
+ second_lease:={read}->'lease';
+ if second_lease is null or (second_lease->>'expires_at')::bigint<=(first_lease->>'expires_at')::bigint
+   or (first_lease->>'approval_sha') is distinct from (second_lease->>'approval_sha')
+ then raise exception 'fixture did not cross the rolling V3 lease boundary'; end if;
+ coherent:={base}||jsonb_build_object('base_expires',(first_lease->>'expires_at')::bigint,
+   'ax_expires',(first_lease->>'expires_at')::bigint,'ax_issue',4,'ax_revoke',2,
+   'approval_sha',first_lease->>'approval_sha','notice_sha',{sg}->>'notice_sha');
+ mixed:=coherent||jsonb_build_object('ax_expires',(second_lease->>'expires_at')::bigint);
+ if smartcampus_private.axforge_public_admission_available('{t}',coherent) is distinct from true
+   or smartcampus_private.axforge_public_admission_available('{t}',mixed) is distinct from false
+ then raise exception 'fixture rolling V3 lease coherence fence failed'; end if;
+ raise warning 'PASS real V3 lease across a second: split expiry denied, coherent expiry admitted';
+ end$lease_boundary$;""")
+# Save one native lease snapshot only (no wallet claim from the reader).
+# MATERIALIZED prevents multiple volatile reads from straddling a second.
+parts.append(role+f"""with one as materialized(select {read} as value)
+ select set_config('fixture.static_v3',({base}||jsonb_build_object(
+ 'base_expires',(value->'lease'->>'expires_at')::bigint,'ax_expires',(value->'lease'->>'expires_at')::bigint,
+ 'ax_issue',4,'ax_revoke',2,'approval_sha',value->'lease'->>'approval_sha',
+ 'notice_sha',{sg}->>'notice_sha'))::text,false) from one;""")
 g="current_setting('fixture.static_v3')::jsonb"
+parts.append(role+check(f"jsonb_typeof({g}->'base_expires')='number' and {g}->'base_expires'={g}->'ax_expires'","V3 fixture guard uses one coherent lease snapshot"))
 parts.append(role+check(f"smartcampus_private.axforge_public_admission_available('{t}',{g}) and not smartcampus_private.axforge_public_admission_available('{t}',{g}||jsonb_build_object('ax_expires',4102444800,'base_expires',4102444800))","V3 native current ledger admits, unbounded caller expiry denies"))
 parts.append(role+check(f"smartcampus_private.write_axforge_public_consent_revision('{t}','09819623-8e9e-4ed9-9f54-a389716d1ab2',true,{g},1)='accepted'","fresh explicit independent consent"))
 parts.append(role+f"""do $c$ declare r record; begin
