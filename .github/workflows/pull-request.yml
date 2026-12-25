@@ -215,7 +215,7 @@ jobs:
           trap 'rm -f "$report"' EXIT
           .venv/bin/python -B -m pytest -q --junitxml="$report" \
             backend/tests/test_d4_prereq_grade.py backend/tests/test_general_question_excerpt.py \
-            backend/tests/test_p0_prototype_followups.py
+            backend/tests/test_p0_prototype_followups.py backend/tests/test_auto_local_course_objective.py
           .venv/bin/python -B - "$report" <<'PYTHON'
           import sys
           from xml.etree import ElementTree
@@ -253,6 +253,8 @@ jobs:
               "test_native_forward_reference_does_not_waive_actual_ambiguity": 9,
               "test_native_backward_source_status_never_certifies_prior_fact": 20,
               "test_native_current_method_before_pure_reference": 3,
+              "test_native_auto_objective_terminal_local_receipt_and_zero_egress": 37,
+              "test_native_closed_outline_objective_cannot_bypass_status": 2,
           }
           if any(sum(case.attrib.get("name","").split("[",1)[0] == name for case in cases) != count
                  for name,count in required.items()) or any(

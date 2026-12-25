@@ -313,7 +313,20 @@ def _common_assessment(intent, selected, source, rows, body, *, db=None, actor=N
     requested = (intent.topic,)
     if not selected["is_syllabus"]:
         return LocalAssessment("source_ineligible",document,requested=requested)
+    if intent.topic == "objective" and intent.exact_field and source.coverage == "manifest_verified":
+        from ..services.assistant.local_course_objective import objective_status_conflict
+        if objective_status_conflict(source):
+            return LocalAssessment("conflict", document, requested=requested, missing=requested)
     proof = local_common_proof(source,intent)
+    if intent.topic == "objective" and intent.exact_field and proof.state in {"unproved", "conflict"}:
+        from ..services.assistant.local_course_objective import local_course_objective
+
+        objective = local_course_objective(source, intent.language, active["course_title"] if active is not None else "")
+        if objective is not None and _verified_local(objective.result, rows, source=source, scope_end=objective.scope_end):
+            return LocalAssessment("partial", document, requested=requested, missing=requested,
+                                   result=objective.result, rows=rows, overview_scoped=True)
+        return LocalAssessment("conflict" if proof.state == "conflict" else "not_found",
+                               document, requested=requested, missing=requested)
     if proof.state in {"unproved","conflict"}:
         # Closed compound-outline conflict does not itself demonstrate a
         # wrong course for this separately evidenced field. Full provider
