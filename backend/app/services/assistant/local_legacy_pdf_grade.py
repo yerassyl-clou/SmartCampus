@@ -116,12 +116,40 @@ _SOURCE_SCOPE_LABEL = re.compile(
 )
 
 
+# Explicit ownership of current weights is a different proposition from
+# studying weights that were used elsewhere or in an earlier period.
+_FOREIGN_GRADE_OWNER = re.compile(
+    r"\b(?:another|other|different|foreign)\s+(?:university|institution|course|programme|program|syllabus)|"
+    r"\b(?:друг\w*|чуж\w*|ин\w*)\s+(?:университет\w*|вуз\w*|курс\w*|программ\w*|силлабус\w*)|"
+    r"\b(?:басқа|өзге)\s+(?:университет\w*|пән\w*|курс\w*|бағдарлама\w*)",re.I)
+_PRIOR_USE = re.compile(
+    r"\b(?:used|adopted|applied|introduced|published|approved)\s+(?:in|during|for)\s+(?:the\s+)?(?:19|20)\d{2}\b|"
+    r"\b(?:использован\w*|применявш\w*|принят\w*|утвержден\w*)\s+в\s+(?:19|20)\d{2}\b|"
+    r"\b(?:19|20)\d{2}\s+жыл\w*\s+(?:қолданыл\w*|бекітіл\w*)",re.I)
+_CURRENT_COURSE = re.compile(
+    r"\b(?:this|the current|current)\s+course(?:'s|’s)?\b|"
+    r"\b(?:этого|данного|текущего)\s+курса\b|\b(?:осы|ағымдағы)\s+пән\w*\b",re.I)
+_CURRENT_STATUS = re.compile(r"\b(?:current|currently|текущ\w*|актуальн\w*|ағымдағы|қазіргі)\b",re.I)
+_NEGATED_IDENTITY = re.compile(r"\b(?:not|never|except|не|никогда|емес)\b",re.I)
+
+
 def _cover_table_reference(text):
-    key=_key(text)
-    return bool(_DIRECTED_TABLE.search(key) or
-                (_GRADE_OBJECT.search(key) and _TABLE_OBJECT.search(key)) or
-                (_PAST_GRADE_SCOPE.search(key) and (_GRADE_OBJECT.search(key) or _PAGE_POINTER.search(key))) or
-                (_TABLE_OBJECT.search(key) and _TASK_TABLE_RELATION.search(key)) or _task_table_role(key))
+    # Exact front-matter prerequisite declaration is unrelated to grading.
+    # Preserve a potentially OCR-wrapped body while removing that one
+    # established metadata cell, not arbitrary negated prose.
+    key=_key(" ".join(line for line in text.splitlines()
+                      if not v._LOCAL_NO_PREREQ_METADATA.fullmatch(line.strip())))
+    grade=bool(_GRADE_OBJECT.search(key))
+    directed=bool(_DIRECTED_TABLE.search(key) or _PAGE_POINTER.search(key))
+    if not grade and not directed:
+        return False
+    if (_TASK_TABLE_RELATION.search(key) or _task_table_role(key)
+            or _PAST_GRADE_SCOPE.search(key) or _PRIOR_USE.search(key)
+            or _FOREIGN_GRADE_OWNER.search(key) or _NEGATED_IDENTITY.search(key)):
+        return True
+    if grade and _CURRENT_COURSE.search(key) and _CURRENT_STATUS.search(key):
+        return False
+    return bool(_DIRECTED_TABLE.search(key) or (grade and _TABLE_OBJECT.search(key)))
 
 
 def _scope_note(text):
@@ -257,14 +285,8 @@ def _after_clear(groups):
     return True
 
 
-def legacy_pdf_grade_scope_excluded(source):
-    """A negative-only scope classification for this legacy assessment layout.
-
-    No current course or grade assertion is inferred. It is called before
-    all known grading routes, so a rejected old/subordinate table cannot
-    gain external eligibility via another renderer or broad CF consent.
-    Unknown layouts and ordinary non-assessment prose are left unchanged.
-    """
+def _legacy_pdf_layout(source):
+    """Return a recognized bounded grade layout, without asserting scope."""
     if (type(source) is not FullSyllabusContext or source.coverage!="manifest_verified"
             or not 2<=len(source.spans)<=200 or source.utf8_bytes>128*1024
             or len(source.full_text)>128*1024):
@@ -287,6 +309,18 @@ def legacy_pdf_grade_scope_excluded(source):
               and (_COLUMNS.fullmatch(lines[i+1]) or _COMPONENT_HEAD.fullmatch(lines[i+1]))),None)
     if pos is None:
         return False
+    return groups, cover, lines, pos
+
+
+def legacy_pdf_grade_layout(source):
+    return bool(_legacy_pdf_layout(source))
+
+
+def legacy_pdf_grade_scope_excluded(source):
+    layout=_legacy_pdf_layout(source)
+    if not layout:
+        return False
+    groups,cover,lines,pos=layout
     remainder=lines[pos+2:]
     # In an explicitly column-first layout, the initial contiguous known
     # labels are component cells, not separate section headings. Never

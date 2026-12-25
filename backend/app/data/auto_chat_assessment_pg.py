@@ -513,6 +513,37 @@ def _natural_assessment(db,actor,active,selected,source,rows,body,clean,locale,r
               overview_scoped=True,broad_cf_only=eligible)
 
 
+def _grade_role_conflict(source, result=None):
+    """Existing grade prefix and adjacent-table vetoes at exact spans."""
+    from ..services.assistant.local_course_root import _blocked_grade_section,_adjacent_grade_role_conflict
+    spans={str(span.chunk_id):span for span in source.spans}
+    if result is None:
+        # A recognized but unproved assessment miss must not become an
+        # external request when an explicit task/credit scope contradicts it.
+        if _blocked_grade_section(source.full_text):
+            return True
+        candidates=source.spans
+    else:
+        candidates=[]
+        for cite in result["citations"]:
+            span=spans[cite["chunk_id"]]
+            if _blocked_grade_section(source.full_text[:span.start+span.excerpt.index(cite["quote"])]):
+                return True
+            candidates.append(span)
+    for span in candidates:
+        locator=re.fullmatch(r"((?:table|page):[1-9][0-9]*),row:[1-9][0-9]*",span.locator)
+        end=span.end
+        if locator:
+            prefix=locator[1]+",row:"
+            for following in source.spans[span.chunk_index+1:]:
+                if not following.locator.startswith(prefix):
+                    break
+                end=following.end
+        if _adjacent_grade_role_conflict(source,end):
+            return True
+    return False
+
+
 def evaluate_local(db, actor, active, body):
     """Bounded read-only assessment; caller controls any later write or send."""
     selected, clean, source_error = _resolve_document(db, actor, active["course_id"], body)
@@ -537,22 +568,48 @@ def evaluate_local(db, actor, active, body):
     if catalogue_identity_conflict(source):
         return LocalAssessment("conflict",document)
     locale = resolve_effective_locale(clean, body.locale)
-    # One negative-only grade scope gate before the exact, common and
-    # natural routes. A cover that introduces a historical/subordinate
-    # teaching table cannot lend that table to the current course just
-    # because a later generic renderer or consented child is eligible.
+    # Every grade/exam route, including exact typed aliases, must honor
+    # the selected syllabus hierarchy before rendering or admitting egress.
+    grade_scope=None
+    grade_request=False
     if selected["is_syllabus"]:
-        from ..services.assistant.local_legacy_pdf_grade import legacy_pdf_grade_scope_excluded
-        if legacy_pdf_grade_scope_excluded(source):
-            from ..services.assistant.local_natural_intents import natural_intent
-            common_check=common_intent(clean)
-            compose_check=compose_intent(clean)
-            fields=tuple(dict.fromkeys((
-                *(_exact_requirements(clean) or ()),*plan(clean,locale).fields,
-                *natural_intent(clean,active["course_title"]).fields,
-                *((common_check.topic,) if common_check else ()),
-                *(COMPOSE_FIELDS if compose_check and compose_check.valid else ()))))
-            if set(fields)&{"grading","exam_weight","midterm_exam_weight"}:
+        from ..services.assistant.local_legacy_pdf_grade import legacy_pdf_grade_layout,legacy_pdf_grade_scope_excluded
+        from ..services.assistant.local_natural_intents import natural_intent,NaturalIntent
+        from ..services.assistant.local_natural_answer import source_conflict,local_natural_answer,broad_identity_clear
+        from ..services.assistant.local_focus import _current_scope
+        common_check=common_intent(clean)
+        compose_check=compose_intent(clean)
+        fields=tuple(dict.fromkeys((
+            *(_exact_requirements(clean) or ()),*plan(clean,locale).fields,
+            *natural_intent(clean,active["course_title"]).fields,
+            *((common_check.topic,) if common_check else ()),
+            *(COMPOSE_FIELDS if compose_check and compose_check.valid else ()))))
+        grade_request=bool(set(fields)&{"grading","exam_weight","midterm_exam_weight"})
+        if grade_request and source.coverage=="manifest_verified":
+            grade_scope=_current_scope(source)
+            if grade_scope is None or source_conflict(source,local_prefix=True):
+                return LocalAssessment("conflict",document,requested=fields,missing=fields)
+            if legacy_pdf_grade_layout(source):
+                # This recognizable legacy layout can yield only literal
+                # partial evidence, never a typed complete or broad child.
+                if not legacy_pdf_grade_scope_excluded(source) and "grading" in fields:
+                    incomplete=set()
+                    result,covered=local_natural_answer(source,NaturalIntent(("grading",)),locale,
+                        course_title=active["course_title"],incomplete_fields=incomplete)
+                    if ("grading" in incomplete and covered==("grading",)
+                            and _verified_local(result,rows,source=source,scope_end=grade_scope)):
+                        return LocalAssessment("partial",document,requested=fields,missing=fields,
+                                               result=result,rows=rows,overview_scoped=True)
+                return LocalAssessment("not_found",document,requested=fields,missing=fields)
+            if "grading" in fields and _grade_role_conflict(source):
+                # Preserve independently proved literal current evidence, but
+                # never admit a child on a subordinate/contradicted table.
+                incomplete=set()
+                result,covered=local_natural_answer(source,NaturalIntent(("grading",)),locale,
+                    course_title=active["course_title"],incomplete_fields=incomplete)
+                if covered==("grading",) and _verified_local(result,rows,source=source,scope_end=grade_scope):
+                    return LocalAssessment("partial",document,requested=fields,missing=fields,
+                                           result=result,rows=rows,overview_scoped=True)
                 return LocalAssessment("not_found",document,requested=fields,missing=fields)
     compose = compose_intent(body.question)
     if compose is not None:
@@ -610,9 +667,31 @@ def evaluate_local(db, actor, active, body):
         scope_end = local_course_overview_scope_end(source)
         if scope_end is None:
             return LocalAssessment("conflict", document, requested=request.fields)
+    if "grading" in required and selected["is_syllabus"] and grade_scope is not None:
+        # Exact aliases must use the same proven course-level assessment
+        # semantics as the natural query; sum 100 alone is not completeness.
+        incomplete=set(); complete_percent=set()
+        result,covered=local_natural_answer(source,NaturalIntent(("grading",)),locale,
+            course_title=active["course_title"],incomplete_fields=incomplete,
+            complete_percent_fields=complete_percent)
+        if covered==("grading",) and _verified_local(result,rows,source=source,scope_end=grade_scope):
+            proved=("grading",) if "grading" in complete_percent and not incomplete else ()
+            missing=tuple(f for f in required if f not in proved)
+            return LocalAssessment("complete" if not missing else "partial",document,requested=required,
+                covered=proved,missing=missing,
+                result=result,rows=rows,overview_scoped=True)
+        return LocalAssessment("not_found",document,requested=required,missing=required)
     typed, coverage = structured_assessment(request, rows, {"ready"}, course_title=active["course_title"],
                                             syllabus_ids={selected["document_id"]} if selected["is_syllabus"] else set())
-    safe = _verified_local(typed, rows, source=source if is_overview else None, scope_end=scope_end)
+    safe = _verified_local(typed, rows, source=source if is_overview or grade_scope is not None else None, scope_end=scope_end if is_overview else grade_scope)
+    if grade_scope is not None:
+        # Exact exam-weight claims in a task-only assessment or behind a
+        # bounded section are not current course facts. Even an egress
+        # fallback must not reopen an unproved grade hierarchy.
+        if (not broad_identity_clear(source,active["course_title"])
+                or grade_scope!=len(source.full_text)
+                or _grade_role_conflict(source,typed if safe else None)):
+            return LocalAssessment("not_found",document,requested=request.fields,missing=request.fields)
     if coverage.conflicts:
         return LocalAssessment("conflict", document, requested=request.fields, covered=coverage.covered,
                                missing=coverage.missing)

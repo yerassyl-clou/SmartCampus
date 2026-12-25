@@ -215,7 +215,7 @@ jobs:
           trap 'rm -f "$report"' EXIT
           .venv/bin/python -B -m pytest -q --junitxml="$report" \
             backend/tests/test_d4_prereq_grade.py backend/tests/test_general_question_excerpt.py \
-            backend/tests/test_p1_legacy_pdf_grade.py
+            backend/tests/test_p1_legacy_pdf_grade.py backend/tests/test_p1_typed_grade_scope.py
           .venv/bin/python -B - "$report" <<'PYTHON'
           import sys
           from xml.etree import ElementTree
@@ -244,6 +244,13 @@ jobs:
               "test_legacy_pdf_historical_teaching_topic_not_table_scope": 6,
               "test_native_legacy_pdf_grade_aliases_no_external_premark": 4,
               "test_native_legacy_pdf_qualifier_on_assessment_page_no_send": 6,
+              "test_native_legacy_pdf_explicit_historical_or_foreign_weights_no_wire": 8,
+              "test_native_legacy_pdf_explicit_current_cover_preserves_local": 6,
+              "test_native_legacy_pdf_incomplete_layout_no_broad_child": 4,
+              "test_native_s16_foreign_example_grade_alias_never_publishes_or_sends": 12,
+              "test_native_s16_current_own_grade_positive": 3,
+              "test_native_s16_subordinate_grade_never_claims_course_complete": 6,
+              "test_native_s16_exam_weight_suffix_veto": 4,
               "test_native_legacy_grade_scope_hold_beyond_header_padding": 2,
           }
           if any(sum(case.attrib.get("name","").split("[",1)[0] == name for case in cases) != count

@@ -347,3 +347,66 @@ def test_native_legacy_grade_scope_hold_beyond_header_padding(monkeypatch,stage,
     assert receipt["state"] in ("needs_input","rejected") and receipt["route"]=="none" and receipt["budget"]=="none"
     assert not _history(stage) and observed and all(not a.external_eligible and a.source_fingerprint is None for a in observed)
     _empty_wire(stage)
+
+# Boss exact follow-up: distinguish a current assessment identity from
+# a teaching reference to historical/foreign assessment weights.
+_COVER_CURRENT=(
+    "Students develop river maps and the following grading table defines this course's current assessment weights.",
+    "Студенты создают карты рек и следующая таблица оценивания определяет текущие веса оценивания этого курса.",
+    "Students compare models and study the current course grading breakdown.",
+)
+_COVER_STALE=(
+    "Students study the assessment weights used in 2019.",
+    "Students study the grading weights adopted by another university.",
+    "Студенты изучают веса оценивания, использованные в 2019 году.",
+    "Студенты изучают веса оценивания, принятые другим университетом.",
+)
+
+@pytest.mark.parametrize("chunks",(NATIVE,OCR))
+@pytest.mark.parametrize("body",_COVER_CURRENT)
+def test_legacy_pdf_explicit_current_cover_preserves_partial(chunks,body):
+    from backend.app.services.assistant.local_legacy_pdf_grade import legacy_pdf_grade_scope_excluded
+    rows=tuple((l,t.replace(BODY,body)) for l,t in chunks);source=_source(rows)
+    assert not legacy_pdf_grade_scope_excluded(source)
+    incomplete=set();answer=legacy_pdf_grade_partial(source,"en",TITLE,incomplete_fields=incomplete)
+    assert answer and incomplete=={"grading"} and "70%" not in answer.text
+
+
+@pytest.mark.parametrize("chunks",(NATIVE,OCR))
+@pytest.mark.parametrize("body",_COVER_STALE)
+def test_native_legacy_pdf_explicit_historical_or_foreign_weights_no_wire(monkeypatch,stage,chunks,body):
+    from backend.tests.test_auto_natural import _cf_consent
+    _persist_layout(stage,tuple((l,t.replace(BODY,body)) for l,t in chunks));observed=_configured(monkeypatch);_cf_consent(stage)
+    receipt=_send(stage,"en",QUESTIONS[1][1],local_only=False,include_recent_context=True)
+    print("GRADE-COVER-ROLE",body,tuple(receipt[k] for k in ("state","route","error_code","budget")),flush=True)
+    assert receipt["state"] in ("needs_input","rejected") and receipt["route"]=="none" and receipt["budget"]=="none"
+    assert not _history(stage) and observed and all(not a.external_eligible and a.source_fingerprint is None for a in observed)
+    _empty_wire(stage)
+
+
+@pytest.mark.parametrize("chunks",(NATIVE,OCR))
+@pytest.mark.parametrize("recent",(False,True))
+def test_native_legacy_pdf_incomplete_layout_no_broad_child(monkeypatch,stage,chunks,recent):
+    from backend.tests.test_auto_natural import _cf_consent
+    # Explicit generic old layout, not a new truly complete table.
+    if chunks==NATIVE:rows=tuple(row for row in chunks if row[0]!="page:2,row:5")
+    else:rows=_changed(chunks,1,SCAN.replace("\n35%",""))
+    _persist_layout(stage,rows);observed=_configured(monkeypatch);_cf_consent(stage)
+    receipt=_send(stage,"en",QUESTIONS[1][1],local_only=False,include_recent_context=recent)
+    assert receipt["state"] in ("needs_input","rejected") and receipt["route"]=="none" and receipt["budget"]=="none"
+    assert not _history(stage) and observed and all(not a.external_eligible and a.source_fingerprint is None for a in observed)
+    _empty_wire(stage)
+
+
+@pytest.mark.parametrize("chunks",(NATIVE,OCR))
+@pytest.mark.parametrize("body",_COVER_CURRENT)
+def test_native_legacy_pdf_explicit_current_cover_preserves_local(monkeypatch,stage,body,chunks):
+    from backend.tests.test_auto_natural import _cf_consent
+    _persist_layout(stage,tuple((l,t.replace(BODY,body)) for l,t in chunks))
+    observed=_configured(monkeypatch);_cf_consent(stage)
+    receipt=_send(stage,"en",QUESTIONS[1][1],local_only=False,include_recent_context=True)
+    assert (receipt["state"],receipt["route"],receipt["budget"])==("completed","local","local_zero")
+    assert observed and observed[-1].outcome=="partial" and not observed[-1].external_eligible
+    items=_history(stage);assert len(items)==2
+    assert all(v in items[-1]["text"] for v in ("25%","35%","40%")) and "70%" not in items[-1]["text"]
+    _empty_wire(stage)
