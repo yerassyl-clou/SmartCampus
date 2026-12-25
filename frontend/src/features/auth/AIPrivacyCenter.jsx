@@ -5,6 +5,7 @@ import {createChatClient,assistantStatusRow,threadRow} from '../chat/chatClient.
 import {workspaceClient} from '../courses/workspaceClient.js'
 import {requireWorkspaceUuid as uuid} from './verifiedWorkspace.js'
 import {assistantLabel,providerLabel} from '../chat/assistantCopy.js'
+import {PrivacyPolicyLink,privacyMenuText} from './AIPrivacyMenu.jsx'
 import './ai-privacy.css'
 
 const labels={
@@ -72,17 +73,30 @@ function useChoice(load, write) {
 }
 
 function Status({view,t}){
-  const s=view.state
   return <>
     {view.loading&&<p role="status">{t.loading}</p>}
     {view.error&&<p role="alert">{view.notice==='notConfirmed'?t.notConfirmed:t.unknown}</p>}
     {!view.error&&view.notice==='saved'&&<p role="status">{t.saved}</p>}
-    {s&&!view.error&&!view.loading&&s.withdrawable!==undefined&&<p className="sc-ai-consent-state" role="status">
-      <span className="sc-ai-chip">{s.withdrawable?t.accepted:t.notAccepted}</span>
-      <span className="sc-ai-chip">{s.available?t.available:t.unavailable}</span>
-    </p>}
     <Action disabled={view.loading||view.busy} onClick={view.refresh}>{t.refresh}</Action>
   </>
+}
+function RecipientDisclosure({id,title,view,t,emptyStatus,children}){
+  const s=view?.state
+  return <section className="sc-ai-recipient" aria-labelledby={id}>
+    <details>
+      <summary><span id={id}>{title}</span>
+        <span className="sc-ai-consent-state" aria-live="polite">
+          {view?.loading?<span className="sc-ai-chip">{t.loading}</span>:
+           view?.error?<span className="sc-ai-chip">{t.unknown}</span>:
+           s?.withdrawable!==undefined?<>
+             <span className="sc-ai-chip">{s.withdrawable?t.accepted:t.notAccepted}</span>
+             <span className="sc-ai-chip">{s.available?t.available:t.unavailable}</span>
+           </>:emptyStatus&&<span className="sc-ai-chip">{emptyStatus}</span>}
+        </span>
+      </summary>
+      <div className="sc-ai-recipient-body">{children}</div>
+    </details>
+  </section>
 }
 function Choices({view,t,allow,revoke,signature,canAccept=true}){
   const s=view.state
@@ -182,8 +196,8 @@ function Cloudflare({client,scope,t,locale}){
   }
   const view=useChoice(load,write),s=view.state
   const a=key=>assistantLabel(locale,key)
-  return <section className="sc-ai-recipient" aria-labelledby="ai-provider-cf">
-    <h3 id="ai-provider-cf">{t.cf}</h3><p>{t.cfHelp}</p>
+  return <RecipientDisclosure id="ai-provider-cf" title={t.cf} view={view} t={t}>
+    <p>{t.cfHelp}</p>
     <Status view={view} t={t}/>
     {s?.withdrawable&&!s.current&&<p>{t.outdated}</p>}
     {s?.qaOnly&&<p>{t.qa}</p>}
@@ -196,7 +210,7 @@ function Cloudflare({client,scope,t,locale}){
     <Choices view={view} t={t} allow={t.allowCf} revoke={t.revokeCf}
       signature={s?.noticeVersion+':'+(scope.selected?.id||'')+':'+(scope.selected?.version||'')}
       canAccept={!!scope.selected&&!scope.error&&!s?.qaOnly}/>
-  </section>
+  </RecipientDisclosure>
 }
 function Gemini({client,t,locale}){
   const load=useCallback(async signal=>{
@@ -204,12 +218,12 @@ function Gemini({client,t,locale}){
     return {...s,available:s.ready&&geminiMainEnabled,current:s.accepted,withdrawable:s.accepted}
   },[client])
   const view=useChoice(load,(accepted,s,key,signal)=>client.geminiConsent(accepted,{idempotencyKey:key,expectedRevision:s.revision,signal}))
-  return <section className="sc-ai-recipient" aria-labelledby="ai-provider-gemini">
-    <h3 id="ai-provider-gemini">{t.gemini}</h3><p>{t.geminiHelp}</p>
+  return <RecipientDisclosure id="ai-provider-gemini" title={t.gemini} view={view} t={t}>
+    <p>{t.geminiHelp}</p>
     <Status view={view} t={t}/>
     {view.state&&<p lang={locale}>{view.state.text[locale]||view.state.text.en}</p>}
     <Choices view={view} t={t} allow={t.allowGemini} revoke={t.revokeGemini} signature={view.state?.revision}/>
-  </section>
+  </RecipientDisclosure>
 }
 function Groq({client,t,locale}){
   const load=useCallback(async signal=>{
@@ -218,12 +232,12 @@ function Groq({client,t,locale}){
   },[client])
   const view=useChoice(load,(accepted,s,key,signal)=>client.ordinaryGroqConsent({accepted,notice_version:s.notice_version,
     notice_sha256:s.notice_sha256,expected_revision:s.consent_revision},{idempotencyKey:key,signal}))
-  return <section className="sc-ai-recipient" aria-labelledby="ai-provider-groq">
-    <h3 id="ai-provider-groq">{t.groq}</h3><p>{t.groqHelp}</p>
+  return <RecipientDisclosure id="ai-provider-groq" title={t.groq} view={view} t={t}>
+    <p>{t.groqHelp}</p>
     <Status view={view} t={t}/>
     {view.state?.configured&&<p lang={locale}>{view.state.disclosure[locale]||view.state.disclosure.en}</p>}
     <Choices view={view} t={t} allow={t.allowGroq} revoke={t.revokeGroq} signature={view.state?.notice_sha256+':'+view.state?.consent_revision}/>
-  </section>
+  </RecipientDisclosure>
 }
 function AxConsent({client,scope,t,locale}){
   const thread=scope.active.id
@@ -245,13 +259,14 @@ function AxConsent({client,scope,t,locale}){
   }
   const view=useChoice(load,write),s=view.state
   const exact=!!scope.selected&&scope.selected.id===s?.offer?.document_id&&!scope.error
-  return <>
+  return <RecipientDisclosure id="ai-provider-ax" title={t.ax} view={view} t={t}>
+    <p>{t.axHelp}</p>
     <Status view={view} t={t}/>
     {s?.offer&&<p lang={locale}>{s.offer.notice.disclosure[locale]||s.offer.notice.disclosure.en}</p>}
     {s?.available&&!s.current&&!exact&&<p><a href="#ai-course-scope">{t.axSelect}</a></p>}
     <Choices view={view} t={t} allow={t.allowAx} revoke={t.revokeAx}
       signature={thread+':'+s?.consent_revision+':'+scope.selected?.id+':'+scope.selected?.version} canAccept={exact}/>
-  </>
+  </RecipientDisclosure>
 }
 
 export default function AIPrivacyCenter({call,locale}){
@@ -269,16 +284,20 @@ export default function AIPrivacyCenter({call,locale}){
     return ()=>cancelAnimationFrame(frame)
   },[])
   return <section id="ai-privacy" className="sc-ai-privacy-center" aria-labelledby="ai-privacy-title">
-    <h2 id="ai-privacy-title" ref={centerHeading} tabIndex={-1}>{t.title}</h2><p>{t.intro}</p><p className="sc-muted">{t.basic} {t.noAuto}</p>
+    <h2 id="ai-privacy-title" ref={centerHeading} tabIndex={-1}>{privacyMenuText(lang,'title')}</h2><p>{t.intro}</p><p className="sc-muted">{t.basic} {t.noAuto}</p>
+    <PrivacyPolicyLink locale={lang}/>
     <Scope scope={scope} t={t}/>
     <div className="sc-ai-privacy-grid">
       <Cloudflare client={client} scope={scope} t={t} locale={lang}/>
       {geminiPrivacyEnabled?<Gemini client={client} t={t} locale={lang}/>:
-        <section className="sc-ai-recipient"><h3>{t.gemini}</h3><p>{t.unavailable}</p></section>}
-      <section className="sc-ai-recipient" aria-labelledby="ai-provider-ax"><h3 id="ai-provider-ax">{t.ax}</h3><p>{t.axHelp}</p>
-        {publicAxForgePrivacyEnabled?(scope.active?<AxConsent key={scope.active.id} client={client} scope={scope} t={t} locale={lang}/>:
-          <p><a href="#ai-course-scope">{t.axChoose}</a></p>):<p>{t.unavailable}</p>}
-      </section>
+        <RecipientDisclosure id="ai-provider-gemini" title={t.gemini} t={t} emptyStatus={t.unavailable}>
+          <p>{t.geminiHelp}</p><p>{t.unavailable}</p>
+        </RecipientDisclosure>}
+      {publicAxForgePrivacyEnabled&&scope.active?<AxConsent key={scope.active.id} client={client} scope={scope} t={t} locale={lang}/>:
+        <RecipientDisclosure id="ai-provider-ax" title={t.ax} t={t} emptyStatus={publicAxForgePrivacyEnabled?t.chooseThread:t.unavailable}>
+          <p>{t.axHelp}</p>
+          {publicAxForgePrivacyEnabled?<p><a href="#ai-course-scope">{t.axChoose}</a></p>:<p>{t.unavailable}</p>}
+        </RecipientDisclosure>}
       <Groq client={client} t={t} locale={lang}/>
     </div>
   </section>

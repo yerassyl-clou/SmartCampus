@@ -34,7 +34,7 @@ const copy = {
     localCancelled:'Сыртқы сұрау жіберілмей тоқтатылды.'},
 }
 
-export function AxForgePublicPanel({client,thread,locale,locked,selectedDocumentId,readyDocuments=[],onReceipt,onCheck,renderSource}) {
+export function AxForgePublicPanel({client,thread,locale,locked,selectedDocumentId,readyDocuments=[],onReceipt,onCheck,renderSource,accordionName,lazyOffer=false,separateWithdrawal=false}) {
   const lang=Object.hasOwn(copy,locale) ? locale : 'en'
   const t=copy[lang]
   const [scope,setScope]=useState(null)
@@ -55,15 +55,18 @@ export function AxForgePublicPanel({client,thread,locale,locked,selectedDocument
   const inflight=useRef(null)
   const pending=useRef(null)
   const life=useRef(null)
+  const offerFlight=useRef(null),offerOpen=useRef(false),refreshQueued=useRef(false)
+  const [offerChecking,setOfferChecking]=useState(false)
 
   useEffect(()=>{
     const span=new AbortController()
     life.current=span
-    client.publicAxStatus(thread,{signal:span.signal}).then(next=>{
+    if (lazyOffer) setScope(null)
+    else client.publicAxStatus(thread,{signal:span.signal}).then(next=>{
       if (!span.signal.aborted) setScope(next)
     }).catch(()=>{})
-    return ()=>{span.abort();inflight.current?.abort();inflight.current=null}
-  },[client,thread])
+    return ()=>{span.abort();inflight.current?.abort();inflight.current=null;offerFlight.current?.abort();offerFlight.current=null}
+  },[client,thread,lazyOffer])
 
   async function perform(action) {
     if (!life.current || life.current.signal.aborted || inflight.current) return
@@ -77,6 +80,11 @@ export function AxForgePublicPanel({client,thread,locale,locked,selectedDocument
     finally {
       if (!signal.aborted) setBusy(false)
       if (inflight.current===span) inflight.current=null
+      if (!signal.aborted && refreshQueued.current) {
+        refreshQueued.current=false
+        if (offerOpen.current && !pending.current) readOffer()
+        else setOfferChecking(false)
+      }
     }
   }
 
@@ -175,16 +183,52 @@ export function AxForgePublicPanel({client,thread,locale,locked,selectedDocument
     })
   }
 
-  if (!scope || (!scope.available && !scope.withdrawable)) return null
-  const localVisible=localExcerpt && scope.accepted && exactSelection &&
+  // In the compact menu the positive offer is read only on explicit
+  // disclosure, and rechecked after a visit to the separate privacy scope.
+  // A reserved/uncertain send remains in its existing receipt namespace.
+  async function readOffer() {
+    if (!life.current || life.current.signal.aborted || !offerOpen.current || pending.current) return
+    setOfferChecking(true)
+    if (inflight.current) {refreshQueued.current=true;return}
+    offerFlight.current?.abort()
+    const span=new AbortController()
+    offerFlight.current=span
+    const signal=AbortSignal.any([span.signal,life.current.signal])
+    setScope(null);setStatus('')
+    try {
+      const next=await client.publicAxStatus(thread,{signal})
+      if (!signal.aborted) setScope(next)
+    } catch {if (!signal.aborted) setScope(null)}
+    finally {
+      if (offerFlight.current===span) {offerFlight.current=null;setOfferChecking(false)}
+    }
+  }
+  function onToggle(event) {
+    if (!lazyOffer || event.target!==event.currentTarget) return
+    offerOpen.current=event.currentTarget.open
+    if (!offerOpen.current) {
+      // Cancel reads only: never abort the consent/write/receipt operation
+      // merely because a disclosure or its containing sheet was closed.
+      offerFlight.current?.abort();offerFlight.current=null;refreshQueued.current=false
+      setOfferChecking(false)
+      if (!pending.current && !inflight.current) setScope(null)
+    } else readOffer()
+  }
+  const canShow=!!scope&&!offerChecking&&(scope.available||scope.withdrawable)
+  if (!canShow && !lazyOffer) return null
+  const localVisible=localExcerpt && scope?.accepted && exactSelection &&
     localExcerpt.thread===thread && localExcerpt.document===reviewed?.id &&
     localExcerpt.version===reviewed.version && localExcerpt.notice===scope.notice.sha256
-  return <details className="sc-assistant-panel">
+  const checking=({en:'Checking availability…',ru:'Проверяем доступность…',kk:'Қолжетімділік тексерілуде…'})[lang]
+  const withdrawElsewhere=({en:'To withdraw consent, open AxForge privacy above.',ru:'Для отзыва согласия откройте «Конфиденциальность AxForge» выше.',kk:'Келісімді қайтару үшін жоғарыдағы AxForge құпиялылығын ашыңыз.'})[lang]
+  return <details name={accordionName} className="sc-assistant-panel" onToggle={onToggle}>
     <summary>{t.title} · AxForge</summary>
+    {!canShow ? <p role="status">{busy||offerChecking?checking:t.closed}</p> : <>
     <p lang={lang}>{scope.notice.disclosure[lang]}</p>
     {scope.capacity_mode==='bounded_nonrenewing' && <small>{t.repeated}</small>}
     {scope.capacity_mode==='single_use_no_rollover' && <small>{t.one}</small>}
-    {(scope.withdrawable || scope.available) && <button type="button" className="sc-action" disabled={busy} onClick={()=>consent(false)}>{scope.withdrawable?t.revoke:t.keepOff}</button>}
+    {(scope.withdrawable || scope.available) && (separateWithdrawal?<small>{withdrawElsewhere}</small>:
+      <button type="button" className="sc-action" disabled={busy} onClick={()=>consent(false)}>{scope.withdrawable?t.revoke:t.keepOff}</button>)}
     {scope.available && reviewed && <>
       <p>{t.selectedSource}: <span dir="auto">{reviewed.title}</span></p>
       {!exactSelection && <button type="button" className="sc-action" disabled={busy || locked || !!pending.current}
@@ -202,8 +246,6 @@ export function AxForgePublicPanel({client,thread,locale,locked,selectedDocument
         <button type="button" className="sc-action" disabled={locked || busy || !!pending.current} onClick={send}>{t.send}</button>
       </>}
     </> : <button type="button" className="sc-action" disabled={locked || busy || !scope.available || !exactSelection} onClick={()=>consent(true)}>{t.consent}</button>}
-    {!!pending.current && <button type="button" className="sc-action" disabled={busy} onClick={check}>{t.check}</button>}
-    {!!status && <p role="status">{t[status]}</p>}
     {localVisible && <section aria-live="polite">
       <p><strong>{t.localLabel}</strong></p>
       <p>{localExcerpt.reason==='known_invalid'?t.localInvalid:t.localCancelled}</p>
@@ -213,5 +255,8 @@ export function AxForgePublicPanel({client,thread,locale,locked,selectedDocument
         {renderSource?.(citation,index)}
       </div>)}
     </section>}
+    </>}
+    {!!pending.current && <button type="button" className="sc-action" disabled={busy} onClick={check}>{t.check}</button>}
+    {!!status && <p role="status">{t[status]}</p>}
   </details>
 }

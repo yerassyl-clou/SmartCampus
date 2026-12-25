@@ -9,8 +9,11 @@ async function settings(page, open=true) {
   const sheet=page.locator('dialog.sc-v3-sheet')
   if(open && !await sheet.isVisible()) await page.locator('.sc-v3-status').click()
   if(!open && await sheet.isVisible()) await page.keyboard.press('Escape')
-  if(open) await expect(sheet).toBeVisible()
-  else await expect(sheet).toBeHidden()
+  if(open) {
+    await expect(sheet).toBeVisible()
+    const legacy=sheet.locator('.sc-ai-menu-providers > details').filter({has:page.locator('.sc-usage')})
+    if(await legacy.count()&&!await legacy.evaluate(el=>el.open)) await legacy.locator(':scope > summary').click()
+  } else await expect(sheet).toBeHidden()
 }
 
 

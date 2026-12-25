@@ -1,6 +1,7 @@
 import React, { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import {createPortal} from 'react-dom'
-import {AiBudget,CompactCfBudget,AnswerText,ChatSheet,CopyAnswer,v3text} from './ChatV3.jsx'
+import {AnswerText,ChatSheet,CopyAnswer,v3text} from './ChatV3.jsx'
+import {CompactAiBudget,AiBudgetDetails} from './ChatAiBudget.jsx'
 import {localChoice,statusFor} from './chatV3State.js'
 import { Glyph } from '../../app/Glyph.jsx'
 import { Action, Loading, Reader } from '../../app/components.jsx'
@@ -12,6 +13,7 @@ import {GeminiPrivacy} from './GeminiPrivacy.jsx'
 import {AxForgePublicPanel} from './AxForgePublicPanel.jsx'
 import {AxForgePrivacyPanel} from './AxForgePrivacyPanel.jsx'
 import {assistantLabel,providerLabel} from './assistantCopy.js'
+import {PrivacyModeChoice,PrivacyPolicyLink,privacyMenuText} from '../auth/AIPrivacyMenu.jsx'
 import {useUploadDraft} from '../documents/UploadDraft.jsx'
 import './workspace-chat.css'
 import './chat-v3.css'
@@ -226,7 +228,10 @@ export function CourseChat({client, courseId, requested, t, locale, draftRef, ma
   const routeId = useRef()
   const menu = useRef(null)
   const [sheet,setSheet] = useState('')
-  const sheetTrigger=useRef(null)
+  const sheetTrigger=useRef(null), syllabusDisclosure=useRef(null), axDisclosure=useRef(null)
+  useEffect(()=>{
+    if(sheet!=='settings' && axDisclosure.current) axDisclosure.current.open=false
+  },[sheet])
   const openSheet=(name,event)=>{sheetTrigger.current=event.currentTarget;setSheet(name)}
   const addButton = useRef(null)
   const [options, setOptions] = useState(false)
@@ -1109,13 +1114,6 @@ export function CourseChat({client, courseId, requested, t, locale, draftRef, ma
       ['sendPending','localReady'].includes(key) || key.startsWith('auto') ? v(key) : t(key)
   }
   const statusKey=statusFor(assistant,{pending,sending,error:assistantProblem,readyCount:ready.length})
-  // Show the request-count fallback only in the explicit external workflow.
-  // The native CF allowance is separate: it applies to the same signed-in
-  // learner regardless of the draft mode, not to local work or Gemini.
-  const showExternalCount=!autoBuild || explicitFull
-  const showCfBudget=!assistant.checking && !assistant.write.pending && !assistant.write.revokedRequested &&
-    assistant.status?.available && assistant.status.consent.current && !assistant.status.qaOnly &&
-    assistant.status.recipients.some(recipient=>recipient.provider==='cloudflare')
   const statusLabel=statusKey==='needReady' && !ready.length && hasFailed ? (hasPartial?'needPartial':'needReadable') :
     statusKey==='needReady' && undeclaredReady ? 'needDeclaration' : autoBuild && !explicitFull ?
     ['ordinary','local','consent'].includes(statusKey) ? 'local' :
@@ -1128,7 +1126,18 @@ export function CourseChat({client, courseId, requested, t, locale, draftRef, ma
   const fullSetup=!composerLocked && !pending && !autoReadbackFailed && !sendWaiting && !!question.trim() &&
     explicitFull && (!assistant.canSend || !selectedReady)
   const composerNote=autoReadbackFailed || sendWaiting || fullSetup
-  const sheetTitle=sheet==='history' ? t('savedChats') : v('settings')
+  const p=key=>privacyMenuText(locale,key)
+  const sheetTitle=sheet==='history' ? t('savedChats') : p('title')
+  const privacyModeLocked=!showEditor || composerLocked || retrying
+  const externalModeAvailable=!!assistant.status?.available && !assistant.checking &&
+    !assistant.write.pending && !assistant.write.revokedRequested
+  const modeSelection=assistant.resolvingDefault ? null : explicitFull || !!assistant.active
+  const syllabusAvailable=assistant.checking ? p('checking') : !assistant.status ? p('unknown') :
+    p(assistant.status.available?'available':'unavailable')+' · '+p(assistant.status.consent.current?'accepted':
+      assistant.status.consent.hasUnrevoked?'stale':'noConsent')
+  // A route can change before its saved-thread inventory is verified.
+  // Never offer a privacy action for the previous chat under the new URL.
+  const axControls=active&&(!requested||active===requested)&&(publicAxForgePrivacyEnabled || showEditor&&publicAxForgeEnabled)
   const toolbar=<div className="sc-v3-toolbar">
     <Action className="sc-v3-history" aria-label={t('savedChats')} title={t('savedChats')} onClick={event=>openSheet('history',event)}
       aria-haspopup="dialog"><Glyph n="history"/><span className="sc-v3-toolbar-label">{t('savedChats')}</span></Action>
@@ -1246,9 +1255,6 @@ export function CourseChat({client, courseId, requested, t, locale, draftRef, ma
           <Action className="sc-v3-status" aria-haspopup="dialog" data-state={statusKey}
             title={v('settings')} onClick={event=>openSheet('settings',event)}>
             <Glyph n="settings"/><span>{v(statusLabel)}</span>
-            {showExternalCount && statusKey==='active' && assistant.status.budget===undefined &&
-              <small aria-label={v('externalCount').replace('{used}',assistant.status.used).replace('{limit}',assistant.status.limit)}
-                title={v('externalCount').replace('{used}',assistant.status.used).replace('{limit}',assistant.status.limit)}>{assistant.status.used}/{assistant.status.limit}</small>}
           </Action>
           {showEditor && autoBuild && <span className="sc-v3-mode">
             <span className="sc-v3-mode-face" aria-hidden="true">{a(explicitFull?'fullAnswerModeShort':'autoAnswerModeShort')}</span>
@@ -1274,7 +1280,7 @@ export function CourseChat({client, courseId, requested, t, locale, draftRef, ma
             onClick={event=>openSheet('settings',event)} title={[sourceBadge(selectedSourceRow),assistant.selectedDoc.title].filter(Boolean).join(' · ')}>
             <Glyph n="file"/>{sourceBadge(selectedSourceRow) && <small className="sc-v3-doc-kind">{sourceBadge(selectedSourceRow)}</small>}<bdi>{assistant.selectedDoc.title}</bdi></button>}
         </div>
-        {showEditor && showCfBudget && <CompactCfBudget budget={assistant.status.budget} locale={locale}/>}
+        {showEditor && <CompactAiBudget value={assistant} locale={locale}/>}
         {showEditor && composerNote && <div className="sc-v3-composer-note">
           <span id="sc-v3-composer-note" role="status">{a(autoReadbackFailed?'autoReadbackFailed':
             sendWaiting?'composerChecking':'fullModeSetup')}</span>
@@ -1341,22 +1347,22 @@ export function CourseChat({client, courseId, requested, t, locale, draftRef, ma
           <p>{v('historyEmpty')}</p>}
       </div>
       <div className="sc-v3-settings-content" hidden={sheet==='history'}>
-        <h3>{v('aiPrivacy')}</h3>
-        <Action href="/app/settings#ai-privacy" onClick={event=>{
-          if(event.metaKey||event.ctrlKey||event.shiftKey||event.altKey)return
-          event.preventDefault();setSheet('');navigate('/app/settings#ai-privacy')
-        }}>{v('accountAIPrivacy')}</Action>
-        {assistant.localOnly && <p role="status">{a('offlineLocalMode')}</p>}
-        {!assistant.status && !assistant.checking && <p role="status">{v('unknownDetail')}</p>}
-        {showEditor && autoBuild && <details className="sc-v3-mode-guide">
-          <summary>{a('answerModesGuide')}</summary>
-          <p><strong>{a('autoAnswerMode')}:</strong> {a(autoModeHelp)}</p>
-          <p><strong>{a('fullAnswerMode')}:</strong> {a('fullAnswerModeHelp')}</p>
-        </details>}
-        <Action disabled={assistant.checking || assistant.write.pending || sending} onClick={assistant.recheck}>{v('refresh')}</Action>
-        <AiBudget budget={assistant.status?.budget} active={showCfBudget} locale={locale}/>
-        {(showEditor || messages && assistant.status?.consent.hasUnrevoked) && <AssistantPanel value={assistant} locale={locale} auto={autoCandidate && slot.current?.autoProbe?.enabled===true}
-          autoAvailable={autoBuild} onChooseLocal={chooseLocalAnswerMode} locked={!showEditor || composerLocked || retrying}/>}
+        <PrivacyModeChoice locale={locale} active={modeSelection} checking={assistant.checking}
+          canChooseExternal={externalModeAvailable} locked={privacyModeLocked}
+          onLocal={()=>{chooseLocalAnswerMode();assistant.choose({active:false,includeRecent:false})}}
+          onExternal={()=>{assistant.choose({active:true,includeRecent:false});if(syllabusDisclosure.current)syllabusDisclosure.current.open=true}}/>
+        <PrivacyPolicyLink locale={locale} recipients={assistant.status?.qaOnly?[]:assistant.status?.recipients}/>
+        <div className="sc-ai-menu-providers">
+        <h3>{p('providerTitle')}</h3><p className="sc-muted">{p('providerNote')}</p>
+        <details ref={syllabusDisclosure} className="sc-ai-menu-provider">
+          <summary>{p('syllabus')}<span className="sc-ai-menu-state">{syllabusAvailable}</span></summary>
+          {assistant.localOnly&&<p role="status">{a('offlineLocalMode')}</p>}
+          {(showEditor || messages && assistant.status?.consent.hasUnrevoked) && <AssistantPanel value={assistant} locale={locale} auto={autoCandidate && slot.current?.autoProbe?.enabled===true}
+            autoAvailable={autoBuild} onChooseLocal={chooseLocalAnswerMode} locked={privacyModeLocked} hideModeControls/>}
+          {!assistant.status?.qaOnly && assistant.active && selectedReady && assistant.selectedDoc?.status==='ready' && assistant.status?.recipients.length>0 &&
+            <p className="sc-assistant-dispatch" dir="auto">{a('dispatch')}{' '}
+              {assistant.status.recipients.map(({provider,operator})=>providerLabel[provider]+' · '+operator).join(' → ')}</p>}
+        </details>
         {geminiPrivacyEnabled && <GeminiPrivacy client={client} locale={locale}
           wireEnabled={geminiMainEnabled && !assistant.status?.qaOnly && autoCandidate && slot.current?.autoProbe?.enabled===true}
           locked={!showEditor || assistant.localOnly || composerLocked || retrying}
@@ -1367,13 +1373,14 @@ export function CourseChat({client, courseId, requested, t, locale, draftRef, ma
             editQuestion(value);setSheet('')
             requestAnimationFrame(()=>questionField.current?.focus())
           }}/>}
-        {!assistant.status?.qaOnly && assistant.active && selectedReady && assistant.selectedDoc?.status==='ready' && assistant.status?.recipients.length>0 &&
-          <p className="sc-assistant-dispatch" dir="auto">
-            {a('dispatch')}{' '}
-            {assistant.status.recipients.map(({provider,operator})=>providerLabel[provider]+' · '+operator).join(' → ')}
-          </p>}
-        {publicAxForgePrivacyEnabled && active && <AxForgePrivacyPanel key={active} client={client} thread={active} locale={locale}/>}
-        {showEditor && publicAxForgeEnabled && active && <AxForgePublicPanel key={active} client={client} thread={active}
+        {axControls&&<details ref={axDisclosure} className="sc-ai-menu-provider" key={'ax:'+active} onToggle={event=>{
+          if (event.target===event.currentTarget && !event.currentTarget.open)
+            event.currentTarget.querySelectorAll(':scope > details[open]').forEach(disclosure=>{disclosure.open=false})
+        }}>
+        <summary>AxForge<span className="sc-ai-menu-state">{p('axScope')}</span></summary>
+        {publicAxForgePrivacyEnabled && <AxForgePrivacyPanel key={'privacy:'+active} client={client} thread={active} locale={locale} accordionName={'ax-controls-'+active}/>}
+        {showEditor && publicAxForgeEnabled && <AxForgePublicPanel key={'public:'+active} client={client} thread={active} accordionName={'ax-controls-'+active}
+          lazyOffer separateWithdrawal={publicAxForgePrivacyEnabled}
           readyDocuments={ready}
           selectedDocumentId={selectedReady && assistant.selectedDoc?.status==='ready' ? assistant.selectedDoc.id : null}
           locale={locale} locked={composerLocked || retrying}
@@ -1392,8 +1399,10 @@ export function CourseChat({client, courseId, requested, t, locale, draftRef, ma
             remember(verified.rows,active)
             return true
           }} />}
+        </details>}
         {showEditor && <>
-            {!assistant.active && upload && <Usage client={client} t={t} sending={sending}/>}
+            {!assistant.active && upload && <details><summary>{p('legacyBudget')}</summary>
+              <Usage client={client} t={t} sending={sending}/></details>}
             <GroqPrivacy client={client} locale={locale} courseId={courseId} readyVersion={readyVersion} localOnly={assistant.status?.qaOnly===true} visible={sheet==='settings'}
               draftLocked={composerLocked || retrying || !!pending || !!question.trim() || explicitFull || autoHydrating || autoReadbackFailed || assistant.checking}
               onChooseQuestion={value => {
@@ -1407,6 +1416,19 @@ export function CourseChat({client, courseId, requested, t, locale, draftRef, ma
                 requestAnimationFrame(()=>questionField.current?.focus())
               }}/>
         </>}
+        </div>
+        <Action href="/app/settings#ai-privacy" onClick={event=>{
+          if(event.metaKey||event.ctrlKey||event.shiftKey||event.altKey)return
+          event.preventDefault();setSheet('');navigate('/app/settings#ai-privacy')
+        }}>{v('accountAIPrivacy')}</Action>
+        {!assistant.status && !assistant.checking && <p role="status">{v('unknownDetail')}</p>}
+        {showEditor && autoBuild && <details className="sc-v3-mode-guide">
+          <summary>{a('answerModesGuide')}</summary>
+          <p><strong>{a('autoAnswerMode')}:</strong> {a(autoModeHelp)}</p>
+          <p><strong>{a('fullAnswerMode')}:</strong> {a('fullAnswerModeHelp')}</p>
+        </details>}
+        <Action disabled={assistant.checking || assistant.write.pending || sending} onClick={assistant.recheck}>{v('refresh')}</Action>
+        <AiBudgetDetails value={assistant} locale={locale}/>
       </div>
     </ChatSheet>
   </div>

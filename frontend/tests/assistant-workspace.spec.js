@@ -4,8 +4,11 @@ async function settings(page, open=true) {
   const sheet=page.locator('dialog.sc-v3-sheet')
   if(open && !await sheet.isVisible()) await page.locator('.sc-v3-status').click()
   if(!open && await sheet.isVisible()) await page.keyboard.press('Escape')
-  if(open) await expect(sheet).toBeVisible()
-  else await expect(sheet).toBeHidden()
+  if(open) {
+    await expect(sheet).toBeVisible()
+    const panel=sheet.locator('.sc-ai-menu-providers > details.sc-ai-menu-provider').first()
+    if(await panel.count()&&!await panel.evaluate(el=>el.open)) await panel.locator(':scope > summary').click()
+  } else await expect(sheet).toBeHidden()
 }
 
 async function singleSyllabus(page) {
@@ -15,7 +18,7 @@ async function singleSyllabus(page) {
 }
 async function chooseOrdinary(page) {
   await settings(page)
-  await page.getByRole('button',{name:'Use ordinary chat',exact:true}).click()
+  await page.getByRole('radio',{name:'Local search only',exact:true}).click()
   await settings(page,false)
 }
 
@@ -165,7 +168,7 @@ test('first course chat waits for mode and requires explicit consent before eith
   const statusGate=new Promise(resolve=>{resolveStatus=resolve})
   const calls=await setup(page,{first:true,statusGate})
   await settings(page)
-  await expect(page.getByRole('button',{name:'Use ordinary chat',exact:true})).toBeVisible()
+  await expect(page.getByRole('radio',{name:'Local search only',exact:true})).toBeVisible()
   await settings(page,false)
   const field=page.getByRole('textbox')
   const send=page.getByRole('button',{name:'Send',exact:true})
@@ -174,7 +177,7 @@ test('first course chat waits for mode and requires explicit consent before eith
   await field.evaluate(el=>el.form.requestSubmit())
   resolveStatus()
   await settings(page)
-  await expect(page.getByRole('checkbox',{name:'AI for syllabus',exact:true})).toBeChecked()
+  await expect(page.getByRole('radio',{name:'External AI when permitted',exact:true})).toBeChecked()
   await singleSyllabus(page)
   await settings(page,false)
   await expect(send).toBeDisabled()
@@ -196,7 +199,7 @@ for (const question of [
   test('Auto held preserves the explicit full-syllabus route: '+question,async({page})=>{
     const calls=await setup(page,{accepted:true,autoComplete:true})
     await settings(page)
-    await expect(page.getByRole('checkbox',{name:'AI for syllabus',exact:true})).toBeChecked()
+    await expect(page.getByRole('radio',{name:'External AI when permitted',exact:true})).toBeChecked()
     await singleSyllabus(page)
     await settings(page,false)
     const field=page.getByRole('textbox')
@@ -235,7 +238,7 @@ test('status outage after selection never sends a draft through the ordinary rou
 test('explicit consent, specific document, exact request retry and canonical source history',async({page})=>{
   const calls=await setup(page,{autoComplete:true,multiple:true})
   await settings(page)
-  await page.getByRole('checkbox',{name:'AI for syllabus',exact:true}).check()
+  await page.getByRole('radio',{name:'External AI when permitted',exact:true}).check()
   await expect(page.getByText('Approved operator',{exact:true})).toBeVisible()
   await expect(page.getByText('Fixture data policy.')).toBeVisible()
   await settings(page,false)
@@ -260,7 +263,13 @@ test('explicit consent, specific document, exact request retry and canonical sou
   expect(calls.consent[0][0]).toEqual({notice_version:'assistant-v1',accepted:true,include_recent_context:false,include_tasks:false})
   await page.getByRole('button',{name:'Send',exact:true}).click()
   await expect(page.getByText(result.text)).toBeVisible()
-  await expect(page.locator('.sc-v3-status')).toContainText(/1\s*\/\s*15/)
+  await expect(page.locator('.sc-v3-status').locator('small')).toHaveCount(0)
+  await expect(page.locator('.sc-v3-quota-strip').getByRole('meter',{name:'Personal request slots left'})).toHaveAttribute('value','93')
+  await settings(page)
+  const budget=page.locator('.sc-ai-budget-details')
+  await budget.getByText('Budget details',{exact:true}).click()
+  await expect(budget.getByText('Personal requests used today: 1/15',{exact:true})).toBeVisible()
+  await settings(page,false)
   expect(calls.assistant).toHaveLength(1)
   expect(calls.local).toHaveLength(0)
   expect(calls.checks).toContain(calls.assistant[0][1])
@@ -272,7 +281,7 @@ test('explicit consent, specific document, exact request retry and canonical sou
   await page.reload()
   await expect(page.getByText(result.text)).toBeVisible()
   await settings(page)
-  await expect(page.getByRole('checkbox',{name:'AI for syllabus',exact:true})).toBeChecked()
+  await expect(page.getByRole('radio',{name:'External AI when permitted',exact:true})).toBeChecked()
   await settings(page,false)
   const details=page.getByText('AI service and model',{exact:true})
   await details.click()
@@ -280,7 +289,7 @@ test('explicit consent, specific document, exact request retry and canonical sou
   await expect(page.getByText('Supported by the syllabus',{exact:true})).toBeVisible()
   await chooseOrdinary(page)
   await settings(page)
-  await expect(page.getByRole('checkbox',{name:'AI for syllabus',exact:true})).not.toBeChecked()
+  await expect(page.getByRole('radio',{name:'External AI when permitted',exact:true})).not.toBeChecked()
   await settings(page,false)
   await page.getByRole('textbox').fill('Use the ordinary chat again')
   await page.getByRole('button',{name:'Send',exact:true}).click()
@@ -293,7 +302,7 @@ test('explicit consent, specific document, exact request retry and canonical sou
 test('canonical source removal is not overridden by metadata in POST',async({page})=>{
   const calls=await setup(page,{accepted:true,hiddenSource:true,autoComplete:true})
   await settings(page)
-  await page.getByRole('checkbox',{name:'AI for syllabus',exact:true}).check()
+  await page.getByRole('radio',{name:'External AI when permitted',exact:true}).check()
   await singleSyllabus(page)
   await settings(page,false)
   await page.getByRole('textbox').fill('What is the final grade weight?')
@@ -310,7 +319,7 @@ test('old 404 backend remains ordinary, with no assistant writes',async({page})=
   const calls=await setup(page,{legacy:true})
   await expect.poll(()=>calls.reads).toBeGreaterThan(0)
   await settings(page)
-  await expect(page.getByRole('checkbox',{name:'AI for syllabus',exact:true})).toHaveCount(0)
+  await expect(page.getByRole('radio',{name:'External AI when permitted',exact:true})).toBeDisabled()
   await settings(page,false)
   await page.getByRole('textbox').fill('Use the old chat')
   await page.getByRole('button',{name:'Send',exact:true}).click()
@@ -359,11 +368,11 @@ test('stale separate consent stays revocable even when the feature is off',async
 
 test('long syllabus names and localized assistant fit supported viewport widths',async({page})=>{
   await setup(page)
-  const names={en:'AI for syllabus',ru:'ИИ по силлабусу',kk:'Силлабусқа арналған ЖИ'}
+  const names={en:'External AI when permitted',ru:'Внешний ИИ при допуске',kk:'Рұқсат етілген сыртқы ЖИ'}
   for (const [locale,name] of Object.entries(names)) {
     await page.locator('header select').selectOption(locale)
     await settings(page)
-    const toggle=page.getByRole('checkbox',{name,exact:true})
+    const toggle=page.getByRole('radio',{name,exact:true})
     if (!await toggle.isChecked()) await toggle.check()
   await settings(page,false)
     if (locale==='kk') await page.getByRole('button',{name:'Тақырып · Жарық'}).click()
@@ -381,7 +390,7 @@ test('long syllabus names and localized assistant fit supported viewport widths'
 test('follow-ups add just one opt-in flag and accurately disclose source lines',async({page})=>{
   const calls=await setup(page,{autoComplete:true})
   await settings(page)
-  await page.getByRole('checkbox',{name:'AI for syllabus',exact:true}).check()
+  await page.getByRole('radio',{name:'External AI when permitted',exact:true}).check()
   await singleSyllabus(page)
   await expect(page.getByText(/Previous questions, answers and tasks are never sent/)).toBeVisible()
   await page.getByRole('checkbox',{name:/Allow numbered references/}).check()
@@ -413,7 +422,7 @@ test('follow-ups add just one opt-in flag and accurately disclose source lines',
 test('mixed-version backend does not promise or offer continuity',async({page})=>{
   await setup(page,{followUp:false})
   await settings(page)
-  await page.getByRole('checkbox',{name:'AI for syllabus',exact:true}).check()
+  await page.getByRole('radio',{name:'External AI when permitted',exact:true}).check()
   await expect(page.getByText(/This mode does not send earlier chat messages/)).toBeVisible()
   await expect(page.getByRole('checkbox',{name:/Allow numbered references/})).toHaveCount(0)
 })
@@ -421,7 +430,7 @@ test('mixed-version backend does not promise or offer continuity',async({page})=
 async function firstQuestion(page,options) {
   const calls=await setup(page,{first:true,accepted:true,...options})
   await settings(page)
-  await page.getByRole('checkbox',{name:'AI for syllabus',exact:true}).check()
+  await page.getByRole('radio',{name:'External AI when permitted',exact:true}).check()
   await singleSyllabus(page)
   await settings(page,false)
   const field=page.getByRole('textbox')
@@ -459,7 +468,7 @@ test('pending first AI question survives Back without automatic resubmission',as
   await page.getByRole('button',{name:'New conversation'}).click()
   await expect(page.getByRole('textbox')).toHaveValue('')
   await settings(page)
-  await expect(page.getByRole('checkbox',{name:'AI for syllabus',exact:true})).toBeChecked()
+  await expect(page.getByRole('radio',{name:'External AI when permitted',exact:true})).toBeChecked()
   await settings(page,false)
   await page.goBack()
   await expect(page.getByRole('textbox')).toHaveValue('')
@@ -571,7 +580,7 @@ test('a new verified account and logout cannot recover the previous AI draft',as
   await expect(page.getByRole('textbox')).toHaveValue('')
   await expect(page.locator('.sc-chat-transcript > li[data-turn-state]')).toHaveCount(0)
   await settings(page)
-  await expect(page.getByRole('checkbox',{name:'AI for syllabus',exact:true})).toBeChecked()
+  await expect(page.getByRole('radio',{name:'External AI when permitted',exact:true})).toBeChecked()
   await settings(page,false)
   await page.getByRole('textbox').fill('Draft for the second login')
   await page.evaluate(async()=>{

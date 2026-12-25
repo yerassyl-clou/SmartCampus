@@ -7,11 +7,6 @@ import {assistantMode} from './assistantMode.js'
 
 const docState = status => status==='ready'?'ready':status==='failed'?'incomplete':'processing'
 
-function localReset(value, locale) {
-  return new Intl.DateTimeFormat(({en:'en-GB',ru:'ru-RU',kk:'kk-KZ'})[locale]??'en-GB',
-    {hour:'2-digit', minute:'2-digit', hourCycle:'h23', timeZone:'Asia/Almaty'}).format(new Date(value))
-}
-
 /** State belongs to this verified client, course and thread; no browser persistence. */
 export function useAssistant({client,courseId,conversation,readRows,readyVersion,readyDocuments,pendingSourceId,pendingOrdinary}) {
   const scope = useMemo(()=>({client,courseId,conversation}),[client,courseId,conversation])
@@ -173,7 +168,7 @@ function ReceiverList({recipients,a}) {
   </>
 }
 
-export function AssistantPanel({value,locale,locked,auto=false,autoAvailable=false,onChooseLocal}) {
+export function AssistantPanel({value,locale,locked,auto=false,autoAvailable=false,onChooseLocal,hideModeControls=false}) {
   const a = key=>assistantLabel(locale,key)
   const {status,checking,active,resolvingDefault,choose,docs,selectedDoc,selected,clearDocs,
     allowRecent,includeRecent,consent,write}=value
@@ -187,7 +182,7 @@ export function AssistantPanel({value,locale,locked,auto=false,autoAvailable=fal
   }
   if (resolvingDefault) return <section className="sc-assistant-panel" aria-label={a('title')}>
     <p role="status">{a('checkingMode')}</p>
-    <Action disabled={locked} onClick={()=>localMode()}>{a(autoAvailable?'autoOnlyLocal':'ordinaryMode')}</Action>
+    {!hideModeControls && <Action disabled={locked} onClick={()=>localMode()}>{a(autoAvailable?'autoOnlyLocal':'ordinaryMode')}</Action>}
   </section>
   const canManage = !!status?.consent.hasUnrevoked
   if (!active && !status?.available && !canManage) {
@@ -221,21 +216,17 @@ export function AssistantPanel({value,locale,locked,auto=false,autoAvailable=fal
 
   return <section className="sc-assistant-panel" aria-label={a('title')}>
     <div className="sc-assistant-controls">
-    <label className="sc-assistant-toggle">
+    {!hideModeControls && <label className="sc-assistant-toggle">
       <input type="checkbox" checked={active} disabled={locked || (!active && (!status?.available || checking))}
         onChange={event=>event.target.checked ? choose({active:true,includeRecent:false}) : localMode()} />
       <strong>{a(auto?'autoExternal':'title')}</strong>
-    </label>
-    {active && !drill && <Action disabled={locked} onClick={()=>localMode()}>{a(autoAvailable||auto?'autoOnlyLocal':'ordinaryMode')}</Action>}
+    </label>}
+    {!hideModeControls && active && !drill && <Action disabled={locked} onClick={()=>localMode()}>{a(autoAvailable||auto?'autoOnlyLocal':'ordinaryMode')}</Action>}
     {canManage && <Action disabled={checking || write.pending} onClick={revoke}>{drill?'Withdraw rehearsal consent':a('revoke')}</Action>}
     </div>
     {!!write.error && <p role="alert" className="sc-error">{a('consentError')}</p>}
     {active && !status?.available && <p role="status">{a('unavailable')}</p>}
     {active && status?.available && <>
-      {status.budget===undefined && <p className="sc-assistant-usage" aria-live="polite">
-        {a('usage').replace('{used}',status.used).replace('{limit}',status.limit)}
-        <small> · {a('reset').replace('{time}', localReset(status.resetsAt,locale))}</small>
-      </p>}
       {status.used>=status.limit && <p role="status">{a('dailyLimit')}</p>}
       {!onlyReady && !!docs.items?.length && <label className="sc-assistant-document">
         <span className={compact?'sc-sr':undefined}>{a('document')}</span>

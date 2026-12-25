@@ -216,6 +216,10 @@ async function fixture(page,{outcome='success',off=false,unsupported=false,first
 const bubble=page=>page.locator('.sc-chat-transcript > li[data-turn-state]')
 const editor=page=>page.getByRole('textbox',{name:'Question'})
 const answerMode=page=>page.getByRole('combobox',{name:'Answer mode'})
+async function openSyllabus(page) {
+  const panel=page.locator('.sc-ai-menu-providers > details.sc-ai-menu-provider').first()
+  if(!await panel.evaluate(el=>el.open)) await panel.locator(':scope > summary').click()
+}
 async function ask(page,text=question) {
   await editor(page).fill(text)
   await page.getByRole('button',{name:'Send',exact:true}).click()
@@ -392,7 +396,7 @@ test('explicit local-only preference is frozen in one Auto submission even when 
   const calls=await fixture(page)
   await expect(page.locator('.sc-v3-status')).toContainText('AI if needed')
   await page.locator('.sc-v3-status').click()
-  await page.getByRole('button',{name:'Use only local search'}).click()
+  await page.getByRole('radio',{name:'Local search only'}).check()
   await page.keyboard.press('Escape')
   await expect(page.locator('.sc-v3-status')).toContainText('Local search')
   await ask(page)
@@ -411,6 +415,7 @@ test('withdrawal while the first thread is being created blocks the frozen Auto 
     await ask(page)
     await expect(bubble(page)).toContainText(question)
     await page.locator('.sc-v3-status').click()
+    await openSyllabus(page)
     await page.getByRole('button',{name:'Revoke AI consent'}).click()
     await expect.poll(()=>calls.consent.length).toBe(1)
     await page.keyboard.press('Escape')
@@ -562,6 +567,7 @@ test('Explicit full syllabus mode cannot send without current consent and never 
   expect(calls.auto).toHaveLength(0)
   expect(calls.local).toHaveLength(0)
   await page.locator('.sc-v3-status').click()
+  await openSyllabus(page)
   await page.getByRole('button',{name:'Agree to external processing'}).click()
   await expect.poll(()=>calls.consent.length).toBe(1)
   await page.keyboard.press('Escape')
@@ -603,6 +609,7 @@ test('Explicit full mode still respects withdrawal while creating a new thread',
     await expect(bubble(page)).toContainText('Explain population density.')
     await expect(answerMode(page)).toBeDisabled()
     await page.locator('.sc-v3-status').click()
+    await openSyllabus(page)
     await page.getByRole('button',{name:'Revoke AI consent'}).click()
     await expect.poll(()=>calls.consent.length).toBe(1)
     await page.keyboard.press('Escape')
@@ -771,7 +778,7 @@ for(const width of [375,1440]){
 for(const reason of ['dormant','malformed','no-consent','limited']){
   test('Cloudflare personal meter handles '+reason+' without fake global capacity',async({page})=>{
     await fixture(page,{consent:reason!=='no-consent',budgetFixture:reason==='dormant'?undefined:
-      ()=>cfBudget(reason==='malformed'?{remaining_percent:-1}:reason==='limited'?{state:'limited'}:{})})
+      ()=>cfBudget(reason==='malformed'?{remaining_percent:-1}:reason==='limited'?{state:'limited',shared_burst_available:false}:{})})
     const strip=page.locator('.sc-v3-quota-strip')
     if(reason==='no-consent'){await expect(strip).toHaveCount(0);return}
     if(reason==='limited'){
@@ -781,8 +788,8 @@ for(const reason of ['dormant','malformed','no-consent','limited']){
       return
     }
     await expect(strip).toContainText('Balance not reported')
-    await expect(strip.getByRole('meter')).toHaveCount(0)
-    await expect(strip).not.toContainText('%')
+    await expect(strip.getByRole('meter',{name:'Cloudflare personal budget'})).toHaveCount(0)
+    await expect(strip.getByRole('meter',{name:'Personal request slots left'})).toHaveAttribute('value','100')
   })
 }
 
@@ -792,11 +799,13 @@ test('Auto status never presents external request count as local/Auto balance',a
   await expect(status).toContainText('AI if needed')
   await expect(status.locator('small')).toHaveCount(0)
   await status.click()
-  await expect(page.getByRole('dialog')).toContainText('AI today · 0 of 15')
+  const budget=page.locator('.sc-ai-budget-details')
+  await expect(budget.getByText('Personal requests used today: 0/15',{exact:true})).toBeHidden()
+  await budget.getByText('Budget details',{exact:true}).click()
+  await expect(budget.getByText('Personal requests used today: 0/15',{exact:true})).toBeVisible()
   await page.getByRole('dialog').getByRole('button',{name:'Close'}).click()
   await answerMode(page).selectOption('full')
-  await expect(status.locator('small')).toHaveText('0/15')
-  await expect(status.locator('small')).toHaveAttribute('aria-label','External AI requests used today: 0/15')
+  await expect(status.locator('small')).toHaveCount(0)
   await answerMode(page).selectOption('auto')
   await expect(status.locator('small')).toHaveCount(0)
   expect(calls.auto).toHaveLength(0)
@@ -965,7 +974,7 @@ test('missing external consent opens the compact privacy shortcut by keyboard wi
 
 test.describe('touch privacy shortcut',()=>{
   test.use({hasTouch:true,viewport:{width:320,height:560}})
-  for (const [locale,name] of [['ru','ИИ и конфиденциальность'],['kk','ЖИ және құпиялылық']]) {
+  for (const [locale,name,title] of [['ru','ИИ и конфиденциальность','Конфиденциальность и ИИ'],['kk','ЖИ және құпиялылық','Құпиялылық және ЖИ']]) {
     test('localized affordance stays in the existing toolbar · '+locale,async({page})=>{
       await page.addInitScript(lang=>localStorage.setItem('sc-v2-locale',lang),locale)
       const calls=await fixture(page,{consent:false,documentTitle:'Long course material syllabus document for browser fixture.docx'})
@@ -977,7 +986,7 @@ test.describe('touch privacy shortcut',()=>{
       expect(privacyBox.x+privacyBox.width).toBeLessThanOrEqual(sourceBox.x)
       expect(sourceBox.x+sourceBox.width).toBeLessThanOrEqual(320)
       await open.tap()
-      await expect(page.getByRole('dialog').getByRole('heading',{name,exact:true})).toBeVisible()
+      await expect(page.getByRole('dialog').getByRole('heading',{name:title,exact:true})).toBeVisible()
       expect(calls.auto).toHaveLength(0)
       expect(calls.external).toHaveLength(0)
       expect(calls.consent).toHaveLength(0)

@@ -16,13 +16,13 @@ const words={
 
 /** Explicit privacy-only controls, independent of send availability.
  * No GET at mount, no provider status or source read, no positive action. */
-export function AxForgePrivacyPanel({client,thread,locale}){
+export function AxForgePrivacyPanel({client,thread,locale,accordionName}){
   const t=words[locale] || words.en
   const [scope,setScope]=useState(null),[busy,setBusy]=useState(false),[status,setStatus]=useState('')
-  const life=useRef(null),flight=useRef(null),opened=useRef(false)
+  const life=useRef(null),flight=useRef(null)
   useEffect(()=>{
     const span=new AbortController()
-    life.current=span;opened.current=false
+    life.current=span
     setScope(null);setStatus('');setBusy(false)
     return ()=>{span.abort();flight.current?.abort();flight.current=null}
   },[client,thread])
@@ -46,10 +46,9 @@ export function AxForgePrivacyPanel({client,thread,locale}){
   }
   function refresh(){perform(read)}
   function onToggle(event){
-    if (event.currentTarget.open && !opened.current){
-      opened.current=true
-      refresh()
-    }
+    // Read only on an explicit opening, including a revisit after a
+    // separate positive-consent action. Never write from the disclosure.
+    if (event.currentTarget.open && !flight.current) {setScope(null);refresh()}
   }
   function withdraw(){
     // Fresh withdrawal is permission-reducing even after a lost positive
@@ -63,7 +62,7 @@ export function AxForgePrivacyPanel({client,thread,locale}){
       catch {if (!signal.aborted) setStatus('saved')}
     })
   }
-  return <details className="sc-assistant-panel" onToggle={onToggle}>
+  return <details name={accordionName} className="sc-assistant-panel" onToggle={onToggle}>
     <summary>{t.title}</summary>
     {scope && <p role="status">{scope.withdrawable?t.on:t.inactive}</p>}
     <button type="button" className="sc-action" disabled={busy} onClick={withdraw}>{scope?.withdrawable?t.revoke:t.off}</button>
