@@ -2370,7 +2370,13 @@ _DEADLINE_SCHEDULE_UNCERTAIN = re.compile(
 )
 
 
-def _missing_deadline_scope_clear(snapshot: FullSyllabusContext, original: str, requested: str) -> bool:
+_EXPLICIT_INDEPENDENT_EXAM = re.compile(
+    r"final exam\s*:\s*scheduled(?: on)?\s*@\.?", re.I,
+)
+
+
+def _missing_deadline_scope_clear(snapshot: FullSyllabusContext, original: str, requested: str, *,
+                                  allow_following_independent_exam: bool = False) -> bool:
     if _focused_stale_section(snapshot.full_text):
         return False
     previous = ""
@@ -2398,7 +2404,14 @@ def _missing_deadline_scope_clear(snapshot: FullSyllabusContext, original: str, 
         if subject and (signal or dateish):
             return False  # another statement (even the same date) is not a unique proof
         if dateish and _DEADLINE_SUBJECT.search(previous):
-            return False  # another possible split deadline
+            # A positive standalone exam-event grammar after an already
+            # complete project declaration cannot be its wrapped due date.
+            # The existing one-target delivery recovery retains its old
+            # conservative behavior; broad local partial alone opts in.
+            if not (allow_following_independent_exam and requested == "project"
+                    and previous == _key(original) and len(tuple(_DATE.finditer(line))) == 1
+                    and _EXPLICIT_INDEPENDENT_EXAM.fullmatch(_DATE.sub("@", line))):
+                return False  # another possible split deadline
         if signal and not other_assessment:
             return False  # unscoped second deadline is not assigned to this field
         if (signal or subject or re.search(r"\b(?:dates?|дат\w*)\b", line)) and (

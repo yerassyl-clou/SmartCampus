@@ -215,7 +215,9 @@ jobs:
           trap 'rm -f "$report"' EXIT
           .venv/bin/python -B -m pytest -q --junitxml="$report" \
             backend/tests/test_d4_prereq_grade.py backend/tests/test_general_question_excerpt.py \
-            backend/tests/test_p0_prototype_followups.py
+            backend/tests/test_p0_prototype_followups.py \
+            backend/tests/test_auto_local_course_objective.py backend/tests/test_auto_broad_deadline.py \
+            backend/tests/test_assistant_local_broad_deadline.py
           .venv/bin/python -B - "$report" <<'PYTHON'
           import sys
           from xml.etree import ElementTree
@@ -248,6 +250,9 @@ jobs:
               "test_native_epoch_current_fact_before_later_prior_section": 2,
               "test_native_stale_derived_scope_consented_hold": 24,
               "test_native_current_deadline_before_for_reference": 3,
+              "test_native_auto_objective_terminal_local_receipt_and_zero_egress": 27,
+              "test_native_broad_deadline_actual_extraction_no_egress": 9,
+              "test_native_broad_deadline_miss_cannot_egress_with_consent_or_recent_context": 5,
               "test_native_derived_source_semantic_scope": 28,
               "test_native_derived_source_ordinary_teaching_controls": 16,
               "test_native_forward_reference_does_not_waive_actual_ambiguity": 9,

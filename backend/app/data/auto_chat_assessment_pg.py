@@ -314,6 +314,15 @@ def _common_assessment(intent, selected, source, rows, body, *, db=None, actor=N
     if not selected["is_syllabus"]:
         return LocalAssessment("source_ineligible",document,requested=requested)
     proof = local_common_proof(source,intent)
+    if intent.topic == "objective" and intent.exact_field and proof.state in {"unproved", "conflict"}:
+        from ..services.assistant.local_course_objective import local_course_objective
+
+        objective = local_course_objective(source, intent.language, active["course_title"] if active is not None else "")
+        if objective is not None and _verified_local(objective.result, rows, source=source, scope_end=objective.scope_end):
+            return LocalAssessment("partial", document, requested=requested, missing=requested,
+                                   result=objective.result, rows=rows, overview_scoped=True)
+        return LocalAssessment("conflict" if proof.state == "conflict" else "not_found",
+                               document, requested=requested, missing=requested)
     if proof.state in {"unproved","conflict"}:
         # Closed compound-outline conflict does not itself demonstrate a
         # wrong course for this separately evidenced field. Full provider
@@ -575,6 +584,32 @@ def evaluate_local(db, actor, active, body):
                     covered=requested if complete else (),missing=() if complete else requested,
                     result=result,rows=rows,overview_scoped=True)
         return LocalAssessment("not_found",document,requested=requested,missing=requested)
+    from ..services.assistant.local_broad_deadline import broad_deadline_question, selected_broad_deadline
+    if broad_deadline_question(clean):
+        # Exact self-contained schedule request: this lane neither reads
+        # history nor asks a provider, including on a scoped evidence miss.
+        requested = ("deadlines",)
+        if clean != body.question:
+            return LocalAssessment("clarify", document, requested=requested, missing=requested)
+        if not selected["is_syllabus"]:
+            return LocalAssessment("source_ineligible", document, requested=requested, missing=requested)
+        if source.coverage != "manifest_verified":
+            return LocalAssessment("legacy_source", document, requested=requested, missing=requested)
+        proof = selected_broad_deadline(source, question=clean, locale=locale,
+                                        document_id=document, course_title=active["course_title"])
+        if proof is not None:
+            from ..services.assistant.local_focus import _current_scope
+
+            cite, = proof.citations
+            span = next(s for s in source.spans if s.chunk_id == cite.chunk_id)
+            row = next(r for r in rows if r["chunk_id"] == str(cite.chunk_id))
+            result = dict(kind="grounded", locale=locale, text=proof.text, citations=[
+                dict(row, quote=span.excerpt[cite.quote_start:cite.quote_end])])
+            scope = _current_scope(source)
+            if scope is not None and _verified_local(result, rows, source=source, scope_end=scope):
+                return LocalAssessment("partial", document, requested=requested, missing=requested,
+                                       result=result, rows=rows, overview_scoped=True)
+        return LocalAssessment("not_found", document, requested=requested, missing=requested)
     compose = compose_intent(body.question)
     if compose is not None:
         # Raw full match: a filename removed by a local selector cannot
