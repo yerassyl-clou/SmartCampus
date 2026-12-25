@@ -266,7 +266,13 @@ def decode(data, *, source_proof=False, bounded_source_proof=False, partial_ocr=
                     native_proof = False
                     scans += 1
                     if scans > MAX_SCANS:
-                        raise Rejected("document_too_complex")
+                        if not partial_ocr:
+                            raise Rejected("document_too_complex")
+                        # The OCR budget is exhausted. Omit this whole page,
+                        # including any searchable overlay, but retain later
+                        # native pages without attempting additional OCR.
+                        missing.append(n)
+                        continue
                     from scan_ocr import Recognizer, UncertainPercentage
                     if recognizer is None:
                         recognizer = Recognizer(stack)

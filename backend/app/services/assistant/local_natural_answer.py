@@ -52,7 +52,24 @@ _NEUTRAL_APPENDIX = re.compile(r"^(?:appendix|annex|приложение|қос�
 _LOCAL_EXAMPLE_HEADING = re.compile(r"^(?:example|illustration|пример|үлгі)(?:\s*[:.]?|\s*[:.–—-]\s*[^\r\n|;]{1,75}|\s+[^\r\n|;]{1,75}[:.]?)$",re.I)
 
 
+_BENIGN_GRADE_SUFFIX = re.compile(
+    r"(?:(?:sample|example|illustration)\s+(?:exercise|activity|problem|task)"
+    r"(?:\s*[:–—-]\s*[^\r\n|;]{1,75})?|"
+    r"(?:appendix|annex)\s+[a-z0-9]{1,3}\s*[:–—-]\s*(?:reference reading|reading notes|teaching notes|practice exercises)|"
+    r"(?:week|unit|module|lesson|lab(?:oratory)?|assignment|exercise)\s*\d{1,3}"
+    r"(?:\s*[:–—-]\s*[^\r\n|;]{1,75}|\s+prerequisite review)?)\s*[.]?",re.I)
+
+
+def _benign_grade_suffix_heading(text):
+    return bool(_BENIGN_GRADE_SUFFIX.fullmatch(" ".join(normalize("NFKC",text).split())))
+
+
 def source_conflict(source,*,local_prefix=False):
+    # Ordinary and broad callers retain the original hard veto.
+    return _source_conflict(source,local_prefix=local_prefix)
+
+
+def _source_conflict(source,*,local_prefix=False,benign_suffix_start=None):
     """Explicit prompt/stale/other-syllabus or multiple title veto.
 
     A recognizable new bare course-code/title after an actual current
@@ -62,14 +79,20 @@ def source_conflict(source,*,local_prefix=False):
     if known_prompt_directive(source.full_text) or _focused_stale_section(source.full_text):
         return True
     title_seen=False; titles=set();previous="";nonempty=0;neutral_appendix=False
-    for raw in source.full_text.splitlines():
+    offset=0
+    for raw in source.full_text.splitlines(keepends=True):
+        start=offset;offset+=len(raw)
         line=" ".join(normalize("NFKC",raw).split())
         if not line:
             continue
         nonempty+=1
         lower=line.casefold()
         if _SUBORDINATE.search(line):
-            if not (local_prefix and (_NEUTRAL_APPENDIX.fullmatch(line) or _LOCAL_EXAMPLE_HEADING.fullmatch(line))):
+            # Private, independently proved suffix exemption only. A
+            # similarly named heading before the grade stays a hard veto.
+            benign=(benign_suffix_start is not None and start>=benign_suffix_start
+                    and _benign_grade_suffix_heading(line))
+            if not (local_prefix and (_NEUTRAL_APPENDIX.fullmatch(line) or _LOCAL_EXAMPLE_HEADING.fullmatch(line) or benign)):
                 return True
             # Example headings explicitly mentioning another course or an
             # old/foreign version remain hard vetoes, not just cutoffs.

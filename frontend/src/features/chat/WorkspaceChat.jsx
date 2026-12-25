@@ -12,6 +12,7 @@ import { assistantFailure, messageRow, sourceRow, threadRow, ordinaryGroqHelpQue
 import {AssistantPanel, useAssistant} from './AssistantPanel.jsx'
 import {GroqPrivacy} from './GroqPrivacy.jsx'
 import {GeminiPrivacy} from './GeminiPrivacy.jsx'
+import {useGeminiReadiness} from './useGeminiReadiness.js'
 import {AxForgePublicPanel} from './AxForgePublicPanel.jsx'
 import {AxForgePrivacyPanel} from './AxForgePrivacyPanel.jsx'
 import {assistantLabel,providerLabel} from './assistantCopy.js'
@@ -294,6 +295,8 @@ export function CourseChat({client, courseId, requested, t, locale, draftRef, ma
   const assistantProblem = turn?.issue?.assistant ? turn.issue.key : ''
   const titles=useMemo(()=>new Map(materials?.documents?.map(doc=>[doc.id,doc.title])),[materials?.documents])
   const readyVersion = JSON.stringify(ready.map(row=>[row.id,row.version,row.is_syllabus]).sort())
+  const liveScope=useRef(null)
+  liveScope.current={requested,ready,readyVersion}
   const assistant = useAssistant({client,courseId,preferenceUser,thread:active,conversation:slot.current,readRows,readyVersion,readyDocuments:ready,
     pendingSourceId:pending?.fullSyllabus ? pending.input.document_id : undefined,
     pendingOrdinary:!!pending && !pending.autoCandidate && pending.fullSyllabus===false})
@@ -310,6 +313,16 @@ export function CourseChat({client, courseId, requested, t, locale, draftRef, ma
   // namespace. A failed read is not proof that no prior turn exists.
   const autoHydrating=autoReady && !!active && !pending && !autoReadbackSettled
   const autoReadbackFailed=autoReady && !!active && !pending && autoReadbackSettled && autoProbe.failed===true
+  // Independent Gemini readiness is not the full-syllabus recipient-set
+  // status. Bind the informational read to the verified current scope.
+  const geminiScope=useMemo(()=>({client,courseId,preferenceUser,thread:active,conversation:slot.current}),[client,courseId,preferenceUser,active,slot.current])
+  const geminiCanCheck=!!slot.current && geminiMainEnabled && autoReady && !!assistant.status &&
+    assistant.status.qaOnly!==true && (active?autoReadbackSettled&&autoProbe.enabled===true&&(!requested||active===requested):requested===null)
+  const gemini=useGeminiReadiness({client,scope:geminiScope,discover:geminiCanCheck&&(sheet==='settings'||!assistant.scopeLocal&&!explicitFull),
+    visible:sheet==='settings',suspended:sending||autoHydrating||assistant.checking})
+  const cfAutoMayShare=!!assistant.status?.available && assistant.active && !assistant.localOnly
+  const geminiAutoMayShare=geminiCanCheck && !assistant.scopeLocal && !explicitFull && gemini.current
+
 
   // Follow replies only while the student is reading the end. A tab hidden
   // with display:none has no scroll geometry and must not reset the anchor.
@@ -947,14 +960,17 @@ export function CourseChat({client, courseId, requested, t, locale, draftRef, ma
     // Auto admission is decided by the server per recipient (including
     // independently consented Gemini); a missing syllabus consent is not a
     // blanket provider veto. A scoped Local choice is always a hard veto.
-    const autoLocal=!mayShare || assistant.localOnly || !assistant.status || !assistant.active || assistant.write.revokedRequested || !!assistant.write.pending
+    const autoLocal=!mayShare || !assistant.status || !(cfAutoMayShare||geminiAutoMayShare) || assistant.write.revokedRequested || !!assistant.write.pending
     const operation=entry.intent={
       threadKey:crypto.randomUUID(),key:drillKey??crypto.randomUUID(),fullSyllabus,autoCandidate:sendAuto,ordinaryGroqHelp:groqHelp,
       modeGrant:mayShare?entry.chatMode.grant:null,
       autoMayShare:sendAuto && !autoLocal,
+      geminiRequired:sendAuto && !autoLocal && !cfAutoMayShare && geminiAutoMayShare,
+      autoSourceVersion:sendAuto&&autoSource?ready.find(row=>row.id===autoSource)?.version:undefined,
+      autoReadyVersion:sendAuto?readyVersion:undefined,
       autoInput:sendAuto ? Object.freeze({question:text,locale,
         ...(autoSource?{document_id:autoSource}:{}),local_only:!!autoLocal,
-        include_recent_context:!autoLocal && assistant.status?.followUp===true &&
+        include_recent_context:!autoLocal && cfAutoMayShare && assistant.status?.followUp===true &&
           assistant.status.consent.current && assistant.status.consent.recent && assistant.includeRecent,
       }) : undefined,
       notice:fullSyllabus ? assistant.status.noticeVersion : undefined,
@@ -1003,11 +1019,25 @@ export function CourseChat({client, courseId, requested, t, locale, draftRef, ma
     let id=active
     const mayCallExternal=fullSyllabus || operation.autoMayShare ||
       (!operation.autoCandidate && operation.input.local_only!==true)
-    const beforeDispatch=()=>{
+    const checkModeBeforeWire=()=>{
+      if(signal.aborted||controller.current?.signal!==signal||slot.current!==entry||entry.intent!==operation||operation.dispatched||
+          (requested?liveScope.current.requested!==requested:liveScope.current.requested&&liveScope.current.requested!==id))
+        throw Object.assign(new Error('Question scope changed before dispatch'),{code:'mode_local_hold'})
       if (mayCallExternal && !mayShareChatMode(entry,preferenceUser,courseId,id,operation.modeGrant))
         throw Object.assign(new Error('Scoped mode changed before dispatch'),{code:'mode_local_hold'})
       if ((fullSyllabus||operation.autoMayShare) && consentEpoch!==assistant.consentEpoch.current)
         throw Object.assign(new Error('Consent changed before dispatch'),{code:'mode_consent_hold'})
+    }
+    const beforeDispatch=({geminiLocalFallback=false}={})=>{
+      checkModeBeforeWire()
+      if(geminiLocalFallback){
+        if(operation.autoReadyVersion!==liveScope.current.readyVersion||
+            operation.autoInput?.document_id && !liveScope.current.ready.some(row=>
+            row.id===operation.autoInput.document_id&&row.version===operation.autoSourceVersion))
+          throw Object.assign(new Error('Source changed before local dispatch'),{code:'mode_source_hold'})
+        operation.autoRoute='local'
+        noteTurn(operation,'geminiLocalFallback',true,{status:true})
+      }
       operation.dispatched=true
     }
     try {
@@ -1055,7 +1085,8 @@ export function CourseChat({client, courseId, requested, t, locale, draftRef, ma
           // Pin the namespace before invoking its POST. Neither an HTTP
           // error nor missing readback may retry or switch to legacy.
           operation.auto=true
-          const row=await client.sendAutoTurn(id,operation.autoInput,{signal,idempotencyKey:operation.key,beforeDispatch})
+          const row=await client.sendAutoTurn(id,operation.autoInput,{signal,idempotencyKey:operation.key,beforeDispatch,
+            beforePreflight:checkModeBeforeWire,geminiRequired:operation.geminiRequired===true})
           await acceptAutoRow(entry,operation,id,row,signal)
           return
         }
@@ -1076,8 +1107,9 @@ export function CourseChat({client, courseId, requested, t, locale, draftRef, ma
       await refreshHistory(id)
     } catch (error) {
       if (signal.aborted) return
-      if (!operation.dispatched && ['mode_local_hold','mode_consent_hold'].includes(error?.code))
-        return noteTurn(operation,error.code==='mode_local_hold'?'modeLocalHold':'needConsent',true,{terminal:true})
+      if(!operation.dispatched&&error?.code==='mode_source_hold')return noteTurn(operation,'autoChangedSource',false,{terminal:true})
+      if (!operation.dispatched && ['mode_local_hold','mode_consent_hold','gemini_preflight_unavailable'].includes(error?.code))
+        return noteTurn(operation,error.code==='mode_local_hold'?'modeLocalHold':error.code==='gemini_preflight_unavailable'?'geminiPreflightHold':'needConsent',true,{terminal:true})
       const access=accessProblem(error)
       if (operation.auto) {
         if ([401,403].includes(error.status)) return deny('denied')
@@ -1206,7 +1238,9 @@ export function CourseChat({client, courseId, requested, t, locale, draftRef, ma
     return issue.assistant ? a(key) :
       ['sendPending','localReady'].includes(key) || key.startsWith('auto') ? v(key) : t(key)
   }
-  const statusKey=statusFor(assistant,{pending,sending,error:assistantProblem,readyCount:ready.length})
+  const cfStatusKey=statusFor(assistant,{pending,sending,error:assistantProblem,readyCount:ready.length})
+  const statusKey=autoCandidate&&geminiAutoMayShare&&!cfAutoMayShare&&ready.length&&!pending&&!sending&&!assistantProblem&&!assistant.write.pending&&!assistant.write.revokedRequested&&
+    ['local','ordinary','consent','unknown'].includes(cfStatusKey)?'active':cfStatusKey
   const statusLabel=statusKey==='needReady' && !ready.length && hasFailed ? (hasPartial?'needPartial':'needReadable') :
     statusKey==='needReady' && undeclaredReady ? 'needDeclaration' : autoBuild && !explicitFull ?
     ['ordinary','local','consent'].includes(statusKey) ? 'local' :
@@ -1222,7 +1256,8 @@ export function CourseChat({client, courseId, requested, t, locale, draftRef, ma
   const p=key=>privacyMenuText(locale,key)
   const sheetTitle=sheet==='history' ? t('savedChats') : p('title')
   const privacyModeLocked=!showEditor || composerLocked || retrying
-  const externalModeAvailable=!!assistant.status?.available && !assistant.checking &&
+  const independentAutoAvailable=geminiCanCheck&&gemini.ready
+  const externalModeAvailable=(!!assistant.status?.available || independentAutoAvailable) && !assistant.checking &&
     !assistant.write.pending && !assistant.write.revokedRequested
   const modeSelection=assistant.resolvingDefault ? null : !assistant.scopeLocal
   const syllabusAvailable=assistant.checking ? p('checking') : !assistant.status ? p('unknown') :
@@ -1448,14 +1483,22 @@ export function CourseChat({client, courseId, requested, t, locale, draftRef, ma
         <PrivacyModeChoice locale={locale} active={modeSelection} checking={assistant.checking}
           canChooseExternal={externalModeAvailable} locked={privacyModeLocked}
           onLocal={()=>{chooseLocalAnswerMode();assistant.choose({active:false,includeRecent:false})}}
-          onExternal={()=>{assistant.choose({active:true,includeRecent:false});if(syllabusDisclosure.current)syllabusDisclosure.current.open=true}}/>
+          onExternal={()=>{
+            if(!externalModeAvailable)return
+            if(!assistant.status?.available&&independentAutoAvailable){
+              // Explicit Gemini-only selection is for Auto; never silently
+              // turn an unavailable Full draft into a different send.
+              chooseLocalAnswerMode();assistant.choose({active:true,includeRecent:false})
+            }else{assistant.choose({active:true,includeRecent:false});if(syllabusDisclosure.current)syllabusDisclosure.current.open=true}
+          }}/>
+        {!assistant.status?.available&&geminiCanCheck&&<p role="status">{a(gemini.checking?'geminiReadinessChecking':gemini.current?'geminiAutoOnlyReady':gemini.ready?'geminiAutoOnlyConsent':'geminiAutoOnlyUnavailable')}</p>}
         {assistant.scopeLocal&&<p role="status">{a(assistant.modeStorageError?'modeStorageError':'scopeLocalModeHelp')}</p>}
         <PrivacyPolicyLink locale={locale} recipients={assistant.status?.qaOnly?[]:assistant.status?.recipients}/>
         <div className="sc-ai-menu-providers">
         <h3>{p('providerTitle')}</h3><p className="sc-muted">{p('providerNote')}</p>
         <details ref={syllabusDisclosure} className="sc-ai-menu-provider">
           <summary>{p('syllabus')}<span className="sc-ai-menu-state">{syllabusAvailable}</span></summary>
-          {!assistant.scopeLocal&&assistant.localOnly&&<p role="status">{a('offlineLocalMode')}</p>}
+          {!assistant.scopeLocal&&assistant.localOnly&&!geminiAutoMayShare&&<p role="status">{a('offlineLocalMode')}</p>}
           {(showEditor || messages && assistant.status?.consent.hasUnrevoked) && <AssistantPanel value={assistant} locale={locale} auto={autoCandidate && slot.current?.autoProbe?.enabled===true}
             autoAvailable={autoBuild} onChooseLocal={chooseLocalAnswerMode} locked={privacyModeLocked} hideModeControls/>}
           {!assistant.status?.qaOnly && assistant.active && selectedReady && assistant.selectedDoc?.status==='ready' && assistant.status?.recipients.length>0 &&
@@ -1463,11 +1506,11 @@ export function CourseChat({client, courseId, requested, t, locale, draftRef, ma
               {assistant.status.recipients.map(({provider,operator})=>providerLabel[provider]+' · '+operator).join(' → ')}</p>}
         </details>
         {geminiPrivacyEnabled && <GeminiPrivacy client={client} locale={locale}
-          wireEnabled={geminiMainEnabled && !assistant.scopeLocal && !assistant.status?.qaOnly && autoCandidate && slot.current?.autoProbe?.enabled===true}
-          locked={!showEditor || assistant.localOnly || composerLocked || retrying}
+          readiness={gemini} wireEnabled={geminiCanCheck && !explicitFull}
+          locked={!showEditor || assistant.scopeLocal || !geminiCanCheck || explicitFull || composerLocked || retrying}
           draftLocked={submitBlocked || retrying || !!pending || !!question.trim()}
           onChooseQuestion={value => {
-            if (!canShareNow() || assistant.status?.qaOnly || explicitFull || !autoCandidate || slot.current?.autoProbe?.enabled!==true ||
+            if (!canShareNow() || !geminiAutoMayShare || assistant.status?.qaOnly || explicitFull || !autoCandidate || (active && slot.current?.autoProbe?.enabled!==true) ||
                 !slot.current || slot.current.intent || slot.current.text?.trim() || submitBlocked || retrying) return
             editQuestion(value);setSheet('')
             requestAnimationFrame(()=>questionField.current?.focus())

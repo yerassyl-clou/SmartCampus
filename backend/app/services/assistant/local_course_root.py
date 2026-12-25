@@ -20,7 +20,7 @@ from .local_focus import (_rows, _safe_ref, _code_header, _COURSE_CODE_LABEL, _A
 from .validate import (Citation, ValidatedAnswer, known_prompt_directive, local_course_overview_scope_quote_safe,
                        _LOCAL_NO_PREREQ_METADATA)
 from ..grading import (CATEGORY, TOTAL, NUMBER, WEIGHT, category, _legacy_complete_candidates,
-                       _grade_signature, _grade_label, _NONCURRENT_GRADE_CONTEXT)
+                       _grade_signature, _grade_label, _GRADE_LABELS, _NONCURRENT_GRADE_CONTEXT)
 from ..syllabus_evidence import Passage, Fact, passages, lines
 
 _TITLE = re.compile(r"^(?:course (?:name|title)|(?:name|title) of (?:the )?(?:course|discipline|subject)|"
@@ -867,6 +867,124 @@ def _weekly_assessment_matrix(group):
     return facts
 
 
+_NEUTRAL_ASSESSMENT = re.compile(r"(?:assessment|grading|evaluation|оценивание|бағалау)\s*[:.]?",re.I)
+_HEADERLESS_PERCENT = re.compile(rf"({NUMBER})\s*%")
+_HEADERLESS_TOTAL = re.compile(r"(?:жалпы|жиыны)",re.I)
+# Explicit table provenance is not a neutral later topic. For the new
+# weakly headed literal proof, an unproved named/historical origin must
+# deny even at a distance; do not infer that it describes this course.
+_HEADERLESS_PRIOR_USE = re.compile(
+    r"\b(?:used|adopted|applied|awarded|issued)\s+(?:in|during|for)\s+(?:19|20)\d{2}\b|"
+    r"\b(?:использован\w*|принят\w*|применявш\w*)\s+в\s+(?:19|20)\d{2}\b",re.I)
+_HEADERLESS_TABLE_STATUS = re.compile(
+    r"\b(?:replac(?:ed|ement)|withdrawn|revoked|cancelled|canceled|discarded|illustrative|"
+    r"замен[её]н\w*|отмен[её]н\w*|аннулирован\w*|иллюстративн\w*|"
+    r"ауыстырыл\w*|алмастырыл\w*|жойыл\w*)\b",re.I)
+_HEADERLESS_ORIGIN = re.compile(
+    r"\b(?:this|that|the preceding|the above|the next|the following|the)\s+(?:(?:assessment|grading)\s+)?table\s+"
+    r"(?:is|was|belongs|applies)\s+(?:from|for|to)\s+(?!(?:this|the current|our)\s+course\b)\S",re.I)
+_PLACEHOLDER_TITLE = re.compile(r"(?:selected|uploaded|current|my|untitled|synthetic)?\s*(?:course|syllabus|document|file)|(?:выбранный|текущий|мой)?\s*(?:курс|силлабус|документ)|(?:таңдалған|осы)?\s*(?:пән|силлабус|құжат)",re.I)
+
+
+def _headerless_category(label):
+    key=_grade_label(label)
+    return _GRADE_LABELS.get(key,"exam" if key=="финальный экзамен" else None)
+
+
+def _headerless_percent_table(group):
+    """All original native DOCX rows; no implicit units/cell repair."""
+    if not 2<=len(group)<=15:return []
+    table=_TABLE.fullmatch(group[0].locator)[1]
+    facts=[];seen=set();total=Decimal(0)
+    for n,row in enumerate(group,1):
+        if (row.locator!=f"table:{table},row:{n}" or len(row.refs)!=1
+                or row.refs[0]["page_or_section"]!=row.locator):return []
+        cells=[cell.strip() for cell in row.text.split("|")]
+        if len(cells)!=2:return []
+        label,value=cells
+        m=_HEADERLESS_PERCENT.fullmatch(value)
+        if not m:return []
+        weight=Decimal(m[1].replace(",","."))
+        if TOTAL.fullmatch(label) or _HEADERLESS_TOTAL.fullmatch(label):
+            if n!=len(group) or len(facts)<2 or weight!=total:return []
+            fact=facts[-1];facts[-1]=Fact(fact.text,fact.evidence+(row,))
+            continue
+        key=_headerless_category(label)
+        if (key is None or key in seen or not _safe_component_label(label,False)
+                or not 0<weight<100):return []
+        seen.add(key);total+=weight
+        facts.append(Fact(f"{label} — {m[1]}%",(row,)))
+    return facts if 2<=len(facts)<=14 and total<=100 else []
+
+
+def _bare_headerless_title(block,source,scope,by_id):
+    if (not _PARAGRAPH.fullmatch(block.locator) or len(block.refs)!=1
+            or not _refs_before(source,block,scope,by_id)):return False
+    text=block.text.strip()
+    return (3<=len(text)<=120 and len(re.findall(r"[^\W\d_]+",text))>=2
+            and all(ch not in text for ch in "\n|;:") and not re.search(r"[.!?]$",text)
+            and local_course_overview_scope_quote_safe(text)
+            and not _PLACEHOLDER_TITLE.fullmatch(text) and not _NONCURRENT_GRADE_CONTEXT.search(text)
+            and not _BACKGROUND_FOREIGN.search(text) and not _SCOPE_STOP.match(text)
+            and not _UNTITLED_SYLLABUS.fullmatch(text) and not _course_grade_marker(text)
+            and not _NEUTRAL_ASSESSMENT.fullmatch(text) and not _BARE_TASK_GRADE_SECTION.fullmatch(text))
+
+
+def _headerless_root_witness(source,root,before,group_index,course_title,by_id):
+    # Named root already proved by existing structural reader. A titleless
+    # document does not get a fabricated name: explicit Syllabus + bare
+    # title, or exact non-placeholder selected title, permits bounded local
+    # partial only. Keep this narrow to the original direct front matter.
+    if root.name is not None:return ()
+    prior=root.blocks[:group_index-1]
+    if (len(prior)==2 and _PARAGRAPH.fullmatch(prior[0].locator) and len(prior[0].refs)==1
+            and _UNTITLED_SYLLABUS.fullmatch(prior[0].text.strip())
+            and _refs_before(source,prior[0],root.scope,by_id)
+            and _bare_headerless_title(prior[1],source,root.scope,by_id)):
+        return (prior[0],)
+    if (len(prior)==1 and course_title and _bare_headerless_title(prior[0],source,root.scope,by_id)
+            and _same(prior[0].text,course_title) and not _PLACEHOLDER_TITLE.fullmatch(course_title.strip())):
+        return (prior[0],)
+    return None
+
+
+def _headerless_scope_clear(source,root,group,start,end,course_title):
+    import time
+    from .local_focus import _current_scope
+    from .local_natural_answer import source_conflict,broad_identity_clear
+    from .local_noncurrent_section import noncurrent_section_end,_PAST,_PERIOD_OR_RESOURCE
+    scope=_current_scope(source)
+    if (scope is None or end>scope or source_conflict(source,local_prefix=True)
+            or not broad_identity_clear(source,course_title)):return False
+    # Entire table, not a current-prefix fragment or a repeated table id.
+    table=_TABLE.fullmatch(group[0].locator)[1]
+    if tuple(group)!=tuple(b for b in root.blocks if (m:=_TABLE.fullmatch(b.locator)) and m[1]==table):return False
+    # Shared persistent section veto plus whole-source direct role/status
+    # contradictions. A later ordinary Lab/Credits heading is not by itself
+    # a contradiction of an independently proved table.
+    deadline=time.monotonic()+.3
+    if noncurrent_section_end(source,len(source.full_text),lambda:time.monotonic()<deadline)!=len(source.full_text):return False
+    literal=tuple(x.strip() for x in source.full_text.splitlines() if x.strip())
+    for line in (*literal,*(a+" "+b for a,b in zip(literal,literal[1:]))):
+        if _task_table_role(line) or _NEGATED_GRADE_DECLARATION.match(_grade_heading(line)):return False
+        if _TABLE_ROLE_WORD.search(line):
+            words=re.findall(r"[^\W\d_]+",line)
+            if (_NONCURRENT_GRADE_CONTEXT.search(line) or _HEADERLESS_PRIOR_USE.search(line)
+                    or _HEADERLESS_ORIGIN.search(line) or _HEADERLESS_TABLE_STATUS.search(line)
+                    or (any(_PAST.fullmatch(w) for w in words)
+                        and any(_PERIOD_OR_RESOURCE.fullmatch(w) for w in words))):
+                return False
+    # Don't choose a convenient table when another percentage table or
+    # explicit known assessment row competes anywhere in the source.
+    for span in source.spans:
+        if start<=span.start and span.end<=end:continue
+        if _TABLE.fullmatch(span.locator) and re.search(r"[%٪]",normalize("NFKC",span.excerpt)):return False
+        for line in span.excerpt.splitlines():
+            m=WEIGHT.fullmatch(line.strip())
+            if m and m[3]=="%" and _headerless_category(m[1]):return False
+    return True
+
+
 def local_table_grade_answer(source,locale,course_title=None,*,incomplete_fields=None,complete_percent_fields=None):
     """Coherent current assessment table, no guessed points-to-% conversion.
 
@@ -931,7 +1049,18 @@ def local_table_grade_answer(source,locale,course_title=None,*,incomplete_fields
         matrix=_matrix_declared(cells)
         declared=(matrix or (len(cells)>=2 and bool(_LABEL_HEAD.fullmatch(cells[0])) and
                   any(_PERCENT_HEAD.fullmatch(v) or _POINTS_HEAD.fullmatch(v) or _BARE_WEIGHT_HEAD.fullmatch(v) for v in cells[1:])))
-        if root.name is None:
+        # A direct original neutral or positive assessment declaration can
+        # give headerless native rows a local role. Unknown/malformed rows
+        # cannot disappear into the old complete-candidate parser.
+        direct=(before if (before is not None and _TABLE.fullmatch(first.locator)[2]=="1"
+                and "\n" not in before.text and _PARAGRAPH.fullmatch(before.locator)
+                and len(before.refs)==1 and _refs_before(source,before,root.scope,by_id)
+                and by_id[before.refs[0]["chunk_id"]][1].end<=start
+                and not source.full_text[by_id[before.refs[0]["chunk_id"]][1].end:start].strip()
+                and (_NEUTRAL_ASSESSMENT.fullmatch(before.text.strip()) or _course_grade_marker(before.text))) else None)
+        headerless=bool(direct is not None and not declared and len(first.refs)==1
+                        and first.refs[0]["page_or_section"]==first.locator)
+        if root.name is None and not headerless:
             start=min(by_id[r["chunk_id"]][1].start for r in group[0].refs)
             preceding_grade=any(end<=start for end in grade_markers)
             course_proof=untitled_course_end is not None and untitled_course_end<=start
@@ -941,12 +1070,21 @@ def local_table_grade_answer(source,locale,course_title=None,*,incomplete_fields
                 if declared:return None
                 continue
         if len(group)<2 or len(group)>16 or any(_NONCURRENT_GRADE_CONTEXT.search(row.text) for row in group):
-            if declared:return None
+            if declared or headerless:return None
             continue
         # A second declared current table is real competing evidence even if
         # incomplete/malformed. Do not silently pick the convenient complete
         # one. Unrelated resources/other tables do not have this declaration.
-        if declared:
+        if headerless:
+            witness=_headerless_root_witness(source,root,direct,group_index,course_title,by_id)
+            if witness is None or not _headerless_scope_clear(source,root,group,start,group_end,course_title):return None
+            exact=_headerless_percent_table(group)
+            if not exact:return None
+            # The direct neutral label and independently proved source
+            # marker are literal evidence, not proof of completeness.
+            fact=exact[0];exact[0]=Fact(fact.text,(*witness,direct,*fact.evidence))
+            versions=[exact]
+        elif declared:
             exact=_weekly_assessment_matrix(group) if matrix else _explicit_table(group)
             if not exact:return None
             versions=[exact]

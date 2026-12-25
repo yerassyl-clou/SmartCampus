@@ -194,11 +194,13 @@ def _broad_source_clear(source,course_title):
     from ..services.assistant.local_natural_answer import source_conflict,broad_identity_clear
     from ..services.assistant.local_focus import _current_scope
     from ..services.assistant.local_explicit_paragraph_grade import native_explicit_grade_prefix_conflict
+    from ..services.assistant.local_legacy_grade_shape import recognizable_legacy_grade_layout
     # Whole native manifest and actual source identity, not the local
     # front-matter/schedule boundary length. Retain the explicit native
     # ambiguous grade prefix guard already reviewed on mixed-document cases.
     return (source.coverage=="manifest_verified" and _current_scope(source) is not None
             and not source_conflict(source) and not native_explicit_grade_prefix_conflict(source)
+            and not recognizable_legacy_grade_layout(source)
             and broad_identity_clear(source,course_title))
 
 
@@ -237,24 +239,211 @@ def _broad_miss(db,actor,active,selected,source,body,requested):
                            requested=requested,missing=requested,overview_scoped=True,broad_cf_only=True)
 
 
+_GRADE_FIELDS=frozenset(("grading","exam_weight","midterm_exam_weight"))
+
+
+def _grade_role_conflict(source,result=None):
+    """Existing grade prefix/adjacent-table vetoes on exact cited spans."""
+    from ..services.assistant.local_course_root import _blocked_grade_section,_adjacent_grade_role_conflict
+    spans={str(span.chunk_id):span for span in source.spans}
+    if result is None:
+        if _blocked_grade_section(source.full_text):return True
+        candidates=source.spans
+    else:
+        candidates=[]
+        for cite in result["citations"]:
+            span=spans.get(cite["chunk_id"]); quote=cite["quote"]
+            if span is None or not quote or span.excerpt.count(quote)!=1:return True
+            if _blocked_grade_section(source.full_text[:span.start+span.excerpt.index(quote)]):return True
+            candidates.append(span)
+    for span in candidates:
+        locator=re.fullmatch(r"((?:table|page):[1-9][0-9]*),row:[1-9][0-9]*",span.locator)
+        end=span.end
+        if locator:
+            prefix=locator[1]+",row:"
+            for following in source.spans[span.chunk_index+1:]:
+                if not following.locator.startswith(prefix):break
+                end=following.end
+        if _adjacent_grade_role_conflict(source,end):return True
+    return False
+
+
+def _scoped_current_grade_after_role_hold(source,rows,clean,locale,body,request,fields,scope,course_title):
+    """A later unrelated grade-role heading cannot revoke an already proved
+    current grade. Recover only the existing independently scoped local
+    grade renderer, never the raw typed renderer or delivery eligibility.
+    Explicit role/status contradictions and legacy layouts remain held.
+    """
+    import time
+    from ..services.assistant.local_course_root import _task_table_role,_NEGATED_GRADE_DECLARATION,_grade_heading
+    from ..services.assistant.local_natural_answer import local_natural_answer,source_conflict,broad_identity_clear
+    from ..services.assistant.local_natural_intents import NaturalIntent
+    from ..services.assistant.local_noncurrent_section import noncurrent_section_end
+    if (fields!=("grading",) or clean!=body.question or request.target
+            or source_conflict(source) or not broad_identity_clear(source,course_title)):
+        return None
+    # Distinguish a standalone later Lab/Credits heading from a direct
+    # task-only or negated-table assertion, including adjacent split text.
+    # A distant direct assertion may invalidate the earlier literal table.
+    lines=tuple(line.strip() for line in source.full_text.splitlines() if line.strip())
+    for line in (*lines,*(a+" "+b for a,b in zip(lines,lines[1:]))):
+        if _task_table_role(line) or _NEGATED_GRADE_DECLARATION.match(_grade_heading(line)):
+            return None
+    deadline=time.monotonic()+.3
+    if noncurrent_section_end(source,len(source.full_text),lambda:time.monotonic()<deadline)!=len(source.full_text):
+        return None
+    incomplete=set(); complete_percent=set()
+    result,covered=local_natural_answer(source,NaturalIntent(("grading",)),locale,
+        course_title=course_title,incomplete_fields=incomplete,complete_percent_fields=complete_percent)
+    if (covered!=("grading",) or not _verified_local(result,rows,source=source,scope_end=scope)
+            or _grade_role_conflict(source,result)):
+        return None
+    proved=("grading",) if "grading" in complete_percent and not incomplete else ()
+    complete=bool(proved and not body.include_recent_context and
+                  (_exact_requirements(clean)==("grading",) or _WEIGHT_CALCULATION.fullmatch(clean.strip(" ?.!"))))
+    return LocalAssessment("complete" if complete else "partial",source.document_id,
+                           requested=fields,covered=proved,missing=() if proved else fields,
+                           result=result,rows=rows,overview_scoped=True)
+
+
+def _local_grade_before_benign_suffix(source,rows,clean,locale,body,request,fields,course_title):
+    """Only independently proved current grade evidence before an original
+    benign cutoff. Never imply completeness of the excluded syllabus or
+    set fingerprint/external eligibility.
+    """
+    from hashlib import sha256
+    from ..services.assistant.local_grade_prefix import benign_grade_prefix_scope
+    from ..services.assistant.local_course_root import local_table_grade_answer
+    from ..services.assistant.local_current_percentage import local_current_percent_answer
+    if fields!=("grading",) or clean!=body.question or request.target:return None
+    scope=benign_grade_prefix_scope(source,course_title)
+    if scope is None:return None
+    # A proved cutoff is not a route to the excluded section, even if no
+    # current grade qualifies. Close this specific grade request locally.
+    miss=LocalAssessment("not_found",source.document_id,requested=fields,missing=fields)
+    incomplete=set();complete_percent=set()
+    answer=local_table_grade_answer(source,locale,course_title,
+        incomplete_fields=incomplete,complete_percent_fields=complete_percent)
+    if answer is None:
+        answer=local_current_percent_answer(source,locale,course_title,allow_partial=True,
+            incomplete_fields=incomplete,complete_percent_fields=complete_percent,before_benign_suffix=True)
+    if answer is None or answer.kind!="grounded" or not answer.citations:return miss
+    # Native proved current assessment values only; never use untyped
+    # points, a lexical extract_answer, or unqualified foreign source.
+    if "grading" not in incomplete and "grading" not in complete_percent:return miss
+    by_id={span.chunk_id:span for span in source.spans};refs=[]
+    seen=set()
+    for cite in answer.citations:
+        span=by_id.get(cite.chunk_id)
+        if (span is None or cite.chunk_id in seen or cite.locator!=span.locator
+                or not 0<=cite.quote_start<cite.quote_end<=len(span.excerpt)
+                or span.start+cite.quote_end>scope):return miss
+        quote=span.excerpt[cite.quote_start:cite.quote_end]
+        if sha256((span.locator+"\0"+quote).encode()).hexdigest()!=cite.digest:return miss
+        seen.add(cite.chunk_id)
+        refs.append(dict(document_id=str(source.document_id),chunk_id=str(span.chunk_id),
+                         page_or_section=span.locator,quote=quote))
+    caveat={"en":"Only verified course assessment evidence before the later section is shown.",
+            "ru":"Показаны только подтверждённые данные оценивания курса до последующего раздела.",
+            "kk":"Кейінгі бөлімге дейінгі расталған пән бағалау деректері ғана көрсетілді."}[locale]
+    result=dict(kind="grounded",locale=locale,text=answer.text+"\n"+caveat,citations=refs)
+    if not _verified_local(result,rows,source=source,scope_end=scope) or _grade_role_conflict(source,result):
+        return miss
+    complete=bool("grading" in complete_percent and not incomplete and not body.include_recent_context
+                  and (_exact_requirements(clean)==("grading",) or _WEIGHT_CALCULATION.fullmatch(clean.strip(" ?.!"))))
+    return LocalAssessment("complete" if complete else "partial",source.document_id,
+                           requested=fields,covered=fields if complete else (),missing=() if complete else fields,
+                           result=result,rows=rows,overview_scoped=True)
+
+
+def _closed_course_grade_assessment(selected,source,rows,request,scope,course_title):
+    """Preserve the standing single-paragraph explicit COURSE assessment
+    positive, without restoring arbitrary typed grade scope or legacy PDFs.
+
+    Entire verified source is one physical paragraph: current course-level
+    heading, only recognized literal percentages, optional matching total.
+    No intervening/suffix text, arbitrary label or foreign/table role.
+    """
+    from decimal import Decimal
+    from ..services.assistant.local_course_root import _course_named_grade_marker,_safe_component_label
+    from ..services.grading import WEIGHT,_GRADE_LABELS,_grade_label
+    if (source.coverage!="manifest_verified" or scope!=len(source.full_text)
+            or len(source.spans)!=1 or source.spans[0].locator!="paragraph:1"):
+        return None
+    literal=source.spans[0].excerpt
+    lines=[line.strip() for line in literal.splitlines() if line.strip()]
+    if not 3<=len(lines)<=16 or not _course_named_grade_marker(lines[0]):
+        return None
+    names=set();weights=[];stated_total=None
+    for i,line in enumerate(lines[1:],1):
+        match=WEIGHT.fullmatch(line)
+        if not match or match[3]!="%" or "|" not in line:return None
+        label,value=match[1],Decimal(match[2].replace(",","."))
+        key=_grade_label(label)
+        if key in {"total","итого"}:
+            if i!=len(lines)-1 or value!=100:return None
+            stated_total=value
+            continue
+        category=_GRADE_LABELS.get(key)
+        # Previously verified course-level final examination component.
+        if category is None and re.fullmatch(r"final exam(?:ination)?:\s*project",key):
+            category="exam"
+        if (not category or category in names or not 0<value<100
+                or not _safe_component_label(label,False)):return None
+        names.add(category);weights.append(value)
+    total=sum(weights)
+    if len(weights)<2 or total>100 or stated_total is not None and total!=stated_total:
+        return None
+    if stated_total is None and total==100:return None
+    typed,coverage=structured_assessment(replace(request,fields=("grading",)),rows,{"ready"},
+        course_title=course_title,syllabus_ids={selected["document_id"]})
+    if (coverage.covered!=("grading",) or coverage.conflicts or coverage.overflow or coverage.missing
+            or coverage.incomplete!=(stated_total is None)
+            or not _verified_local(typed,rows,source=source,scope_end=scope)
+            or _grade_role_conflict(source,typed)
+            or len(re.findall(r"\[\d+\]",typed["text"]))!=len(weights)):
+        return None
+    return typed,stated_total is not None
+
+
+def _non_grade_partial(selected,source,rows,request,fields,scope,course_title):
+    # Preserve only independently verified current typed non-grade fields.
+    typed_fields=tuple(f for f in request.fields if f not in _GRADE_FIELDS and f!="other")
+    if not typed_fields or request.target:return None
+    typed,coverage=structured_assessment(replace(request,fields=typed_fields),rows,{"ready"},course_title=course_title,
+                                         syllabus_ids={selected["document_id"]})
+    if coverage.covered and not coverage.conflicts and _verified_local(typed,rows,source=source,scope_end=scope):
+        covered=tuple(f for f in fields if f in coverage.covered)
+        if covered:
+            return LocalAssessment("partial",source.document_id,requested=fields,covered=covered,
+                                   missing=tuple(f for f in fields if f not in covered),result=typed,rows=rows,
+                                   overview_scoped=True)
+    return None
+
+
 def _compose_assessment(intent, selected, source, rows, body, locale, *, db=None, actor=None, active=None):
     document = source.document_id
     requested = COMPOSE_FIELDS
     if not intent.valid or not selected["is_syllabus"]:
         return LocalAssessment("source_ineligible" if not selected["is_syllabus"] else "clarify",
                                document, requested=requested)
+    from ..services.assistant.local_legacy_grade_shape import recognizable_legacy_grade_layout
     proof = local_outline_proof(source)
+    grade_hold=(source.coverage=="manifest_verified" and
+                (recognizable_legacy_grade_layout(source) or _grade_role_conflict(source)))
     if proof.state in {"legacy", "conflict", "unproved"}:
         # A valid selected-course summary may outgrow the closed outline
         # grammar. Try the same existing broad CF-only route on a hard-safe
         # source with current consent; legacy/actual mixed files still deny.
-        if miss:=_broad_miss(db,actor,active,selected,source,body,requested):
+        if not grade_hold and (miss:=_broad_miss(db,actor,active,selected,source,body,requested)):
             return miss
         return LocalAssessment({"legacy":"legacy_source", "conflict":"conflict", "unproved":"not_found"}[proof.state],
                                document, requested=requested, missing=requested)
+    facts=tuple(f for f in proof.facts if not grade_hold or f.field!="grading")
+    if not facts:return LocalAssessment("not_found",document,requested=requested,missing=requested)
     refs = References(rows)
     output = [_COMPOSE_INTRO[locale]]
-    for fact in proof.facts:
+    for fact in facts:
         row = dict(rows[fact.span_index], quote=fact.line)
         marked = refs.mark(Fact(f"«{fact.line}»", (Passage(fact.line, (row,)),)))
         if not marked:
@@ -263,15 +452,15 @@ def _compose_assessment(intent, selected, source, rows, body, locale, *, db=None
     result = dict(kind="grounded", locale=locale, text="\n".join(output), citations=refs.items)
     if not _verified_local(result, rows, source=source, scope_end=proof.scope_end):
         return LocalAssessment("not_found", document, requested=requested, missing=requested)
-    covered = tuple(name for name in requested if any(fact.field == name for fact in proof.facts))
+    covered = tuple(name for name in requested if any(fact.field == name for fact in facts))
     missing = tuple(name for name in requested if name not in covered)
     # Verbatim facts can complete an exact requested outline, not a request
     # to explain naturally. For incomplete proof, only a fully scoped
     # current document may become one child, using the unchanged native
     # consent, eligibility, reserve and publication. No recent-context egress
     # is needed by a self-contained explicit outline.
-    complete = proof.complete and intent.kind == "summary"
-    eligible = not complete and proof.external_scope and not body.local_only and not body.include_recent_context
+    complete = proof.complete and not grade_hold and intent.kind == "summary"
+    eligible = not complete and not grade_hold and proof.external_scope and not body.local_only and not body.include_recent_context
     return LocalAssessment("complete" if complete else "partial", document,
                            source.fingerprint if eligible else None, eligible, requested, covered, missing,
                            result, rows, overview_scoped=True)
@@ -313,7 +502,20 @@ def _common_assessment(intent, selected, source, rows, body, *, db=None, actor=N
     requested = (intent.topic,)
     if not selected["is_syllabus"]:
         return LocalAssessment("source_ineligible",document,requested=requested)
+    if intent.topic == "objective" and intent.exact_field and source.coverage == "manifest_verified":
+        from ..services.assistant.local_course_objective import objective_status_conflict
+        if objective_status_conflict(source):
+            return LocalAssessment("conflict", document, requested=requested, missing=requested)
     proof = local_common_proof(source,intent)
+    if intent.topic == "objective" and intent.exact_field and proof.state in {"unproved", "conflict"}:
+        from ..services.assistant.local_course_objective import local_course_objective
+
+        objective = local_course_objective(source, intent.language, active["course_title"] if active is not None else "")
+        if objective is not None and _verified_local(objective.result, rows, source=source, scope_end=objective.scope_end):
+            return LocalAssessment("partial", document, requested=requested, missing=requested,
+                                   result=objective.result, rows=rows, overview_scoped=True)
+        return LocalAssessment("conflict" if proof.state == "conflict" else "not_found",
+                               document, requested=requested, missing=requested)
     if proof.state in {"unproved","conflict"}:
         # Closed compound-outline conflict does not itself demonstrate a
         # wrong course for this separately evidenced field. Full provider
@@ -401,12 +603,13 @@ def _natural_assessment(db,actor,active,selected,source,rows,body,clean,locale,r
     # For an otherwise unknown single question, a strong current-source hit
     # is useful as a partial answer even without consent/capacity. The same
     # read-only assessment is reused by native accounted terminal recovery.
+    recognized_literal=False
     literal_query=False
     if (intent.unknown and not intent.fields and not intent.blocked
-            and clean==body.question and selected["is_syllabus"]
-            and not body.include_recent_context and not request.target):
+            and clean==body.question and selected["is_syllabus"]):
         from ..services.assistant.local_question_excerpt import general_topic_question,selected_question_excerpt
-        literal_query=general_topic_question(clean,locale,active["course_title"])
+        recognized_literal=general_topic_question(clean,locale,active["course_title"])
+        literal_query=recognized_literal and not body.include_recent_context and not request.target
         checked=(selected_question_excerpt(source,question=clean,locale=locale,
             document_id=source.document_id,course_title=active["course_title"])
             if literal_query else None)
@@ -419,6 +622,16 @@ def _natural_assessment(db,actor,active,selected,source,rows,body,clean,locale,r
             if _verified_local(result,rows,source=source,scope_end=_current_scope(source)):
                 return LocalAssessment("partial",source.document_id,requested=("other",),missing=("other",),
                                        result=result,rows=rows,overview_scoped=True)
+    if recognized_literal and source.coverage=="manifest_verified":
+        # A local reference/history scope miss is not authorization to send
+        # that same qualifying section to the broad CF child, even with
+        # current consent or the optional recent-context toggle. Preserve
+        # unrelated broad-miss policies and ordinary unqualified sources.
+        import time
+        from ..services.assistant.local_noncurrent_section import noncurrent_section_end
+        limit=time.monotonic()+.3
+        if noncurrent_section_end(source,len(source.full_text),lambda:time.monotonic()<limit)!=len(source.full_text):
+            return LocalAssessment("not_found",source.document_id,requested=("other",),missing=("other",))
     if not intent.fields and not broad and not intent.blocked and not literal_query:
         return None  # prior Auto behavior outside the new recognized frames
     document=source.document_id
@@ -535,6 +748,61 @@ def evaluate_local(db, actor, active, body):
     if catalogue_identity_conflict(source):
         return LocalAssessment("conflict",document)
     locale = resolve_effective_locale(clean, body.locale)
+    from ..services.assistant.local_named_deadline import named_prototype_deadline_question, selected_prototype_deadline
+    if named_prototype_deadline_question(clean):
+        # Named submission requests must never fall back to the generic
+        # course cutoff, lexical dates, previous answer or a new child.
+        requested=("deadlines",)
+        if clean!=body.question or plan(clean,locale).target:
+            return LocalAssessment("clarify",document,requested=requested,missing=requested)
+        # The complete named target is self-contained. An optional recent
+        # context toggle supplies no facts: no history read/use or egress.
+        if not selected["is_syllabus"]:
+            return LocalAssessment("source_ineligible",document,requested=requested,missing=requested)
+        if source.coverage!="manifest_verified":
+            return LocalAssessment("legacy_source",document,requested=requested,missing=requested)
+        proof=selected_prototype_deadline(source,question=clean,locale=locale,
+                                          document_id=document,course_title=active["course_title"])
+        if proof is not None:
+            from ..services.assistant.local_focus import _current_scope
+            answer,complete=proof
+            cite,=answer.citations
+            span=next(s for s in source.spans if s.chunk_id==cite.chunk_id)
+            row=next(r for r in rows if r["chunk_id"]==str(cite.chunk_id))
+            result=dict(kind="grounded",locale=locale,text=answer.text,citations=[
+                dict(row,quote=span.excerpt[cite.quote_start:cite.quote_end])])
+            scope=_current_scope(source)
+            if scope is not None and _verified_local(result,rows,source=source,scope_end=scope):
+                return LocalAssessment("complete" if complete else "partial",document,requested=requested,
+                    covered=requested if complete else (),missing=() if complete else requested,
+                    result=result,rows=rows,overview_scoped=True)
+        return LocalAssessment("not_found",document,requested=requested,missing=requested)
+    from ..services.assistant.local_broad_deadline import broad_deadline_question, selected_broad_deadline
+    if broad_deadline_question(clean):
+        # Exact self-contained schedule request: this lane neither reads
+        # history nor asks a provider, including on a scoped evidence miss.
+        requested = ("deadlines",)
+        if clean != body.question:
+            return LocalAssessment("clarify", document, requested=requested, missing=requested)
+        if not selected["is_syllabus"]:
+            return LocalAssessment("source_ineligible", document, requested=requested, missing=requested)
+        if source.coverage != "manifest_verified":
+            return LocalAssessment("legacy_source", document, requested=requested, missing=requested)
+        proof = selected_broad_deadline(source, question=clean, locale=locale,
+                                        document_id=document, course_title=active["course_title"])
+        if proof is not None:
+            from ..services.assistant.local_focus import _current_scope
+
+            cite, = proof.citations
+            span = next(s for s in source.spans if s.chunk_id == cite.chunk_id)
+            row = next(r for r in rows if r["chunk_id"] == str(cite.chunk_id))
+            result = dict(kind="grounded", locale=locale, text=proof.text, citations=[
+                dict(row, quote=span.excerpt[cite.quote_start:cite.quote_end])])
+            scope = _current_scope(source)
+            if scope is not None and _verified_local(result, rows, source=source, scope_end=scope):
+                return LocalAssessment("partial", document, requested=requested, missing=requested,
+                                       result=result, rows=rows, overview_scoped=True)
+        return LocalAssessment("not_found", document, requested=requested, missing=requested)
     compose = compose_intent(body.question)
     if compose is not None:
         # Raw full match: a filename removed by a local selector cannot
@@ -544,6 +812,35 @@ def evaluate_local(db, actor, active, body):
         return _compose_assessment(compose,selected,source,rows,body,locale,db=db,actor=actor,active=active)
     if clean != body.question and compose_intent(clean) is not None:
         return LocalAssessment("clarify", document)
+    # Compose has its own independently proved field scope above; do not
+    # blanket-veto its valid non-grade prefix because it requests grading.
+    grade_scope=None
+    if selected["is_syllabus"] and source.coverage=="manifest_verified":
+        from ..services.assistant.local_legacy_grade_shape import recognizable_legacy_grade_layout
+        from ..services.assistant.local_natural_intents import natural_intent,NaturalIntent
+        from ..services.assistant.local_natural_answer import source_conflict,local_natural_answer,broad_identity_clear
+        from ..services.assistant.local_focus import _current_scope
+        common_check=common_intent(clean)
+        planned=plan(clean,locale)
+        fields=tuple(dict.fromkeys((*_exact_requirements(clean),*planned.fields,
+            *natural_intent(clean,active["course_title"]).fields,*((common_check.topic,) if common_check else ()))))
+        if set(fields)&_GRADE_FIELDS:
+            grade_scope=_current_scope(source)
+            if grade_scope is not None and (grade_scope<len(source.full_text) or source_conflict(source,local_prefix=True)):
+                if local:=_local_grade_before_benign_suffix(source,rows,clean,locale,body,planned,fields,active["course_title"]):
+                    return local
+            if grade_scope is None or source_conflict(source,local_prefix=True):
+                return LocalAssessment("conflict",document,requested=fields,missing=fields)
+            legacy_hold=recognizable_legacy_grade_layout(source)
+            if legacy_hold or _grade_role_conflict(source):
+                if not legacy_hold and (local:=_scoped_current_grade_after_role_hold(
+                        source,rows,clean,locale,body,planned,fields,grade_scope,active["course_title"])):
+                    return local
+                # No new legacy literal grant or grade/child on contradicted
+                # hierarchy. Independent non-grade fields may still help.
+                if local:=_non_grade_partial(selected,source,rows,planned,fields,grade_scope,active["course_title"]):
+                    return local
+                return LocalAssessment("not_found",document,requested=fields,missing=fields)
     common = common_intent(body.question)
     if (common is None and os.getenv("SMARTCAMPUS_AUTO_PUBLIC_ROUTING")=="reviewed-public-fallback-v1"
             and os.getenv("VERCEL")=="1" and os.getenv("VERCEL_ENV")=="production"
@@ -591,9 +888,35 @@ def evaluate_local(db, actor, active, body):
         scope_end = local_course_overview_scope_end(source)
         if scope_end is None:
             return LocalAssessment("conflict", document, requested=request.fields)
+    if "grading" in required and grade_scope is not None:
+        incomplete=set(); complete_percent=set()
+        result,covered=local_natural_answer(source,NaturalIntent(("grading",)),locale,
+            course_title=active["course_title"],incomplete_fields=incomplete,complete_percent_fields=complete_percent)
+        if (covered==("grading",) and _verified_local(result,rows,source=source,scope_end=grade_scope)
+                and not _grade_role_conflict(source,result)):
+            proved=("grading",) if "grading" in complete_percent and not incomplete else ()
+            missing=tuple(f for f in required if f not in proved)
+            return LocalAssessment("complete" if not missing else "partial",document,requested=required,
+                covered=proved,missing=missing,result=result,rows=rows,overview_scoped=True)
+        if proof:=_closed_course_grade_assessment(selected,source,rows,request,grade_scope,active["course_title"]):
+            result,complete=proof
+            proved=("grading",) if complete else ()
+            missing=tuple(f for f in required if f not in proved)
+            return LocalAssessment("complete" if not missing else "partial",document,requested=required,
+                                   covered=proved,missing=missing,result=result,rows=rows,overview_scoped=True)
+        if local:=_non_grade_partial(selected,source,rows,request,tuple(required),grade_scope,active["course_title"]):
+            return local
+        return LocalAssessment("not_found",document,requested=required,missing=required)
     typed, coverage = structured_assessment(request, rows, {"ready"}, course_title=active["course_title"],
                                             syllabus_ids={selected["document_id"]} if selected["is_syllabus"] else set())
-    safe = _verified_local(typed, rows, source=source if is_overview else None, scope_end=scope_end)
+    safe = _verified_local(typed, rows, source=source if is_overview or grade_scope is not None else None,
+                           scope_end=scope_end if is_overview else grade_scope)
+    if grade_scope is not None:
+        if (not broad_identity_clear(source,active["course_title"])
+                or grade_scope!=len(source.full_text) or _grade_role_conflict(source,typed if safe else None)):
+            if local:=_non_grade_partial(selected,source,rows,request,tuple(request.fields),grade_scope,active["course_title"]):
+                return local
+            return LocalAssessment("not_found",document,requested=request.fields,missing=request.fields)
     if coverage.conflicts:
         return LocalAssessment("conflict", document, requested=request.fields, covered=coverage.covered,
                                missing=coverage.missing)
