@@ -40,3 +40,14 @@ test('previously accepted learner can find and withdraw with initial wire off, l
   expect((await page.evaluate(()=>window.geminiCalls)).map(({choice,revision})=>[choice,revision])).toEqual([[false,3]])
   await expect(page.getByRole('button',{name:'Allow eligible Gemini questions'})).toHaveCount(0)
 })
+
+test('restored wire false to true reads latest notice without opening provider disclosure',async({page})=>{
+  await page.goto('/tests/gemini-privacy-fixture.html#offaccepted')
+  const summary=page.getByText('Google Gemini Free privacy',{exact:true})
+  await expect(summary).toBeVisible()
+  expect(await page.evaluate(()=>window.geminiPrivacyReads)).toBe(0)
+  await page.getByRole('button',{name:'Toggle wire'}).click()
+  await expect.poll(()=>page.evaluate(()=>window.geminiPrivacyReads)).toBe(1)
+  await expect(summary.locator('..')).not.toHaveAttribute('open','')
+  expect(await page.evaluate(()=>window.geminiCalls)).toEqual([])
+})

@@ -215,7 +215,7 @@ function Cloudflare({client,scope,t,locale}){
 function Gemini({client,t,locale}){
   const load=useCallback(async signal=>{
     const s=await client.geminiPrivacy({signal})
-    return {...s,available:s.ready&&geminiMainEnabled,current:s.accepted,withdrawable:s.accepted}
+    return {...s,available:s.ready&&geminiMainEnabled&&!s.withdrawalUnconfirmed,current:s.accepted,withdrawable:s.accepted}
   },[client])
   const view=useChoice(load,(accepted,s,key,signal)=>client.geminiConsent(accepted,{idempotencyKey:key,expectedRevision:s.revision,signal}))
   return <RecipientDisclosure id="ai-provider-gemini" title={t.gemini} view={view} t={t}>
