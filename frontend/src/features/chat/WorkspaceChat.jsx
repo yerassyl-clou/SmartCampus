@@ -1261,6 +1261,11 @@ export function CourseChat({client, courseId, requested, t, locale, draftRef, ma
             </select>
             <span id="sc-v3-answer-mode-detail" className="sc-sr">{a(modeHelp)}</span>
           </span>}
+          {showEditor && !pending && !sending && assistant.status?.available && !assistant.status.consent.current && !assistant.status.qaOnly && !composerNote &&
+            <Action className="sc-v3-privacy-shortcut" aria-label={v('aiPrivacy')} title={v('aiPrivacy')}
+              aria-haspopup="dialog" onClick={event=>openSheet('settings',event)}>
+              <Glyph n="shield"/>
+            </Action>}
           {!!ready.length && !(assistant.active && selectedReady) && <button type="button" className="sc-v3-document" onClick={openMaterials}
             title={ready.length===1 ? [sourceBadge(ready[0]),ready[0].title,ready[0].is_syllabus===false?v('needDeclaration'):null].filter(Boolean).join(' · ') : v('courseMaterials')}>
             <Glyph n="file"/>{ready.length===1 && sourceBadge(ready[0]) && <small className="sc-v3-doc-kind">{sourceBadge(ready[0])}</small>}<bdi>
@@ -1270,9 +1275,6 @@ export function CourseChat({client, courseId, requested, t, locale, draftRef, ma
             <Glyph n="file"/>{sourceBadge(selectedSourceRow) && <small className="sc-v3-doc-kind">{sourceBadge(selectedSourceRow)}</small>}<bdi>{assistant.selectedDoc.title}</bdi></button>}
         </div>
         {showEditor && showCfBudget && <CompactCfBudget budget={assistant.status.budget} locale={locale}/>}
-        {showEditor && !pending && !sending && assistant.status?.available && !assistant.status.consent.current && !assistant.status.qaOnly && !composerNote && <div className="sc-v3-privacy-center-link">
-          <Action onClick={event=>openSheet('settings',event)}>{v('aiPrivacy')}</Action>
-        </div>}
         {showEditor && composerNote && <div className="sc-v3-composer-note">
           <span id="sc-v3-composer-note" role="status">{a(autoReadbackFailed?'autoReadbackFailed':
             sendWaiting?'composerChecking':'fullModeSetup')}</span>

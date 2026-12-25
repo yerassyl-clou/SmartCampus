@@ -155,6 +155,18 @@ def _full_natural_result(payload,source,course_title):
     from ..services.assistant.full_local_natural import full_local_natural
     checked=full_local_natural(source,question=payload.question,locale=payload.locale,
                                document_id=payload.document_id,course_title=course_title)
+    if checked is None and not payload.include_recent_context:
+        # No vendor content or second dispatch. The durable caller requires
+        # the existing accounted terminal/pre-wire origin. The other caller
+        # is the existing read-only provisional excerpt, with no publication.
+        from ..services.assistant.local_question_excerpt import general_topic_question,selected_question_excerpt
+        if general_topic_question(payload.question,payload.locale,course_title):
+            checked=selected_question_excerpt(source,question=payload.question,locale=payload.locale,
+                                             document_id=payload.document_id,course_title=course_title)
+            if checked is None:
+                # An unsuccessful recognized query cannot be replaced with
+                # arbitrary legacy keyword overlap unrelated to the topic.
+                raise AssistantFailure("assistant_local_no_evidence")
     if checked is None:return None
     rows=[dict(document_id=str(source.document_id),chunk_id=str(span.chunk_id),
                page_or_section=span.locator,quote=span.excerpt) for span in source.spans]

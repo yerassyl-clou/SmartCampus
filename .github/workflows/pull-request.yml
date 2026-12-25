@@ -194,12 +194,15 @@ jobs:
           export PATH="$PG_BIN:$PATH"
           report="$(mktemp "$RUNNER_TEMP/sc-auto-turns.XXXXXX")"
           trap 'rm -f "$report"' EXIT
-          .venv/bin/python -B -m pytest -q --junitxml="$report" backend/tests/test_auto_chat_turns.py
+          .venv/bin/python -B -m pytest -q --junitxml="$report" backend/tests/test_auto_chat_turns.py backend/tests/test_general_question_excerpt.py
           .venv/bin/python -B - "$report" <<'PYTHON'
           import sys
           from xml.etree import ElementTree
           cases = ElementTree.parse(sys.argv[1]).findall(".//testcase")
           native = [case for case in cases if case.attrib.get("name", "").startswith("test_native_")]
+          required = {"test_native_auto_local_zero_exact_source_history_and_replay", "test_native_accounted_invalid_origin_recovers_exact_local_once"}
+          if not required.issubset({case.attrib.get("name", "") for case in native}):
+              raise SystemExit("General-query native cases must both execute.")
           if not native or any(case.find(result) is not None for case in native
               for result in ("skipped", "error", "failure")):
               raise SystemExit("Auto native cases must execute without skips.")

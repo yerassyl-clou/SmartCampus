@@ -923,17 +923,64 @@ for (const width of [375,1440]) {
   })
 }
 
-test('missing external consent opens the existing privacy sheet without sending or changing the draft',async({page})=>{
-  const calls=await fixture(page,{consent:false})
-  const open=page.getByRole('button',{name:'AI and privacy',exact:true})
+async function expectPrivacyShortcut(page,name,width) {
+  const toolbar=page.locator('.sc-v3-context')
+  const open=toolbar.getByRole('button',{name,exact:true})
   await expect(open).toBeVisible()
+  await expect(open).toHaveAttribute('title',name)
+  await expect(open).toHaveAttribute('aria-haspopup','dialog')
+  await expect(open).toHaveText('')
+  const [toolbarBox,buttonBox,iconBox]=await Promise.all([
+    toolbar.boundingBox(),open.boundingBox(),open.locator('svg').boundingBox(),
+  ])
+  expect(toolbarBox.height).toBeLessThanOrEqual(50)
+  expect(buttonBox.width).toBe(44)
+  expect(buttonBox.height).toBeGreaterThanOrEqual(44)
+  expect(iconBox.width).toBe(16)
+  expect(buttonBox.x).toBeGreaterThanOrEqual(toolbarBox.x)
+  expect(buttonBox.x+buttonBox.width).toBeLessThanOrEqual(toolbarBox.x+toolbarBox.width)
+  expect(await page.evaluate(()=>document.documentElement.scrollWidth)).toBeLessThanOrEqual(width)
+  return open
+}
+
+test('missing external consent opens the compact privacy shortcut by keyboard without sending or changing the draft',async({page})=>{
+  await page.setViewportSize({width:1440,height:900})
+  const calls=await fixture(page,{consent:false})
+  const open=await expectPrivacyShortcut(page,'AI and privacy',1440)
   await page.locator('#sc-chat-question').fill('A private unsent question')
-  await open.click()
+  await answerMode(page).focus()
+  await page.keyboard.press('Tab')
+  await expect(open).toBeFocused()
+  expect(await open.evaluate(el=>getComputedStyle(el).outlineStyle)).toBe('solid')
+  await page.keyboard.press('Enter')
   await expect(page.locator('dialog.sc-v3-sheet')).toBeVisible()
   await expect(page.getByRole('link',{name:'All AI and privacy settings'})).toHaveAttribute('href','/app/settings#ai-privacy')
   await page.keyboard.press('Escape')
+  await expect(open).toBeFocused()
   await expect(page.locator('#sc-chat-question')).toHaveValue('A private unsent question')
   expect(calls.auto).toHaveLength(0)
   expect(calls.external).toHaveLength(0)
   expect(calls.consent).toHaveLength(0)
+})
+
+test.describe('touch privacy shortcut',()=>{
+  test.use({hasTouch:true,viewport:{width:320,height:560}})
+  for (const [locale,name] of [['ru','ИИ и конфиденциальность'],['kk','ЖИ және құпиялылық']]) {
+    test('localized affordance stays in the existing toolbar · '+locale,async({page})=>{
+      await page.addInitScript(lang=>localStorage.setItem('sc-v2-locale',lang),locale)
+      const calls=await fixture(page,{consent:false,documentTitle:'Long course material syllabus document for browser fixture.docx'})
+      const open=await expectPrivacyShortcut(page,name,320)
+      const source=page.locator('.sc-v3-document')
+      const mode=page.locator('.sc-v3-mode select')
+      const [modeBox,privacyBox,sourceBox]=await Promise.all([mode.boundingBox(),open.boundingBox(),source.boundingBox()])
+      expect(modeBox.x+modeBox.width).toBeLessThanOrEqual(privacyBox.x)
+      expect(privacyBox.x+privacyBox.width).toBeLessThanOrEqual(sourceBox.x)
+      expect(sourceBox.x+sourceBox.width).toBeLessThanOrEqual(320)
+      await open.tap()
+      await expect(page.getByRole('dialog').getByRole('heading',{name,exact:true})).toBeVisible()
+      expect(calls.auto).toHaveLength(0)
+      expect(calls.external).toHaveLength(0)
+      expect(calls.consent).toHaveLength(0)
+    })
+  }
 })

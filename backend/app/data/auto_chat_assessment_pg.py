@@ -381,8 +381,30 @@ def _natural_assessment(db,actor,active,selected,source,rows,body,clean,locale,r
 
     broad=os.getenv("SMARTCAMPUS_AUTO_BROAD_CF")=="1" and not body.local_only
     intent=natural_intent(clean,active["course_title"])
-    if not intent.fields and not broad and not intent.blocked:
-        return None  # prior Auto behavior for unchanged/unrecognized flag-off requests
+    # First-party literal related-topic search, not broader egress authority.
+    # For an otherwise unknown single question, a strong current-source hit
+    # is useful as a partial answer even without consent/capacity. The same
+    # read-only assessment is reused by native accounted terminal recovery.
+    literal_query=False
+    if (intent.unknown and not intent.fields and not intent.blocked
+            and clean==body.question and selected["is_syllabus"]
+            and not body.include_recent_context and not request.target):
+        from ..services.assistant.local_question_excerpt import general_topic_question,selected_question_excerpt
+        literal_query=general_topic_question(clean,locale,active["course_title"])
+        checked=(selected_question_excerpt(source,question=clean,locale=locale,
+            document_id=source.document_id,course_title=active["course_title"])
+            if literal_query else None)
+        if checked is not None:
+            by_id={str(span.chunk_id):span for span in source.spans}
+            by_row={row["chunk_id"]:row for row in rows}
+            result=dict(kind="grounded",locale=locale,text=checked.text,citations=[
+                dict(by_row[str(c.chunk_id)],quote=by_id[str(c.chunk_id)].excerpt[c.quote_start:c.quote_end])
+                for c in checked.citations])
+            if _verified_local(result,rows,source=source,scope_end=_current_scope(source)):
+                return LocalAssessment("partial",source.document_id,requested=("other",),missing=("other",),
+                                       result=result,rows=rows,overview_scoped=True)
+    if not intent.fields and not broad and not intent.blocked and not literal_query:
+        return None  # prior Auto behavior outside the new recognized frames
     document=source.document_id
     if intent.blocked or clean!=body.question:
         return LocalAssessment("clarify",document)
