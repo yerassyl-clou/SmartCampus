@@ -266,6 +266,56 @@ def _grade_role_conflict(source,result=None):
     return False
 
 
+def _closed_course_grade_assessment(selected,source,rows,request,scope,course_title):
+    """Preserve the standing single-paragraph explicit COURSE assessment
+    positive, without restoring arbitrary typed grade scope or legacy PDFs.
+
+    Entire verified source is one physical paragraph: current course-level
+    heading, only recognized literal percentages, optional matching total.
+    No intervening/suffix text, arbitrary label or foreign/table role.
+    """
+    from decimal import Decimal
+    from ..services.assistant.local_course_root import _course_named_grade_marker,_safe_component_label
+    from ..services.grading import WEIGHT,_GRADE_LABELS,_grade_label
+    if (source.coverage!="manifest_verified" or scope!=len(source.full_text)
+            or len(source.spans)!=1 or source.spans[0].locator!="paragraph:1"):
+        return None
+    literal=source.spans[0].excerpt
+    lines=[line.strip() for line in literal.splitlines() if line.strip()]
+    if not 3<=len(lines)<=16 or not _course_named_grade_marker(lines[0]):
+        return None
+    names=set();weights=[];stated_total=None
+    for i,line in enumerate(lines[1:],1):
+        match=WEIGHT.fullmatch(line)
+        if not match or match[3]!="%" or "|" not in line:return None
+        label,value=match[1],Decimal(match[2].replace(",","."))
+        key=_grade_label(label)
+        if key in {"total","итого"}:
+            if i!=len(lines)-1 or value!=100:return None
+            stated_total=value
+            continue
+        category=_GRADE_LABELS.get(key)
+        # Previously verified course-level final examination component.
+        if category is None and re.fullmatch(r"final exam(?:ination)?:\s*project",key):
+            category="exam"
+        if (not category or category in names or not 0<value<100
+                or not _safe_component_label(label,False)):return None
+        names.add(category);weights.append(value)
+    total=sum(weights)
+    if len(weights)<2 or total>100 or stated_total is not None and total!=stated_total:
+        return None
+    if stated_total is None and total==100:return None
+    typed,coverage=structured_assessment(replace(request,fields=("grading",)),rows,{"ready"},
+        course_title=course_title,syllabus_ids={selected["document_id"]})
+    if (coverage.covered!=("grading",) or coverage.conflicts or coverage.overflow or coverage.missing
+            or coverage.incomplete!=(stated_total is None)
+            or not _verified_local(typed,rows,source=source,scope_end=scope)
+            or _grade_role_conflict(source,typed)
+            or len(re.findall(r"\[\d+\]",typed["text"]))!=len(weights)):
+        return None
+    return typed,stated_total is not None
+
+
 def _non_grade_partial(selected,source,rows,request,fields,scope,course_title):
     # Preserve only independently verified current typed non-grade fields.
     typed_fields=tuple(f for f in request.fields if f not in _GRADE_FIELDS and f!="other")
@@ -672,6 +722,12 @@ def evaluate_local(db, actor, active, body):
             missing=tuple(f for f in required if f not in proved)
             return LocalAssessment("complete" if not missing else "partial",document,requested=required,
                 covered=proved,missing=missing,result=result,rows=rows,overview_scoped=True)
+        if proof:=_closed_course_grade_assessment(selected,source,rows,request,grade_scope,active["course_title"]):
+            result,complete=proof
+            proved=("grading",) if complete else ()
+            missing=tuple(f for f in required if f not in proved)
+            return LocalAssessment("complete" if not missing else "partial",document,requested=required,
+                                   covered=proved,missing=missing,result=result,rows=rows,overview_scoped=True)
         if local:=_non_grade_partial(selected,source,rows,request,tuple(required),grade_scope,active["course_title"]):
             return local
         return LocalAssessment("not_found",document,requested=required,missing=required)

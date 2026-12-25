@@ -199,3 +199,42 @@ def test_native_s16_compose_current_prefix_with_consent_preserved(monkeypatch,st
         assert COMPOSE_ROWS[1] in item["text"] and all(x not in item["text"] for x in FOREIGN_FIELDS)
         assert [c["quote"] for c in item["citations"]]==[COMPOSE_ROWS[1]]
     _verify_history_citations(stage,items);_empty_wire(stage)
+
+
+@pytest.mark.parametrize("complete",(False,True))
+def test_native_s16_existing_gemini_course_criteria_terminal_positive(monkeypatch,stage,complete):
+    """Exact pre-existing native runner source; no provider calls."""
+    from backend.tests.test_auto_compose import _replace_source
+    from backend.tests.test_d4_prereq_grade import _verify_history_citations
+    lines=("COURSE ASSESSMENT CRITERIA","Quizzes | 35%",
+           "Final examination: Project | 65%" if complete else "Final examination: Project | 25%")
+    if complete:lines+=("Total | 100%",)
+    _replace_source(stage,lines,one_chunk=True)
+    observed=_configured(monkeypatch)
+    receipt=_send(stage,"en","What is the grading breakdown?",local_only=True)
+    assert (receipt["state"],receipt["route"],receipt["budget"])==("completed","local","local_zero")
+    assert observed[-1].outcome==("complete" if complete else "partial")
+    assert not observed[-1].external_eligible and observed[-1].source_fingerprint is None
+    items=_history(stage);assert len(items)==2
+    _verify_history_citations(stage,items);_empty_wire(stage)
+
+
+@pytest.mark.parametrize("extra",(
+    "Fictional Zoology: quizzes | 35%",
+    "Historical grading example",
+    "This table covers lab assessment only.",
+    "Total | 99%",
+))
+def test_native_s16_closed_course_criteria_does_not_reopen_scope(monkeypatch,stage,extra):
+    from backend.tests.test_auto_compose import _replace_source
+    from backend.tests.test_auto_natural import _cf_consent
+    lines=("COURSE ASSESSMENT CRITERIA","Quizzes | 35%","Final examination: Project | 65%")
+    if extra.startswith("Fictional"):
+        lines=(lines[0],extra,lines[2],"Total | 100%")
+    else:lines+=(extra,)
+    _replace_source(stage,lines,one_chunk=True)
+    observed=_configured(monkeypatch);_cf_consent(stage)
+    receipt=_send(stage,"en","What is the grading breakdown?",local_only=False,include_recent_context=True)
+    assert receipt["state"] in ("needs_input","rejected") and receipt["route"]=="none"
+    assert not _history(stage) and observed and not observed[-1].external_eligible
+    _empty_wire(stage)

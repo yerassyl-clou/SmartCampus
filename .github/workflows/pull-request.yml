@@ -239,6 +239,8 @@ jobs:
               "test_native_s16_current_own_grade_positive": 3,
               "test_native_s16_current_own_exam_positive": 2,
               "test_native_s16_compose_current_prefix_with_consent_preserved": 1,
+              "test_native_s16_existing_gemini_course_criteria_terminal_positive": 2,
+              "test_native_s16_closed_course_criteria_does_not_reopen_scope": 4,
               "test_native_s16_subordinate_grade_never_claims_course_complete": 6,
               "test_native_s16_exam_weight_suffix_veto": 4,
               "test_native_legacy_pdf_incomplete_layout_no_broad_child": 4,
