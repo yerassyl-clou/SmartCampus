@@ -60,6 +60,8 @@ const strings = {
   file:['Checking materials…','Проверяем материалы…','Материалдар тексерілуде…'],
   changed:['Material changed · check again','Материал изменился · перепроверить','Материал өзгерді · қайта тексеріңіз'],
   fileError:['Could not check materials','Не удалось проверить материалы','Материалдар тексерілмеді'],
+  needPartial:['Partly recognized','Распознано частично','Ішінара танылды'],
+  needReadable:['Text unavailable','Текст недоступен','Мәтін қолжетімсіз'],
   needReady:['A ready syllabus is needed','Нужен готовый силлабус','Дайын силлабус қажет'],
   needDeclaration:['Mark file as syllabus','Отметьте файл как силлабус','Файлды силлабус ретінде белгілеңіз'],
   aiPrivacy:['AI and privacy','ИИ и конфиденциальность','ЖИ және құпиялылық'],

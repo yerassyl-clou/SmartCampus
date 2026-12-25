@@ -1423,7 +1423,29 @@ test('partial PDF shows only owner-read OCR excerpts and missing original pages'
     return reply({items:[],next_cursor:null})
   })
   await page.goto('/app/courses/'+course)
-  await page.getByRole('button',{name:'Materials',exact:true}).click()
+  const availability=page.locator('.sc-availability')
+  for (const fixture of [
+    {locale:'en', status:'Partly recognized', action:'Course materials', send:'Send',
+      note:'Recovered excerpts are available in Course materials. This incomplete file is not used for course answers.'},
+    {locale:'ru', status:'Распознано частично', action:'Материалы курса', send:'Отправить',
+      note:'Распознанные фрагменты доступны в материалах курса. Неполный файл не используется для ответов по курсу.'},
+    {locale:'kk', status:'Ішінара танылды', action:'Курс материалдары', send:'Жіберу',
+      note:'Танылған үзінділер курс материалдарында қолжетімді. Толық емес файл курс бойынша жауаптарға пайдаланылмайды.'},
+  ]) {
+    await page.locator('header select').selectOption(fixture.locale)
+    await expect(availability).toContainText(fixture.status)
+    await expect(availability).toContainText(fixture.note)
+    await expect(availability.getByRole('button',{name:fixture.action,exact:true})).toBeVisible()
+    await expect(page.locator('.sc-first-material')).toHaveCount(0)
+    await expect(page.locator('.sc-chat-composer textarea')).toBeEnabled()
+    await page.locator('.sc-chat-composer textarea').fill('Test question')
+    await expect(page.getByRole('button',{name:fixture.send,exact:true})).toBeDisabled()
+    await page.locator('.sc-chat-composer textarea').evaluate(el=>el.form.requestSubmit())
+  }
+  expect(writes).toEqual([])
+  expect(reads).toEqual([])
+  await page.locator('header select').selectOption('en')
+  await availability.getByRole('button',{name:'Course materials',exact:true}).click()
   await expect(page.getByText('Partly recognized',{exact:true})).toBeVisible()
   await expect(page.getByText(/Unreadable PDF pages: 2/)).toBeVisible()
   await expect(page.getByText(/not used for AI answers or deadline suggestions/)).toBeVisible()

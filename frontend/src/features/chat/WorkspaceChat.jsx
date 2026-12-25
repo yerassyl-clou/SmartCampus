@@ -1086,11 +1086,13 @@ export function CourseChat({client, courseId, requested, t, locale, draftRef, ma
   const a = key=>assistantLabel(locale,key)
 
   const waiting = materials?.documents?.filter(row=>row.status!=='ready') ?? []
+  const hasFailed = waiting.some(row=>row.status==='failed')
+  const hasPartial = waiting.some(row=>row.status==='failed' && row.partial_ocr)
   const processing = waiting.some(row=>row.status==='processing') || draft.progress !== null
   const empty = materials?.documents?.length===0 && draft.progress === null && !draft.status && !active && !question && !turn
   const attaching = draft.expanded==='chat' && !draft.transfer.current
   const adding = !attaching && !!(draft.file || draft.problem || draft.automatic.current)
-  const first = !!messages && (empty || (waiting.length > 0 && !processing && !ready.length && !active && !question))
+  const first = !!messages && (empty || (waiting.length > 0 && !hasFailed && !processing && !ready.length && !active && !question))
   const showEditor = messages && materials && !empty && (!materials.error || !!active || !!question || !!turn)
   const v=key=>v3text(locale,key)
   const undeclaredReady=ready.length>0 && ready.every(row=>row.is_syllabus===false)
@@ -1114,7 +1116,8 @@ export function CourseChat({client, courseId, requested, t, locale, draftRef, ma
   const showCfBudget=!assistant.checking && !assistant.write.pending && !assistant.write.revokedRequested &&
     assistant.status?.available && assistant.status.consent.current && !assistant.status.qaOnly &&
     assistant.status.recipients.some(recipient=>recipient.provider==='cloudflare')
-  const statusLabel=statusKey==='needReady' && undeclaredReady ? 'needDeclaration' : autoBuild && !explicitFull ?
+  const statusLabel=statusKey==='needReady' && !ready.length && hasFailed ? (hasPartial?'needPartial':'needReadable') :
+    statusKey==='needReady' && undeclaredReady ? 'needDeclaration' : autoBuild && !explicitFull ?
     ['ordinary','local','consent'].includes(statusKey) ? 'local' :
       statusKey==='active' ? (autoReadbackFailed ? 'retry' : autoReadbackSettled && autoProbe.enabled===false ? 'local' :
         autoReadbackSettled && autoProbe.enabled===true ? 'autoEligible' : 'autoMode') : statusKey : statusKey
@@ -1149,10 +1152,11 @@ export function CourseChat({client, courseId, requested, t, locale, draftRef, ma
         {!!ready.length && <Action onClick={openMaterials}><Glyph n="check"/>
           <bdi>{ready.length===1 ? ready[0].title : t('documents')+' ('+ready.length+')'}</bdi>
         </Action>}
-        {waiting.map(row=><span key={row.id}><bdi>{row.title}</bdi> · {t(row.status==='failed'?'failed':row.status==='processing'?'processing':'reserved')}</span>)}
+        {waiting.map(row=><span key={row.id}><bdi>{row.title}</bdi> · {t(row.partial_ocr?'partialOcrStatus':row.status==='failed'?'failed':row.status==='processing'?'processing':'reserved')}</span>)}
         {materials.paused && <Action onClick={retryMaterials}>{t('refreshDocs')}</Action>}
         {!!ready.length && (waiting.length>0 || processing) && <span>{t('onlyReady')}</span>}
-        {!ready.length && <span>{t(processing?'draftNow':'needReady')}</span>}
+        {hasPartial && <span>{t('partialOcrChatUnavailable')}</span>}
+        {!ready.length && (processing || !hasPartial) && <span>{t(processing?'draftNow':hasFailed?'unreadableChat':'needReady')}</span>}
         {!!waiting.length && !ready.length && <Action onClick={openMaterials}>{t('viewFiles')}</Action>}
       </div>}
       {showEditor && <>
@@ -1212,7 +1216,7 @@ export function CourseChat({client, courseId, requested, t, locale, draftRef, ma
                 {!turn.terminal && turn.localReady &&
                   <Action onClick={()=>void checkTurn({finishLocal:true})}>{v('finishLocal')}</Action>}
                 {turn.terminal && turn.issue?.key==='needConsent' && <Action onClick={event=>openSheet('settings',event)}>{v('aiPrivacy')}</Action>}
-                {turn.terminal && declarationIssue(turn.issue) && <Action onClick={openMaterials}>{t('viewFiles')}</Action>}
+                {turn.terminal && (declarationIssue(turn.issue) || turn.issue?.key==='unverifiedSource') && <Action onClick={openMaterials}>{t('viewFiles')}</Action>}
                 {!turn.receipt && <Action onClick={()=>dismissTurn(slot.current,turn)}>{a('localDismiss')}</Action>}
               </div>}
             </div>

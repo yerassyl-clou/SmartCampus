@@ -478,7 +478,10 @@ test('unreadable scan stays blocked across reload without another upload',async(
     if(i)await page.reload()
     await expect(page.locator('.sc-availability')).toContainText('Could not read this file')
     await expect(label(page,'Send')).toBeDisabled()
-    await expect(label(page,'Choose a file')).toBeVisible()
+    await expect(page.locator('.sc-availability')).toContainText('No reliable extracted text is available for course answers.')
+    await expect(page.locator('.sc-availability').getByRole('button',{name:'Course materials'})).toBeVisible()
+    await expect(label(page,'Choose a file')).toHaveCount(0)
+    await expect(page.locator('.sc-first-material')).toHaveCount(0)
   }
   expect(f.writes.map(w=>w[0])).toEqual(['reserve','HEAD','PATCH','finalize'])
   expect(f.chats).toEqual([])
