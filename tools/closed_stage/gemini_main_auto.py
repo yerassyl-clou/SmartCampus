@@ -1,9 +1,12 @@
-"""Actual isolated Unix-only PG16 main Gemini Auto meter acceptance. No provider."""
+"""Disposable PostgreSQL main Gemini Auto meter and local recovery. No provider."""
+import argparse
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timezone
 from hashlib import sha256
 import json
 import os
+import secrets
+import socket
 from pathlib import Path
 import subprocess
 import sys
@@ -119,11 +122,15 @@ def standing_fixture(db,expected,owner_static=False):
     return static,issue,keys,expiry
 
 
-def scenario(db,dsn,standing=False,owner_static=False):
+def scenario(db,dsn,standing=False,owner_static=False,terminal_recovery=False,tcp_loopback=False,activate_cohort=None):
     global WIRE,REF,QUOTE,TEXT,QHASH
     assert not owner_static or standing
     if standing:
         QUOTE="COURSE ASSESSMENT CRITERIA\nQuizzes | 35%\nFinal examination: Project | 25%"
+        if terminal_recovery:
+            # The same synthetic edition/facts are reviewed and fingerprinted
+            # before any mark; the actual later local assessment is complete.
+            QUOTE="COURSE ASSESSMENT CRITERIA\nQuizzes | 35%\nFinal examination: Project | 65%\nTotal | 100%"
         TEXT=sha256(QUOTE.encode()).hexdigest();QHASH=sha256((LOC+"\0"+QUOTE).encode()).hexdigest()
     adult.install(db)
     db.execute((DB/"operations/personal_external_meter_candidate.sql").read_text())
@@ -140,13 +147,16 @@ def scenario(db,dsn,standing=False,owner_static=False):
     cutoff=one(db,"select clock_timestamp()")
     cohort=sha256(",".join(sorted(c["sub"] for c in users)).encode()).hexdigest()
     db.execute((DB/"operations/workspace_adult_audience_v1.sql").read_text())
-    db.execute("select smartcampus_private.activate_workspace_adult_audience(%s,29,%s,%s)",(cutoff,cohort,"e"*64))
+    if activate_cohort is None:
+        db.execute("select smartcampus_private.activate_workspace_adult_audience(%s,29,%s,%s)",(cutoff,cohort,"e"*64))
+    else:
+        db=activate_cohort(db,cutoff,cohort)
     static=None; signing_key=None; standing_keys=None; expected=None
     if standing:
         # Exact native Standing V2 installer requires production reference;
         # this is a disposable Unix-only cluster with synthetic identities
         # already seeded via the explicit fixture branch BEFORE changing it.
-        assert one(db,"select inet_server_addr() is null")
+        assert one(db,"select host(inet_server_addr())") == ("127.0.0.1" if tcp_loopback else None)
         REF="xfixvobhhzdvxajjwjlj"; pre="tuzspnktaesibhpecrzo"
         issuer=f"https://{REF}.supabase.co/auth/v1"
         db.execute("update smartcampus_private.production_admission set issuer=%s",(issuer,))
@@ -392,6 +402,7 @@ def scenario(db,dsn,standing=False,owner_static=False):
     db.execute("reset role")
     assert one(db,"select count(*) from sc_gemini_main.egress")==0
     print("PASS native dormant ACL and exact adult/recipient/region/rights/actor/host scope with 29 synthetic adults")
+    print(f"SYNTHETIC ONLY: sealed_bytes={len(compiled.wire.sealed)} input_ceiling={input_bound} output_ceiling={compiled.wire.prompt.max_output_tokens}")
     barrier=Barrier(29)
     def click(rec):
         c,args,s,cap=rec
@@ -433,14 +444,60 @@ def scenario(db,dsn,standing=False,owner_static=False):
     c,args,s,cap=requests[not_marked]; role(db,c)
     assert native(db,"mark",(*args,Jsonb(s),cap,WIRE,input_bound,512))[0]=="project_unresolved"
     db.execute("reset role")
-    # Actual same-source marked local publication, known and settled unknown
-    # budget distinct. Wrong actor, parent key/fp, changed source and replay
-    # cannot create a message or reopen the external child.
+    # Actual same-source terminal local recovery. Native proof distinguishes
+    # no mark, marked/claimed in flight, known/no-wire and settled unknown.
+    # Provider recipient revocation does not revoke first-party local rights.
+    from copy import deepcopy
+    from dataclasses import replace
     from psycopg.rows import dict_row
+    from unittest.mock import patch
+    from app.data import auto_chat_assessment_pg as assessment
+    from app.routes.v2.pg_chat import thread as owned_thread, digest
+    from app.data.assistant_local_fallback import _LABEL as local_label
+
     previous_transaction=mainlane.transaction
-    for i,budget in ((accepted[2],"unknown"),(accepted[0],"external_metered")):
-        c,args,s,cap=requests[i];receipt=results[i][1];payload=payloads[i]
+    @contextmanager
+    def marked_tx(actor,consent=True):
+        assert consent is True
+        claims=next(u for u in users if u["sub"]==str(actor))
+        with psycopg.connect(**dsn,autocommit=True,row_factory=dict_row) as b:
+            with b.transaction():
+                role(b,claims)
+                # Deliberately no Python consent shortcut: the exact native
+                # parent fence itself must deny base-consent withdrawal.
+                yield b
+
+    def repo_for(i):
+        c,args,s,cap=requests[i]
         pin=AutoSourcePin(UUID(c["sub"]),args[0],args[1],args[2],args[3],args[4],args[5])
+        return mainlane.Repository(c["sub"],pin,payloads[i],args[-1].obj,grant,regions[i],
+                                    body=auto_bodies[i],parent_key=parent_keys[i])
+
+    def local_open(i):
+        c,args,s,cap=requests[i]
+        assert one(db,"select count(*) from public.messages where owner_key=%s and thread_id=%s",(c["sub"],args[1]))==0
+        assert one(db,"select state from smartcampus_private.auto_chat_turns where id=%s",(args[0],))=="generating"
+        assert db.execute("select local_closed from sc_gemini_main.egress where turn=%s",(args[0],)).fetchone() in (None,(False,))
+
+    # A definitive no mark may fall through the existing Auto path but cannot
+    # itself manufacture a Gemini terminal local receipt.
+    with patch.object(mainlane,"transaction",marked_tx):
+        assert repo_for(not_marked).local() is False
+    assert one(db,"select count(*) from sc_gemini_main.egress where turn=%s",(requests[not_marked][1][0],))==0
+    local_open(not_marked)
+    print("PASS actual repository premark/no receipt denies Gemini local publication, zero Gemini marker")
+
+    # Known settled recipient drift after claim/settlement. The no-wire
+    # terminal case already withdrew consent before claim. The project is
+    # simultaneously frozen by a separately retained unknown charge.
+    c,args,s,cap=requests[accepted[0]]
+    role(db,c)
+    assert choose(False,uuid4(),revision())["result"]=="applied"
+    assert native(db,"scope",args) is None
+    db.execute("reset role")
+    local_cases=((accepted[2],"unknown"),(accepted[0],"external_metered"),(accepted[1],"external_metered"))
+    for i,budget in local_cases:
+        c,args,s,cap=requests[i];receipt=results[i][1]
         close_args=(*args[:-1],parent_keys[i],parent_fps[i])
         role(db,next(u for u in users if u is not c));assert native(db,"close_local",close_args) is None
         role(db,c)
@@ -448,42 +505,107 @@ def scenario(db,dsn,standing=False,owner_static=False):
         assert native(db,"close_local",(*args[:-1],parent_keys[i],"0"*64)) is None
         assert native(db,"mark",(*args,Jsonb(s),cap,WIRE,input_bound,512))[0]=="already_marked"
         assert native(db,"claim",(*args,Jsonb(s),receipt,cap,WIRE)) is None
-        assert bool(native(db,"publishable",(*args,Jsonb(s),receipt,cap,WIRE)))==(budget=="external_metered")
+        assert not native(db,"publishable",(*args,Jsonb(s),receipt,cap,WIRE))
         db.execute("reset role")
-        @contextmanager
-        def marked_tx(actor,consent=True):
-            assert str(actor)==c["sub"] and consent is True
-            with psycopg.connect(**dsn,autocommit=True,row_factory=dict_row) as b:
-                with b.transaction():
-                    role(b,c);yield b
-        mainlane.transaction=marked_tx
-        try:
-            repo=mainlane.Repository(c["sub"],pin,payload,args[-1].obj,grant,regions[i],body=auto_bodies[i],parent_key=parent_keys[i])
-            # Source origin drift: exact locked fresh fingerprint no longer
-            # matches and close fence rolls back. Only disposable fixture data.
+        with patch.object(mainlane,"transaction",marked_tx), patch.dict(os.environ,{
+                mainlane.GATE:"","SMARTCAMPUS_AUTO_PUBLIC_ROUTING":"","SMARTCAMPUS_AUTO_BROAD_CF":"0"}):
+            repo=repo_for(i)
+            # Source origin drift must roll back the native close fence.
             db.execute("update public.documents set source_sha256=%s where id=%s",("f"*64,args[3]))
             try:repo.local()
             except RuntimeError as exc:assert str(exc)=="gemini_local_source_changed"
             else:raise AssertionError("source drift accepted")
-            assert not one(db,"select local_closed from sc_gemini_main.egress where turn=%s",(args[0],))
+            local_open(i)
             db.execute("update public.documents set source_sha256=%s where id=%s",(ORIG,args[3]))
+            # Exact real fresh evaluator: no mocked source, result or writer.
+            with marked_tx(c["sub"]) as b:
+                fresh=repo._source(b)
+                assessed=assessment.evaluate_local(b,c["sub"],owned_thread(b,c["sub"],args[1]),auto_bodies[i])
+                assert fresh.fingerprint==args[4] and assessed.document_id==args[3]
+            expected_outcome="complete" if terminal_recovery else ("partial" if standing else "not_found")
+            assert assessed.outcome==expected_outcome,(assessed.outcome,assessed.external_eligible)
+            if terminal_recovery:
+                assert assessed.external_eligible is False and assessed.source_fingerprint is None
+            if terminal_recovery and i==accepted[0]:
+                # Native transaction rollback on every controlled corrupt
+                # assessment, then actual renderer and writer proceed normally.
+                r=assessed.result; cit=r["citations"][0]
+                bad=(replace(assessed,document_id=uuid4()),replace(assessed,source_fingerprint="0"*64),
+                     replace(assessed,rows=()),replace(assessed,outcome="conflict"),
+                     replace(assessed,result=dict(r,locale="ru")),
+                     replace(assessed,result=dict(r,citations=[dict(cit,document_id=str(uuid4()))])),
+                     replace(assessed,result=dict(r,citations=[dict(cit,chunk_id=str(uuid4()))])),
+                     replace(assessed,result=dict(r,citations=[dict(cit,page_or_section="page:99")])),
+                     replace(assessed,result=dict(r,citations=[dict(cit,quote="fabricated quote")])),
+                     replace(assessed,result=dict(r,citations=[deepcopy(cit),deepcopy(cit)])),
+                     replace(assessed,outcome="not_found"))
+                for malformed in bad:
+                    with patch.object(assessment,"evaluate_local",return_value=malformed):
+                        try:repo.local()
+                        except (ValueError,RuntimeError) as exc:
+                            assert str(exc) in ("gemini_local_assessment","gemini_local_citation","gemini_local_scope_changed")
+                        else:raise AssertionError("malformed local assessment accepted")
+                    local_open(i)
+                print("PASS 11 wrong source/row/citation/locale/outcome assessments roll back native close")
             assert repo.local() is True
             assert repo.local() is False
-        finally:mainlane.transaction=previous_transaction
-        row=db.execute("select state,route,budget,error_code,assistant_message_id from smartcampus_private.auto_chat_turns where id=%s",(args[0],)).fetchone()
-        assert row[:4]==(("completed","local",budget,None) if standing else ("rejected","external",budget,"auto_no_evidence")),row
+        row=db.execute("select state,route,budget,error_code,assistant_message_id,user_message_id,question from smartcampus_private.auto_chat_turns where id=%s",(args[0],)).fetchone()
+        evidence=assessed.outcome!="not_found"
+        assert row[:4]==(("completed","local",budget,None) if evidence else ("rejected","external",budget,"auto_no_evidence")),row
         assert one(db,"select local_closed from sc_gemini_main.egress where turn=%s",(args[0],))
-        assert one(db,"select count(*) from public.messages where owner_key=%s and thread_id=%s",(c["sub"],args[1]))==(2 if standing else 0)
-        if standing:
-            msg=row[4];answer_text=one(db,"select content from public.messages where id=%s",(msg,))
-            assert "local search, no new AI request" in answer_text and "35%" in answer_text and "25%" in answer_text and "full breakdown" in answer_text
-            assert one(db,"select count(*) from public.message_citations where message_id=%s and document_id=%s",(msg,args[3]))==1
+        assert one(db,"select count(*) from public.messages where owner_key=%s and thread_id=%s",(c["sub"],args[1]))==(2 if evidence else 0)
+        if evidence:
+            msg,user_msg=row[4:6]
+            assert row[6] is None and user_msg and msg
+            assert db.execute("select content,locale,role from public.messages where id=%s",(user_msg,)).fetchone()==(auto_bodies[i].question,auto_bodies[i].locale,"user")
+            r=assessed.result
+            assert db.execute("select content,locale,role,answer_kind,citation_count from public.messages where id=%s",(msg,)).fetchone()==(
+                local_label[r["locale"]]+"\n"+r["text"],r["locale"],"assistant","grounded",len(r["citations"]))
+            by_id={x["chunk_id"]:x for x in assessed.rows}; expected=[]
+            for ordinal,citation in enumerate(r["citations"],1):
+                span=by_id[citation["chunk_id"]];quote=citation["quote"];start=span["quote"].index(quote)
+                expected.append((UUID(c["sub"]),args[3],UUID(citation["chunk_id"]),ordinal,start,start+len(quote),digest(citation["page_or_section"],quote)))
+            assert db.execute("""select owner_key,document_id,chunk_id,ordinal,quote_start,quote_end,quote_hash
+                from public.message_citations where message_id=%s order by ordinal""",(msg,)).fetchall()==expected
             assert one(db,"select count(*) from smartcampus_private.assistant_message_metadata where message_id=%s",(msg,))==0
+        else:
+            assert row[4] is None and row[5] is None and row[6]==auto_bodies[i].question
         role(db,c);assert native(db,"close_local",close_args) is None
         assert not native(db,"publishable",(*args,Jsonb(s),receipt,cap,WIRE));db.execute("reset role")
+        assert one(db,"select phase from sc_gemini_main.egress where turn=%s",(args[0],))==(
+            "unknown" if budget=="unknown" else "not_sent" if i==accepted[1] else "known")
+        print("PASS exact fresh renderer and local close",expected_outcome,budget,
+              "no-wire" if i==accepted[1] else "known" if i==accepted[0] else "settled-unknown")
+
+    # Base workspace consent withdrawal (different from Gemini recipient)
+    # never permits local content, including from an accounted receipt.
+    i=accepted[4];c,args,s,cap=requests[i]
+    db.execute("update public.auth_profiles set verified_consent=false,consent_version=null,consent_accepted_at=null where owner_key=%s",(c["sub"],))
+    with patch.object(mainlane,"transaction",marked_tx),patch.object(assessment,"evaluate_local") as forbidden:
+        assert repo_for(i).local() is False
+        forbidden.assert_not_called()
+    local_open(i)
+    assert one(db,"select phase from sc_gemini_main.egress where turn=%s",(args[0],))=="known"
+    print("PASS base consent denied before local evaluation; retained terminal receipt")
+    if terminal_recovery:
+        # Controlled no-evidence result exercises terminal rejection with
+        # no external eligibility/fingerprint. Legacy mode above exercises
+        # the actual unmocked no-evidence renderer on a different edition.
+        i=accepted[5];c,args,s,cap=requests[i];miss=assessment.LocalAssessment("not_found",args[3])
+        with patch.object(mainlane,"transaction",marked_tx),patch.object(assessment,"evaluate_local",return_value=miss):
+            repo=repo_for(i)
+            assert repo.local() is True and repo.local() is False
+        assert db.execute("select state,route,budget,error_code from smartcampus_private.auto_chat_turns where id=%s",(args[0],)).fetchone()==(
+            "rejected","external","external_metered","auto_no_evidence")
+        assert one(db,"select count(*) from public.messages where owner_key=%s and thread_id=%s",(c["sub"],args[1]))==0
+        print("PASS controlled fresh not_found (no external eligibility/fingerprint): terminal-only, zero pair")
     assert one(db,"select count(*) from smartcampus_personal.attempt where provider='gemini'")==13
     assert one(db,"select count(*) from sc_gemini_main.egress where phase='unknown'")==1
-    print("PASS actual marked same-parent local"+(" partial history/strict citation" if standing else " no-evidence terminal without fabricated history")+"; known/settled unknown retain budget, wrong actor/key/fp/source denied, in-flight deny, replay no duplicate/second sender")
+    assert one(db,"select sum(reserved_input+reserved_output) from sc_gemini_main.egress")==13*(input_bound+512)
+    c,args,s,cap=requests[not_marked];role(db,c)
+    assert native(db,"mark",(*args,Jsonb(s),cap,WIRE,input_bound,512))[0]=="project_unresolved"
+    db.execute("reset role")
+    print("PASS all 13 gross/person reserves retained, unknown project frozen, no further sender")
     # Real existing runtime canonical message writer, native publishable guard
     # and exact parent binding in one transaction, only the provider response
     # is a synthetic typed result. No hosted DSN or provider transport.
@@ -554,22 +676,91 @@ def scenario(db,dsn,standing=False,owner_static=False):
 
 
 def main():
+    if not __debug__:
+        raise SystemExit("Native assertions must be enabled")
+    parser=argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--pg-bin",type=Path,default=PG)
+    parser.add_argument("--standing",action="store_true")
+    parser.add_argument("--owner-static",action="store_true")
+    parser.add_argument("--terminal-recovery",action="store_true")
+    parser.add_argument("--tcp-loopback",action="store_true")
+    opt=parser.parse_args()
+    if opt.terminal_recovery and not (opt.standing or opt.owner_static):
+        parser.error("--terminal-recovery requires a standing fixture")
+    pg=opt.pg_bin.resolve(strict=True)
     for k in list(os.environ):
         if k.startswith("PG"): del os.environ[k]
+    for k in ("SMARTCAMPUS_DATABASE_URL","DATABASE_URL","SUPABASE_DB_URL"):
+        os.environ.pop(k,None)
+    os.environ.update(PYTHON_DOTENV_DISABLED="1",SMARTCAMPUS_RELEASE_MODE="fixture",
+        OPENAI_API_KEY="",GROQ_API_KEY="",CLOUDFLARE_API_TOKEN="",AXFORGE_API_KEY="",GEMINI_API_KEY="",
+        SMARTCAMPUS_GEMINI_MAIN_PRODUCTION_KEY="")
     with tempfile.TemporaryDirectory(prefix="sc-gemini-main-pg-",dir="/tmp") as scratch:
         home=Path(scratch);data=home/"data";sock=home/"socket";sock.mkdir(mode=0o700)
         env={"PATH":"/usr/bin:/bin","LC_ALL":"C","HOME":str(home)}
         def cmd(tool,*args):
-            subprocess.run([str(PG/tool),*map(str,args)],env=env,check=True,stdout=subprocess.DEVNULL)
-        cmd("initdb","-D",data,"-U","postgres","-E","UTF8","--locale=C","--auth-local=trust","--auth-host=reject")
-        cmd("pg_ctl","-D",data,"-l",home/"pg.log","-o",f"-c listen_addresses='' -k {sock} -p {PORT}","-w","start")
-        dsn=dict(host=str(sock),port=PORT,user="postgres",dbname="postgres")
+            subprocess.run([str(pg/tool),*map(str,args)],env=env,check=True,stdout=subprocess.DEVNULL)
+        if opt.tcp_loopback:
+            # Some local clouds deny AF_UNIX. Use only a fresh isolated
+            # 127.0.0.1 cluster, ephemeral port, random SCRAM and no Unix listener.
+            password=secrets.token_hex(32);pw=home/"pw"
+            pw.write_text(password+"\n");pw.chmod(0o600)
+            cmd("initdb","-D",data,"-U","postgres","-E","UTF8","--locale=C",
+                "--auth-local=reject","--auth-host=scram-sha-256","--pwfile",pw)
+            pw.unlink()
+            with socket.socket(socket.AF_INET,socket.SOCK_STREAM) as s:
+                s.bind(("127.0.0.1",0));port=s.getsockname()[1]
+            cmd("pg_ctl","-D",data,"-l",home/"pg.log","-o",f"-h 127.0.0.1 -k '' -p {port}","-w","start")
+            dsn=dict(host="127.0.0.1",hostaddr="127.0.0.1",port=port,user="postgres",dbname="postgres",
+                     password=password,sslmode="disable",connect_timeout=5)
+        else:
+            cmd("initdb","-D",data,"-U","postgres","-E","UTF8","--locale=C","--auth-local=trust","--auth-host=reject")
+            cmd("pg_ctl","-D",data,"-l",home/"pg.log","-o",f"-c listen_addresses='' -k {sock} -p {PORT}","-w","start")
+            dsn=dict(host=str(sock),port=PORT,user="postgres",dbname="postgres",connect_timeout=5)
+        def verify_cluster(db):
+                assert one(db,"select host(inet_server_addr())")==("127.0.0.1" if opt.tcp_loopback else None)
+                assert one(db,"show listen_addresses")==("127.0.0.1" if opt.tcp_loopback else "")
+                assert Path(one(db,"show data_directory")).resolve()==data.resolve()
+        reopened=None
+        running=True
+        def activate_cohort(db,cutoff,cohort):
+            nonlocal reopened,running
+            # The checked-in owner activation deliberately forbids TCP even
+            # for the exact disposable synthetic issuer. Do not patch or
+            # bypass that guard. Exercise the rejection, close the cluster,
+            # and run the SAME function on the SAME isolated data directory
+            # in native single-user mode (no inet_server_addr / no socket).
+            try:
+                db.execute("select smartcampus_private.activate_workspace_adult_audience(%s,29,%s,%s)",(cutoff,cohort,"e"*64))
+            except psycopg.Error as exc:
+                assert exc.diag.message_primary=="adult_cohort_target_unreviewed"
+            else:raise AssertionError("synthetic owner activation accepted a TCP connection")
+            assert not one(db,"select enabled from smartcampus_private.workspace_adult_audience")
+            assert one(db,"select count(*) from smartcampus_private.workspace_adult_attestation")==0
+            db.close()
+            cmd("pg_ctl","-D",data,"-m","fast","-w","stop");running=False
+            assert len(cohort)==64 and all(ch in "0123456789abcdef" for ch in cohort)
+            raw=f"select smartcampus_private.activate_workspace_adult_audience('{cutoff.isoformat()}'::timestamptz,29,'{cohort}','{'e'*64}');"
+            statement="DO $fixture$ BEGIN IF inet_server_addr() IS NOT NULL THEN RAISE EXCEPTION 'not single-user'; END IF; "+raw.replace("select ", "perform ",1)+" END $fixture$;\n\n"
+            checked=subprocess.run([pg/"postgres","--single","-j","-D",data,"postgres"],env=env,
+                    input=statement,text=True,capture_output=True,timeout=120)
+            if checked.returncode or any(x in checked.stdout+checked.stderr for x in ("ERROR:","FATAL:","PANIC:")):
+                raise RuntimeError("native single-user cohort activation failed")
+            cmd("pg_ctl","-D",data,"-l",home/"pg.log","-o",f"-h 127.0.0.1 -k '' -p {port}","-w","start");running=True
+            reopened=psycopg.connect(**dsn,autocommit=True)
+            verify_cluster(reopened)
+            assert reopened.execute("""select enabled,cohort_count,cohort_sha from smartcampus_private.workspace_adult_audience""").fetchone()==(True,29,cohort)
+            assert one(reopened,"select count(*) from smartcampus_private.workspace_adult_attestation")==29
+            print("PASS real TCP owner activation denied; exact single-user activation committed; verified same local cluster/cohort after restart")
+            return reopened
         try:
             with psycopg.connect(**dsn,autocommit=True) as db:
-                assert one(db,"select inet_server_addr() is null")
-                assert Path(one(db,"show data_directory")).resolve()==data.resolve()
-                owner_static="--owner-static" in sys.argv[1:]
-                scenario(db,dsn,standing=owner_static or "--standing" in sys.argv[1:],owner_static=owner_static)
-        finally: cmd("pg_ctl","-D",data,"-m","fast","-w","stop")
-    print("PASS disposable socket-only cleanup")
+                verify_cluster(db)
+                scenario(db,dsn,standing=opt.owner_static or opt.standing,owner_static=opt.owner_static,
+                         terminal_recovery=opt.terminal_recovery,tcp_loopback=opt.tcp_loopback,
+                         activate_cohort=activate_cohort if opt.tcp_loopback else None)
+        finally:
+            if reopened is not None:reopened.close()
+            if running:cmd("pg_ctl","-D",data,"-m","fast","-w","stop")
+    print("PASS disposable local cluster cleanup")
 if __name__=="__main__":main()

@@ -176,11 +176,12 @@ body:has(dialog:modal) { overflow:hidden }
 .sc-rail:not([hidden]) { display:grid; grid-template-columns:var(--rail) minmax(0,1fr); gap:clamp(20px,2.5vw,44px); min-height:calc(var(--viewport) - var(--bar)) }
 .sc-rail aside { border-right:1px solid var(--sc-line); padding-right:12px }
 .sc-rail nav { display:flex; flex-direction:column; gap:6px; position:sticky; top:0; padding-block:var(--sc-gap) }
-.sc-rail nav :is(a.sc-action,.sc-identity,.sc-privacy-link) { display:flex; align-items:center; text-decoration:none; justify-content:flex-start; gap:10px; font-size:15px; padding:11px 10px; color:var(--sc-muted); border:none; border-radius:10px; font-weight:540; line-height:1.4; min-height:46px }
-.sc-rail nav a:hover { background:var(--sc-tint); color:var(--sc-ink) }
+.sc-rail nav :is(a.sc-action,.sc-identity,.sc-privacy-link,button.sc-rail-logout) { display:flex; align-items:center; text-decoration:none; justify-content:flex-start; gap:10px; font-size:15px; padding:11px 10px; color:var(--sc-muted); border:none; border-radius:10px; font-weight:540; line-height:1.4; min-height:46px }
+.sc-rail nav :is(a,button.sc-rail-logout):hover { background:var(--sc-tint); color:var(--sc-ink) }
 .sc-rail nav a[aria-current] { background:var(--sc-nav); color:var(--sc-nav-text) }
 .sc-rail nav .sc-identity { margin-top:24px; align-items:flex-start }
 .sc-identity strong { display:block; font-size:14px; margin-top:4px; font-weight:500 }
+.sc-rail nav button.sc-rail-logout { background:transparent; width:100% }
 .sc-rail nav a.sc-privacy-link { margin-top:22px; padding-inline:5px; font-size:13px; border-top:1px solid var(--sc-line); border-radius:0 }
 .sc-content { padding-block:var(--sc-gap); width:100%; max-width:1120px; margin-inline:auto }
 .sc-settings,.sc-profile { max-width:660px }
@@ -188,7 +189,11 @@ body:has(dialog:modal) { overflow:hidden }
 .sc-profile-summary span { flex:none; display:grid; place-items:center; width:68px; height:68px; border-radius:50%; color:var(--sc-accent); background:var(--sc-tint); font-size:24px; font-weight:650 }
 .sc-profile-summary h2 { margin-bottom:6px }
 .sc-profile-summary small { margin-right:8px }
-.sc-settings section,.sc-profile form { border-top:1px solid var(--sc-line); padding-block:24px }
+.sc-settings section,.sc-profile form,.sc-account-removal { border-top:1px solid var(--sc-line); padding-block:24px }
+.sc-account-removal { margin-block:12px; }
+.sc-account-removal h2 { color:var(--sc-danger) }
+.sc-delete-affirmation { display:flex; gap:10px; align-items:center; min-height:44px; margin-bottom:16px }
+.sc-delete-affirmation input { flex:none; inline-size:20px; block-size:20px }
 .sc-settings .sc-between { margin-bottom:24px }
 .sc-profile label { display:block; font-weight:600; margin-bottom:8px }
 .sc-profile input { width:100%; margin-bottom:10px }
@@ -220,6 +225,11 @@ body:has(dialog:modal) { overflow:hidden }
   .sc-rail nav { grid-template-columns:repeat(4,minmax(min-content,1fr)) }
   .sc-rail nav:has(a[href="/app/admin"]) { grid-template-columns:repeat(5,minmax(min-content,1fr)) }
   .sc-rail nav:not(:has(.sc-identity)) { grid-template-columns:none; grid-auto-columns:minmax(min-content,1fr) }
+  .sc-rail nav:has(.sc-rail-logout) { grid-template-columns:repeat(4,minmax(0,1fr)) 44px }
+  .sc-rail nav:has(.sc-rail-logout):has(a[href="/app/admin"]) { grid-template-columns:repeat(5,minmax(0,1fr)) 44px }
+  .sc-rail nav:has(.sc-rail-logout) :is(a.sc-action,.sc-identity) { overflow-wrap:anywhere; }
+  .sc-rail nav button.sc-rail-logout { min-width:44px; min-height:44px; width:44px; padding:2px; justify-content:center; }
+  .sc-rail nav button.sc-rail-logout span { display:none }
 }
 @media(max-width:380px) {
   .sc-rail nav :is(a.sc-action,.sc-identity) { font-size:11px }

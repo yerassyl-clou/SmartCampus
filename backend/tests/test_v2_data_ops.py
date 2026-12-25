@@ -5,6 +5,7 @@ import pytest
 
 from backend.app.data.cleanup import (
     CleanupDependencyError,
+    CleanupFailure,
     CleanupRepository,
 )
 from backend.app.data.rpc import DataOperationError
@@ -326,8 +327,10 @@ def test_cleanup_dependency_failure_is_recorded_and_never_completes():
     assert [call[0] for call in service.calls] == ["claim_cleanup", "fail_cleanup"]
 
 
-def test_cleanup_refuses_auth_removal_when_storage_verification_fails():
+def test_cleanup_refuses_auth_removal_when_storage_verification_fails(monkeypatch):
     job_id, owner_key = uuid4(), uuid4()
+    lease = uuid4()
+    monkeypatch.setattr("backend.app.data.cleanup.uuid4",lambda:lease)
     service = FakeRpc(
         [
             FakeResponse(
@@ -338,16 +341,19 @@ def test_cleanup_refuses_auth_removal_when_storage_verification_fails():
                         "target_type": "account",
                         "target_id": str(owner_key),
                         "state": "claimed",
+                        "lease_token": str(lease),
                         "objects": [
                             {
                                 "bucket_id": "smartcampus-documents",
-                                "object_key": "owner/course/document/object.pdf",
+                                "object_key": f"{owner_key}/{uuid4()}/{uuid4()}/{uuid4()}.pdf",
                             }
                         ],
                     }
                 ]
             ),
-            FakeResponse(False),
+            FakeResponse(True),  # native account-specific scope fence
+            FakeResponse(False), # original exists
+            FakeResponse(False), # original still remains after attempted removal
             FakeResponse(None),
         ]
     )
@@ -362,9 +368,25 @@ def test_cleanup_refuses_auth_removal_when_storage_verification_fails():
     assert auth_admin.deleted == []
     assert [call[0] for call in service.calls] == [
         "claim_cleanup",
+        "verify_account_cleanup_scope",
+        "verify_cleanup_storage",
         "verify_cleanup_storage",
         "fail_cleanup",
     ]
+
+
+def test_account_cleanup_rejects_foreign_storage_path_before_any_side_effect(monkeypatch):
+    job_id,owner,foreign,lease=(uuid4() for _ in range(4))
+    monkeypatch.setattr("backend.app.data.cleanup.uuid4",lambda:lease)
+    service=FakeRpc([FakeResponse([{"job_id":str(job_id),"owner_key":str(owner),
+        "target_type":"account","target_id":str(owner),"state":"claimed","lease_token":str(lease),
+        "objects":[{"bucket_id":"smartcampus-documents","object_key":f"{foreign}/{uuid4()}/{uuid4()}/{uuid4()}.pdf"}]}]),
+        FakeResponse(None)])
+    storage,auth=FakeStorage(),FakeAuthAdmin()
+    with pytest.raises(CleanupFailure,match="invalid_cleanup_object_list"):
+        CleanupRepository(FakeRpc([]),service,storage,auth).process(job_id)
+    assert not storage.deleted and not auth.deleted
+    assert [call[0] for call in service.calls]==["claim_cleanup","fail_cleanup"]
 
 
 def test_rpc_errors_are_not_returned_as_success_shaped_fallbacks():

@@ -1583,8 +1583,8 @@ def available(db, actor, course_id=None):
         ORDER BY d.id,x.chunk_index FOR SHARE OF c,d,x""", (actor, course_id, course_id))
     for row in rows:
         course_id = row.pop("course_id")
-        for index, entry in enumerate(extract_candidates(row["quote"])):
-            ident = uuid5(NAMESPACE_URL, f'{row["chunk_id"]}/{index}/{entry["literal"]}')
+        for entry in extract_candidates(row["quote"]):
+            ident = uuid5(NAMESPACE_URL, f'{row["chunk_id"]}/{entry["slot"]}/{entry["literal"]}')
             if ident not in reviewed:
                 yield dict(id=str(ident), course_id=course_id, title=entry["quote"].strip()[:80],
                            date=entry["date"], literal=entry["literal"], source=row)

@@ -14,6 +14,8 @@ const documentSyllabusPath = '/documents/' + uuidSegment + '/syllabus'
 const documentSyllabusPattern = new RegExp('^' + documentSyllabusPath + '$')
 const documentPartialSourcePath = '/documents/' + uuidSegment + '/partial-source'
 const documentPartialSourcePattern = new RegExp('^' + documentPartialSourcePath + '$')
+const partialLookupPath = '/courses/' + uuidSegment + '/documents/' + uuidSegment + '/(?:partial-search|partial-citation)'
+const partialLookupPattern = new RegExp('^' + partialLookupPath + '$')
 const assistantLocalExcerptPath = '/threads/' + uuidSegment + '/assistant/local-excerpt'
 
 const autoTurnPath = '/threads/' + uuidSegment + '/turns'
@@ -80,6 +82,7 @@ const routes = [
   [documentSyllabusPath, ['PATCH']],
   ['/documents/' + uuidSegment + '/source', ['GET']],
   [documentPartialSourcePath, ['GET']],
+  [partialLookupPath, ['POST']],
   ['/documents/' + uuidSegment + '/(finalize|retry)', ['POST']],
   ['/candidates/' + uuidSegment + '/(confirm|reject)', ['POST']],
   ['/threads/' + uuidSegment + '/messages', ['GET', 'POST']],
@@ -95,7 +98,7 @@ function requireOwnedPath(method, path) {
       !/^\?offset=(?:0|[1-9][0-9]?|[1-4][0-9]{2})$/.test(path.slice(pathname.length))) {
     throw new WorkspaceApiError('invalid-input')
   }
-  if (pathname !== path && (pathname.startsWith('/assistant/') || pathname.endsWith('/assistant/messages') ||
+  if (pathname !== path && (partialLookupPattern.test(pathname) || pathname.startsWith('/assistant/') || pathname.endsWith('/assistant/messages') ||
       pathname.endsWith('/assistant/local-answer') || pathname.endsWith('/assistant/local-excerpt') ||
       pathname.includes('/assistant/public-material') || pathname==='/chat/privacy/groq' || pathname.startsWith('/_ops/phase2/') ||
       pathname.endsWith('/chat/groq-questions') || pathname.endsWith('/chat/groq-public-help') || pathname.endsWith('/chat/groq-local-excerpt') || autoTurnStatusPattern.test(pathname) || documentSyllabusPattern.test(pathname))) {
@@ -170,7 +173,7 @@ export async function openWorkspaceSession(config, session, { signal: lifetime, 
   if (eligibility.state !== authState.verified) return eligibility
 
   let geminiAccepted = false
-  async function call(method, path, { body, idempotencyKey, signal, raw } = {}) {
+  async function call(method, path, { body, idempotencyKey, signal, raw, beforeDispatch } = {}) {
     // Keep the original browser budget for idempotent writes. Document
     // recognition is asynchronous and polled via read-only requests.
     const longWrite = method === 'POST' && (/\/(?:messages|finalize|retry)$/.test(path) ||
@@ -210,6 +213,15 @@ export async function openWorkspaceSession(config, session, { signal: lifetime, 
       } catch {}
       requestSignal.throwIfAborted()
     }
+    // Question sends may have awaited region proof. A scoped, synchronous
+    // veto here is definitely pre-wire; after this boundary normal same-key
+    // receipt/recovery applies. This callback is code-owned and never sent.
+    requestSignal.throwIfAborted()
+    if (beforeDispatch!==undefined) {
+      if (typeof beforeDispatch!=='function' || method!=='POST' || !(autoWrite || assistantMessagePattern.test(path) || /^\/threads\/[^/]+\/messages$/.test(path)))
+        throw new WorkspaceApiError('invalid-input')
+      beforeDispatch()
+    }
     try {
       response = await requestWorkspaceApi(apiOrigin, path, {
         method, accessToken, body, signal: requestSignal, idempotencyKey: key, regionProof,
@@ -221,9 +233,15 @@ export async function openWorkspaceSession(config, session, { signal: lifetime, 
     requestSignal.throwIfAborted()
     if ([401, 403].includes(response.status)) {
       const reason = await response.clone().json().catch(() => null)
-      onAccessDenied?.(reason?.error?.code)
+      // A fresh-deletion preflight failure requests reauthentication, not
+      // a global workspace access denial. Other authorization errors retain
+      // the existing fail-closed access lifetime.
+      if (!(method==='DELETE' && path==='/account' && response.status===403 &&
+          reason?.error?.code==='reauthentication_required')) onAccessDenied?.(reason?.error?.code)
     }
     if (raw && response.ok && ['/admin/metrics/export','/admin/metrics/accounts/export'].includes(path.split('?')[0])) return response
+    if (method==='DELETE' && path==='/account' && response.ok && response.status!==202)
+      throw new WorkspaceApiError('protocol',{status:response.status})
     const envelope=await readEnvelope(response, requestSignal)
     if (path==='/assistant/gemini-consent') {
       const d=envelope?.data

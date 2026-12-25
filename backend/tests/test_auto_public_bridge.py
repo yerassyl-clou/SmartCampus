@@ -113,6 +113,7 @@ def test_actual_bridge_attempt_seals_only_public_canonical_wire_and_holds_unknow
     from backend.app.routes.v2.assistant import AssistantQuestion
     env,source,grant=case()
     env[lane.GATE]=lane.MODE
+    env[lane.AUTO_GATE]=lane.AUTO_MODE
     x=make_bound(source,grant,env)
     raw="Give me a brief overview of this course"
     body=AutoQuestion(question=raw,locale="en",document_id=str(source.document))
@@ -122,6 +123,8 @@ def test_actual_bridge_attempt_seals_only_public_canonical_wire_and_holds_unknow
     parent_key=uuid4()
     calls=[]
     def native(actor,sql,args,**kwargs):
+        if sql==lane._BRIDGE_READY_SQL:
+            return {"ok":True}
         assert "claim_auto_axforge_public" in sql and kwargs["consent"] is True
         assert args[0:4]==(pin.turn,pin.thread,pin.child,pin.document)
         assert args[8:12]==(sha256(raw.encode()).hexdigest(),"summary","en","assistant_provider_daily_limit")
@@ -141,5 +144,6 @@ def test_actual_bridge_attempt_seals_only_public_canonical_wire_and_holds_unknow
         calls.append("wire")
         return PublicOutcome("uncertain")
     monkeypatch.setattr(lane,"deliver_public",delivered)
+    monkeypatch.setattr(lane.AutoPublicWriter,"record_uncertain_parent",lambda self: True)
     out=asyncio.run(lane.attempt(service,str(source.actor),pin,payload,body,parent_key,"assistant_provider_daily_limit"))
     assert out is lane.Decision.HELD and calls==["claim","wire"]

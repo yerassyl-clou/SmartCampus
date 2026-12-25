@@ -1,5 +1,6 @@
 import { createClient } from '@supabase/supabase-js'
 import { authState } from './config.js'
+import { sameSessionScope, sessionScope } from './accountLifecycle.js'
 
 // Supabase sessions survive reloads. Verifiers stay with the initiating tab,
 // and Google API tokens are unnecessary for a SmartCampus session.
@@ -65,19 +66,58 @@ export async function verifySession(config, session, signal) {
   }
 }
 
-export async function revokeSession(config) {
+function sessionKey(config) {
+  return 'sb-'+new URL(config.authOrigin).hostname.split('.')[0]+'-auth-token'
+}
+function persistedScope(config) {
+  return sessionScope(JSON.parse(localStorage.getItem(sessionKey(config))))
+}
+
+// Clear only this application's SDK session and PKCE storage. Leave locale,
+// theme and unrelated site storage untouched. Verify that the SDK's local
+// removal completed even when provider logout could not be confirmed.
+export async function clearLocalSession(config, expected) {
+  const key = sessionKey(config)
+  const stored = persistedScope(config)
+  if (expected && stored && !sameSessionScope(expected,stored)) throw new Error('Session changed')
   const {auth} = authClient(config)
-  const {data, error} = await auth.getSession()
-  if (error) throw error
-  if (data.session) {
-    let response = await sessionRequest(config, data.session, 'DELETE')
-    if (response.status === 401) {
-      const refreshed = await auth.refreshSession()
-      if (refreshed.error || !refreshed.data.session) throw new Error('Session refresh failed')
-      response = await sessionRequest(config, refreshed.data.session, 'DELETE')
-    }
-    if (response.status !== 204) throw new Error('Session revocation failed')
+  let authRevoked = false
+  try {
+    const result = await auth.signOut({scope:'local'})
+    authRevoked = !result.error
+  } catch { /* The SDK may already have removed the local session. */ }
+  for (const name of Object.keys(sessionStorage)) {
+    if (name.startsWith(key+'-') && name.endsWith('-code-verifier')) sessionStorage.removeItem(name)
   }
-  const signedOut = await auth.signOut({scope:'local'})
-  if (signedOut.error && (await auth.getSession()).data.session) throw signedOut.error
+  if (localStorage.getItem(key)!==null || localStorage.getItem(key+'-user')!==null ||
+      Object.keys(sessionStorage).some(name=>name.startsWith(key+'-') && name.endsWith('-code-verifier'))) {
+    throw new Error('Local session removal not confirmed')
+  }
+  return {authRevoked}
+}
+
+export async function revokeSession(config, expected) {
+  const {auth} = authClient(config)
+  let remoteConfirmed = false
+  let identity = expected
+  try {
+    const {data,error} = await auth.getSession()
+    if (error) throw error
+    if (data.session) {
+      const original = sessionScope(data.session)
+      if (!original || (identity && !sameSessionScope(identity,original))) throw new Error('Session changed')
+      identity = original
+      let response = await sessionRequest(config, data.session, 'DELETE')
+      if (response.status === 401) {
+        const refreshed = await auth.refreshSession()
+        const renewed = sessionScope(refreshed.data.session)
+        // Never revoke a different login returned by an account switch.
+        if (!refreshed.error && renewed && sameSessionScope(original,renewed))
+          response = await sessionRequest(config, refreshed.data.session, 'DELETE')
+      }
+      remoteConfirmed = response.status === 204
+    }
+  } catch { /* Still remove local credentials. A network error is not a confirmed revocation. */ }
+  const {authRevoked} = await clearLocalSession(config,identity)
+  return {remoteConfirmed:remoteConfirmed && authRevoked}
 }

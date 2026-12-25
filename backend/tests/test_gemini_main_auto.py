@@ -348,7 +348,8 @@ def test_uninstalled_receipt_does_not_claim_withdrawal(monkeypatch):
     assert exc.value.status_code==503
 
 
-@pytest.mark.parametrize("bad",["foreign_document","foreign_chunk","locator","quote","duplicate","rows","fingerprint","locale","unsafe","complete"])
+@pytest.mark.parametrize("bad",["foreign_document","foreign_chunk","malformed_chunk","locator","quote","duplicate",
+                                "rows","fingerprint","locale","unsafe","conflict","unverified_kind","empty_text"])
 def test_marked_local_assessment_rejects_scope_drift(bad):
     from dataclasses import replace
     from app.data.auto_chat_assessment_pg import LocalAssessment
@@ -358,9 +359,10 @@ def test_marked_local_assessment_rejects_scope_drift(bad):
     quote=rows[0]["quote"]
     result=dict(kind="grounded",locale="en",text=f"«{quote}» [1]",citations=[dict(rows[0])])
     a=LocalAssessment("partial",pin.document,pin.source_fingerprint,True,("grading",),(),("grading",),result,rows,True)
-    assert _checked_local_assessment(a,source,"en")== (result,rows)
+    assert _checked_local_assessment(a,source,"en",terminal=True)== (result,rows)
     if bad=="foreign_document":result["citations"][0]["document_id"]=str(uuid4())
     elif bad=="foreign_chunk":result["citations"][0]["chunk_id"]=str(uuid4())
+    elif bad=="malformed_chunk":result["citations"][0]["chunk_id"]=[]
     elif bad=="locator":result["citations"][0]["page_or_section"]="paragraph:99"
     elif bad=="quote":result["citations"][0]["quote"]="invented grade 100%"
     elif bad=="duplicate":result["citations"].append(dict(rows[0]))
@@ -368,8 +370,31 @@ def test_marked_local_assessment_rejects_scope_drift(bad):
     elif bad=="fingerprint":a=replace(a,source_fingerprint="0"*64)
     elif bad=="locale":result["locale"]="kk"
     elif bad=="unsafe":result["text"]="<script>alert(1)</script>"
-    elif bad=="complete":a=replace(a,outcome="complete")
-    with pytest.raises(ValueError):_checked_local_assessment(a,source,"en")
+    elif bad=="conflict":a=replace(a,outcome="conflict")
+    elif bad=="unverified_kind":result["kind"]="insufficient"
+    elif bad=="empty_text":result["text"]=" "
+    with pytest.raises(ValueError):_checked_local_assessment(a,source,"en",terminal=True)
+
+
+@pytest.mark.parametrize("outcome",["complete","partial"])
+@pytest.mark.parametrize("eligible",[True,False])
+@pytest.mark.parametrize("keep_fingerprint",[True,False])
+def test_terminal_local_assessment_accepts_exact_fresh_evidence_independent_of_external_admission(outcome,eligible,keep_fingerprint):
+    from app.data.auto_chat_assessment_pg import LocalAssessment
+    from app.services.assistant.gemini_main_auto import _checked_local_assessment
+    pin,_,source,_=fixture()
+    rows=tuple(dict(document_id=str(source.document_id),chunk_id=str(span.chunk_id),page_or_section=span.locator,quote=span.excerpt) for span in source.spans)
+    quote=rows[0]["quote"]
+    result=dict(kind="grounded",locale="en",text=f"«{quote}» [1]",citations=[dict(rows[0])])
+    a=LocalAssessment(outcome,pin.document,pin.source_fingerprint if keep_fingerprint else None,eligible,
+                      result=result,rows=rows)
+    assert _checked_local_assessment(a,source,"en",terminal=True)== (result,rows)
+    # On exact #138 the Ax lane still imports this helper. Its default
+    # contract must not become eligibility-independent via a Gemini fix.
+    if outcome=="partial" and eligible and keep_fingerprint:
+        assert _checked_local_assessment(a,source,"en")== (result,rows)
+    else:
+        with pytest.raises(ValueError):_checked_local_assessment(a,source,"en")
 
 
 def test_marked_parent_keeps_original_body_locale_and_selection():

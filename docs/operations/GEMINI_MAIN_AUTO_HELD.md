@@ -49,12 +49,15 @@ provider or new student debit. Native close, local history and parent
 terminal receipt commit atomically; any source/scope mismatch rolls back.
 
 Re-assess the original AutoQuestion using the existing positive local
-assessment (including reviewed P1 and closed common-intent result). Require
-same document, source fingerprint, effective locale and eligibility. Never
-call legacy lexical `_local_answer` or reinterpret a compound question.
-Save the exact real `partial` assessment with local label and each literal
-citation verified to a unique exact current source span. If same selected
-manifest yields a definite eligible `not_found` with no evidence, record
+assessment (including reviewed P1 and closed common-intent result). The
+[terminal drift correction](dot3-gemini-main-terminal-recovery.md) requires
+the same positively verified owned manifest and selected document. A fresh
+assessment may have no external source fingerprint, or the exact pinned
+fingerprint; current external eligibility is not a local-publication grant.
+Never call legacy lexical `_local_answer` or reinterpret a compound question.
+Save the exact real `complete` or `partial` assessment with effective locale,
+local label and each literal citation verified to a unique exact current span.
+If the same manifest yields a definite `not_found` with no result/rows, record
 terminal `auto_no_evidence` parent (known or unknown budget preserved),
 without fabricated history or model answer. Different/ambiguous selection,
 changed source, invalid assessment or nonterminal mark remains held; never

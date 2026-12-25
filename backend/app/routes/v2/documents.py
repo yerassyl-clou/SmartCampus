@@ -52,8 +52,8 @@ def available(db,actor,course=None):
         WHERE c.owner=? AND (? IS NULL OR x.course_id=?) ORDER BY x.chunk_id""",(actor,course,course))
     reviewed={r[0] for r in db.execute("SELECT id FROM decisions WHERE owner=?",(actor,))}
     for row in rows:
-        for index,entry in enumerate(extract_candidates(row["quote"])):
-            ident=str(uuid5(NAMESPACE_URL,f'{row["chunk_id"]}/{index}/{entry["literal"]}'))
+        for entry in extract_candidates(row["quote"]):
+            ident=str(uuid5(NAMESPACE_URL,f'{row["chunk_id"]}/{entry["slot"]}/{entry["literal"]}'))
             if ident not in reviewed:
                 yield {"id":ident,"course_id":row["course_id"],"title":entry["quote"][:80],
                        "date":entry["date"],"literal":entry["literal"],"source":{

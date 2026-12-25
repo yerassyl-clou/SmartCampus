@@ -406,7 +406,7 @@ class Repository:
         acquire the local publication fence. Settled unknown can show local
         evidence, but never refunds usage or launches another provider.
         """
-        from ...data.auto_chat_assessment_pg import evaluate_local
+        from ...data.auto_chat_assessment_pg import LocalAssessment, evaluate_local
         from ...data.auto_chat_turns_pg import _fp,_child_fp,_child_payload
         from ...data.assistant_local_fallback import _LABEL as local_label
         p=self.pin
@@ -429,8 +429,13 @@ class Repository:
             # originally implicit document only if the same owned source
             # is still the unique, positively scoped Auto selection.
             assessed=evaluate_local(db,self.actor,active,self.body)
-            if (assessed.document_id!=p.document or assessed.source_fingerprint!=p.source_fingerprint
-                    or not assessed.external_eligible or assessed.outcome not in ("partial","not_found")):
+            # The positively committed native terminal receipt is the only
+            # recovery authority here. A fresh local result may legitimately
+            # no longer be eligible to send (consent, rollout, classification
+            # or quota changed); it must still bind the exact selected source.
+            if (type(assessed) is not LocalAssessment or assessed.document_id!=p.document
+                    or assessed.source_fingerprint not in (None,p.source_fingerprint)
+                    or assessed.outcome not in ("complete","partial","not_found")):
                 raise RuntimeError("gemini_local_scope_changed")
             if assessed.outcome=="not_found" and assessed.result is None and not assessed.rows:
                 # Positively re-assessed same source, genuinely no evidence.
@@ -445,7 +450,7 @@ class Repository:
                 if changed.rowcount!=1:
                     raise RuntimeError("gemini_local_conflict")
                 return True
-            result,rows=_checked_local_assessment(assessed,source,self.payload.locale)
+            result,rows=_checked_local_assessment(assessed,source,self.payload.locale,terminal=True)
             result={**result,"text":local_label[result["locale"]]+"\n"+result["text"]}
             saved=save_turn(db,self.actor,p.thread,self.body,result,rows,include_user_id=True)
             changed=db.execute("""UPDATE smartcampus_private.auto_chat_turns
@@ -462,16 +467,24 @@ class Repository:
         return True
 
 
-def _checked_local_assessment(assessed,source,locale):
+def _checked_local_assessment(assessed,source,locale,*,terminal=False):
     """Preserve the actual scoped Auto renderer, never lexical re-render.
 
-    Independently pin its complete rows to the same current manifest and
-    every literal citation to a unique exact span; no model prose/history.
+    Independently pin its complete rows to the same freshly verified manifest
+    and every literal citation to a unique exact span. Only the Gemini caller
+    holding its native terminal fence opts into the eligibility-independent
+    mode. The existing Ax caller's default strict eligibility stays unchanged.
     """
     from ...data.auto_chat_assessment_pg import LocalAssessment
-    if (type(assessed) is not LocalAssessment or assessed.outcome!="partial" or not assessed.external_eligible
-            or assessed.document_id!=source.document_id or assessed.source_fingerprint!=source.fingerprint
+    if (type(assessed) is not LocalAssessment or assessed.document_id!=source.document_id
             or source.coverage!="manifest_verified" or locale not in _LABEL):
+        raise ValueError("gemini_local_assessment")
+    if terminal is True:
+        if (assessed.outcome not in ("complete","partial")
+                or assessed.source_fingerprint not in (None,source.fingerprint)):
+            raise ValueError("gemini_local_assessment")
+    elif (terminal is not False or assessed.outcome!="partial" or not assessed.external_eligible
+            or assessed.source_fingerprint!=source.fingerprint):
         raise ValueError("gemini_local_assessment")
     r=assessed.result
     rows=tuple(dict(document_id=str(source.document_id),chunk_id=str(span.chunk_id),
@@ -486,7 +499,8 @@ def _checked_local_assessment(assessed,source,locale):
     for citation in r["citations"]:
         if type(citation) is not dict or set(citation)!={"document_id","chunk_id","page_or_section","quote"}:
             raise ValueError("gemini_local_citation")
-        row=by_chunk.get(citation["chunk_id"]);quote=citation["quote"]
+        chunk=citation["chunk_id"];quote=citation["quote"]
+        row=by_chunk.get(chunk) if type(chunk) is str else None
         if (row is None or citation["document_id"]!=row["document_id"]
                 or citation["page_or_section"]!=row["page_or_section"] or type(quote) is not str
                 or not quote or not _safe_quote_for_text(quote) or quote not in row["quote"]
