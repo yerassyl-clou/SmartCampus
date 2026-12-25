@@ -23,7 +23,7 @@ from ...data.auto_chat_turns_pg import _fp
 from ...data.activity import record
 from ...routes.v2.assistant import request_start_monotonic
 from ...routes.v2.pg_chat import save_turn, thread
-from .gemini_main_auto import intent_for, _body_matches, _checked_local_assessment
+from .gemini_main_auto import intent_for, _body_matches
 from .axforge_public_bootstrap import ProductionPublicService, PGPublicWriter, _value, public_pins
 from .axforge_public_delivery import ReviewedSource, PublicOutcome, Marked, PriorAdmission, compile_public_wire, deliver_public
 from .axforge_public_local_excerpt import KNOWN_INVALID, KNOWN_CANCELLED
@@ -108,6 +108,47 @@ def public_intent(payload):
     return _INTENTS.get(intent_for(payload.locale,payload.question,public_aliases=True))
 
 
+def _checked_terminal_local_assessment(assessed,source,locale):
+    """Validate fresh local evidence after native Ax closure, not egress.
+
+    Eligibility may change after the original child. Preserve exact manifest,
+    owned source, locale, unique literal citations and the native terminal
+    budget without demanding a fresh external admission.
+    """
+    from ...data.auto_chat_assessment_pg import LocalAssessment, _verified_local
+    if (type(assessed) is not LocalAssessment or assessed.outcome not in ("complete","partial")
+            or assessed.document_id!=source.document_id
+            or assessed.source_fingerprint not in (None,source.fingerprint)
+            or source.coverage!="manifest_verified" or locale not in ("en","ru","kk")):
+        raise ValueError("auto_public_local_assessment_changed")
+    result=assessed.result
+    rows=tuple(dict(document_id=str(source.document_id),chunk_id=str(span.chunk_id),
+                    page_or_section=span.locator,quote=span.excerpt) for span in source.spans)
+    if (type(result) is not dict or set(result)!={"kind","text","locale","citations"}
+            or result["kind"]!="grounded" or result["locale"]!=locale
+            or type(result["text"]) is not str or not result["text"].strip() or assessed.rows!=rows
+            or type(result["citations"]) not in (list,tuple)
+            or not 1<=len(result["citations"])<=32):
+        raise ValueError("auto_public_local_assessment_changed")
+    by_id={row["chunk_id"]:row for row in rows}
+    seen=set()
+    for citation in result["citations"]:
+        if type(citation) is not dict or citation.keys()!={"document_id","chunk_id","page_or_section","quote"}:
+            raise ValueError("auto_public_local_citation_changed")
+        quote=citation["quote"]
+        chunk=citation["chunk_id"]
+        row=by_id.get(chunk) if type(chunk) is str else None
+        item=(chunk,quote)
+        if (row is None or type(quote) is not str or not quote
+                or quote not in row["quote"] or row["quote"].index(quote)!=row["quote"].rfind(quote)
+                or item in seen):
+            raise ValueError("auto_public_local_citation_changed")
+        seen.add(item)
+    if not _verified_local(result,rows):
+        raise ValueError("auto_public_local_citation_changed")
+    return result,rows
+
+
 class AutoPublicWriter(PGPublicWriter):
     def __init__(self,*args,pin,payload,body,parent_key,**kwargs):
         super().__init__(*args,**kwargs)
@@ -190,7 +231,7 @@ class AutoPublicWriter(PGPublicWriter):
         Unknown/inflight Ax remains held; no generic CF recovery can publish
         against a bridge. A settled failure retains exact external accounting.
         """
-        from ...data.auto_chat_assessment_pg import evaluate_local
+        from ...data.auto_chat_assessment_pg import LocalAssessment, evaluate_local
         from ...data.assistant_local_fallback import _LABEL
         p=self.pin
         with self.s.tx(self.actor,consent=True) as db:
@@ -201,12 +242,13 @@ class AutoPublicWriter(PGPublicWriter):
             if budget not in ("local_zero","external_metered"):
                 return False
             source=_fresh_source(db,self.actor,p.thread,p.document)
-            if source.fingerprint!=p.source_fingerprint or source.coverage!="manifest_verified":
+            if (source.document_id!=p.document or source.fingerprint!=p.source_fingerprint
+                    or source.coverage!="manifest_verified"):
                 raise ValueError("auto_public_local_scope_changed")
             active=thread(db,self.actor,p.thread)
             assessed=evaluate_local(db,self.actor,active,self.body)
-            if (assessed.document_id!=p.document or assessed.source_fingerprint!=p.source_fingerprint
-                    or not assessed.external_eligible):
+            if (type(assessed) is not LocalAssessment or assessed.document_id!=p.document
+                    or assessed.source_fingerprint not in (None,p.source_fingerprint)):
                 raise ValueError("auto_public_local_assessment_changed")
             if assessed.outcome=="not_found" and assessed.result is None:
                 # Native closure is positive, but no verified evidence.
@@ -220,7 +262,7 @@ class AutoPublicWriter(PGPublicWriter):
                 if changed.rowcount!=1:
                     raise RuntimeError("auto_public_local_conflict")
                 return True
-            result,rows=_checked_local_assessment(assessed,source,self.payload.locale)
+            result,rows=_checked_terminal_local_assessment(assessed,source,self.payload.locale)
             result={**result,"text":_LABEL[result["locale"]]+"\n"+result["text"]}
             saved=save_turn(db,self.actor,p.thread,self.payload,result,rows,include_user_id=True)
             if not bind_local_recovery_pair(db,p,saved["user_id"],saved["id"],budget):

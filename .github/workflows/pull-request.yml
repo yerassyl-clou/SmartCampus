@@ -179,6 +179,23 @@ jobs:
           .venv/bin/python -B tools/full_syllabus/check_axforge_public_joint_single.py "$PG_BIN" --one-shot-under-overlay
           .venv/bin/python -B tools/full_syllabus/check_axforge_public_joint_single.py "$PG_BIN" --bounded
           .venv/bin/python -B tools/full_syllabus/check_axforge_public_joint_single.py "$PG_BIN" --local-invalid
+      - name: Verify AxForge Auto bridge and terminal local recovery (native, no provider)
+        env:
+          PYTHON_DOTENV_DISABLED: '1'
+          SMARTCAMPUS_RELEASE_MODE: fixture
+          OPENAI_API_KEY: ''
+          GROQ_API_KEY: ''
+          CLOUDFLARE_API_TOKEN: ''
+          AXFORGE_API_KEY: ''
+          GEMINI_API_KEY: ''
+        run: |
+          set -euo pipefail
+          unset SMARTCAMPUS_DATABASE_URL DATABASE_URL SUPABASE_DB_URL PGHOST PGHOSTADDR PGSERVICE PGDATABASE PGPORT PGUSER PGPASSWORD
+          export PYTHONPATH="$PWD:$PWD/backend"
+          PG_BIN="$(pg_config --bindir)"
+          .venv/bin/python -B -m tools.full_syllabus.check_auto_public_bridge_postgres "$PG_BIN"
+          .venv/bin/python -B -m tools.full_syllabus.check_axforge_public_standing_v3_single "$PG_BIN"
+          .venv/bin/python -B -m tools.full_syllabus.check_auto_public_local_recovery_postgres "$PG_BIN"
       - name: Verify Auto turns and fair-share in disposable PostgreSQL
         if: github.ref == 'refs/heads/main' || github.ref == 'refs/heads/integration/smartcampus-assistant-phase2' || github.head_ref == 'integration/smartcampus-assistant-phase2' || github.ref == 'refs/heads/integration/smartcampus-assistant-reliability' || github.head_ref == 'integration/smartcampus-assistant-reliability'
         env:
