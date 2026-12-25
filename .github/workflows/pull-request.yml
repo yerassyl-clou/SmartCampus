@@ -102,8 +102,49 @@ jobs:
           export PATH="$(pg_config --bindir):$PATH"
           .venv/bin/python tools/closed_stage/compatibility.py
           SMARTCAMPUS_CHAT_TEST=1 SMARTCAMPUS_POSTGRES_TEST=1 .venv/bin/python -m pytest -q \
-            backend/tests/test_pg_chat.py backend/tests/test_groq_chat.py backend/tests/test_text_uploads.py backend/tests/test_account_control.py \
-            backend/tests/test_partial_pdf_search.py
+            backend/tests/test_pg_chat.py backend/tests/test_groq_chat.py backend/tests/test_text_uploads.py backend/tests/test_account_control.py
+      - name: Verify all partial OCR search and scope cases on native PostgreSQL (no skips)
+        env:
+          SMARTCAMPUS_POSTGRES_TEST: '1'
+          PYTHON_DOTENV_DISABLED: '1'
+          OPENAI_API_KEY: ''
+          GROQ_API_KEY: ''
+        run: |
+          test -x "$(pg_config --bindir)/initdb"
+          export PATH="$(pg_config --bindir):$PATH"
+          report="$(mktemp "$RUNNER_TEMP/partial-ocr-search.XXXXXX")"
+          trap 'rm -f "$report"' EXIT
+          .venv/bin/python -B -m pytest -q --junitxml="$report" backend/tests/test_partial_pdf_search.py
+          .venv/bin/python -B - "$report" <<'PYTHON'
+          import sys
+          from xml.etree import ElementTree
+
+          required = {
+              "test_native_partial_pdf_search_and_citation_owner_lifecycle",
+              "test_native_partial_identity_and_persistent_scope_hold",
+              "test_qualifier_persists_across_multiple_retained_chunks",
+              "test_partial_exact_selected_unicode_code_title_not_fuzzy",
+              *(f"test_partial_identity_and_persistent_scope[{name}]" for name in (
+                  "bare_competing_code", "distant_example", "example_across_missing_page",
+                  "cyrillic_competing_code", "lowercase_cyrillic_code", "kazakh_competing_code",
+                  "labeled_foreign_syllabus", "labeled_foreign_code_title", "labeled_cyrillic_syllabus",
+                  "wrong_current_root", "ambiguous_initialism_root", "split_code_across_gap",
+                  "reference_only_across_missing_page", "current_marker_cannot_cross_gap",
+                  "plural_examples_across_gap", "plural_samples_across_gap", "for_reference_across_gap",
+                  "reference_material_across_gap", "historical_syllabus_across_gap", "prerequisites_across_gap",
+                  "previous_courses_across_gap", "ru_samples_across_gap", "ru_previous_course_across_gap",
+                  "kk_examples_across_gap", "kk_samples_across_gap", "kk_previous_course_across_gap",
+                  "prerequisites_none_across_gap", "positive_same_page_current_title", "positive_current_root_after_gap",
+                  "positive_labeled_same_code_title", "positive_current_labeled_syllabus", "positive_unqualified_gap")),
+          }
+          cases = ElementTree.parse(sys.argv[1]).findall(".//testcase")
+          names = {case.attrib.get("name") for case in cases}
+          if (len(cases) != 71 or len(names) != 71 or not required <= names
+              or any(case.find(result) is not None for case in cases
+                     for result in ("skipped", "error", "failure"))):
+              raise SystemExit("All 71 partial OCR tests, including both native endpoint cases and HOLD regressions, must execute/pass without skips.")
+          print("Verified 71/71 executed partial OCR cases, no skips; both native endpoint cases present.")
+          PYTHON
       - name: Verify local recovery on native PostgreSQL without provider traffic
         if: github.ref == 'refs/heads/main' || github.ref == 'refs/heads/integration/smartcampus-assistant-local-recovery' || github.head_ref == 'integration/smartcampus-assistant-local-recovery' || github.ref == 'refs/heads/integration/smartcampus-assistant-phase2' || github.head_ref == 'integration/smartcampus-assistant-phase2' || github.ref == 'refs/heads/integration/smartcampus-assistant-reliability' || github.head_ref == 'integration/smartcampus-assistant-reliability'
         env:

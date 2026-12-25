@@ -229,7 +229,7 @@ def ingest(owner,claims,course,data,*,name="scan.pdf",mime=PDF):
 
 
 def snapshot(db):
-    tables=("public.threads","public.messages","public.message_citations","public.deadlines","public.candidate_decisions",
+    tables=("public.courses","public.threads","public.messages","public.message_citations","public.deadlines","public.candidate_decisions",
         "public.ai_usage_ledger","smartcampus_private.assistant_operations","smartcampus_private.assistant_attempts",
         "smartcampus_private.assistant_usage_daily","smartcampus_private.assistant_provider_backoff",
         "smartcampus_private.auto_chat_turns","smartcampus_private.assistant_message_metadata",
@@ -403,3 +403,178 @@ def test_native_partial_pdf_search_and_citation_owner_lifecycle(partial_lab,monk
     assert ask(QUERIES[0][0],r=current_new,d=new_doc).status_code==403
     db.execute("DELETE FROM auth.sessions WHERE user_id=%s",(owner,))
     assert ask(QUERIES[0][0],r=current_new,d=new_doc).status_code==403
+
+
+# #144 HOLD regressions: qualifiers are not limited to adjacent two lines or an
+# individual retained page. Positive reset needs an explicitly named current
+# root, not a same-name example title, arbitrary heading, or missing-page gap.
+SCOPE_CASES = (
+    ("bare_competing_code", "MATH 201 Quantum Mechanics\nTeaching notes\nWeekly activities\n"+OBJECTIVE, DEADLINE, None),
+    ("cyrillic_competing_code", "МАТ 201 Квантовая механика\nTeaching notes\n"+OBJECTIVE, DEADLINE, None),
+    ("lowercase_cyrillic_code", "мат 201 Квантовая механика\nTeaching notes\n"+OBJECTIVE, DEADLINE, None),
+    ("kazakh_competing_code", "ҚАЗ 201 Құқық\nTeaching notes\n"+OBJECTIVE, DEADLINE, None),
+    ("labeled_foreign_syllabus", "Syllabus: Quantum Mechanics\nTeaching notes\n"+OBJECTIVE, DEADLINE, None),
+    ("labeled_foreign_code_title", "Course code/title: MATH 201 Quantum Mechanics\nTeaching notes\n"+OBJECTIVE, DEADLINE, None),
+    ("labeled_cyrillic_syllabus", "Силлабус: Квантовая механика\nTeaching notes\n"+OBJECTIVE, DEADLINE, None),
+    ("wrong_current_syllabus", "Example only\nCurrent syllabus: Quantum Mechanics\n"+OBJECTIVE, DEADLINE, None),
+    ("same_name_example_syllabus_not_current", "Example only\nSyllabus: Evidence Design\n"+OBJECTIVE, DEADLINE, None),
+    ("distant_example", "Example only\nTeaching notes\nWeekly activities\nMethods of research\n"+OBJECTIVE, DEADLINE, None),
+    ("example_across_missing_page", "Example only\nTeaching notes\nWeekly activities", "Methods of research\n"+OBJECTIVE, None),
+    ("same_name_example_not_current", "Example only\nCourse title: Evidence Design\nTeaching notes\nWeekly activities\n"+OBJECTIVE, DEADLINE, None),
+    ("wrong_current_root", "Example only\nCurrent course: Quantum Mechanics\nTeaching notes\n"+OBJECTIVE, DEADLINE, None),
+    ("ambiguous_initialism_root", "Example only\nCurrent course: ED\n"+OBJECTIVE, DEADLINE, None),
+    ("ambiguous_compound_root", "Example only\nCurrent course: Evidence Design / Quantum Mechanics\n"+OBJECTIVE, DEADLINE, None),
+    ("bare_code_without_name", "MATH 201\nTeaching notes\nWeekly activities\n"+OBJECTIVE, DEADLINE, None),
+    ("split_code_across_gap", "ED 201", "Evidence Design\n"+OBJECTIVE, None),
+    ("bare_title_label_ambiguous", "Course title\nQuantum Mechanics\n"+OBJECTIVE, DEADLINE, None),
+    ("other_subject_label", "Subject: Quantum Mechanics\n"+OBJECTIVE, DEADLINE, None),
+    ("conflicting_codes_same_name", "ED 201 Evidence Design\n"+OBJECTIVE, "ED 202 Evidence Design\n"+DEADLINE, None),
+    ("later_competing_code", OBJECTIVE, "MATH 201 Quantum Mechanics\n"+DEADLINE, None),
+    ("foreign_then_current_still_conflict", "MATH 201 Quantum Mechanics\nTeaching notes", "Current course: Evidence Design\n"+OBJECTIVE, None),
+    ("appendix_across_missing_page", "Appendix: reference material\nTeaching notes", "Weekly activities\n"+OBJECTIVE, None),
+    ("reference_only_across_missing_page", "Reference only\nTeaching notes", "Methods of research\n"+OBJECTIVE, None),
+    ("current_marker_cannot_cross_gap", "Example only\nCurrent syllabus", "Course title: Evidence Design\n"+OBJECTIVE, None),
+    ("positive_same_page_current_title", "Example only\nTeaching notes\nCurrent course: Evidence Design\n"+OBJECTIVE, DEADLINE, 1),
+    ("positive_same_page_marker_name", "Example only\nCurrent syllabus\nEvidence Design\n"+OBJECTIVE, DEADLINE, 1),
+    ("positive_current_root_after_gap", "Example only\nTeaching notes\nWeekly activities", "Current course: Evidence Design\n"+OBJECTIVE, 3),
+    ("positive_exact_same_page_split_code", "ED 201\nEvidence Design\n"+OBJECTIVE, DEADLINE, 1),
+    ("positive_unqualified_gap", OBJECTIVE, DEADLINE, 1),
+    ("positive_labeled_same_code_title", "Course code/title: МАТ 201 Evidence Design\n"+OBJECTIVE, DEADLINE, 1),
+    ("positive_current_labeled_syllabus", "Examples only\nCurrent syllabus: Evidence Design\n"+OBJECTIVE, DEADLINE, 1),
+    ("positive_labeled_same_syllabus", "Syllabus: Evidence Design\n"+OBJECTIVE, DEADLINE, 1),
+    ("positive_russian_numbered_rows", "Неделя 10: изучение темы\nПроект 20 декабря 2026\n"+OBJECTIVE, DEADLINE, 1),
+    ("positive_kazakh_numbered_rows", "Апта 10: тақырыптар\nЖоба 20 желтоқсан 2026\n"+OBJECTIVE, DEADLINE, 1),
+) + tuple(
+    (name,heading+"\nTeaching notes\nWeekly activities","Methods of research\n"+OBJECTIVE,None)
+    for name,heading in (
+        ("plural_examples_across_gap","Examples only"),("plural_samples_across_gap","Samples only"),
+        ("for_reference_across_gap","For reference"),("reference_material_across_gap","Reference material"),
+        ("historical_syllabus_across_gap","Historical syllabus"),("prerequisites_across_gap","Prerequisites"),
+        ("previous_courses_across_gap","Previous courses"),("ru_samples_across_gap","Образцы"),
+        ("ru_previous_course_across_gap","Предыдущий курс"),("kk_examples_across_gap","Мысалдар"),
+        ("kk_samples_across_gap","Үлгілер"),("kk_previous_course_across_gap","Өткен пән"),
+        ("prerequisites_none_across_gap","Prerequisites: None"),
+    )
+)
+
+
+def scope_chunks(p1,p3):
+    return [dict(locator="page:1",excerpt=p1),dict(locator="page:3",excerpt=p3)]
+
+
+@pytest.mark.parametrize("name,p1,p3,page",SCOPE_CASES,ids=[case[0] for case in SCOPE_CASES])
+def test_partial_identity_and_persistent_scope(name,p1,p3,page):
+    source=partial.checked_partial_source(uuid4(),source_row(scope_chunks(p1,p3)))
+    result=partial.search(source,QUERIES[0][0],"en","Evidence Design")
+    if page is None:
+        assert result["status"]=="no_matching_excerpt" and result["citations"]==[]
+    else:
+        assert result["status"]=="partial_excerpt" and len(result["citations"])==1
+        assert (result["citations"][0]["page"],result["citations"][0]["quote"])==(page,OBJECTIVE)
+    assert result["missing_pages"]==[2] and result["complete"] is False and result["saved"] is False
+    if name in ("distant_example","example_across_missing_page","same_name_example_not_current","appendix_across_missing_page"):
+        assert partial.search(source,QUERIES[3][0],"en","Evidence Design")["citations"]==[]
+
+
+def test_partial_exact_selected_unicode_code_title_not_fuzzy():
+    for label,expected in (("Course code/title: МАТ 201 Evidence Design","partial_excerpt"),
+                           ("Course code/title: МАТ 202 Evidence Design","no_matching_excerpt"),
+                           ("Course code/title: МАТ 201 ED","no_matching_excerpt"),
+                           ("Course code/title: MATH 201 Evidence Design","no_matching_excerpt")):
+        source=partial.checked_partial_source(uuid4(),source_row(scope_chunks(label+"\n"+OBJECTIVE,DEADLINE)))
+        answer=partial.search(source,QUERIES[0][0],"en","МАТ 201 Evidence Design")
+        assert answer["status"]==expected
+        if expected=="partial_excerpt":assert answer["citations"][0]["quote"]==OBJECTIVE
+        else:assert answer["citations"]==[]
+    for label,expected in (("Current course: МАТ 201 Evidence Design","partial_excerpt"),
+                           ("Current course: Evidence Design","no_matching_excerpt"),
+                           ("Current course: МАТ 202 Evidence Design","no_matching_excerpt")):
+        source=partial.checked_partial_source(uuid4(),source_row(scope_chunks("Examples only\n"+label+"\n"+OBJECTIVE,DEADLINE)))
+        assert partial.search(source,QUERIES[0][0],"en","МАТ 201 Evidence Design")["status"]==expected
+
+
+def test_qualifier_persists_across_multiple_retained_chunks():
+    source=partial.checked_partial_source(uuid4(),source_row([
+        dict(locator="page:1,row:1",excerpt="Example only"),
+        dict(locator="page:1,row:2",excerpt="Teaching notes\nWeekly activities"),
+        dict(locator="page:1,row:3",excerpt="Methods of research\n"+OBJECTIVE),
+        dict(locator="page:3",excerpt=DEADLINE),
+    ]))
+    for q in (QUERIES[0][0],QUERIES[3][0]):
+        result=partial.search(source,q,"en","Evidence Design")
+        assert result["status"]=="no_matching_excerpt" and result["citations"]==[]
+    punctuated=partial.checked_partial_source(uuid4(),source_row(scope_chunks("Reference material (historical)\nTeaching notes",OBJECTIVE)))
+    assert partial.search(punctuated,QUERIES[0][0],"en","Evidence Design")["citations"]==[]
+
+
+def test_native_partial_identity_and_persistent_scope_hold(partial_lab,monkeypatch):
+    """Actual HTTP/native partial write, then exact local-only layout probes.
+
+    The targeted hold's page text is installed *only* in the disposable lab
+    to model valid retained OCR layouts beyond the old ±2 line window. The
+    native partial writer and earlier actual OCR/ownership lifecycle test
+    remain exercised; no application write capability or live data is used.
+    """
+    db=partial_lab;monkeypatch.delenv("VERCEL",raising=False)
+    owner,claims,course=student(db);doc,_,final=ingest(owner,claims,course,synthetic_pdf())
+    assert final["error_code"]=="document_ocr_partial"
+    app=FastAPI();app.middleware("http")(boundary)
+    app.exception_handler(HTTPException)(http_error);app.exception_handler(RequestValidationError)(validation_error)
+    app.include_router(files.router,prefix="/api/v2")
+    async def actor():verified_claims.set(claims);return owner
+    app.dependency_overrides[files.require_actor]=actor
+    client=TestClient(app)
+    base=f"/api/v2/courses/{course}/documents"
+    question=QUERIES[0][0]
+    for name,p1,p3,wanted_page in SCOPE_CASES:
+        chunks=scope_chunks(p1,p3)
+        db.execute("UPDATE smartcampus_private.partial_pdf_ocr SET chunks=%s::jsonb WHERE document_id=%s",(json.dumps(chunks),doc))
+        listing=client.get(base);assert listing.status_code==200
+        item=listing.json()["data"]["items"][0]
+        assert item["status"]=="failed" and item["partial_ocr"]["missing_pages"]==[2]
+        receipt=item["partial_ocr"]["receipt"]
+        before=snapshot(db)
+        payload={"receipt":receipt,"question":question,"locale":"en"}
+        reply=client.post(f"{base}/{doc}/partial-search",json=payload)
+        assert reply.status_code==200,(name,reply.text)
+        assert "no-store" in reply.headers["cache-control"] and reply.headers["vary"]=="Authorization"
+        result=reply.json()["data"]
+        assert result["missing_pages"]==[2] and result["complete"] is False and result["saved"] is False and result["mode"]=="local_only"
+        if wanted_page is None:
+            assert result["status"]=="no_matching_excerpt" and result["citations"]==[],name
+            # An attacker can calculate the unkeyed exact old proof from a
+            # retained page. It is still NOT a current selected safe citation.
+            idx=next(i for i,item in enumerate(chunks) if OBJECTIVE in item["excerpt"])
+            quote_start=chunks[idx]["excerpt"].index(OBJECTIVE);quote_end=quote_start+len(OBJECTIVE)
+            forged=dict(chunk_index=idx,quote_start=quote_start,quote_end=quote_end,
+                quote_sha256=partial._digest([receipt,idx,chunks[idx]["locator"],quote_start,quote_end,OBJECTIVE]))
+            opened=client.post(f"{base}/{doc}/partial-citation",json={**payload,**forged})
+            assert opened.status_code==409 and opened.json()["error"]["code"]=="partial_citation_unavailable",name
+        else:
+            assert result["status"]=="partial_excerpt" and len(result["citations"])==1,name
+            cite=result["citations"][0]
+            assert (cite["page"],cite["locator"],cite["quote"])==(wanted_page,f"page:{wanted_page}",OBJECTIVE),name
+            assert chunks[cite["chunk_index"]]["excerpt"][cite["quote_start"]:cite["quote_end"]]==OBJECTIVE
+            proof={k:cite[k] for k in ("chunk_index","quote_start","quote_end","quote_sha256")}
+            opened=client.post(f"{base}/{doc}/partial-citation",json={**payload,**proof})
+            assert opened.status_code==200 and opened.json()["data"]["citation"]==cite,name
+        assert snapshot(db)==before,name
+        print(f"{name}: {result['status']} page={wanted_page}",flush=True)
+
+    # In the same disposable project, prove exact selected Unicode code and
+    # name are accepted, while another code with the very same name is not.
+    db.execute("UPDATE courses SET title=%s WHERE id=%s",("МАТ 201 Evidence Design",course))
+    for label,expected in (("Course code/title: МАТ 201 Evidence Design","partial_excerpt"),
+                           ("Course code/title: МАТ 202 Evidence Design","no_matching_excerpt"),
+                           ("Course code/title: MATH 201 Evidence Design","no_matching_excerpt"),
+                           ("Examples only\nCurrent course: МАТ 201 Evidence Design","partial_excerpt"),
+                           ("Examples only\nCurrent course: Evidence Design","no_matching_excerpt")):
+        chunks=scope_chunks(label+"\n"+OBJECTIVE,DEADLINE)
+        db.execute("UPDATE smartcampus_private.partial_pdf_ocr SET chunks=%s::jsonb WHERE document_id=%s",(json.dumps(chunks),doc))
+        receipt=client.get(base).json()["data"]["items"][0]["partial_ocr"]["receipt"]
+        before=snapshot(db)
+        result=client.post(f"{base}/{doc}/partial-search",json={"receipt":receipt,"question":question,"locale":"en"}).json()["data"]
+        assert result["status"]==expected
+        if expected=="partial_excerpt":assert result["citations"][0]["quote"]==OBJECTIVE
+        else:assert result["citations"]==[]
+        assert snapshot(db)==before

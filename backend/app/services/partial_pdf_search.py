@@ -9,10 +9,11 @@ import json
 import re
 import time
 from uuid import UUID
+from unicodedata import normalize
 
 from .assistant import validate as v
 from .assistant.local_natural_intents import natural_intent
-from .course_overview import _matches
+from .assistant.local_focus import _code_header, _COURSE_CODE_LABEL, _TITLE_CELL, _APPENDIX
 
 _HEX = re.compile(r"[a-f0-9]{64}")
 _LOCATOR = re.compile(r"page:([1-9][0-9]{0,2})(?:,row:[1-9][0-9]{0,5})?")
@@ -122,13 +123,196 @@ _GRADE = re.compile(r"^(?:labs?|laboratory work|project|final exam|midterm|quizz
                     r"лабораторн\w* работ\w*|проект|финальн\w* экзамен|мидтерм|домашн\w* задан\w*|посещаемость|"
                     r"зертхан\w* жұмыс\w*|жоба|емтихан|қатысу)\s*[:|—–-]\s*[0-9]{1,3}(?:[.,][0-9]{1,2})?\s*%\s*[.]?$",re.I)
 _ATTENDANCE = re.compile(r"^(?:attendance (?:policy|rules|requirements)|правила посещаемости|требования к посещаемости|қатысу ережелері)\s*[:—]\s*\S",re.I)
-_VETO = re.compile(r"\b(?:example|sample|for reference only|prerequisite|previous course|other course|another course|"
-                   r"old version|cancelled|canceled|obsolete|no longer|not (?:used|required|held|tested|due)|"
-                   r"пример\w*|образец|для справки|пререквизит\w*|отмен\w*|не (?:провод\w*|сда[её]тся|применя\w*)|"
-                   r"друг\w* курс\w*|алдыңғы пән|басқа пән|үлгі|күші жой\w*|өткізілмей\w*)\b",re.I)
+_VETO = re.compile(r"\b(?:example|sample|(?:for )?reference only|(?:for )?illustration only|prerequisite|previous course|other course|another course|"
+                   r"old version|cancelled|canceled|obsolete|superseded|archived|no longer|not (?:current|used|required|held|tested|due)|"
+                   r"пример\w*|образец|для справки|справочно|устарев\w*|пререквизит\w*|отмен\w*|не (?:провод\w*|сда[её]тся|применя\w*)|"
+                   r"друг\w* курс\w*|алдыңғы пән|басқа пән|үлгі|мысал|анықтама үшін|ескі нұсқа|күші жой\w*|өткізілмей\w*)\b",re.I)
 _PRIVATE = re.compile(r"\b(?:password\w*|credential\w*|api keys?|secrets?|medical|health condition|e-?mail|phone|contact|"
                        r"парол\w*|секрет\w*|личные данные|медицин\w*|здоровь\w*|телефон\w*|почта|контакт\w*|"
                        r"құпиясөз\w*|дербес дерек\w*|денсаулық|телефон\w*|байланыс\w*)\b",re.I)
+
+
+# Partial text cannot reconstruct the complete-source identity/scope proof.
+# Recognize positive exact current-name roots and explicit competing bare
+# catalogue identities without borrowing complete-manifest authority. The
+# same title initials, a generic heading, or an unknown code do not establish
+# a root. These known ordinary numbered teaching rows/dates are not codes.
+_CURRENT_TITLE = re.compile(
+    r"^(?:(?:current|selected) (?:course|subject|discipline)(?: title| name| syllabus)?|"
+    r"(?:current|selected) syllabus|текущий силлабус|выбранный силлабус|ағымдағы силлабус|"
+    r"(?:текущ(?:ий|ая|его|ей)|выбранн(?:ый|ая|ого|ой)) (?:курс\w*|дисциплин\w*)|"
+    r"(?:осы|ағымдағы|таңдалған) (?:пән|курс)(?: атауы)?)\s*[:|–—-]\s*(?P<title>.*)$",re.I)
+_CURRENT_ROOT = re.compile(r"^(?:current (?:course|subject|discipline) syllabus|current syllabus|"
+                           r"текущий силлабус|силлабус текущего курса|ағымдағы силлабус)\s*[:.]?$",re.I)
+_EXTRA_IDENTITY_LABEL = (
+    r"subject(?: name| title)?|discipline (?:name|title)|subject of instruction|course identifier|course of study|"
+    r"(?:course|subject|discipline) code\s*(?:(?:/|,|&)|and)\s*(?:title|name)|"
+    r"код\s*(?:/|,|и)\s*название (?:курса|дисциплины|предмета)|пән коды\s*(?:/|,|мен)\s*атауы")
+_EXTRA_TITLE = re.compile(rf"^(?:{_EXTRA_IDENTITY_LABEL})\s*[:|–—-]\s*(?P<title>.*)$",re.I)
+_EXTRA_TITLE_CELL = re.compile(rf"^(?:{_EXTRA_IDENTITY_LABEL})[: ]*$",re.I)
+# A bare 'Syllabus:' remains ordinary front matter; a labeled nonempty
+# syllabus name is an explicit identity. These labels do not themselves
+# say that an example/old syllabus is the *current* course.
+_SYLLABUS_TITLE = re.compile(r"^(?:syllabus|course syllabus|силлабус|силлабус курса|пән силлабусы)"
+                             r"\s*[:|–—-]\s*(?P<title>\S.*)$",re.I)
+_NON_CODE_PREFIX = frozenset(("task tasks project projects test tests practical practicum prototype prototypes "
+    "deadline deadlines submission submissions report reports presentation presentations defense defence "
+    "assessment assessments homework coursework date dates due schedule week weeks "
+    "january february march april may june july august september october november december "
+    "jan feb mar apr jun jul aug sep sept oct nov dec "
+    "неделя недели неделе недель курс курсы глава раздел модуль урок занятие занятия семинар семинары "
+    "лекция лекции лаборатория лабораторная задание задания задача задачи проект проекты прототип прототипы "
+    "тест тесты экзамен отчет отчёт презентация защита дедлайн сроки срок дата даты оценка баллы "
+    "январь января февраль февраля март марта апрель апреля май мая июнь июня июль июля август августа "
+    "сентябрь сентября октябрь октября ноябрь ноября декабрь декабря "
+    "апта аптаның аптада сабақ сабақтар дәріс семинар бөлім тарау модуль тапсырма жоба жобаны прототип "
+    "мерзім мерзімі емтихан күн күні балл ұпай қаңтар қаңтарда ақпан ақпанда наурыз наурызда сәуір сәуірде "
+    "мамыр мамырда маусым маусымда шілде шілдеде тамыз тамызда қыркүйек қыркүйекте қазан қазанда қараша қарашада желтоқсан желтоқсанда").split())
+# The shared complete-source helper recognises ASCII course codes up to four
+# digits. Preserve its assessment-row exclusions for those same shapes; only
+# handle non-ASCII letter codes or five-digit codes in this partial veto.
+_EXTENDED_CODE = re.compile(r"^(?P<prefix>[^\W\d_]{2,10})[ \t|-]*(?P<num>[0-9]{2,5})(?P<suffix>[^\W\d_]?)"
+                            r"(?:\s*(?:[|:–—-]\s*|\s+)(?P<title>[^\r\n]{1,100}))?$",re.I)
+# Finite explicit heading forms rather than fuzzy matching. A plural or
+# multilingual reference heading is just as qualifying as 'Example only'.
+_QUALIFIER_HEADING = re.compile(
+    r"^(?:examples?(?: only| for reference| for illustration)?|samples?(?: only| for reference)?|"
+    r"for reference(?: only)?|reference materials?|historical syllabus|old syllabus|archived syllabus|"
+    r"prerequisites?|previous courses?|prior courses?|previous semester|"
+    r"примеры?|образец|образцы|для справки|справочн(?:ый материал|ые материалы)|исторический силлабус|старый силлабус|"
+    r"пререквизиты?|предыдущи(?:й курс|е курсы)|прошлый курс|предыдущий семестр|"
+    r"мысал|мысалдар|үлгі|үлгілер|анықтама үшін|анықтамалық материал(?:дар)?|тарихи силлабус|ескі силлабус|"
+    r"пререквизит(?:тер)?|алдыңғы пән|алдыңғы курс|өткен пән|өткен курс|өткен семестр)"
+    r"\s*(?:$|[:.|–—(;-])",re.I)
+
+
+def _name_key(text):
+    return " ".join(normalize("NFKC",text).casefold().split())
+
+
+def _partial_code(text):
+    text=normalize("NFKC",text).strip()
+    parsed=_code_header(text)
+    if parsed is None and (match:=_EXTENDED_CODE.fullmatch(text)):
+        prefix=match["prefix"]
+        if not prefix.isascii() or not match["suffix"].isascii() or len(match["num"])==5:
+            parsed=(prefix.casefold()+match["num"]+match["suffix"].casefold(),
+                    _name_key(match["title"] or ""))
+    if parsed is None:return None
+    prefix=re.match(r"^[^\W\d_]+",parsed[0])
+    if prefix and (prefix[0] in _NON_CODE_PREFIX or _DUE.search(prefix[0]) or any(p.fullmatch(prefix[0]) for p in _ROLE.values())):
+        return None
+    return parsed
+
+
+def _qualifying_line(line):
+    return bool(_VETO.search(line) or _APPENDIX.match(line) or _QUALIFIER_HEADING.match(line))
+
+
+def _scope_lines(lines, course_title, alive):
+    """Identify explicit foreign roots and quarantine qualified sections.
+
+    Retained gaps are not new roots. A qualifier persists until a positively
+    named *current* syllabus root on retained text, not merely any following
+    heading or a same-title example. The original unqualified p1/p3 literal
+    path remains partial: no claim on the unseen context/pages. A competing
+    course identity is a source-wide veto, including one discovered later.
+    """
+    if type(course_title) is not str or not course_title.strip():return None
+    target_name=_name_key(course_title)
+    target_code=None
+    if selected:=_partial_code(course_title.strip()):
+        target_code,name=selected
+        target_name=_name_key(name)
+        if not target_name:return None  # code only cannot prove a named root
+    known_code=target_code
+    blocked=False;epoch=0;current_marker_page=None;consumed=set();qualified=[]
+
+    def exact_name(name):
+        # Unlike general overview alias matching, an initialism or substring
+        # is ambiguous here and cannot re-establish scope after a qualifier.
+        return bool(name and _name_key(name)==target_name)
+
+    for i,(page,index,start,line) in enumerate(lines):
+        if not alive():return None
+        if i in consumed:
+            qualified.append((page,index,start,line,epoch,False));continue
+        # A qualifier/root marker on an earlier physical page does not imply
+        # an unseen continuation. Only blocked state survives missing gaps.
+        if current_marker_page is not None and page!=current_marker_page:
+            current_marker_page=None
+        bad=_qualifying_line(line)
+        if bad:
+            blocked=True;current_marker_page=None
+        if _CURRENT_ROOT.fullmatch(line) and not bad:
+            current_marker_page=page
+            qualified.append((page,index,start,line,epoch,False));continue
+        named_current=_CURRENT_TITLE.fullmatch(line)
+        title=named_current or v._LOCAL_OVERVIEW_TITLE.fullmatch(line) or _EXTRA_TITLE.fullmatch(line) or _SYLLABUS_TITLE.fullmatch(line)
+        label=_COURSE_CODE_LABEL.fullmatch(line)
+        root=False;name=None;code=None
+        if title:
+            name=title["title"]
+            if not name:return None
+            if parsed:=_partial_code(name):code,name=parsed
+            if not name or not exact_name(name):return None
+            root=True
+        elif _TITLE_CELL.fullmatch(line) or _EXTRA_TITLE_CELL.fullmatch(line):
+            # An unfinished explicit title label is not a generic teaching
+            # heading. Do not guess the identity from later/gapped prose.
+            return None
+        elif current_marker_page==page and exact_name(line):
+            # Adjacent bare exact full name after an explicit current-syllabus
+            # root marker, on the same retained page, is positive identity.
+            root=True
+        elif label:
+            value=label["value"]
+            if not value:return None
+            parsed=_partial_code(value)
+            if parsed is None:return None
+            code,name=parsed
+        else:
+            parsed=_partial_code(line)
+            if parsed:code,name=parsed
+        if code:
+            if known_code is not None and code!=known_code:return None
+            if name:
+                if not exact_name(name):return None
+                root=True
+            elif i+1<len(lines) and lines[i+1][0]==page:
+                # A split code + exact title is one same-page identity. Do
+                # not infer it across a failed/missing page. The following
+                # generic heading is not a title and cannot repair an unknown
+                # code. A known selected code alone is not a named root.
+                following=lines[i+1][3]
+                named=_CURRENT_TITLE.fullmatch(following) or v._LOCAL_OVERVIEW_TITLE.fullmatch(following) or _EXTRA_TITLE.fullmatch(following) or _SYLLABUS_TITLE.fullmatch(following)
+                next_name=named["title"] if named else following
+                if exact_name(next_name) and not _qualifying_line(following):
+                    root=True
+                    # Explicit current label on the next line must be allowed
+                    # to execute normally so it alone can clear quarantine.
+                    if named is None:consumed.add(i+1)
+            if not root:return None  # code-only/ambiguous title: no inferred identity
+            known_code=code
+        if root:
+            # A title inside an example may itself be the example's title.
+            # After a qualifier, only an explicit current-named title or a
+            # same-retained-page current-syllabus marker + exact named title
+            # clears quarantine. No ordinary objective/section/page reset.
+            if (blocked and not bad and (named_current or current_marker_page==page)
+                    and (known_code is None or code==known_code)):
+                # If the selected/source identity includes a known code, a
+                # same-name label alone is still ambiguous after quarantine.
+                blocked=False;epoch+=1
+            if current_marker_page is not None:current_marker_page=None
+            qualified.append((page,index,start,line,epoch,False));continue
+        if code or label:
+            qualified.append((page,index,start,line,epoch,False));continue
+        # A current-syllabus marker requires its immediately following
+        # exact named title, not an unrelated passage followed much later.
+        current_marker_page=None
+        qualified.append((page,index,start,line,epoch,not blocked))
+    return qualified
 
 
 def _roles(text):
@@ -209,32 +393,32 @@ def search(source,question,locale,course_title):
     end_at=time.monotonic()+_MAX_SECONDS
     # A retained source containing an active instruction, explicit competing
     # course identity or stale scope is not a safe basis for local matching.
-    titles=set()
+    def alive():return time.monotonic()<end_at
     lines=[]
     for index,(locator,text) in enumerate(source.chunks):
-        if time.monotonic()>=end_at:return _result(source,locale,"search_limited")
+        if not alive():return _result(source,locale,"search_limited")
         if v.known_prompt_directive(text):return _result(source,locale,"no_matching_excerpt")
         for m in re.finditer(r"[^\r\n]+",text):
+            if not alive():return _result(source,locale,"search_limited")
             raw=m[0];line=raw.strip()
             if not line:continue
-            if title:=v._LOCAL_OVERVIEW_TITLE.fullmatch(" ".join(line.casefold().split())):
-                if not title["title"] or not _matches(title["title"],course_title):
-                    return _result(source,locale,"no_matching_excerpt")
-                titles.add(title["title"])
-            if len(titles)>1:return _result(source,locale,"no_matching_excerpt")
             if v._LOCAL_OVERVIEW_ALTERNATE_COURSE.search(line) or v._LOCAL_OVERVIEW_OTHER_SYLLABUS.search(line):
                 return _result(source,locale,"no_matching_excerpt")
             start=m.start()+len(raw)-len(raw.lstrip())
             lines.append((int(_LOCATOR.fullmatch(locator)[1]),index,start,line))
+    scoped=_scope_lines(lines,course_title,alive)
+    if not alive():return _result(source,locale,"search_limited")
+    if scoped is None:return _result(source,locale,"no_matching_excerpt")
     kind,role=lookup; citations=[]; seen=set()
-    for i,(page,index,start,line) in enumerate(lines):
-        if time.monotonic()>=end_at:return _result(source,locale,"search_limited")
-        if not _safe_line(line) or not _relevant(line,kind,role):continue
-        # A separate statement on a missing page cannot be represented. On
-        # a retained page, never trim a neighboring cancellation, example
-        # or foreign/stale qualifier to make a line appear authoritative.
-        context=" ".join(x[3] for x in lines[max(0,i-2):i+3] if x[0]==page)
-        if _VETO.search(context):continue
+    for i,(page,index,start,line,epoch,allowed) in enumerate(scoped):
+        if not alive():return _result(source,locale,"search_limited")
+        if not allowed or not _safe_line(line) or not _relevant(line,kind,role):continue
+        # Never trim a nearby cancellation or qualifier in the same current
+        # segment. Only a positively re-established named current root can
+        # separate its context from an earlier quarantined example. A missing
+        # page or arbitrary intervening lines cannot reset the epoch.
+        context=" ".join(x[3] for x in scoped[max(0,i-2):i+3] if x[0]==page and x[4]==epoch)
+        if _VETO.search(context) or any(_qualifying_line(x[3]) for x in scoped[max(0,i-2):i+3] if x[0]==page and x[4]==epoch):continue
         if line in seen:continue
         seen.add(line)
         citations.append(_proof(source,index,start,start+len(line)))

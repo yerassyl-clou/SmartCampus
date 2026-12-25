@@ -52,6 +52,22 @@ first-party partial OCR evidence retrieval, **not AI or Ready source support**.
   calculated grade, or claim about unavailable pages. Foreign course,
   prompt directive, unrelated question, compound/unsupported scope, malformed
   coverage and unsafe/cancelled/example-qualified evidence are withheld.
+  **#144 HOLD correction:** bare catalogue identities (including Unicode
+  Cyrillic/Kazakh codes and a split same-page code/title), and explicit
+  syllabus or code/title labels must match the selected exact name and
+  consistent code. Explicit competing, unknown code-only, incomplete or
+  ambiguous identities deny the whole selected source; an initialism is
+  insufficient. Example/reference/appendix/stale/uncertain scope, including
+  finite plural/multilingual reference and prerequisite headings, is
+  quarantined across all following retained lines/chunks and missing-page
+  gaps. Even a partial `Prerequisites: None` heading is not a root. Generic
+  headings or a same-name example title cannot reset it. Only a positively
+  named exact current-course root, or adjacent current-syllabus marker and
+  exact title on one retained page, can re-establish a current segment;
+  when a code is known, the positive reset also requires that exact code.
+  Existing nearby-qualifier veto remains within that segment.
+  Unqualified retained p1/p3 excerpts still work but remain partial; the
+  absent p2 neither supplies evidence nor silently reopens scope.
   Bounded scan ≤256 KiB / 350 ms; when too large/slow, return
   `search_limited`, never a half-scanned answer. Question grammar recognizes
   RU/EN/KK independently of the UI locale. No fallback to Auto, ordinary chat
@@ -203,15 +219,32 @@ is allowed from this local-only lane.
 - Existing `SMARTCAMPUS_POSTGRES_TEST=1` Unix-domain fixture is used in CI.
   Explicit `SMARTCAMPUS_PARTIAL_TCP_TEST=1` creates a new private 127.0.0.1
   PostgreSQL cluster with random SCRAM, verified exact data directory and
-  loopback address, no external DSN/key. Test-only CI addition appends this
-  suite to the existing closed-stage fixture test list; review this one
-  shared workflow hunk independently when combining with other branches.
-- Observed local evidence: **20/20** focused Python cases including the
-  actual native PG17.12 endpoint/lifecycle test. Broader partial OCR,
-  ingestion, source proof and Auto/natural regression run: **193 passed,
-  55 skipped** (the unchanged older Auto/natural native fixture explicitly
-  needs `SMARTCAMPUS_CHAT_TEST=1` with local PostgreSQL 16, not exercised
-  here). The new native test ran, not skipped. Reproducible focused command:
+  loopback address, no external DSN/key. Test-only CI addition is an
+  unconditional dedicated closed-stage step adjacent to the existing native
+  fixture step: the entire module must produce exactly 71 distinct passing
+  JUnit cases, including both real native endpoint tests and the named HOLD
+  regressions, with no skips/failures/errors. It uses the existing Unix lab
+  with `SMARTCAMPUS_POSTGRES_TEST=1` and checks PostgreSQL is installed.
+  No later provider/local-recovery workflow hunk is changed; independently
+  review this shared workflow delta when combining with other branches.
+- #144 earlier head `0cfe64c9aff2de5eee5fd95ec788bb79017b5ff3` reproduced
+  three false-positive responses (HTTP 200 `partial_excerpt` on bare foreign
+  code + objective, distant `Example only` + objective, and an example on p1
+  leaking into p3 across missing p2) on actual local native routes. This
+  correction checks those three plus Cyrillic/Kazakh and labeled identities,
+  ambiguous title/code, cross-gap split, competing later root, all additional
+  plural/multilingual reference, historical and prerequisite headings,
+  exact coded/current named positive recovery,
+  genuine p1/p3 and exact formerly forgeable citation denial. After patch:
+  all three held cases `200 no_matching_excerpt` and empty citations;
+  same-receipt forged exact line re-open `409 partial_citation_unavailable`.
+  Both native tests ran on fresh disposable PG17.12, with exact read-only
+  snapshots. **71/71** focused cases, no skips; **147 passed**, no skips,
+  including existing partial OCR/ingestion/percentage-quality regressions.
+  The prior broader source-proof and Auto/natural regression run was
+  **193 passed, 55 skipped** (unchanged older Auto/natural native fixture
+  needs local PostgreSQL 16; not a claim that those native cases ran here).
+  Reproducible focused command:
   `SMARTCAMPUS_PARTIAL_TCP_TEST=1 python -m pytest -q backend/tests/test_partial_pdf_search.py`
   with local PG binaries on PATH. The native test never uses a hosted DSN.
 - Installed migration/grants, real managed Auth/hosted environment, UI
