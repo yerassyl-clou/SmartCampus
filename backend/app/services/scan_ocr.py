@@ -9,8 +9,14 @@ import tesserocr as tess
 MODELS = str(Path(__file__).with_name("tessdata"))
 MAX_CELLS = 160
 # This gate covers OCR percentages only, never native PDF or DOCX text.
-PERCENT = re.compile(r"(?<![\d.,])\d{1,3}(?:[.,]\d+)?\s*[%％]")
+_NUMBER = r"\d{1,3}(?:[.,]\d+)?"
+_DASH = r"[-–—−]"
+PERCENT = re.compile(rf"(?<![\d.,]){_NUMBER}\s*[%％]")
+_RANGE = rf"{_NUMBER}(?:\s*[%％])?\s*{_DASH}\s*{_NUMBER}\s*[%％]"
+_PERCENT_EXPRESSION = re.compile(rf"(?<![\d.,])(?:(?P<range>{_RANGE})|{_NUMBER}\s*[%％])")
+_DASH_EQUIVALENTS = str.maketrans("–—−", "---")
 MAX_PERCENT_CHECKS = 8
+MAX_PERCENT_RESCUES = 4
 
 
 class UncertainPercentage(Exception):
@@ -20,6 +26,78 @@ class UncertainPercentage(Exception):
 def canonical(value):
     return "".join(value.split()).replace("％", "%").replace(",", ".")
 
+
+
+def percentage_key(value):
+    """Canonical typography only. Never join digits across OCR words."""
+    match = _PERCENT_EXPRESSION.fullmatch(value.strip())
+    if not match:
+        return None
+    result = canonical(match[0]).translate(_DASH_EQUIVALENTS)
+    return result.replace("%-", "-") if match["range"] else result
+
+
+def same_baseline(left, right):
+    if left is None or right is None:
+        return False
+    a = left[3] - left[1]
+    b = right[3] - right[1]
+    if min(a, b) <= 0:
+        return False
+    overlap = min(left[3], right[3]) - max(left[1], right[1])
+    # Dashes and percent marks can have short boxes centered in a line.
+    return overlap * 2 >= min(a, b) and abs((left[1] + left[3]) - (right[1] + right[3])) <= max(a, b)
+
+
+def split_digit_risk(joined, spans, match, index):
+    """Detect a closely adjacent number which OCR may have split off.
+
+    Adjacent numbers in different table columns or lines are not joined.
+    A close same-baseline fragment is ambiguous, not a repaired percentage.
+    """
+    if not index or match.start() != spans[index][0]:
+        return False
+    a, b, previous, _ = spans[index - 1]
+    current = spans[index][2]
+    if not re.search(r"(?:^|[-–—−])\d+(?:[.,]\d*)?$", joined[a:b]) or not same_baseline(previous, current):
+        return False
+    gap = current[0] - previous[2]
+    height = min(previous[3] - previous[1], current[3] - current[1])
+    # Any horizontal intersection of two same-line numeric fragments is
+    # ambiguous, even if an OCR word's box overlaps by several digits.
+    overlaps = max(previous[0], current[0]) < min(previous[2], current[2])
+    return overlaps or 0 <= gap <= max(4, height // 2)
+
+
+def contiguous_range(boxes):
+    """Require adjacent, left-to-right word geometry for one range."""
+    if any(box is None or box[2] <= box[0] or box[3] <= box[1] for box in boxes):
+        return False
+    for previous, current in zip(boxes, boxes[1:]):
+        if (not same_baseline(boxes[0], current) or current[0] < previous[0]
+                or current[2] < previous[2]):
+            return False
+        height = max(previous[3] - previous[1], current[3] - current[1])
+        gap = current[0] - previous[2]
+        if not -max(2, height // 4) <= gap <= max(4, height):
+            return False
+    return True
+
+
+def attached_decimal(text, start, end, *, left_limit=0, right_limit=None):
+    """Detect unmapped numeric suffix/prefix in a single lexical unit."""
+    if right_limit is None:
+        right_limit = len(text)
+    left, right = start, end
+    # Labels and parentheses delimit fields; a dash, decimal point or
+    # unrecognized OCR glyph does not settle the missing numeric context.
+    def boundary(char):
+        return char.isspace() or char in ":;()[]{}"
+    while left > left_limit and not boundary(text[left - 1]):
+        left -= 1
+    while right < right_limit and not boundary(text[right]):
+        right += 1
+    return any(c.isdecimal() for c in text[left:start] + text[end:right])
 
 EMAIL = re.compile(r"[\w.+-]+@[\w.-]+\.[A-Za-z]{2,}")
 
@@ -120,11 +198,11 @@ class Recognizer:
         return self.alternate
 
     @staticmethod
-    def capture(api, image, mode):
+    def capture(api, image, mode, *, dpi=216, timeout=12000):
         api.SetPageSegMode(mode)
         api.SetImage(image)
-        api.SetSourceResolution(216)
-        if not api.Recognize(timeout=12000):
+        api.SetSourceResolution(dpi)
+        if not api.Recognize(timeout=timeout):
             raise RuntimeError("recognition timeout")
         return api.GetUTF8Text().strip(), api.MeanTextConf()
 
@@ -156,9 +234,44 @@ class Recognizer:
                 api, text = self.multilingual(), " ".join(other.split())
         return self.check_percentages(api, padded, text)
 
+    def numeric_rescue(self, api, image, box, previous, following):
+        """Reread one full numeric expression with a tightly bounded crop."""
+        if self.remaining_percent_rescues <= 0:
+            raise UncertainPercentage
+        self.remaining_percent_rescues -= 1
+        l, t, r, b = box
+        height = b - t
+        left = max(0, l - (height * 3 // 10))
+        right = min(image.width, r + max(3, height // 3))
+        if previous and previous[2] <= l and same_baseline(previous, box):
+            left = min(l, max(left, previous[2] + 1))
+        if following and following[0] >= r and same_baseline(following, box):
+            right = max(r, min(right, following[0] - 1))
+        margin = max(2, height // 5)
+        crop = image.crop((left, max(0, t - margin), right, min(image.height, b + margin)))
+        large = crop.resize((crop.width * 3, crop.height * 3), Image.Resampling.LANCZOS)
+        gray = ImageOps.autocontrast(large)
+        samples = (
+            (gray, tess.PSM.SINGLE_LINE),
+            (gray, tess.PSM.RAW_LINE),
+            (large.point(lambda n: 255 if n > 215 else 0), tess.PSM.SINGLE_WORD),
+        )
+        results = []
+        for sample, mode in samples:
+            try:
+                reading, confidence = self.capture(api, ImageOps.expand(sample, 20, fill=255), mode,
+                                                   dpi=300, timeout=1800)
+            except RuntimeError as exc:
+                # A targeted crop did not produce evidence. Keep it a
+                # recoverable page-local uncertainty in partial mode.
+                raise UncertainPercentage from exc
+            results.append((percentage_key(reading), confidence))
+        return results
+
     def check_percentages(self, api, image, text):
-        """Do not publish a doubtful digit. Re-reads corroborate, never repair."""
-        numbers = [canonical(m[0]) for m in PERCENT.finditer(text)]
+        """Keep source text unless full numeric evidence proves a bounded range reread."""
+        textual = list(_PERCENT_EXPRESSION.finditer(text))
+        numbers = [percentage_key(m[0]) for m in textual]
         if not numbers:
             return text
         if self.low_resolution:
@@ -174,8 +287,8 @@ class Recognizer:
                 words.append((word, item.BoundingBox(tess.RIL.WORD), item.Confidence(tess.RIL.WORD)))
         # Preserve positions: repeated values, and 4% vs 64%, are distinct.
         joined = " ".join(word for word, _, _ in words)
-        matches = list(PERCENT.finditer(joined))
-        if numbers != [canonical(m[0]) for m in matches]:
+        matches = list(_PERCENT_EXPRESSION.finditer(joined))
+        if numbers != [percentage_key(m[0]) for m in matches]:
             raise UncertainPercentage
         spans = []
         cursor = 0
@@ -183,24 +296,44 @@ class Recognizer:
             spans.append((cursor, cursor + len(word), box, score))
             cursor += len(word) + 1
         j = 0
-        for match, value in zip(matches, numbers):
+        replacements = []
+        for origin, match, value in zip(textual, matches, numbers):
             while j < len(spans) and spans[j][1] <= match.start():
                 j += 1
             k = j
             while k < len(spans) and spans[k][0] < match.end():
                 k += 1
             involved = spans[j:k]
+            if not involved or split_digit_risk(joined, spans, match, j):
+                raise UncertainPercentage
+            # Do not trust a suffix of a damaged OCR word, e.g. the "79%"
+            # portion of "75X79%" or a split range endpoint.
+            if (attached_decimal(joined, match.start(), match.end(), left_limit=spans[j][0],
+                                 right_limit=spans[k - 1][1])
+                    or attached_decimal(text, origin.start(), origin.end())):
+                raise UncertainPercentage
+            is_range = match["range"] is not None
+            # The lexical match uses OCR-text whitespace; it alone does not
+            # prove that two different table columns form a range.
+            if is_range and len(involved) > 1 and not contiguous_range([w[2] for w in involved]):
+                raise UncertainPercentage
+            primary_score = min(w[3] for w in involved)
             # A dropped tens digit can yield a confident, plausible 4%.
-            if min(w[3] for w in involved) >= 85 and len(value[:-1]) != 1:
+            # A range's terminal number never stands for both endpoints.
+            if (primary_score >= (90 if is_range else 85)
+                    and len(value[:-1]) != 1
+                    and (not is_range or all(same_baseline(involved[0][2], w[2]) for w in involved))):
                 continue
             if self.remaining_checks <= 0 or any(w[2] is None for w in involved):
                 raise UncertainPercentage
             self.remaining_checks -= 1
+            if any(not same_baseline(involved[0][2], w[2]) for w in involved[1:]):
+                raise UncertainPercentage
             l = min(w[2][0] for w in involved)
             t = min(w[2][1] for w in involved)
             r = max(w[2][2] for w in involved)
             b = max(w[2][3] for w in involved)
-            if not 0 < r - l <= 220 or not 0 < b - t <= 120:
+            if not 0 < r - l <= (380 if is_range else 220) or not 0 < b - t <= 120:
                 raise UncertainPercentage
             # Leave space for a missing glyph. A tight rectangle starting at
             # the 4 cannot tell us whether there was a preceding 6.
@@ -212,26 +345,55 @@ class Recognizer:
                 left = max(left, previous[2] + 1)
             region = image.crop((min(left, l), max(0, t - 4),
                                  min(image.width, r + 4), min(image.height, b + 4)))
-            reread_scores = []
+            rereads = []
             for factor, threshold in ((1, 150), (2, 200)):
                 sample = region.resize((region.width * factor, region.height * factor),
                                        Image.Resampling.LANCZOS)
                 sample = ImageOps.expand(sample.point(lambda n: 255 if n > threshold else 0), 16, fill=255)
                 reading, confidence = self.capture(api, sample, tess.PSM.SINGLE_LINE)
-                if canonical(reading) != value:
-                    raise UncertainPercentage
-                reread_scores.append(confidence)
-            # Isolated digits score lower than the same word in context.
-            # Require all three readings to agree, and at least two high
-            # confidences; two low-scoring guesses are not corroboration.
-            scores = sorted([min(w[3] for w in involved), *reread_scores])
-            if scores[0] < 40 or scores[1] < 80:
+                rereads.append((percentage_key(reading), confidence))
+            scores = sorted([primary_score, *(c for _, c in rereads)])
+            if all(v == value for v, _ in rereads) and scores[0] >= 40 and scores[1] >= 80:
+                continue
+            # A one-digit singleton may be the trailing digit of a lost tens
+            # value: keep the original strict gate, including failed
+            # rereads. Never rescue an observed "4%" against "64%".
+            if primary_score < 40 or (not is_range and len(value[:-1]) == 1):
                 raise UncertainPercentage
+            following = spans[k][2] if k < len(spans) else None
+            rescue = self.numeric_rescue(api, image, (l, t, r, b), previous, following)
+            gray, raw, binary = rescue
+            alternate = gray[0]
+            if any(v is not None and v != alternate and c >= 75 for v, c in (*rereads, *rescue)):
+                raise UncertainPercentage
+            if (alternate == value and gray[1] >= 80 and primary_score >= 80 and binary[1] >= 40
+                    and all(v == value for v, _ in (*rereads, *rescue))):
+                # Same exact text from every reread; confidence alone was
+                # inadequate. Do not rescue a contradictory numeric value.
+                continue
+            # An alternate value is allowed only when three differently processed
+            # readings read one complete, aligned range. Do not
+            # infer a grade, reconstruct a missing digit, or change a unit.
+            if (not is_range or len(involved) != 1 or primary_score >= 75
+                    or gray[1] < 92 or raw[1] < 65 or binary[1] < 40 or len({gray[0], raw[0], binary[0]}) != 1
+                    or not any(v == alternate and c >= 40 for v, c in rereads)
+                    or not re.fullmatch(r"\d{1,3}-\d{1,3}%", alternate or "")
+                    or not re.fullmatch(r"\d{1,3}-\d{1,3}%", value)
+                    or len(value) != len(alternate)
+                    or sum(a != b for a, b in zip(value, alternate)) != 1):
+                raise UncertainPercentage
+            pos, = [i for i, (a, b) in enumerate(zip(value, alternate)) if a != b]
+            original_digits = [m.start() for m in re.finditer(r"\d", origin[0])]
+            original_offset = original_digits[sum(c.isdecimal() for c in value[:pos])]
+            replacements.append((origin.start() + original_offset, alternate[pos]))
+        for offset, digit in reversed(replacements):
+            text = text[:offset] + digit + text[offset + 1:]
         return text
 
     def read(self, image, locator, *, low_resolution=False):
         self.low_resolution = low_resolution
         self.remaining_checks = MAX_PERCENT_CHECKS
+        self.remaining_percent_rescues = MAX_PERCENT_RESCUES
         if image.getextrema()[0] > 235:
             return
         image = deskew(image)

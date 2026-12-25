@@ -234,3 +234,31 @@ test('Auto tombstone accepts only redacted, previously metered deletion without 
     {...missing,budget:'unknown'},{...missing,route:'local'},{...missing,next_action:'check_status'},
     {...missing,error_code:'auto_busy'},{...missing,state:'generating'}]) assert.throws(()=>autoTurnRow(wrong))
 })
+
+test('CF overview keeps the old wire enum, exact durable warning, and no unverified citations',()=>{
+  for(const [locale,draft] of [
+    ['en','Terms the AI matched to the text (not confirmed as course content): prototyping.'],['ru','Термины, которые ИИ сопоставил с текстом (не подтверждены как содержание курса): прототипирование.'],['kk','ЖИ мәтінмен сәйкестендірген терминдер (пән мазмұны ретінде расталмаған): прототиптеу.'],
+  ]) {
+    const warning=assistantLabel(locale,'draftWarning')
+    const row={id,role:'assistant',locale,kind:'insufficient',citations:[],outcome:'missing',
+      provider:'cloudflare',model:'@cf/zai-org/glm-4.7-flash',text:warning+'\n'+draft}
+    const m=messageRow(row)
+    assert.deepEqual(m.citations,[])
+    assert.equal(m.text,row.text)
+    assert.equal(m.assistant.outcome,'unverified')
+    assert.ok(assistantLabel(locale,'outcome_unverified'))
+    for (const invalid of [
+      {...row,provider:'gemini',model:'gemini-3.1-flash-lite'},
+      {...row,model:'some-model'},
+      {...row,outcome:'social'},
+      {...row,outcome:'unverified',text:draft},
+      {...row,text:warning+'\n '},
+      {...row,locale:locale==='en'?'ru':'en'},
+      {...row,outcome:'grounded',kind:'grounded',citations:[{document_id:id,chunk_id:id,page_or_section:'page:1',quote:'Evidence.'}]},
+    ]) assert.throws(()=>messageRow(invalid))
+    assert.equal(messageRow({...row,text:'The information was not found.'}).assistant.outcome,'missing')
+    const withoutMetadata=messageRow({...row,provider:undefined,model:undefined,outcome:undefined})
+    assert.equal(withoutMetadata.text,row.text)
+    assert.equal(withoutMetadata.assistant,undefined)
+  }
+})

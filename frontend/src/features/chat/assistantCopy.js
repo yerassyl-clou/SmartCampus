@@ -83,6 +83,8 @@ const copy = {
   explanation:['AI explanation','Объяснение ИИ','ЖИ түсіндірмесі'],
   technical:['Technical error. Your question is still in the editor.','Техническая ошибка. Вопрос остался в поле ввода.','Техникалық қате. Сұрақ енгізу өрісінде сақталды.'],
   details:['AI service and model','Сервис и модель ИИ','ЖИ қызметі мен моделі'],
+  draftWarning:['Unverified AI overview. SmartCampus could not match the citations to this syllabus. Check the original before relying on this summary.','Непроверенный обзор ИИ. SmartCampus не смог сопоставить цитаты с этим силлабусом. Сверьте обзор с оригиналом.','Тексерілмеген ЖИ шолуы. SmartCampus дәйексөздерді осы силлабустан растай алмады. Шолуды түпнұсқамен салыстырыңыз.'],
+  outcome_unverified:['AI overview · citations not verified','Обзор ИИ · цитаты не подтверждены','ЖИ шолуы · дәйексөздер расталмаған'],
   outcome_grounded:['Supported by the syllabus','Подтверждено силлабусом','Силлабуспен расталған'],
   outcome_partial:['Partially supported by the syllabus','Подтверждено силлабусом частично','Силлабуспен ішінара расталған'],
   outcome_conflict:['Conflicting information in the syllabus','В силлабусе есть противоречия','Силлабуста қайшы мәліметтер бар'],
@@ -92,7 +94,7 @@ const copy = {
   sharing:['Document, recipients and privacy','Документ, получатели и конфиденциальность','Құжат, алушылар және құпиялылық'],
   dispatch:['Question and full selected syllabus →','Вопрос и весь текст выбранного силлабуса →','Сұрақ пен таңдалған силлабустың толық мәтіні →'],
   chosenSend:['Question and full recognized text will be sent for: {document}.','Вопрос и весь распознанный текст будут переданы для: {document}.','Сұрақ пен толық танылған мәтін мына құжат үшін жіберіледі: {document}.'],
-  noFact:['Answer based only on evidence in the syllabus. Missing or conflicting information is reported separately.','Ответ опирается на сведения из силлабуса. О пропусках и противоречиях он сообщит отдельно.','Жауап силлабустағы деректерге сүйенеді. Жетпейтін не қайшы ақпарат бөлек көрсетіледі.'],
+  noFact:['Verified facts have citations. If we cannot verify an AI topic overview, we label it and show no source links.','Подтверждённые факты сопровождаются цитатами. Если обзор тем от ИИ не удалось проверить, он будет помечен и показан без ссылок.','Расталған деректер дәйексөздермен көрсетіледі. ЖИ шолуы тексерілмесе, ол бөлек белгіленіп, сілтемесіз беріледі.'],
 }
 
 export const assistantLabel = (locale,key) => copy[key]?.[({en:0,ru:1,kk:2})[locale] ?? 0] ?? ''

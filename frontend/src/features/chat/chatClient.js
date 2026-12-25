@@ -1,3 +1,4 @@
+import {assistantLabel} from './assistantCopy.js'
 const uuidPattern = /^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/i
 const locales = new Set(['en', 'ru', 'kk'])
 const publicGroqHelp = new Map([
@@ -90,9 +91,23 @@ const textValue = (value, max) => typeof value === 'string' && value.trim() && [
 
 const sourcedAssistantOutcomes = new Set(['grounded','partial','conflict'])
 const unsourcedAssistantOutcomes = new Set(['missing','clarify','social'])
+const draftWarnings = new Map([...locales].map(locale => [locale, assistantLabel(locale,'draftWarning')+'\n']))
 
 function assistantHistoryMetadata(value) {
   const {provider, model, outcome, kind} = value
+  // Use the existing durable 'missing' wire value so both mixed-version
+  // readers and the previous backend can read/replay saved messages.
+  // A text prefix by itself must never manufacture AI provider metadata.
+  if (outcome === 'unverified') throw new ChatApiError()
+  const warning = draftWarnings.get(value.locale)
+  if ([...draftWarnings.values()].some(prefix => value.text.startsWith(prefix))) {
+    if (!(value.text.startsWith(warning) && value.text.slice(warning.length).trim()) ||
+        kind !== 'insufficient' || value.citations.length !== 0) throw new ChatApiError()
+    if (provider == null && model == null && outcome == null) return null
+    if (provider !== 'cloudflare' || !assistantProviders.cloudflare.has(model) || outcome !== 'missing')
+      throw new ChatApiError()
+    return {provider, model, outcome:'unverified'}
+  }
   const outcomes = kind === 'grounded' ? sourcedAssistantOutcomes :
     kind === 'insufficient' ? unsourcedAssistantOutcomes : null
   return typeof provider === 'string' && Object.hasOwn(assistantProviders, provider) &&

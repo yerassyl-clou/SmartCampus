@@ -13,6 +13,9 @@ begin
     revoke all on smartcampus_private.assistant_release_evidence from smartcampus_workspace_api;
     grant execute on function smartcampus_private.assistant_read_attestation(text) to smartcampus_workspace_api;
   end if;
+  if to_regprocedure('smartcampus_private.configure_partial_pdf_ocr_grants()') is not null then
+    perform smartcampus_private.configure_partial_pdf_ocr_grants();
+  end if;
 end
 $assistant$;
 select smartcampus_private.configure_assistant_api_grants();

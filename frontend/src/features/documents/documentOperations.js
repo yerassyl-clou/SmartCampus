@@ -47,6 +47,10 @@ export function documentOperations({ call, uuid, pagination, invalidInput }) {
       const query = chunkId === undefined ? '' : '?chunk_id=' + uuid(chunkId)
       return call('GET', documentPath(id) + '/source' + query, { signal })
     },
+    async getPartialDocumentSource(id, { signal, offset = 0 } = {}) {
+      if (!Number.isSafeInteger(offset) || offset < 0 || offset > 499) throw invalidInput()
+      return call('GET', documentPath(id) + '/partial-source?offset=' + offset, { signal })
+    },
     async listCandidates(courseId, options = {}) {
       return call('GET', coursePath(courseId) + '/candidates' + pagination(options), { signal: options.signal })
     },

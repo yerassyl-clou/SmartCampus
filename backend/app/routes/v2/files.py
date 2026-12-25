@@ -8,7 +8,7 @@ import time
 from typing import Literal
 from uuid import UUID, uuid4
 
-from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, Request, Response
+from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, Query, Request, Response
 from fastapi.responses import JSONResponse
 from pydantic import Field, StrictBool
 from starlette.concurrency import run_in_threadpool
@@ -71,6 +71,14 @@ def received(db, ident):
     return row["size"] if row else 0
 
 
+def partial_ocr_readable(db):
+    row = db.execute("""
+        SELECT coalesce(pg_catalog.has_table_privilege(
+            pg_catalog.to_regclass('smartcampus_private.partial_pdf_ocr'), 'SELECT'), false) AS ready
+    """).fetchone()
+    return bool(row and row["ready"] is True)
+
+
 @router.get("/courses/{ident}/documents")
 def documents(ident: UUID, request: Request, actor=Depends(require_actor)):
     with pg.transaction(actor) as db:
@@ -81,7 +89,38 @@ def documents(ident: UUID, request: Request, actor=Depends(require_actor)):
               CASE WHEN ingestion_status='pending' THEN 'reserved' ELSE ingestion_status END AS status
             FROM public.documents WHERE owner_key=%s AND course_id=%s AND deleted_at IS NULL
             ORDER BY created_at,id""", (actor, ident)).fetchall()
+        failed = [row["id"] for row in items if row["status"] == "failed"]
+        if failed and partial_ocr_readable(db):
+            coverage = {r["document_id"]: {"page_count": r["page_count"], "missing_pages": r["missing_pages"]}
+                        for r in db.execute("""
+                SELECT document_id,page_count,missing_pages FROM smartcampus_private.partial_pdf_ocr
+                WHERE owner_key=%s AND document_id=ANY(%s::uuid[])
+            """, (actor, failed)).fetchall()}
+            items = [dict(row, partial_ocr=coverage[row["id"]]) if row["id"] in coverage else row for row in items]
         return response(request, {"items": items, "next_cursor": None})
+
+
+@router.get("/documents/{ident}/partial-source")
+def partial_source(ident: UUID, request: Request, offset: int = Query(0, ge=0, le=499), actor=Depends(require_actor)):
+    """Literal, owner-only OCR excerpts. Not a full source/citation endpoint."""
+    with pg.transaction(actor, consent=True) as db:
+        if not partial_ocr_readable(db):
+            raise HTTPException(404, "resource_missing")
+        row = db.execute("""
+            SELECT p.page_count, p.missing_pages, jsonb_array_length(p.chunks) AS chunk_count,
+              jsonb_path_query_array(p.chunks, 'lax $[$start to $end]',
+                  jsonb_build_object('start', %s::integer, 'end', %s::integer)) AS items
+            FROM smartcampus_private.partial_pdf_ocr p
+            JOIN public.documents d ON (d.owner_key,d.id)=(p.owner_key,p.document_id)
+            JOIN public.courses c ON (c.owner_key,c.id)=(d.owner_key,d.course_id)
+            WHERE p.owner_key=%s AND p.document_id=%s AND d.ingestion_status='failed'
+              AND d.deleted_at IS NULL AND c.deleted_at IS NULL
+        """, (offset, offset+11, actor, ident)).fetchone()
+        if not row or offset >= row["chunk_count"]:
+            raise HTTPException(404, "resource_missing")
+        return response(request, {"id": str(ident), "items": row["items"], "page_count": row["page_count"],
+            "missing_pages": row["missing_pages"],
+            "next_offset": offset+12 if offset+12 < row["chunk_count"] else None})
 
 
 class SyllabusDeclaration(Payload):
@@ -352,9 +391,12 @@ def process_upload(actor, ident, upload, lease, filename, mime, data, expected, 
         if expected and actual_digest != expected:
             raise IngestionError("upload_hash_mismatch")
         if production_proof:
-            result = ingest_document(data, filename, mime, include_source_proof=True, bounded_source_proof=True)
+            result = ingest_document(data, filename, mime, include_source_proof=True,
+                                     bounded_source_proof=True, partial_ocr=True)
         elif proof_eligible:
             result = ingest_document(data, filename, mime, include_source_proof=True)
+        elif mime == "application/pdf" and proof_runtime is None:
+            result = ingest_document(data, filename, mime, partial_ocr=True)
         else:
             result = ingest_document(data, filename, mime)
         if production_proof and (result.file_format != "pdf" or result.actual_bytes != len(data)
@@ -383,6 +425,25 @@ def process_upload(actor, ident, upload, lease, filename, mime, data, expected, 
             if result is None:
                 db.execute("SELECT smartcampus_private.fail_document_upload(%s,%s,%s)",
                            (upload, lease, code))
+                return
+            if result.missing_pages:
+                # Exact proof fixtures must still fail closed. An older
+                # database without the isolated writer also stays failed.
+                if not strict_proof and result.file_format == "pdf" and result.source_proof is None:
+                    support = db.execute("""
+                        SELECT coalesce(pg_catalog.has_function_privilege(pg_catalog.to_regprocedure(
+                          'smartcampus_private.finish_partial_pdf_ocr(uuid,uuid,bigint,text,integer,integer[],jsonb)'),
+                          'EXECUTE'), false) AS ready
+                    """).fetchone()
+                    if support and support["ready"] is True:
+                        db.execute("""
+                            SELECT smartcampus_private.finish_partial_pdf_ocr(%s,%s,%s,%s,%s,%s::integer[],%s::jsonb)
+                        """, (upload, lease, result.actual_bytes, result.sha256, result.page_count,
+                              list(result.missing_pages), json.dumps([{"locator": loc, "excerpt": text}
+                                                                    for loc, text in result.chunks])))
+                        return
+                db.execute("SELECT smartcampus_private.fail_document_upload(%s,%s,%s)",
+                           (upload, lease, "document_source_proof_unavailable" if strict_proof else "document_ocr_uncertain"))
                 return
             if strict_proof:
                 # Keep the remaining signed and native 5-second floor larger

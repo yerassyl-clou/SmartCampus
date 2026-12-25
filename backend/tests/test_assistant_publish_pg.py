@@ -600,7 +600,9 @@ def test_exact_metered_missing_local_focus_publication_guard(monkeypatch,withhel
     assert len(calls)==1
     for broken in (replace(result,finish_reason="length"),replace(result,delivery_uncertain=True)):
         with pytest.raises(AssistantFailure):pub.validate_delivery(prep,payload,broken)
-    for invalid in ('{"status":"grounded","claims":[{"text":"fabricated","quotes":["not found"]}],"note":""}',
+    # Location-only misses now have their own independently guarded local
+    # proof. This earlier recovery must still never handle unsafe quotes.
+    for invalid in ('{"status":"grounded","claims":[{"text":"fabricated","quotes":["https://fixture.invalid"]}],"note":""}',
                     '{"status":"grounded","claims":[{"text":"bad","quotes":["one","two","three","four","five","six","seven"]}],"note":""}',
                     '{"status":"grounded",'):
         with pytest.raises(ValidationError):pub.validate_delivery(prep,payload,replace(result,content=invalid),allow_compact_quote_overflow=True)

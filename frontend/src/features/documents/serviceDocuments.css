@@ -68,3 +68,10 @@
   .sc-new { scroll-padding-bottom:8px }
   .sc-dialog.sc-new { padding:16px }
 }
+
+#documents .sc-partial-ocr { flex:1 1 100%; min-width:0; overflow-wrap:anywhere }
+#documents .sc-partial-excerpts { margin-top:8px; font-size:14px }
+#documents .sc-partial-excerpts summary { cursor:pointer; padding-block:4px }
+#documents .sc-partial-excerpts figure { margin:12px 0 }
+#documents .sc-partial-excerpts figcaption { font-weight:650 }
+#documents .sc-partial-excerpts blockquote { margin:4px 0; white-space:pre-wrap }

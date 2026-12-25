@@ -12,6 +12,8 @@ const assistantMessagePattern = new RegExp('^' + assistantMessagePath + '$')
 const assistantLocalAnswerPath = '/threads/' + uuidSegment + '/assistant/local-answer'
 const documentSyllabusPath = '/documents/' + uuidSegment + '/syllabus'
 const documentSyllabusPattern = new RegExp('^' + documentSyllabusPath + '$')
+const documentPartialSourcePath = '/documents/' + uuidSegment + '/partial-source'
+const documentPartialSourcePattern = new RegExp('^' + documentPartialSourcePath + '$')
 const assistantLocalExcerptPath = '/threads/' + uuidSegment + '/assistant/local-excerpt'
 
 const autoTurnPath = '/threads/' + uuidSegment + '/turns'
@@ -77,6 +79,7 @@ const routes = [
   ['/documents/' + uuidSegment, ['DELETE']],
   [documentSyllabusPath, ['PATCH']],
   ['/documents/' + uuidSegment + '/source', ['GET']],
+  [documentPartialSourcePath, ['GET']],
   ['/documents/' + uuidSegment + '/(finalize|retry)', ['POST']],
   ['/candidates/' + uuidSegment + '/(confirm|reject)', ['POST']],
   ['/threads/' + uuidSegment + '/messages', ['GET', 'POST']],
@@ -88,6 +91,10 @@ function requireOwnedPath(method, path) {
     throw new WorkspaceApiError('invalid-input')
   }
   const [pathname] = path.split('?', 1)
+  if (documentPartialSourcePattern.test(pathname) && pathname !== path &&
+      !/^\?offset=(?:0|[1-9][0-9]?|[1-4][0-9]{2})$/.test(path.slice(pathname.length))) {
+    throw new WorkspaceApiError('invalid-input')
+  }
   if (pathname !== path && (pathname.startsWith('/assistant/') || pathname.endsWith('/assistant/messages') ||
       pathname.endsWith('/assistant/local-answer') || pathname.endsWith('/assistant/local-excerpt') ||
       pathname.includes('/assistant/public-material') || pathname==='/chat/privacy/groq' || pathname.startsWith('/_ops/phase2/') ||

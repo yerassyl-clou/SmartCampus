@@ -548,7 +548,7 @@ export function CourseChat({client, courseId, requested, t, locale, draftRef, ma
     if (row.state==='uncertain') return noteTurn(operation,'sendPending')
     const hints={auto_source_ambiguous:'autoChooseSource',auto_source_conflict:'autoChooseSource',
       auto_source_missing:'autoSourceMissing',auto_no_evidence:'autoNoEvidence',auto_busy:'autoBusy',
-      auto_turns_disabled:'autoUnavailable'}
+      assistant_invalid_output:'autoInvalidOutput',auto_turns_disabled:'autoUnavailable'}
     const hint=hints[row.errorCode]??({choose_source:'autoChooseSource',wait_source:'autoWaitSource',
       local_only:'autoUnavailable'})[row.nextAction]
     // A frozen/receipted source or a sole ready material cannot be solved
@@ -1161,7 +1161,8 @@ export function CourseChat({client, courseId, requested, t, locale, draftRef, ma
             <strong>{t(message.role === 'user' ? 'chatYou' : 'chatAssistant')}</strong>
             {/* The API supplies citations but no answer offsets. Preserve
                 literal brackets and number only verified source controls. */}
-            {message.role==='assistant' ? <AnswerText text={message.text} lang={message.locale}/> : <p dir="auto">{message.text}</p>}
+            {message.role==='assistant' ? <AnswerText text={message.text} lang={message.locale}
+              unverified={message.assistant?.outcome==='unverified'}/> : <p dir="auto">{message.text}</p>}
             {message.assistant && <div className="sc-answer-status">
               <span>{a('explanation')}</span> · <span>{a(`outcome_${message.assistant.outcome}`)}</span>
             </div>}
