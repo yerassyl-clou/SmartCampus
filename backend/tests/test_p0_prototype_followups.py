@@ -316,3 +316,121 @@ def test_native_long_split_reference_label(monkeypatch,stage):
     state=_record(stage,_send(stage,"ru",METHOD_Q),ingested,METHOD_Q)
     assert state[0] in ("needs_input","rejected") and state[1]=="none" and state[3]=="none"
     assert not _history(stage)
+
+# Integrator's second HOLD: semantic prior-edition/semester scope rather
+# than just the three original exact reference labels. The remaining
+# original fixture is byte-equivalent in extracted structure.
+_SEMESTER_EXACT=("Силлабус прошлого семестра:","Материалы прошлого семестра:",
+                 "Historical material from the previous semester:")
+_SEMESTER_QUESTIONS=(("ru",DUE_Q,DUE),("ru",METHOD_Q,METHOD),
+    ("en","How is prototype usability tested in this course?",METHOD),
+    ("kk","Осы пәнде прототиптің қолайлылығы қалай тексеріледі?",METHOD))
+
+
+@pytest.mark.parametrize("heading",_SEMESTER_EXACT)
+@pytest.mark.parametrize("locale,question,quote",_SEMESTER_QUESTIONS)
+@pytest.mark.parametrize("recent",(False,True))
+def test_native_past_semester_exact_consented_hold(monkeypatch,stage,heading,locale,question,quote,recent):
+    from backend.tests.test_auto_natural import _cf_consent
+    from backend.app.data import auto_chat_turns_pg as turns
+    ingested=_reference_stage(stage,"docx",(*_REFERENCE_FRONT,heading,*_REFERENCE_GAP,quote))
+    _configure(monkeypatch);_cf_consent(stage)
+    observed=[];actual=turns.evaluate_local
+    def observe(*args,**kwargs):
+        found=actual(*args,**kwargs);observed.append(found);return found
+    monkeypatch.setattr(turns,"evaluate_local",observe)
+    state=_record(stage,_send(stage,locale,question,include_recent_context=recent),ingested,question)
+    assert state[0] in ("needs_input","rejected") and state[1]=="none" and state[3]=="none"
+    assert not _history(stage) and observed
+    assert all(not a.external_eligible and a.source_fingerprint is None for a in observed)
+
+
+# Compositional epoch qualification: nouns/roles + temporal metadata, not
+# one three-string patch. Structurally split and explicitly revised/old
+# statements remain a persistent original-source veto.
+_EPOCH_HEADINGS=(
+    ("docx",("Materials used in the previous academic year:",)),
+    ("docx",("Previous edition of the assessment materials:",)),
+    ("docx",("Last semester's teaching notes:",)),
+    ("docx",("This material is from the previous semester.",)),
+    ("docx",("Archived course schedule from last term:",)),
+    ("docx",("Учебные материалы за предыдущий учебный семестр:",)),
+    ("docx",("Силлабус предыдущей редакции:",)),
+    ("docx",("Прошлогодние учебные материалы:",)),
+    ("docx",("Это материалы прошлого семестра.",)),
+    ("docx",("Силлабус","прошлого","семестра:")),
+    ("docx",("Background notes. Historical material","from the previous semester:")),
+    ("docx",("Өткен семестрдің силлабусы:",)),
+    ("docx",("Алдыңғы семестр материалдары:",)),
+    ("docx",("Құжаттың бұрынғы нұсқасы:",)),
+    ("docx",("Өткен оқу жылының материалдары:",)),
+    ("docx",("Historical material from the previous semester:",*_REFERENCE_FRONT)),
+    ("native_pdf",("Historical material","from the previous semester:")),
+    ("scan_pdf",("Historical material from the previous semester:",)),
+    ("docx",("Программа курса за прошедший семестр:",)),
+    ("docx",("Материалдар өткен семестрден алынған.",)),
+    ("docx",("These teaching materials belong to the prior academic year.",)),
+    ("docx",("Данные материалы относятся к прошлому семестру.",)),
+    ("docx",("Этот силлабус составлен в прошлом семестре.",)),
+    ("docx",("Бұл силлабус өткен семестрге арналған.",)),
+    ("docx",("These materials are no longer current.",)),
+    ("docx",("This syllabus is no longer in use.",)),
+    ("docx",("Данная программа больше не актуальна.",)),
+    ("docx",("Материалы больше не действуют.",)),
+    ("docx",("Бұл материалдар енді өзекті емес.",)),
+    ("docx",("Draft version of assessment criteria:",)),
+    ("docx",("Материалы предыдущего семестра (для справки):",)),
+    ("docx",("Materials carried over from previous semester:",)),
+    ("docx",("Previous‑semester teaching materials:",)),
+    ("docx",("Былтырғы оқу материалдары:",)),
+    ("docx",("The materials below were used in the previous semester.",)),
+    ("docx",("Құжат өткен семестрде пайдаланылған.",)),
+    ("docx",("Supplementary teaching materials from previous semester:",)),
+    ("docx",("Дополнительные учебные материалы прошлого семестра:",)),
+    ("docx",("Өткен семестрдің қосымша оқу материалдары:",)),
+    ("docx",("Archived source:",)),
+    ("docx",("This document was superseded by the current syllabus.",)),
+    ("docx",("These materials are not valid for the current semester.",)),
+    ("docx",("This syllabus no longer applies.",)),
+    ("docx",("Данный силлабус не действует.",)),
+    ("docx",("Бұл материалдар қазір қолданылмайды.",)),
+)
+
+
+@pytest.mark.parametrize("question,quote",[(DUE_Q,DUE),(METHOD_Q,METHOD)])
+@pytest.mark.parametrize("kind,heading",_EPOCH_HEADINGS)
+def test_native_semantic_past_epoch_scope_across_layout(monkeypatch,stage,kind,heading,question,quote):
+    from backend.tests.test_auto_natural import _cf_consent
+    if kind=="scan_pdf" and question==DUE_Q:quote=_OCR_DUE
+    ingested=_reference_stage(stage,kind,(*_REFERENCE_FRONT,*heading,*_REFERENCE_GAP,quote))
+    assert quote in "\n".join(text for _,text in ingested.chunks)
+    _configure(monkeypatch);_cf_consent(stage)
+    state=_record(stage,_send(stage,"ru",question),ingested,question)
+    assert state[0] in ("needs_input","rejected") and state[1]=="none" and state[3]=="none"
+    assert not _history(stage)
+
+
+@pytest.mark.parametrize("question,quote",[(DUE_Q,DUE),(METHOD_Q,METHOD)])
+@pytest.mark.parametrize("ordinary",[
+    "Students compare materials from the previous semester.",
+    "Historical material from the previous semester is discussed in class.",
+    "Студенты сравнивают материалы прошлого семестра.",
+    "Students use historical material in class.",
+    "Historical methods:",
+    "Last project:",
+    "Last assignment:",
+    "Стартовый курс:",
+    "Students compare materials carried over from previous semester.",
+])
+def test_native_epoch_ordinary_teaching_prose_not_a_boundary(monkeypatch,stage,ordinary,question,quote):
+    ingested=_reference_stage(stage,"docx",(*_REFERENCE_FRONT,ordinary,*_REFERENCE_GAP,quote))
+    _configure(monkeypatch)
+    _check_answer(stage,_send(stage,"ru",question),ingested,question,quote)
+
+
+@pytest.mark.parametrize("question,quote",[(DUE_Q,DUE),(METHOD_Q,METHOD)])
+def test_native_epoch_current_fact_before_later_prior_section(monkeypatch,stage,question,quote):
+    ingested=_reference_stage(stage,"docx",(*_REFERENCE_FRONT,*_REFERENCE_GAP,quote,
+        "Materials from the previous semester:","Reading for the class."))
+    _configure(monkeypatch)
+    _check_answer(stage,_send(stage,"ru",question),ingested,question,quote)

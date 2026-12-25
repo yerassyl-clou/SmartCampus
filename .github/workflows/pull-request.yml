@@ -178,6 +178,10 @@ jobs:
               "test_native_inline_reference_section": 2,
               "test_native_reference_miss_never_admits_consented_cf": 6,
               "test_native_long_split_reference_label": 1,
+              "test_native_past_semester_exact_consented_hold": 24,
+              "test_native_semantic_past_epoch_scope_across_layout": 90,
+              "test_native_epoch_ordinary_teaching_prose_not_a_boundary": 18,
+              "test_native_epoch_current_fact_before_later_prior_section": 2,
           }
           if any(sum(case.attrib.get("name","").split("[",1)[0] == name for case in cases) != count
                  for name,count in required.items()) or any(
