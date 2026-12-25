@@ -476,6 +476,9 @@ def evaluate_local(db, actor, active, body):
         return LocalAssessment("source_ineligible", document)
     rows = tuple(dict(document_id=selected["document_id"], chunk_id=str(span.chunk_id),
                       page_or_section=span.locator, quote=span.excerpt) for span in source.spans)
+    from ..services.assistant.local_course_root import catalogue_identity_conflict
+    if catalogue_identity_conflict(source):
+        return LocalAssessment("conflict",document)
     locale = resolve_effective_locale(clean, body.locale)
     compose = compose_intent(body.question)
     if compose is not None:

@@ -1,6 +1,6 @@
 import React, { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import {createPortal} from 'react-dom'
-import {AiBudget,AnswerText,ChatSheet,CopyAnswer,v3text} from './ChatV3.jsx'
+import {AiBudget,CompactCfBudget,AnswerText,ChatSheet,CopyAnswer,v3text} from './ChatV3.jsx'
 import {localChoice,statusFor} from './chatV3State.js'
 import { Glyph } from '../../app/Glyph.jsx'
 import { Action, Loading, Reader } from '../../app/components.jsx'
@@ -1107,9 +1107,13 @@ export function CourseChat({client, courseId, requested, t, locale, draftRef, ma
       ['sendPending','localReady'].includes(key) || key.startsWith('auto') ? v(key) : t(key)
   }
   const statusKey=statusFor(assistant,{pending,sending,error:assistantProblem,readyCount:ready.length})
-  // The legacy request count and Cloudflare budget describe external AI,
-  // not all automatic questions. Auto can still answer locally at zero cost.
-  const showExternalMeter=!autoBuild || explicitFull
+  // Show the request-count fallback only in the explicit external workflow.
+  // The native CF allowance is separate: it applies to the same signed-in
+  // learner regardless of the draft mode, not to local work or Gemini.
+  const showExternalCount=!autoBuild || explicitFull
+  const showCfBudget=!assistant.checking && !assistant.write.pending && !assistant.write.revokedRequested &&
+    assistant.status?.available && assistant.status.consent.current && !assistant.status.qaOnly &&
+    assistant.status.recipients.some(recipient=>recipient.provider==='cloudflare')
   const statusLabel=statusKey==='needReady' && undeclaredReady ? 'needDeclaration' : autoBuild && !explicitFull ?
     ['ordinary','local','consent'].includes(statusKey) ? 'local' :
       statusKey==='active' ? (autoReadbackFailed ? 'retry' : autoReadbackSettled && autoProbe.enabled===false ? 'local' :
@@ -1237,11 +1241,9 @@ export function CourseChat({client, courseId, requested, t, locale, draftRef, ma
           <Action className="sc-v3-status" aria-haspopup="dialog" data-state={statusKey}
             title={v('settings')} onClick={event=>openSheet('settings',event)}>
             <Glyph n="settings"/><span>{v(statusLabel)}</span>
-            {showExternalMeter && statusKey==='active' && (assistant.status.budget===undefined ?
+            {showExternalCount && statusKey==='active' && assistant.status.budget===undefined &&
               <small aria-label={v('externalCount').replace('{used}',assistant.status.used).replace('{limit}',assistant.status.limit)}
-                title={v('externalCount').replace('{used}',assistant.status.used).replace('{limit}',assistant.status.limit)}>{assistant.status.used}/{assistant.status.limit}</small> :
-              assistant.status.budget?.state==='available' ? <small aria-label={v('budgetRemaining').replace('{percent}',assistant.status.budget.remainingPercent)}>
-                {assistant.status.budget.remainingPercent}%</small> : null)}
+                title={v('externalCount').replace('{used}',assistant.status.used).replace('{limit}',assistant.status.limit)}>{assistant.status.used}/{assistant.status.limit}</small>}
           </Action>
           {showEditor && autoBuild && <span className="sc-v3-mode">
             <span className="sc-v3-mode-face" aria-hidden="true">{a(explicitFull?'fullAnswerModeShort':'autoAnswerModeShort')}</span>
@@ -1262,6 +1264,7 @@ export function CourseChat({client, courseId, requested, t, locale, draftRef, ma
             onClick={event=>openSheet('settings',event)} title={[sourceBadge(selectedSourceRow),assistant.selectedDoc.title].filter(Boolean).join(' · ')}>
             <Glyph n="file"/>{sourceBadge(selectedSourceRow) && <small className="sc-v3-doc-kind">{sourceBadge(selectedSourceRow)}</small>}<bdi>{assistant.selectedDoc.title}</bdi></button>}
         </div>
+        {showEditor && showCfBudget && <CompactCfBudget budget={assistant.status.budget} locale={locale}/>}
         {showEditor && !pending && !sending && assistant.status?.available && !assistant.status.consent.current && !assistant.status.qaOnly && !composerNote && <div className="sc-v3-privacy-center-link">
           <Action onClick={event=>openSheet('settings',event)}>{v('aiPrivacy')}</Action>
         </div>}
@@ -1344,7 +1347,7 @@ export function CourseChat({client, courseId, requested, t, locale, draftRef, ma
           <p><strong>{a('fullAnswerMode')}:</strong> {a('fullAnswerModeHelp')}</p>
         </details>}
         <Action disabled={assistant.checking || assistant.write.pending || sending} onClick={assistant.recheck}>{v('refresh')}</Action>
-        <AiBudget budget={assistant.status?.budget} active={assistant.active && !assistant.checking} locale={locale}/>
+        <AiBudget budget={assistant.status?.budget} active={showCfBudget} locale={locale}/>
         {(showEditor || messages && assistant.status?.consent.hasUnrevoked) && <AssistantPanel value={assistant} locale={locale} auto={autoCandidate && slot.current?.autoProbe?.enabled===true}
           autoAvailable={autoBuild} onChooseLocal={chooseLocalAnswerMode} locked={!showEditor || composerLocked || retrying}/>}
         {geminiPrivacyEnabled && <GeminiPrivacy client={client} locale={locale}

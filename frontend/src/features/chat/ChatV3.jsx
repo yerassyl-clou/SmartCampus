@@ -41,6 +41,9 @@ const strings = {
   budgetLimited:['Available AI capacity is limited','Доступный ресурс ИИ ограничен','Қолжетімді ЖИ ресурсы шектеулі'],
   budgetUnknown:['AI budget unavailable','Бюджет ИИ недоступен','ЖИ бюджеті қолжетімсіз'],
   budgetTitle:['AI budget · Cloudflare','Бюджет ИИ · Cloudflare','ЖИ бюджеті · Cloudflare'],
+  personalBudget:['Cloudflare personal budget','Личный бюджет Cloudflare','Cloudflare жеке бюджеті'],
+  budgetNotReported:['Balance not reported','Остаток недоступен','Қалдық көрсетілмеген'],
+  quotaSeparate:['Local answers do not use external AI. Gemini and other providers have separate limits; their balance is not included.','Локальные ответы не расходуют внешний ИИ. У Gemini и других провайдеров отдельные лимиты; их остаток здесь не учитывается.','Жергілікті жауаптар сыртқы ЖИ-ді пайдаланбайды. Gemini және басқа провайдерлердің шектері бөлек; олардың қалдығы бұл жерде есептелмейді.'],
   budgetEntitlement:['Daily share','Дневная доля','Күндік үлес'],
   budgetSpent:['Accounted','Учтено','Есептелді'],
   budgetHeld:['Reserved','Зарезервировано','Резервте'],
@@ -70,6 +73,21 @@ const strings = {
 }
 export function v3text(locale,key) { return strings[key][({ru:1,kk:2})[locale]??0] }
 
+// This is the server's own-actor, same-day Cloudflare allocation. Never
+// synthesize a percentage from the legacy request count or another provider.
+export function CompactCfBudget({budget,locale}) {
+  const v=key=>v3text(locale,key)
+  const known=budget && (budget.state==='available' || budget.state==='limited')
+  return <div className="sc-v3-quota-strip" data-state={known?budget.state:'unknown'}>
+    <span>{v('personalBudget')}</span>
+    {known ? <>
+      <meter min={0} max={100} value={budget.remainingPercent} aria-label={v('personalBudget')}/>
+      <strong>{budget.remainingPercent}%</strong>
+      {budget.state==='limited' && <small>{v('budgetLimited')}</small>}
+    </> : <small>{v('budgetNotReported')}</small>}
+  </div>
+}
+
 export function AiBudget({budget,locale,active}) {
   if (budget===undefined) return null
   const v=key=>v3text(locale,key)
@@ -89,6 +107,7 @@ export function AiBudget({budget,locale,active}) {
       <div><dt>{v('budgetHeld')}</dt><dd>{number.format(budget.held)}</dd></div>
     </dl>
     <p>{v(budget.burst?'budgetBurst':'budgetNoBurst')}</p>
+    <p>{v('quotaSeparate')}</p>
     <p>{v('budgetReset').replace('{time}',time)}</p>
   </details>
 }
