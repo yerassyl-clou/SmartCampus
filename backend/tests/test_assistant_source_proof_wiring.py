@@ -124,7 +124,8 @@ def test_worker_rechecks_finite_preview_binding_and_keeps_ordinary_completion(mo
     monkeypatch.setattr(files, "ingest_document", parser)
     files.process_upload(OWNER,DOCUMENT,upload,lease,"source.pdf","application/pdf",data,digest,
                          proof_runtime=grant,proof_course=COURSE)
-    assert parser.call_args.kwargs == ({"include_source_proof":True} if pinned else {})
+    # Ordinary uploads opt into isolated partial OCR; exact pinned proof never does.
+    assert parser.call_args.kwargs == ({"include_source_proof":True} if pinned else {"partial_ocr":True})
     assert writer.call_count == int(still_allowed)
     assert events == ["ready"]
     if not still_allowed:

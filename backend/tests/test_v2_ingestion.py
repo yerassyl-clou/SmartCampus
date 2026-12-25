@@ -301,6 +301,140 @@ def test_recovers_only_flat_repeated_info_and_preserves_original_digest():
         ingest_document(duplicate.replace(b"/Root", b"/Root 2 0 R /Root"), "bad.pdf", PDF_TYPE)
 
 
+def _root_alias_pdf(refs=(b"4 0 R", b"1 0 R")):
+    return make_pdf("Synthetic chapter").replace(
+        b"/Root 1 0 R", b"/Root 1 0 R" + b"".join(b"\r/Info " + ref for ref in refs))
+
+
+@pytest.mark.parametrize("refs", [(b"4 0 R", b"1 0 R"), (b"1 0 R", b"4 0 R"), (b"1 0 R", b"1 0 R")])
+def test_scanner_alias_recovers_ordinary_text_preserving_original(refs):
+    from backend.app.services.pdf_worker import normalize_trailer
+
+    original = _root_alias_pdf(refs)
+    view = normalize_trailer(original)
+    assert len(view) == len(original)
+    a = original.index(b"/Info")
+    z = original.rindex(b"/Info") + len(b"/Info " + refs[-1])
+    assert view == original[:a] + b" " * (z - a) + original[z:]
+    result = ingest_document(original, "synthetic.pdf", PDF_TYPE, include_source_proof=True)
+    assert result.sha256 == sha256(original).hexdigest()
+    assert result.actual_bytes == len(original)
+    assert result.page_count == 1
+    assert result.chunks == (("page:1", "Synthetic chapter"),)
+    assert result.source_proof is None
+
+
+@pytest.mark.parametrize("alter", [
+    lambda p: p.replace(b"/Root 1 0 R", b"/Root 1 0 R /Root 2 0 R"),
+    lambda p: p.replace(b"/Root 1 0 R", b"/Root 1 0 R /Encrypt 4 0 R"),
+    lambda p: p.replace(b"/Root 1 0 R", b"/Root 1 0 R /Prev 9"),
+    lambda p: p.replace(b"/Info 1 0 R", b"/Info 1 1 R"),
+    lambda p: p.replace(b"/Info 4 0 R", b"/Info 9 0 R"),
+    lambda p: p.replace(b"/Info 4 0 R", b"/Info 4 65535 R"),
+    lambda p: p.replace(b"/Info 4 0 R", b"/Info (not-a-reference)"),
+    lambda p: p.replace(b"/Size 6", b"/Size 7"),
+    lambda p: p.replace(b"xref\n0 6", b"xref\n1 6"),
+    lambda p: p.replace(b"0000000009 00000 n", b"0000000010 00000 n"),
+    lambda p: p.replace(b"0000000009 00000 n", b"0000000009 00000 f"),
+])
+def test_scanner_alias_does_not_repair_nonmatching_trailer_or_xref(alter):
+    from backend.app.services.pdf_worker import normalize_trailer
+
+    original = _root_alias_pdf()
+    malformed = alter(original)
+    assert malformed != original
+    assert normalize_trailer(malformed) == malformed
+
+
+@pytest.mark.parametrize("object_id", [2, 3, 4, 5])
+@pytest.mark.parametrize("corruption", ["offset_plus_one", "duplicate_root_offset", "wrong_generation"])
+def test_scanner_alias_does_not_accept_otherwise_repairable_nonroot_xref_entries(object_id, corruption):
+    from backend.app.services.pdf_worker import normalize_trailer
+
+    original = _root_alias_pdf()
+    # Our synthetic fixture has one classic subsection, starting at object 0.
+    offset = original.index(f"{object_id} 0 obj".encode())
+    root_offset = original.index(b"1 0 obj")
+    record = f"{offset:010d} 00000 n".encode()
+    replacement = {
+        "offset_plus_one": f"{offset + 1:010d} 00000 n".encode(),
+        "duplicate_root_offset": f"{root_offset:010d} 00000 n".encode(),
+        "wrong_generation": f"{offset:010d} 00001 n".encode(),
+    }[corruption]
+    assert original.count(record) == 1
+    malformed = original.replace(record, replacement, 1)
+    assert normalize_trailer(malformed) == malformed
+    with pytest.raises(IngestionError, match="malformed_document"):
+        ingest_document(malformed, "synthetic.pdf", PDF_TYPE)
+
+
+@pytest.mark.parametrize("replacement", [b"0000000009 00000 n", b"0000000000 00000 f"])
+def test_scanner_alias_rejects_invalid_reserved_object_zero(replacement):
+    from backend.app.services.pdf_worker import normalize_trailer
+
+    original = _root_alias_pdf()
+    malformed = original.replace(b"0000000000 65535 f", replacement, 1)
+    assert normalize_trailer(malformed) == malformed
+    with pytest.raises(IngestionError, match="malformed_document"):
+        ingest_document(malformed, "synthetic.pdf", PDF_TYPE)
+
+
+@pytest.mark.parametrize(("object_id", "replacement"), [
+    (0, b"9999999999 65535 f"),
+    (0, b"0000000006 65535 f"),
+    (4, b"9999999999 00000 f"),
+    (4, b"0000000006 00000 f"),
+    (4, b"0000000000 65536 f"),
+])
+def test_scanner_alias_rejects_out_of_range_free_xref_entries(object_id, replacement):
+    from backend.app.services.pdf_worker import normalize_trailer
+
+    original = _root_alias_pdf()
+    record = (b"0000000000 65535 f" if object_id == 0 else
+              f"{original.index(f'{object_id} 0 obj'.encode()):010d} 00000 n".encode())
+    assert original.count(record) == 1
+    malformed = original.replace(record, replacement, 1)
+    assert normalize_trailer(malformed) == malformed
+    with pytest.raises(IngestionError, match="malformed_document"):
+        ingest_document(malformed, "synthetic.pdf", PDF_TYPE)
+
+
+def test_scanner_alias_uses_original_bytes_in_independent_decoder(monkeypatch):
+    from backend.app.services import pdf_worker
+    import pypdfium2
+
+    original = _root_alias_pdf()
+    actual_document = pypdfium2.PdfDocument
+    checked = []
+
+    def open_pdf(data):
+        checked.append(data)
+        return actual_document(data)
+
+    monkeypatch.setattr(pypdfium2, "PdfDocument", open_pdf)
+    assert pdf_worker.decode(original) == (1, [("page:1", "Synthetic chapter")])
+    assert checked == [original]
+
+
+def test_scanner_alias_disagreement_between_decoders_stays_rejected(monkeypatch):
+    from backend.app.services import pdf_worker
+    import pypdfium2
+
+    original = _root_alias_pdf()
+
+    class DifferentPageCount:
+        def __init__(self, data):
+            assert data == original
+        def __len__(self):
+            return 2
+        def close(self):
+            pass
+
+    monkeypatch.setattr(pypdfium2, "PdfDocument", DifferentPageCount)
+    with pytest.raises(pdf_worker.Rejected, match="malformed_document"):
+        pdf_worker.decode(original)
+
+
 def scanned_table():
     from PIL import Image, ImageDraw, ImageFont
 

@@ -300,7 +300,9 @@ class NativeProofTest(TestCase):
         with self.guards(),patch.object(files,"ingest_document",return_value=parsed) as parser, \
              patch.object(files,"received",return_value=self.before.reserved_bytes):
             self.assertEqual(self.asgi(None).status_code,200)
-            self.assertEqual(parser.call_args.kwargs,{})
+            # Partial OCR's local parsing flag adds no source-proof or
+            # provider capability to an ordinary successful upload.
+            self.assertEqual(parser.call_args.kwargs,{"partial_ocr":True})
         self.assertEqual(len(self.legacy_writes),1)
         self.assertEqual(self.proof_writes,[])
         self.assertEqual(self.proof_reads,0)

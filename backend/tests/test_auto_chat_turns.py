@@ -145,7 +145,8 @@ def test_native_local_zero_replay_status_and_legacy(monkeypatch, stage):
     assert legacy_result == client.post(endpoint,json=legacy_body,headers=legacy_headers).json()["data"]
     history = client.get(f"/threads/{ident}/messages").json()["data"]["items"]
     assert [h["id"] for h in history[-2:]] == [legacy_result["user_message_id"],legacy_result["assistant_message_id"]]
-    assert "Upload the original document again" in history[-1]["text"]
+    assert "The full extracted text is not verified" in history[-1]["text"]
+    assert "Upload the original document again" not in history[-1]["text"]
     assert history[-1]["citations"]
     with psycopg.connect(dsn) as db:
         db.execute("DELETE FROM public.messages WHERE id=%s", (legacy_result["assistant_message_id"],))

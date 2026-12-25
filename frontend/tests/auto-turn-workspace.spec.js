@@ -29,7 +29,7 @@ const finished={...accepted,state:'completed',error_code:null,next_action:null,
   question:null,user_message_id:user,assistant_message_id:assistant}
 
 async function fixture(page,{outcome='success',off=false,unsupported=false,first=false,consent=true,gate,
-  allowFull=false,probeFailure=false,statusGate,fullOutcome,budgetFixture,documentTitle='One syllabus',multipleReady=false,groq=false}={}) {
+  allowFull=false,probeFailure=false,statusGate,fullOutcome,budgetFixture,documentTitle='One syllabus',multipleReady=false,groq=false,overviewDraft=null}={}) {
   let created=!first, receipt, rows=[], currentConsent=consent, probeFailed=probeFailure, fullKey
   let declared=outcome!=='undeclared'
   const calls={auto:[],local:[],get:[],threads:[],external:[],consent:[],source:0,groq:[],groqReads:[],declarations:[]}
@@ -55,6 +55,10 @@ async function fixture(page,{outcome='success',off=false,unsupported=false,first
     access_token:'auto-test',refresh_token:'auto-refresh',token_type:'bearer',
     expires_at:Math.floor(Date.now()/1000)+3600,user:{id:'fixture'},
   })))
+  if (overviewDraft) await page.addInitScript(locale=>{
+    localStorage.setItem('sc-v2-locale',locale)
+    Object.defineProperty(navigator,'clipboard',{value:{writeText:async text=>{window.fixtureClipboard=text}},configurable:true})
+  },overviewDraft.locale)
   await page.route('**/api/v2/**',async route=>{
     const req=route.request()
     const url=new URL(req.url())
@@ -125,6 +129,12 @@ async function fixture(page,{outcome='success',off=false,unsupported=false,first
       expect(url.pathname).toBe(turnsPath)
       expect(off||unsupported).toBe(false)
       if (outcome==='disabled-after-probe') return error(404,'auto_turns_disabled')
+      if (overviewDraft) {
+        calls.settle('external')
+        receipt={...receipt,locale:overviewDraft.locale}
+        rows[1]=overviewDraft
+        return reply(receipt)
+      }
       if (outcome==='success') {calls.settle('local'); return reply(receipt)}
       if (outcome==='partial-local') {
         calls.settle('local')
@@ -140,6 +150,11 @@ async function fixture(page,{outcome='success',off=false,unsupported=false,first
         calls.settle('local')
         receipt={...receipt,error_code:'text_incomplete',next_action:'upload_original'}
         rows[1]={...localReply,text:localReply.text+'\n\nUpload the original again for AI answers.'}
+        return reply(receipt)
+      }
+      if (outcome==='invalid-output') {
+        receipt={...accepted,question:req.postDataJSON().question,state:'rejected',
+          error_code:'assistant_invalid_output',next_action:'local_only',budget:'external_metered'}
         return reply(receipt)
       }
       if (outcome==='no-evidence') {
@@ -205,6 +220,65 @@ async function ask(page,text=question) {
   await editor(page).fill(text)
   await page.getByRole('button',{name:'Send',exact:true}).click()
 }
+
+for (const fixtureCase of [
+  {locale:'en', width:1440, send:'Send', copy:'Copy answer', question:'What is this course about?',
+    label:'AI overview · citations not verified',
+    warning:'Unverified AI overview. SmartCampus could not match the citations to this syllabus. Check the original before relying on this summary.',
+    topic:'Terms the AI matched to the text (not confirmed as course content): prototyping.'},
+  {locale:'ru', width:375, send:'Отправить', copy:'Скопировать ответ', question:'О чём этот курс?',
+    label:'Обзор ИИ · цитаты не подтверждены',
+    warning:'Непроверенный обзор ИИ. SmartCampus не смог сопоставить цитаты с этим силлабусом. Сверьте обзор с оригиналом.',
+    topic:'Термины, которые ИИ сопоставил с текстом (не подтверждены как содержание курса): прототипирование.'},
+  {locale:'kk', width:375, send:'Жіберу', copy:'Жауапты көшіру', question:'Бұл курс не туралы?',
+    label:'ЖИ шолуы · дәйексөздер расталмаған',
+    warning:'Тексерілмеген ЖИ шолуы. SmartCampus дәйексөздерді осы силлабустан растай алмады. Шолуды түпнұсқамен салыстырыңыз.',
+    topic:'ЖИ мәтінмен сәйкестендірген терминдер (пән мазмұны ретінде расталмаған): прототиптеу.'},
+]) {
+  test('Cloudflare overview warning survives receipt, reload and exact copy · '+fixtureCase.locale,async({page})=>{
+    const {locale,width,send,copy,question,label,warning,topic}=fixtureCase
+    const text=warning+'\n'+topic
+    await page.setViewportSize({width,height:812})
+    const calls=await fixture(page,{overviewDraft:{id:assistant,role:'assistant',text,locale,kind:'insufficient',
+      citations:[],outcome:'missing',provider:'cloudflare',model:'@cf/zai-org/glm-4.7-flash'}})
+    await page.getByRole('textbox').fill(question)
+    await page.getByRole('button',{name:send,exact:true}).click()
+    const answer=page.locator('.sc-chat-transcript li[data-role=assistant]')
+    const checkAnswer=async()=>{
+      await expect(answer).toHaveCount(1)
+      await expect(answer.locator('.sc-v3-answer')).toHaveAttribute('lang',locale)
+      await expect(answer.locator('.sc-v3-answer > p').first().locator('strong')).toHaveText(warning)
+      await expect(answer.getByText(topic,{exact:true})).toBeVisible()
+      await expect(answer.getByText(label,{exact:true})).toBeVisible()
+      await expect(answer.locator('.sc-chat-sources')).toHaveCount(0)
+      await answer.getByRole('button',{name:copy,exact:true}).click()
+      await expect.poll(()=>page.evaluate(()=>window.fixtureClipboard)).toBe(text)
+    }
+    await checkAnswer()
+    await page.reload()
+    await checkAnswer()
+    expect(calls.auto).toHaveLength(1)
+    expect(calls.auto[0].body).toMatchObject({locale,question})
+    expect(calls.local).toHaveLength(0)
+    expect(calls.external).toHaveLength(0)
+    expect(calls.source).toBe(0)
+  })
+}
+
+test('known invalid Auto answer has an accurate terminal notice without a replacement request',async({page})=>{
+  const calls=await fixture(page,{outcome:'invalid-output'})
+  await ask(page)
+  const notice='The AI answer could not be verified against the syllabus, and no local answer is available. Review the syllabus or ask a more specific question. This question was not resent.'
+  const rejected=bubble(page)
+  await expect(rejected).toHaveAttribute('data-turn-state','rejected')
+  await expect(rejected.getByRole('alert')).toHaveText(notice)
+  await expect(rejected.getByRole('button',{name:/retry|resend|check status/i})).toHaveCount(0)
+  await page.reload()
+  await expect(rejected.getByRole('alert')).toHaveText(notice)
+  expect(calls.auto).toHaveLength(1)
+  expect(calls.external).toHaveLength(0)
+  expect(calls.local).toHaveLength(0)
+})
 
 for(const width of [375,1440]) {
   test('one Auto submission yields a canonical local pair and opens its source · '+width,async({page})=>{

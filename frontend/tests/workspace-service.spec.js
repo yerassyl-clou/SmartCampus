@@ -1390,3 +1390,75 @@ test('pending adult user can request verified privacy action without course acce
   await expect(page.getByRole('heading',{name:'Confirm adult access'})).toBeVisible()
   expect(paths.filter(p=>p==='/api/v2/session/adult-privacy').length).toBe(1)
 })
+
+test('partial PDF shows only owner-read OCR excerpts and missing original pages', async ({page}) => {
+  const id = crypto.randomUUID()
+  const coverage = {page_count:3,missing_pages:[2]}
+  const writes = [], reads = []
+  const first = Array.from({length:12},(_,i)=>({locator:'page:1,row:'+(i+1),excerpt:i===0?
+    'A literal <script> line, not markup.':'Literal row '+(i+1)}))
+  await page.route('**/api/v2/**', async route => {
+    const req = route.request()
+    const url = new URL(req.url()), path = url.pathname
+    if (req.method()!=='GET') writes.push(path)
+    const reply = data => route.fulfill({json:{request_id:'test',data}})
+    if (path.endsWith('/session')) return reply({
+      verified:true, allowed_mode:'workspace',role:'student',current_notice_version:'v1',
+      notice_version:'v1',consent_state:'accepted',
+    })
+    if(path.endsWith('/courses/'+course)) return reply({id:course,name:'Synthetic'})
+    if(path.endsWith('/documents')) return reply({
+      items:[{id,title:'Partial.pdf',status:'failed',is_syllabus:true,version:1,partial_ocr:coverage}],
+      next_cursor:null,
+    })
+    if(path.endsWith('/'+id+'/partial-source')) {
+      const offset=Number(url.searchParams.get('offset'))
+      reads.push(offset)
+      expect(req.method()).toBe('GET')
+      expect(req.headers().authorization).toBe('Bearer test-access')
+      return reply({id,...coverage,items:offset===0?first:[{locator:'page:3',excerpt:'Last recovered page.'}],
+        next_offset:offset===0?12:null})
+    }
+    if(path.endsWith('/candidates') || path.endsWith('/source')) throw new Error('Partial file has no complete source access')
+    return reply({items:[],next_cursor:null})
+  })
+  await page.goto('/app/courses/'+course)
+  const availability=page.locator('.sc-availability')
+  for (const fixture of [
+    {locale:'en', status:'Partly recognized', action:'Course materials', send:'Send',
+      note:'Recovered excerpts are available in Course materials. This incomplete file is not used for course answers.'},
+    {locale:'ru', status:'Распознано частично', action:'Материалы курса', send:'Отправить',
+      note:'Распознанные фрагменты доступны в материалах курса. Неполный файл не используется для ответов по курсу.'},
+    {locale:'kk', status:'Ішінара танылды', action:'Курс материалдары', send:'Жіберу',
+      note:'Танылған үзінділер курс материалдарында қолжетімді. Толық емес файл курс бойынша жауаптарға пайдаланылмайды.'},
+  ]) {
+    await page.locator('header select').selectOption(fixture.locale)
+    await expect(availability).toContainText(fixture.status)
+    await expect(availability).toContainText(fixture.note)
+    await expect(availability.getByRole('button',{name:fixture.action,exact:true})).toBeVisible()
+    await expect(page.locator('.sc-first-material')).toHaveCount(0)
+    await expect(page.locator('.sc-chat-composer textarea')).toBeEnabled()
+    await page.locator('.sc-chat-composer textarea').fill('Test question')
+    await expect(page.getByRole('button',{name:fixture.send,exact:true})).toBeDisabled()
+    await page.locator('.sc-chat-composer textarea').evaluate(el=>el.form.requestSubmit())
+  }
+  expect(writes).toEqual([])
+  expect(reads).toEqual([])
+  await page.locator('header select').selectOption('en')
+  await availability.getByRole('button',{name:'Course materials',exact:true}).click()
+  await expect(page.getByText('Partly recognized',{exact:true})).toBeVisible()
+  await expect(page.getByText(/Unreadable PDF pages: 2/)).toBeVisible()
+  await expect(page.getByText(/not used for AI answers or deadline suggestions/)).toBeVisible()
+  expect(reads).toEqual([])
+  await page.getByText('View recovered excerpts',{exact:true}).click()
+  await expect(page.locator('.sc-partial-excerpts blockquote').first()).toHaveText(first[0].excerpt)
+  await expect(page.locator('.sc-partial-excerpts script')).toHaveCount(0)
+  await page.getByRole('button',{name:'Next excerpts'}).click()
+  await expect(page.locator('.sc-partial-excerpts blockquote')).toHaveText('Last recovered page.')
+  await expect(page.getByText('PDF page 3',{exact:true})).toBeVisible()
+  await page.getByRole('button',{name:'Previous excerpts'}).click()
+  await expect(page.locator('.sc-partial-excerpts blockquote').first()).toHaveText(first[0].excerpt)
+  expect(reads).toEqual([0,12,0])
+  expect(writes).toEqual([])
+  expect(await page.evaluate(()=>document.documentElement.scrollWidth)).toBeLessThanOrEqual(360)
+})

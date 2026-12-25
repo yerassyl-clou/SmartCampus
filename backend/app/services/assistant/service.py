@@ -318,6 +318,9 @@ class SynchronousAssistant:
                                             **({"allow_compact_quote_overflow": True} if compact else {}))
             except ValidationError as exc:
                 diagnostic(result.provider, "validation", exc.reason.value, usage_known=result.usage_known)
+                if exc.quote_detail is not None:
+                    diagnostic(result.provider, "validation_quote", exc.quote_detail.value,
+                               usage_known=result.usage_known)
                 if exc.schema_detail is not None:
                     diagnostic(result.provider, "validation_schema", exc.schema_detail.value,
                                usage_known=result.usage_known)

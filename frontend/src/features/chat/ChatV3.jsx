@@ -36,6 +36,9 @@ const strings = {
   autoSelectedNoEvidence:['There is not enough evidence to verify an answer from the selected material. Try a more specific question or review the material. The question was not resent.','Не удалось подтвердить ответ по выбранному материалу. Задайте более конкретный вопрос или проверьте материал. Вопрос не отправляли повторно.','Таңдалған материал бойынша жауап расталмады. Нақтырақ сұрақ қойыңыз немесе материалды тексеріңіз. Сұрақ қайта жіберілген жоқ.'],
   externalCount:['External AI requests used today: {used}/{limit}','Внешние запросы ИИ за сегодня: {used}/{limit}','Бүгін пайдаланылған сыртқы ЖИ сұраулары: {used}/{limit}'],
   autoBusy:['Another question is being processed. Check its status before sending a new one.','Другой вопрос ещё обрабатывается. Проверьте его статус перед новой отправкой.','Басқа сұрақ өңделуде. Жаңа сұрақ жібермей тұрып оның күйін тексеріңіз.'],
+  autoInvalidOutput:['The AI answer could not be verified against the syllabus, and no local answer is available. Review the syllabus or ask a more specific question. This question was not resent.',
+    'Не удалось сверить ответ ИИ с силлабусом, а локальный ответ недоступен. Проверьте силлабус или уточните вопрос. Повторной отправки не было.',
+    'ЖИ жауабы силлабус бойынша расталмады, жергілікті жауап та қолжетімсіз. Силлабусты қарап шығыңыз немесе сұрақты нақтылаңыз. Сұрақ қайта жіберілген жоқ.'],
   autoUnavailable:['Automatic search is temporarily unavailable. This question was not resent.','Автоматический поиск временно недоступен. Этот вопрос не был отправлен повторно.','Автоматты іздеу уақытша қолжетімсіз. Бұл сұрақ қайта жіберілген жоқ.'],
   budgetRemaining:['{percent}% of today’s AI budget left','Осталось {percent}% дневного бюджета ИИ','ЖИ-дің күндік бюджетінің {percent}%-ы қалды'],
   budgetLimited:['Available AI capacity is limited','Доступный ресурс ИИ ограничен','Қолжетімді ЖИ ресурсы шектеулі'],
@@ -57,6 +60,8 @@ const strings = {
   file:['Checking materials…','Проверяем материалы…','Материалдар тексерілуде…'],
   changed:['Material changed · check again','Материал изменился · перепроверить','Материал өзгерді · қайта тексеріңіз'],
   fileError:['Could not check materials','Не удалось проверить материалы','Материалдар тексерілмеді'],
+  needPartial:['Partly recognized','Распознано частично','Ішінара танылды'],
+  needReadable:['Text unavailable','Текст недоступен','Мәтін қолжетімсіз'],
   needReady:['A ready syllabus is needed','Нужен готовый силлабус','Дайын силлабус қажет'],
   needDeclaration:['Mark file as syllabus','Отметьте файл как силлабус','Файлды силлабус ретінде белгілеңіз'],
   aiPrivacy:['AI and privacy','ИИ и конфиденциальность','ЖИ және құпиялылық'],
@@ -144,11 +149,13 @@ function inline(text) {
   return text.split(/(\*\*[^*\n]+\*\*)/g).map((part,i)=>/^\*\*[^*\n]+\*\*$/.test(part) ?
     <b key={i}>{part.slice(2,-2)}</b> : part)
 }
-export function AnswerText({text,lang}) {
+export function AnswerText({text,lang,unverified=false}) {
   const lines=text.split('\n'), blocks=[]
   for(let i=0;i<lines.length;) {
     const start=i, line=lines[i]
     if (!line.trim()) {i++;continue}
+    // The stored warning remains in the exact text copied or read by older clients.
+    if (unverified && i===0) {blocks.push(<p key={start}><strong>{line}</strong></p>);i++;continue}
     const next=lines[i+1]
     if (line.includes('|') && next && /^\|?\s*:?-{3,}:?\s*(\|\s*:?-{3,}:?\s*)+\|?$/.test(next.trim())) {
       const cells=s=>s.trim().replace(/^\||\|$/g,'').split('|').map(v=>v.trim())

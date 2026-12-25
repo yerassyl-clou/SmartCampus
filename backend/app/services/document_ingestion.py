@@ -59,6 +59,7 @@ class IngestedDocument:
     page_count: int | None
     chunks: Tuple[Tuple[str, str], ...]
     source_proof: dict | None = field(default=None, repr=False)
+    missing_pages: tuple[int, ...] = ()
 
 
 _PDF_PROOF_LOCATOR = re.compile(r"page:([1-9][0-9]{0,2})(?:,row:([1-9][0-9]{0,5}))?\Z", re.ASCII)
@@ -146,7 +147,7 @@ def _validate_docx_archive(data: bytes) -> None:
         raise IngestionError("malformed_document") from error
 
 
-def _extract_pdf(data: bytes, *, include_source_proof=False, bounded_source_proof=False) -> Tuple[int, list[tuple[str, str]], list | None]:
+def _extract_pdf(data: bytes, *, include_source_proof=False, bounded_source_proof=False, partial_ocr=False) -> Tuple[int, list[tuple[str, str]], list | None, tuple[int, ...]]:
     if not data.startswith(b"%PDF-"):
         raise IngestionError("malformed_document")
     worker = Path(__file__).resolve().with_name("pdf_worker.py")
@@ -162,6 +163,8 @@ def _extract_pdf(data: bytes, *, include_source_proof=False, bounded_source_proo
         args = [sys.executable, "-B", str(worker)]
         if include_source_proof is True:
             args.append("--source-proof-v1-bounded" if bounded_source_proof is True else "--source-proof-v1")
+        if partial_ocr is True:
+            args.append("--partial-ocr-v1")
         child = subprocess.run(
             args, env=env, input=data,
             stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, timeout=PDF_TIMEOUT,
@@ -175,16 +178,35 @@ def _extract_pdf(data: bytes, *, include_source_proof=False, bounded_source_proo
     if isinstance(result, str):
         raise IngestionError(result)
     if (not isinstance(result, list)
-            or len(result) != (3 if include_source_proof is True else 2)):
+            or len(result) != 2 + (include_source_proof is True) + (partial_ocr is True)):
         raise IngestionError("document_processing_failed")
     page_count, units = result[:2]
     page_modes = result[2] if include_source_proof is True else None
+    missing = result[-1] if partial_ocr is True else []
+    if (type(page_count) is not int or not 0 <= page_count <= MAX_PDF_PAGES or type(units) is not list
+            or type(missing) is not list or len(missing) > page_count
+            or any(type(page) is not int or not 1 <= page <= page_count for page in missing)
+            or sorted(set(missing)) != missing or (missing and page_modes is not None)):
+        raise IngestionError("document_processing_failed")
     chunks = []
-    for locator, text in units:
-        chunks.extend(_chunks_for_unit(locator, text))
+    for row in units:
+        if (type(row) is not list or len(row) != 2 or any(type(value) is not str for value in row)):
+            raise IngestionError("document_processing_failed")
+        chunks.extend(_chunks_for_unit(*row))
         if len(chunks) > MAX_INGESTION_CHUNKS:
             raise IngestionError("document_too_complex")
-    return page_count, chunks, page_modes
+    if missing:
+        available = set()
+        last_page = 0
+        for locator, _ in chunks:
+            match = _PDF_PROOF_LOCATOR.fullmatch(locator)
+            if not match or not last_page <= int(match[1]) <= page_count or int(match[1]) in missing:
+                raise IngestionError("document_processing_failed")
+            last_page = int(match[1])
+            available.add(last_page)
+        # A blank/unrepresented page is also unavailable in a partial copy.
+        missing = sorted(set(range(1, page_count + 1)) - available)
+    return page_count, chunks, page_modes, tuple(missing)
 
 
 def _extract_docx(data: bytes) -> list[tuple[str, str]]:
@@ -242,15 +264,18 @@ def _extract_docx(data: bytes) -> list[tuple[str, str]]:
     return chunks
 
 
-def ingest_document(data: bytes, filename: str, media_type: str, *, include_source_proof=False, bounded_source_proof=False) -> IngestedDocument:
+def ingest_document(data: bytes, filename: str, media_type: str, *, include_source_proof=False, bounded_source_proof=False, partial_ocr=False) -> IngestedDocument:
     try:
         normalized_type = validate_upload_request(filename, media_type, len(data))
     except RepositoryError as error:
         raise IngestionError(str(error)) from error
     file_format = SUPPORTED_MEDIA_TYPES[normalized_type][0]
     page_modes = None
+    missing_pages = ()
     if file_format == "pdf":
-        page_count, chunks, page_modes = _extract_pdf(data, include_source_proof=include_source_proof, bounded_source_proof=bounded_source_proof)
+        page_count, chunks, page_modes, missing_pages = _extract_pdf(
+            data, include_source_proof=include_source_proof, bounded_source_proof=bounded_source_proof,
+            partial_ocr=partial_ocr)
     else:
         page_count = None
         chunks = _extract_docx(data)
@@ -263,7 +288,8 @@ def ingest_document(data: bytes, filename: str, media_type: str, *, include_sour
         sha256=digest,
         page_count=page_count,
         chunks=tuple(chunks),
-        source_proof=_pdf_source_proof(page_count, chunks, page_modes, digest),
+        source_proof=None if missing_pages else _pdf_source_proof(page_count, chunks, page_modes, digest),
+        missing_pages=missing_pages,
     )
 
 

@@ -512,7 +512,7 @@ test('unverified full source is a terminal error on the frozen question; next dr
   await page.getByRole('button',{name:'Send',exact:true}).click()
   const bubble=page.locator('.sc-chat-transcript > li[data-turn-state="rejected"]')
   await expect(bubble).toContainText('Summarize the old syllabus')
-  await expect(bubble.getByRole('alert')).toContainText('Upload the original again')
+  await expect(bubble.getByRole('alert')).toContainText('Open Course materials to see whether any extracted text is available.')
   await expect(field).toHaveValue('')
   await field.fill('Next question remains a draft')
   await bubble.getByRole('button',{name:'Start a different question'}).click()

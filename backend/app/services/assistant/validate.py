@@ -5,6 +5,7 @@ conservative category, number, unit, date and qualifier verification. Keep
 independent human QA for novel wording, OCR errors and cross-language nuance.
 """
 
+from array import array
 from bisect import bisect_right
 from dataclasses import dataclass, field
 from datetime import date
@@ -79,6 +80,16 @@ class AnswerRejection(Enum):
     SEMANTIC = "semantic_evidence_rejected"
 
 
+class QuoteDetail(Enum):
+    UNSAFE = "quote_unsafe"
+    ABSENT = "quote_absent"
+    AMBIGUOUS = "quote_ambiguous"
+    TOKEN = "quote_token_boundary"
+    UNMAPPED = "quote_unmapped"
+    MERGED = "quote_unsafe_merged_range"
+    LAYOUT = "quote_unsupported_layout"
+
+
 class AnswerSchemaDetail(Enum):
     ROOT_TYPE = "schema_root_type"
     STATUS_MISSING = "schema_status_missing"
@@ -106,10 +117,13 @@ class ValidationError(ValueError):
     code = "assistant_unverified_answer"
 
     def __init__(self, reason: AnswerRejection = AnswerRejection.DEFAULT, *,
-                 schema_detail: AnswerSchemaDetail | None = None) -> None:
+                 schema_detail: AnswerSchemaDetail | None = None,
+                 quote_detail: QuoteDetail | None = None) -> None:
         self.reason = reason if type(reason) is AnswerRejection else AnswerRejection.DEFAULT
         self.schema_detail = schema_detail if (self.reason is AnswerRejection.SCHEMA
                                                 and type(schema_detail) is AnswerSchemaDetail) else None
+        self.quote_detail = quote_detail if (self.reason is AnswerRejection.QUOTE
+                                              and type(quote_detail) is QuoteDetail) else None
         # Keep the only public/settlement exception string unchanged.
         super().__init__(self.code)
 
@@ -129,7 +143,8 @@ class Citation:
 
 @dataclass(frozen=True, slots=True)
 class ValidatedAnswer:
-    status: Status
+    # Model Status stays strict; only canonical delivery can create this label.
+    status: Status | Literal["unverified"]
     kind: Literal["grounded", "insufficient"]
     text: str = field(repr=False)
     citations: tuple[Citation, ...] = field(repr=False)
@@ -442,19 +457,88 @@ _FOLLOWING_QUALIFIER = re.compile(
 )
 
 
-def _locate(quote: str, snapshot: FullSyllabusContext, starts: list[int]) -> _LocatedQuote:
+class _LocationFailure(ValidationError):
+    """Internal detail only. Direct legacy callers retain DEFAULT rejection."""
+
+    def __init__(self, detail: QuoteDetail) -> None:
+        super().__init__()
+        self.detail = detail
+
+
+_LAYOUT = re.compile(r"[ \t\r\n]+")
+
+
+class _CompactLayout:
+    """Lazy per-answer index. Separators count for ambiguity but cannot be cited."""
+
+    def __init__(self, full: str) -> None:
+        self.full = full
+        self.normalized: str | None = None
+        self.jumps = array("I")
+        self.shifts = array("I")
+
+    def _build(self) -> None:
+        dropped = 0
+        for match in _LAYOUT.finditer(self.full):
+            extra = match.end() - match.start() - 1
+            if extra:
+                self.jumps.append(match.start() - dropped + 1)
+                dropped += extra
+                self.shifts.append(dropped)
+        self.normalized = _LAYOUT.sub(" ", self.full)
+
+    def original_offset(self, index: int) -> int:
+        i = bisect_right(self.jumps, index)
+        return index + (self.shifts[i - 1] if i else 0)
+
+    def restore(self, quote: str, snapshot: FullSyllabusContext, starts: list[int]) -> str:
+        # Never trim model text or join rows/columns for proof. Normalize all
+        # ASCII layout *only for global uniqueness*, including overlapping hits.
+        if quote != quote.strip() or any(c in quote for c in "\r\n\t"):
+            raise _LocationFailure(QuoteDetail.LAYOUT)
+        needle = _LAYOUT.sub(" ", quote)
+        if " " not in needle:
+            raise _LocationFailure(QuoteDetail.ABSENT)
+        if self.normalized is None:
+            self._build()
+        text = self.normalized
+        assert text is not None
+        first = text.find(needle)
+        if first < 0:
+            raise _LocationFailure(QuoteDetail.ABSENT)
+        if text.find(needle, first + 1) >= 0:
+            raise _LocationFailure(QuoteDetail.AMBIGUOUS)
+        a, b = self.original_offset(first), self.original_offset(first + len(needle) - 1) + 1
+        i = bisect_right(starts, a) - 1
+        if i < 0 or b > snapshot.spans[i].end:
+            raise _LocationFailure(QuoteDetail.UNMAPPED)
+        original = self.full[a:b]
+        if (len(original) > 450 or any(c in original for c in "\r\n\t")
+                or _LAYOUT.sub(" ", original) != needle):
+            raise _LocationFailure(QuoteDetail.LAYOUT)
+        return original
+
+
+def _locate(quote: str, snapshot: FullSyllabusContext, starts: list[int], *,
+            layout: _CompactLayout | None = None) -> _LocatedQuote:
     if not _safe_quote_for_text(quote):
-        raise ValidationError()
+        raise _LocationFailure(QuoteDetail.UNSAFE)
     first = snapshot.full_text.find(quote)
-    if first < 0 or snapshot.full_text.find(quote, first + 1) >= 0:
-        raise ValidationError()
+    if first < 0:
+        if layout is None:
+            raise _LocationFailure(QuoteDetail.ABSENT)
+        # Replay *exact* safety, uniqueness, token, context, range and fact
+        # checks on the original text/offsets; no second approximation.
+        return _locate(layout.restore(quote, snapshot, starts), snapshot, starts)
+    if snapshot.full_text.find(quote, first + 1) >= 0:
+        raise _LocationFailure(QuoteDetail.AMBIGUOUS)
     last = first + len(quote)
     # A unique substring inside another token is not an exact source fact.
     full = snapshot.full_text
     if (first and full[first-1].isalnum() and quote[0].isalnum()
             or last < len(full) and full[last].isalnum() and quote[-1].isalnum()
             or quote[-1].isdigit() and re.match(r"\s*(?:%|[.,]\d)", full[last:last+20])):
-        raise ValidationError()
+        raise _LocationFailure(QuoteDetail.TOKEN)
     cursor = max(0, bisect_right(starts, first) - 1)
     ranges = []
     while cursor < len(snapshot.spans):
@@ -467,7 +551,7 @@ def _locate(quote: str, snapshot: FullSyllabusContext, starts: list[int]) -> _Lo
             ranges.append((cursor, start, end))
         cursor += 1
     if not ranges:
-        raise ValidationError()
+        raise _LocationFailure(QuoteDetail.UNMAPPED)
 
     # Inspect containing lines, not only the model's excerpt. A selected
     # substring can omit an exception, limitation or opposing qualifier.
@@ -1433,6 +1517,11 @@ def _validate(
     if not result.claims:
         raise ValidationError()
 
+    # Standalone tolerance only for the server-admitted compact CF lane, not
+    # combined with incomplete/overflow schema recovery, conflicts or legacy text.
+    layout = (_CompactLayout(snapshot.full_text) if delivery and allow_compact_quote_overflow is True
+              and snapshot.coverage == "manifest_verified" and dropped is None
+              and result.status in ("grounded", "partial") else None)
     starts = [span.start for span in snapshot.spans]
     merged: dict[int, tuple[int, int]] = {}
     rendered: list[str] = []
@@ -1460,9 +1549,11 @@ def _validate(
         seen_claims.add(_key(text))
 
         try:
-            quotes = tuple(_locate(quote, snapshot, starts) for quote in claim.quotes)
-        except ValidationError:
-            raise ValidationError(AnswerRejection.QUOTE) from None
+            quotes = tuple(_locate(quote, snapshot, starts, layout=layout) for quote in claim.quotes)
+            if len({q.text for q in quotes}) != len(quotes):
+                raise _LocationFailure(QuoteDetail.AMBIGUOUS)
+        except _LocationFailure as exc:
+            raise ValidationError(AnswerRejection.QUOTE, quote_detail=exc.detail) from None
         # Check provenance and safety for every claim, even those dropped
         # later. Do not allocate citation ordinals until the fact survives.
         if claim_overflow:
@@ -1476,7 +1567,7 @@ def _validate(
                     per_item[i] = (min(start,a),max(end,b))
             if any(not _safe_quote_for_text(snapshot.spans[i].excerpt[a:b])
                    for i,(a,b) in per_item.items()):
-                raise ValidationError(AnswerRejection.QUOTE)
+                raise ValidationError(AnswerRejection.QUOTE, quote_detail=QuoteDetail.MERGED)
         wrong_translation = translation is not None and not _has_translation_language(text, translation)
         excerpt_only = wrong_translation and delivery and result.status != "conflict"
         try:
@@ -1560,7 +1651,7 @@ def _validate(
             # hide unsafe intervening text inside an expanded citation.
             if any(not _safe_quote_for_text(snapshot.spans[i].excerpt[start:end])
                    for i, (start,end) in item_merged.items()):
-                raise ValidationError(AnswerRejection.QUOTE)
+                raise ValidationError(AnswerRejection.QUOTE, quote_detail=QuoteDetail.MERGED)
             if len("\n".join([*rendered, line, notes["partial"]])) > 12_000:
                 continue
             merged, ordinals = item_merged, item_ordinals
@@ -1685,7 +1776,7 @@ def _validate(
         span = snapshot.spans[index]
         exact = span.excerpt[start:end]
         if not _safe_quote_for_text(exact):
-            raise ValidationError(AnswerRejection.QUOTE)
+            raise ValidationError(AnswerRejection.QUOTE, quote_detail=QuoteDetail.MERGED)
         digest = sha256((span.locator + "\x00" + exact).encode()).hexdigest()
         citations.append(Citation(span.chunk_id, span.locator, start, end, digest))
     body = "\n".join(rendered)
@@ -2337,7 +2428,8 @@ def validate_for_delivery(
         return _validate(content, snapshot, locale=locale, question=question, delivery=True,
                          allow_compact_quote_overflow=allow_compact_quote_overflow)
     except ValidationError as rejected:
-        if allow_focused_original_partial is True and rejected.reason is AnswerRejection.QUOTE:
+        if (allow_focused_original_partial is True and rejected.reason is AnswerRejection.QUOTE
+                and (allow_compact_quote_overflow is not True or rejected.quote_detail is QuoteDetail.ABSENT)):
             try:
                 partial = _focused_original_partial(content, snapshot, locale=locale, question=question)
             except ValidationError:

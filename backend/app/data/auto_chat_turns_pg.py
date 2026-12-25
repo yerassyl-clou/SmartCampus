@@ -32,10 +32,10 @@ _PARTIAL = {
     "kk": "Ішінара жергілікті жауап. Қалғанын растау мүмкін болмады.",
 }
 
-_REUPLOAD = {
-    "en": "Upload the original document again to verify its full extracted text.",
-    "ru": "Загрузите оригинал документа повторно, чтобы проверить полный извлечённый текст.",
-    "kk": "Алынған толық мәтінді тексеру үшін құжаттың түпнұсқасын қайта жүктеңіз.",
+_INCOMPLETE_SOURCE = {
+    "en": "The full extracted text is not verified. These are the available confirmed excerpts; full-document AI is unavailable for this file.",
+    "ru": "Полный извлечённый текст не подтверждён. Это доступные проверенные фрагменты; ИИ по всему документу для этого файла пока недоступен.",
+    "kk": "Алынған толық мәтін расталмады. Бұл қолжетімді расталған үзінділер; бұл файлға толық құжат бойынша ЖИ әзірге қолжетімсіз.",
 }
 
 
@@ -174,7 +174,7 @@ def open_turn(actor, ident, key, body):
             result = {**result, "text": labels[result["locale"]] + "\n" + result["text"]}
             if assessment.outcome == "legacy_source":
                 code, action = _ERRORS["legacy_source"]
-                result["text"] += "\n" + _REUPLOAD[result["locale"]]
+                result["text"] += "\n" + _INCOMPLETE_SOURCE[result["locale"]]
             saved = save_turn(db, actor, ident, body, result, assessment.rows, include_user_id=True)
             user_id, message_id, question = saved["user_id"], saved["id"], None
             record(db, actor, turn, "user_messages")

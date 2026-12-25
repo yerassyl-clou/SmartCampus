@@ -46,6 +46,72 @@ function parseCandidate(row, courseId, documentIds) {
   return { ...row, id: requireWorkspaceUuid(row.id), source }
 }
 
+// Partial PDF excerpts are not ordinary source/citation DTOs. A mixed
+// deployment must not reinterpret them as complete course or AI evidence.
+function partialCoverage(value) {
+  const pages = value?.missing_pages, total = value?.page_count
+  if (!Number.isSafeInteger(total) || total < 2 || total > 500 ||
+      !Array.isArray(pages) || pages.length < 1 || pages.length >= total ||
+      pages.some((v,i) => !Number.isSafeInteger(v) || v < 1 || v > total || (i > 0 && pages[i-1] >= v))) {
+    throw new Error('Invalid partial OCR coverage')
+  }
+  return {page_count:total,missing_pages:pages}
+}
+
+function PartialDocumentExcerpts({client,row,t,denied}) {
+  const [open,setOpen] = useState(false)
+  const [offset,setOffset] = useState(0)
+  const [request,setRequest] = useState(null)
+  const coverage = row.partial_ocr
+  useEffect(() => {
+    if (!open) return
+    const controller = new AbortController(), {signal} = controller
+    client.getPartialDocumentSource(row.id,{offset,signal}).then(({data}) => {
+      signal.throwIfAborted()
+      const proof = partialCoverage(data)
+      const missing = new Set(coverage.missing_pages)
+      if (data.id!==row.id || proof.page_count!==coverage.page_count ||
+          proof.missing_pages.join(',')!==coverage.missing_pages.join(',') ||
+          !Array.isArray(data.items) || !data.items.length || data.items.length>12 ||
+          (data.next_offset!==null && (data.next_offset!==offset+12 || data.next_offset>499 || data.items.length!==12))) {
+        throw new Error('Invalid partial OCR receipt')
+      }
+      let previousPage = 0
+      for (const item of data.items) {
+        const page = Number(/^page:([1-9][0-9]{0,2})(?:,row:[1-9][0-9]{0,5})?$/.exec(item?.locator)?.[1])
+        if (!Number.isSafeInteger(page) || page < previousPage || page > coverage.page_count || missing.has(page) ||
+            typeof item.excerpt!=='string' || !item.excerpt.trim() || [...item.excerpt].length>1200) {
+          throw new Error('Invalid partial OCR excerpt')
+        }
+        previousPage=page
+      }
+      setRequest({offset,coverage,data})
+    }).catch(error => {
+      if (!signal.aborted && !denied(error)) setRequest({offset,coverage,error:true})
+    })
+    return () => controller.abort()
+  }, [client,open,row.id,offset,coverage,denied])
+  const current = request?.offset===offset && request?.coverage===coverage ? request : null
+  return <details className="sc-partial-excerpts" onToggle={event=>{
+    setOpen(event.currentTarget.open)
+    if (!event.currentTarget.open) setRequest(null)
+  }}>
+    <summary>{t('partialOcrExcerpts')}</summary>
+    {open && (!current ? <Loading>{t('loading')}</Loading> : current.error
+      ? <p role="status">{t('sourceGone')}</p>
+      : <>
+        {current.data.items.map((item,index) => <figure key={offset+index}>
+          <figcaption>{t('partialOcrPage')} {item.locator.match(/^page:([0-9]+)/)[1]}</figcaption>
+          <blockquote dir="auto">{item.excerpt}</blockquote>
+        </figure>)}
+        <div className="sc-actions">
+          {!!offset && <Action onClick={()=>setOffset(offset-12)}>{t('partialOcrPrevious')}</Action>}
+          {current.data.next_offset!==null && <Action onClick={()=>setOffset(current.data.next_offset)}>{t('partialOcrNext')}</Action>}
+        </div>
+      </>)}
+  </details>
+}
+
 // Candidates scan document chunks on the server. They are not used by the
 // chat readiness check. Mount this reader only while Materials is open.
 function CandidateSuggestions({client, courseId, documents, decided, locale, t, denied, pending, showSource, decide}) {
@@ -130,7 +196,8 @@ export default function ServiceCourseDocuments({
         }
         if (row.is_syllabus!==undefined && row.is_syllabus!==null && typeof row.is_syllabus!=='boolean') throw new Error('Invalid document declaration')
         return {id:requireWorkspaceUuid(row.id),title:row.title,status:row.status,version:row.version,
-          is_syllabus:row.is_syllabus===null ? false : row.is_syllabus}
+          is_syllabus:row.is_syllabus===null ? false : row.is_syllabus,
+          partial_ocr: row.status==='failed' && row.partial_ocr!==undefined ? partialCoverage(row.partial_ocr) : null}
       }, signal)
       if (signal.aborted) return
       loaded = true
@@ -237,7 +304,8 @@ export default function ServiceCourseDocuments({
           <div><small className="sc-file-type">{/\.(pdf|docx)$/i.exec(row.title)?.[1].toUpperCase() ?? t('serviceDocument')}</small>
             <strong dir="auto">{row.title}</strong>
             {row.is_syllabus!==undefined && <small className="sc-muted">{t(row.is_syllabus?'syllabusType':'materialType')}</small>}</div>
-          <span key={row.status} className="sc-document-state" role="status">{t(['uploaded','uploading'].includes(row.status)?'reserved':row.status)}</span>
+          <span key={row.status} className="sc-document-state" role="status">{t(row.partial_ocr?'partialOcrStatus':
+            ['uploaded','uploading'].includes(row.status)?'reserved':row.status)}</span>
           <div className="sc-actions">
             {row.status === 'ready' && <>
               <Action disabled={pending} onClick={event => showSource(event, row.id)}>{t('source')}</Action>
@@ -247,6 +315,10 @@ export default function ServiceCourseDocuments({
               <Action className="sc-danger" disabled={pending} onClick={event=>remove(event,row)}>{t('deleteDoc')}</Action>
             </MoreActions>
           </div>
+          {row.partial_ocr && <div className="sc-partial-ocr">
+            <p>{t('partialOcrMissing')}: {row.partial_ocr.missing_pages.join(', ')}. {t('partialOcrUnavailable')}</p>
+            {active && <PartialDocumentExcerpts {...{client,row,t,denied}}/>}
+          </div>}
         </li>)}
       </ul>
       {candidatesReady && <CandidateSuggestions documents={snapshot.documents}

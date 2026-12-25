@@ -116,9 +116,31 @@ def validate_delivery(source: PreparedRequest, payload, result: ProviderResult, 
                 raise AssistantFailure("text_incomplete")
             common=selected
             validation_question=common.validation_question
-    body = validate_for_delivery(result.content, source.source, locale=payload.locale, question=validation_question,
-                                 allow_focused_original_partial=(focused_partial and validation_question == payload.question and not broad_alias),
-                                 allow_compact_quote_overflow=compact_overflow)
+    try:
+        body = validate_for_delivery(result.content, source.source, locale=payload.locale, question=validation_question,
+                                     allow_focused_original_partial=(focused_partial and validation_question == payload.question and not broad_alias),
+                                     allow_compact_quote_overflow=compact_overflow)
+    except ValidationError as rejected:
+        # One already-metered, complete structured CF response and the
+        # current explicitly selected authorized source. The same writer
+        # still revalidates notice, owner, epoch, source, route and receipt.
+        if (not compact_overflow or source.consent_epoch is None
+                or payload.include_recent_context or source.include_tasks
+                or rejected.reason is not AnswerRejection.QUOTE):
+            raise
+        from ..services.assistant.cf_quote_delivery import LOCAL, recover
+        try:
+            recovered = recover(result.content, source.source, locale=payload.locale,
+                                question=payload.question, validation_question=validation_question, rejected=rejected)
+        except ValidationError:
+            recovered = None
+        if recovered is None:
+            raise
+        body = recovered
+        diagnostic(result.provider, "validation_quote", rejected.quote_detail.value, usage_known=True)
+        detail=("unverified_overview" if body.status=="unverified" else "local_source_excerpt"
+                if body.text.startswith(LOCAL[payload.locale]+"\n") else "verified_subset")
+        diagnostic(result.provider, "quote_delivery", detail, usage_known=True)
     # No second inference or repair of unsupported provider text. Only
     # an exact metered known-stop CF result that the strict validator turns
     # into missing may use independently verified local excerpts. Fatal
@@ -222,6 +244,21 @@ def _load_saved(db, actor, thread, message_id):
 
 def _persist_verified(db, *, actor, key, thread, payload, source, checked, witnessed_metadata=False):
     _check_offsets(checked, source)
+    stored_outcome = checked.body.status
+    if stored_outcome == "unverified":
+        # This is an internally distinguished, deliberately unsourced overview.
+        # Keep the existing durable/API vocabulary so #136 can replay the
+        # same receipt after rollback, and keep the warning in the text so
+        # it survives old clients, history, and copying.
+        from ..services.assistant.cf_quote_delivery import WARNING
+
+        warning = WARNING.get(payload.locale)
+        if (witnessed_metadata or checked.provider != "cloudflare" or checked.model != CLOUDFLARE_MODEL
+                or checked.body.kind != "insufficient" or checked.body.citations or not warning
+                or not checked.body.text.startswith(warning + "\n")
+                or not checked.body.text[len(warning) + 1:].strip()):
+            raise AssistantFailure("assistant_unavailable")
+        stored_outcome = "missing"
     pin = auto_source_pin.get()
     if pin is not None and not pin.matches(
         actor, thread, key, payload.document_id, source.fingerprint, checked.request_fingerprint
@@ -250,7 +287,7 @@ def _persist_verified(db, *, actor, key, thread, payload, source, checked, witne
             INSERT INTO smartcampus_private.assistant_message_metadata
                 (message_id,owner_key,thread_id,document_id,provider,model,outcome)
             VALUES (%s,%s,%s,%s,%s,%s,%s)
-            """, (msg, actor, thread, payload.document_id, checked.provider, checked.model, checked.body.status))
+            """, (msg, actor, thread, payload.document_id, checked.provider, checked.model, stored_outcome))
     # Preserve registered-user/release-scope metrics. Neither retry nor
     # ungrounded answers create a new grounded-chat activity.
     record(db, actor, key, "user_messages")
@@ -259,7 +296,7 @@ def _persist_verified(db, *, actor, key, thread, payload, source, checked, witne
         record(db, actor, msg, "grounded_chat")
     if pin is not None and not bind_published_pair(db, pin, auto_user, msg):
         raise AssistantFailure("operation_conflict")
-    return {"id": msg, "assistant": True, "outcome": checked.body.status,
+    return {"id": msg, "assistant": True, "outcome": stored_outcome,
             "provider": checked.provider, "model": checked.model}
 
 

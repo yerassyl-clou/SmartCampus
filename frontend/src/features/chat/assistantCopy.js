@@ -65,7 +65,9 @@ const copy = {
   providerMinuteLimit:['The AI service reached a short-term limit. Ordinary chat still works.','ИИ-сервис достиг кратковременного лимита. Обычный чат работает.','ЖИ қызметі қысқа мерзімді шегіне жетті. Кәдімгі чат жұмыс істейді.'],
   providerDailyLimit:['The AI service reached its daily limit. Ordinary chat still works.','Дневной лимит ИИ-сервиса исчерпан. Обычный чат работает.','ЖИ қызметінің күндік лимиті таусылды. Кәдімгі чат жұмыс істейді.'],
   oversize:['The syllabus does not fit in full in an available model. Nothing was shortened; open the document or use ordinary chat.','Силлабус не помещается целиком в доступную модель. Мы не сократили текст. Откройте документ или воспользуйтесь обычным чатом.','Силлабус қолжетімді модельге толық сыймайды. Мәтін қысқартылған жоқ; құжатты ашыңыз немесе кәдімгі чатты пайдаланыңыз.'],
-  unverifiedSource:['The complete text of this syllabus could not be verified for AI. Upload the original again or use local search.','Полный текст силлабуса не подтверждён для ИИ. Загрузите оригинал заново или воспользуйтесь локальным поиском.','ЖИ үшін силлабустың толық мәтіні расталмады. Түпнұсқаны қайта жүктеңіз немесе жергілікті іздеуді пайдаланыңыз.'],
+  unverifiedSource:['The complete text of this syllabus could not be verified for AI. Open Course materials to see whether any extracted text is available.',
+    'Полный текст силлабуса не подтверждён для ИИ. Откройте материалы курса и проверьте, есть ли распознанные фрагменты.',
+    'ЖИ үшін силлабустың толық мәтіні расталмады. Курс материалдарын ашып, танылған үзінділердің бар-жоғын тексеріңіз.'],
   pending:['The request may still be processing. Check its status without sending again.','Запрос, возможно, ещё выполняется. Проверьте его статус без повторной отправки.','Сұрау әлі өңделіп жатуы мүмкін. Қайта жібермей, күйін тексеріңіз.'],
   unverified:['The answer could not be verified against the syllabus, so it was not published. Try asking one specific question, for example: “When is the project due?”','Не удалось сверить ответ с силлабусом, поэтому он не опубликован. Попробуйте задать один конкретный вопрос, например: «Когда сдавать проект?»','Жауапты силлабуспен растау мүмкін болмады, сондықтан ол жарияланбады. Бір нақты сұрақ қойып көріңіз, мысалы: «Жобаны қашан тапсыру керек?»'],
   blocked:['The AI service did not accept this request. No other service was used to bypass that decision.','ИИ-сервис не принял запрос. Другой сервис не использовался в обход этого решения.','ЖИ қызметі сұрауды қабылдамады. Бұл шешімді айналып өту үшін басқа қызмет қолданылған жоқ.'],
@@ -83,6 +85,8 @@ const copy = {
   explanation:['AI explanation','Объяснение ИИ','ЖИ түсіндірмесі'],
   technical:['Technical error. Your question is still in the editor.','Техническая ошибка. Вопрос остался в поле ввода.','Техникалық қате. Сұрақ енгізу өрісінде сақталды.'],
   details:['AI service and model','Сервис и модель ИИ','ЖИ қызметі мен моделі'],
+  draftWarning:['Unverified AI overview. SmartCampus could not match the citations to this syllabus. Check the original before relying on this summary.','Непроверенный обзор ИИ. SmartCampus не смог сопоставить цитаты с этим силлабусом. Сверьте обзор с оригиналом.','Тексерілмеген ЖИ шолуы. SmartCampus дәйексөздерді осы силлабустан растай алмады. Шолуды түпнұсқамен салыстырыңыз.'],
+  outcome_unverified:['AI overview · citations not verified','Обзор ИИ · цитаты не подтверждены','ЖИ шолуы · дәйексөздер расталмаған'],
   outcome_grounded:['Supported by the syllabus','Подтверждено силлабусом','Силлабуспен расталған'],
   outcome_partial:['Partially supported by the syllabus','Подтверждено силлабусом частично','Силлабуспен ішінара расталған'],
   outcome_conflict:['Conflicting information in the syllabus','В силлабусе есть противоречия','Силлабуста қайшы мәліметтер бар'],
@@ -92,7 +96,7 @@ const copy = {
   sharing:['Document, recipients and privacy','Документ, получатели и конфиденциальность','Құжат, алушылар және құпиялылық'],
   dispatch:['Question and full selected syllabus →','Вопрос и весь текст выбранного силлабуса →','Сұрақ пен таңдалған силлабустың толық мәтіні →'],
   chosenSend:['Question and full recognized text will be sent for: {document}.','Вопрос и весь распознанный текст будут переданы для: {document}.','Сұрақ пен толық танылған мәтін мына құжат үшін жіберіледі: {document}.'],
-  noFact:['Answer based only on evidence in the syllabus. Missing or conflicting information is reported separately.','Ответ опирается на сведения из силлабуса. О пропусках и противоречиях он сообщит отдельно.','Жауап силлабустағы деректерге сүйенеді. Жетпейтін не қайшы ақпарат бөлек көрсетіледі.'],
+  noFact:['Verified facts have citations. If we cannot verify an AI topic overview, we label it and show no source links.','Подтверждённые факты сопровождаются цитатами. Если обзор тем от ИИ не удалось проверить, он будет помечен и показан без ссылок.','Расталған деректер дәйексөздермен көрсетіледі. ЖИ шолуы тексерілмесе, ол бөлек белгіленіп, сілтемесіз беріледі.'],
 }
 
 export const assistantLabel = (locale,key) => copy[key]?.[({en:0,ru:1,kk:2})[locale] ?? 0] ?? ''

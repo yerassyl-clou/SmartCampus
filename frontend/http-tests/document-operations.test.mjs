@@ -77,3 +77,21 @@ test('syllabus declaration transport permits only exact UUID PATCH without query
   }
   assert.deepEqual(calls,[{path:exact,method:'PATCH',query:''}])
 })
+
+test('partial OCR uses its own owner-authenticated read route and bounded cursor', async t => {
+  const id = crypto.randomUUID(), paths=[]
+  t.mock.method(globalThis,'fetch',async (target,init)=>{
+    const url=new URL(target)
+    if(url.pathname.endsWith('/session')) return Response.json({request_id:'s',data:{
+      verified:true,allowed_mode:'workspace',role:'student',current_notice_version:'v1',
+      notice_version:'v1',consent_state:'accepted',
+    }})
+    paths.push({path:url.pathname,query:url.search,method:init.method})
+    return Response.json({request_id:'p',data:{id,items:[],next_offset:null}})
+  })
+  const client=await createWorkspaceClient({apiOrigin:'https://example.test'},{access_token:'fixture'})
+  await assert.rejects(()=>client.getPartialDocumentSource(id,{offset:500}))
+  await assert.rejects(()=>client.getPartialDocumentSource(id,{offset:'12'}))
+  await client.getPartialDocumentSource(id,{offset:12})
+  assert.deepEqual(paths,[{path:'/api/v2/documents/'+id+'/partial-source',query:'?offset=12',method:'GET'}])
+})
