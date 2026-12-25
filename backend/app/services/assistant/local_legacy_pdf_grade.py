@@ -13,6 +13,7 @@ from .context import FullSyllabusContext
 from .local_course_root import (
     _current_root, _emit, _blocked_grade_section, _adjacent_grade_role_conflict,
     _safe_component_label, _GRADE_ROW_BAD, _UNTITLED_SYLLABUS, _plain_body,
+    _task_table_role,
 )
 from .local_current_percentage import _positive_course_start, _structural_lines
 from .local_focus import _current_scope, _rows
@@ -57,6 +58,81 @@ _NONCURRENT = re.compile(
     r"example(?:s)?|sample(?:s)?|archive(?:d)?|obsolete|(?:prior|previous|last) semester|для справки|справочн\w*|историческ\w*|"
     r"пример\w*|образец|образцы|архив\w*|(?:прошл\w*|предыдущ\w*) семестр\w*|үлгі\w*|мысал\w*|анықтама\w*|тарихи)\b", re.I
 )
+
+# The cover is a proof of current course context, not authorization to
+# treat a grading table that students study as this course's own weights.
+# Detect an assessment-artifact relationship, independent of whether the
+# document describes a prior year/semester in a noun phrase or in prose.
+_GRADE_OBJECT = re.compile(
+    r"\b(?:grad(?:e|es|ing)|assessment|weights?|rubrics?|marking|оцениван\w*|оценк\w*|"
+    r"разбалл\w*|балл\w*|вес(?:а|ов|ам|ами)?|рубри\w*|бағала\w*|салмақ\w*|ұпай\w*)\b",re.I
+)
+_TABLE_OBJECT = re.compile(
+    r"\b(?:tables?|matrices|matrix|columns?|schemes?|breakdown|rubrics?|таблиц\w*|матриц\w*|"
+    r"столбц\w*|схем\w*|распределени\w*|разбалл\w*|рубри\w*|кесте\w*|баған\w*)\b",re.I
+)
+_DIRECTED_TABLE = re.compile(
+    r"\b(?:(?:following|next|preceding|above|below|this|given|следующ\w*|предыдущ\w*|данн\w*|"
+    r"эт[аоу]|келесі|алдыңғы|төмендегі|жоғарыдағы|осы)\s+(?:\w+\s+){0,3}"
+    r"(?:tables?|таблиц\w*|матриц\w*|кесте\w*)|"
+    r"(?:tables?|таблиц\w*|кесте\w*)[^.!?;]{0,45}\b(?:next page|following page|следующ\w* страниц\w*|келесі бет\w*))\b",re.I
+)
+_PAGE_POINTER = re.compile(
+    r"\b(?:next page|following page|следующ\w* страниц\w*|келесі бет\w*)\b",re.I
+)
+_PAST_GRADE_SCOPE = re.compile(
+    r"\b(?:(?:past|previous|prior|preceding|last|former|earlier)\s+(?:(?:academic|school)\s+)?"
+    r"(?:semesters?|terms?|years?|versions?|editions?|syllab(?:us(?:es)?|i)|materials?|notes?)|"
+    r"(?:прошл\w*|прошедш\w*|предыдущ\w*|предшеств\w*|прежн\w*)\s+"
+    r"(?:(?:учебн\w*|академическ\w*)\s+)?(?:семестр\w*|год\w*|верс\w*|редакци\w*|силлабус\w*|материал\w*)|"
+    r"(?:өткен|алдыңғы|бұрынғы)\s+(?:(?:оқу|академиялық)\s+)?(?:семестр\w*|жыл\w*|нұсқа\w*)|"
+    r"historical|archived?|obsolete|outdated|superseded|old|former|not current|not valid|"
+    r"прошлогодн\w*|устарев\w*|архивн\w*|не актуальн\w*|қазіргі емес|ескірген|мұрағат\w*|былтырғы)\b",re.I
+)
+_TASK_TABLE_RELATION = re.compile(
+    r"\b(?:for|of|applies to|belongs to)\s+(?:the\s+)?(?:(?:final|individual|term|lab)\s+)?"
+    r"(?:project|lab(?:oratory)?|assignment)\b|"
+    r"\b(?:для|относится к)\s+(?:(?:итогов\w*|отдельн\w*)\s+)?"
+    r"(?:проект\w*|задани\w*|лабораторн\w*)\b|"
+    r"\b(?:жоба\w*|тапсырма\w*|зертханал\w*)\s+(?:үшін|арналған)\b",re.I
+)
+# A standalone cover qualifier (including a late heading) is not the
+# current assessment context. Keep normal academic descriptions distinct.
+_SCOPE_LABEL = re.compile(
+    r"^(?:reference materials?|for reference|historical materials?|examples?(?: only)?|"
+    r"выдержк\w*|для справки|справочн\w* материал\w*|пример\w*|"
+    r"анықтама үшін|үзінді\w*|мысал\w*|үлгі\w*)\b",re.I
+)
+
+
+# For the narrow legacy page structure, these roles identify a source
+# heading, not a student discussing past course subject matter.
+_SOURCE_SCOPE_LABEL = re.compile(
+    r"^(?:(?:old|earlier|former|previous|prior|last|archived|historical|"
+    r"прошл\w*|предыдущ\w*|архивн\w*|устарев\w*|өткен|алдыңғы|бұрынғы|ескі)\s+){0,3}"
+    r"(?:syllabus|materials?|notes?|documents?|excerpts?|extracts?|fragments?|quotations?|copies|copy|programmes?|"
+    r"силлабус\w*|материал\w*|документ\w*|программ\w*|выдержк\w*|конспект\w*|"
+    r"силлабус\w*|материал\w*|құжат\w*|бағдарлама\w*|үзінді\w*)\b",re.I
+)
+
+
+def _cover_table_reference(text):
+    key=_key(text)
+    return bool(_DIRECTED_TABLE.search(key) or
+                (_GRADE_OBJECT.search(key) and _TABLE_OBJECT.search(key)) or
+                (_PAST_GRADE_SCOPE.search(key) and (_GRADE_OBJECT.search(key) or _PAGE_POINTER.search(key))) or
+                (_TABLE_OBJECT.search(key) and _TASK_TABLE_RELATION.search(key)) or _task_table_role(key))
+
+
+def _scope_note(text):
+    key=_key(text)
+    return bool(_blocked_grade_section(text) or _task_table_role(key) or
+                _cover_table_reference(key) and (_PAST_GRADE_SCOPE.search(key) or _TASK_TABLE_RELATION.search(key)) or
+                any((_SCOPE_LABEL.match(_key(raw)) and (_NONCURRENT.search(raw) or _PAST_GRADE_SCOPE.search(raw)
+                    or raw.strip().endswith(":"))) or
+                    (_SOURCE_SCOPE_LABEL.match(_key(raw)) and _PAST_GRADE_SCOPE.search(raw))
+                    for raw in text.splitlines()))
+
 
 _HEADING = {
     "en": "Confirmed assessment rows in the selected document (not verified as the overall course grade):",
@@ -156,6 +232,7 @@ def _cover_clear(span, course_title, *, unpaired):
     return (bool(re.fullmatch(r"[^.!?;:]{24,800}[.]", text))
             and (_plain_body(text) or bool(_STUDENT_PROSE.match(text)))
             and not _NONCURRENT.search(text)
+            and not _cover_table_reference(text)
             and v.local_course_overview_scope_quote_safe(text))
 
 
@@ -180,13 +257,64 @@ def _after_clear(groups):
     return True
 
 
+def legacy_pdf_grade_scope_excluded(source):
+    """A negative-only scope classification for this legacy assessment layout.
+
+    No current course or grade assertion is inferred. It is called before
+    all known grading routes, so a rejected old/subordinate table cannot
+    gain external eligibility via another renderer or broad CF consent.
+    Unknown layouts and ordinary non-assessment prose are left unchanged.
+    """
+    if (type(source) is not FullSyllabusContext or source.coverage!="manifest_verified"
+            or not 2<=len(source.spans)<=200 or source.utf8_bytes>128*1024
+            or len(source.full_text)>128*1024):
+        return False
+    groups={}
+    for span in source.spans:
+        match=_PAGE.fullmatch(span.locator)
+        if not match:
+            return False
+        groups.setdefault(int(match[1]),[]).append(span.excerpt)
+    if 1 not in groups or 2 not in groups:
+        return False
+    cover="\n".join(groups[1])
+    assessment="\n".join(groups[2])
+    lines=[raw.strip() for raw in assessment.splitlines() if raw.strip()]
+    # Recognize the old generic labelled assessment structure, even when
+    # a persistent qualifier precedes the page-2 header. Never infer
+    # grade authority from such a pattern: this is a negative-only gate.
+    pos=next((i for i in range(len(lines)-1) if _GRADE.fullmatch(lines[i])
+              and (_COLUMNS.fullmatch(lines[i+1]) or _COMPONENT_HEAD.fullmatch(lines[i+1]))),None)
+    if pos is None:
+        return False
+    remainder=lines[pos+2:]
+    # In an explicitly column-first layout, the initial contiguous known
+    # labels are component cells, not separate section headings. Never
+    # mistake e.g. the actual "Проект"/"Финальный экзамен" OCR labels for a
+    # subordinate section. This does not waive an actual role/status note
+    # before the header or anywhere after the label run.
+    if _COMPONENT_HEAD.fullmatch(lines[pos+1]):
+        first_non_label=0
+        while first_non_label<len(remainder) and _category(remainder[first_non_label]) is not None:
+            first_non_label+=1
+        remainder=remainder[first_non_label:]
+    if (_cover_table_reference(cover) or _scope_note(cover)
+            or any(_scope_note(line) for line in (*lines[:pos],*remainder))):
+        return True
+    # Explicit late contradictory scope on the same legacy layout, not
+    # mere missing or malformed percentage cells.
+    suffix="\n".join(text for page in sorted(groups) if page>2 for text in groups[page])
+    return _scope_note(suffix) if suffix else False
+
+
 def legacy_pdf_grade_partial(source, locale, course_title, *, incomplete_fields=None):
     """Return only separately verified literal partial values, or None."""
     if (locale not in _HEADING or type(source) is not FullSyllabusContext
             or not isinstance(course_title, str) or not course_title
             or source.coverage != "manifest_verified" or not 2 <= len(source.spans) <= 200
             or source.utf8_bytes > 128 * 1024 or len(source.full_text) > 128 * 1024
-            or source_conflict(source, local_prefix=True) or not broad_identity_clear(source, course_title)):
+            or source_conflict(source, local_prefix=True) or not broad_identity_clear(source, course_title)
+            or legacy_pdf_grade_scope_excluded(source)):
         return None
     scope = _current_scope(source)
     root = _current_root(source, course_title, allow_untitled=True)

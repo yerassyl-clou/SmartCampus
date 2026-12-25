@@ -216,3 +216,134 @@ def test_native_legacy_pdf_cannot_select_foreign_document(monkeypatch,stage):
         "document_id":str(stage[7]),"local_only":True},headers={"Idempotency-Key":str(uuid4())})
     assert response.status_code in (403,404)
     _empty_wire(stage)
+
+
+# Boss independent HOLD: the cover describes a historical grading table
+# as the instructional object, not the current course's table.
+_HISTORICAL_BODY=(
+    "Students study the following grading table from last year.",
+    "Студенты изучают таблицу оценивания прошлого учебного года на следующей странице.",
+)
+
+@pytest.mark.parametrize("body",_HISTORICAL_BODY)
+@pytest.mark.parametrize("kind,chunks",[("native",NATIVE),("ocr",OCR)])
+@pytest.mark.parametrize("locale,question",QUESTIONS)
+def test_native_legacy_pdf_historical_cover_not_current_grade(monkeypatch,stage,body,kind,chunks,locale,question):
+    corresponding=tuple((l,t.replace(BODY,body)) for l,t in chunks)
+    _persist_layout(stage,corresponding);observed=_configured(monkeypatch)
+    receipt=_send(stage,locale,question,local_only=True)
+    print("COVER-HOLD",kind,locale,body,tuple(receipt[k] for k in ("state","route","error_code","budget")),flush=True)
+    assert receipt["state"] in ("needs_input","rejected") and receipt["route"]=="none" and receipt["budget"]=="none"
+    assert not _history(stage) and observed and all(not a.external_eligible and a.source_fingerprint is None for a in observed)
+    _empty_wire(stage)
+
+
+@pytest.mark.parametrize("heading",("Выдержка из силлабуса прошлого семестра:","Materials from last year:","Grading of the final project"))
+@pytest.mark.parametrize("kind,chunks",[("native",NATIVE),("ocr",OCR)])
+@pytest.mark.parametrize("recent",(False,True))
+def test_native_legacy_pdf_scope_miss_never_admits_consented_cf(monkeypatch,stage,heading,kind,chunks,recent):
+    from backend.tests.test_auto_natural import _cf_consent
+    rows=_changed(chunks,0,chunks[0][1]+"\n"+heading)
+    _persist_layout(stage,rows);observed=_configured(monkeypatch);_cf_consent(stage)
+    receipt=_send(stage,"en",QUESTIONS[1][1],local_only=False,include_recent_context=recent)
+    print("COVER-PREMARK",kind,recent,heading,tuple(receipt[k] for k in ("state","route","error_code","budget")),flush=True)
+    assert receipt["state"] in ("needs_input","rejected") and receipt["route"]=="none" and receipt["budget"]=="none"
+    assert not _history(stage) and observed and all(not a.external_eligible and a.source_fingerprint is None for a in observed)
+    _empty_wire(stage)
+
+
+@pytest.mark.parametrize("body",_HISTORICAL_BODY)
+@pytest.mark.parametrize("kind,chunks",[("native",NATIVE),("ocr",OCR)])
+@pytest.mark.parametrize("locale,question",QUESTIONS)
+@pytest.mark.parametrize("recent",(False,True))
+def test_native_legacy_pdf_historical_cover_consented_context_no_send(monkeypatch,stage,body,kind,chunks,locale,question,recent):
+    from backend.tests.test_auto_natural import _cf_consent
+    _persist_layout(stage,tuple((l,t.replace(BODY,body)) for l,t in chunks))
+    observed=_configured(monkeypatch);_cf_consent(stage)
+    receipt=_send(stage,locale,question,local_only=False,include_recent_context=recent)
+    assert receipt["state"] in ("needs_input","rejected") and receipt["route"]=="none" and receipt["budget"]=="none"
+    assert not _history(stage) and observed
+    assert all(not a.external_eligible and a.source_fingerprint is None for a in observed)
+    _empty_wire(stage)
+    with psycopg.connect(stage[0]) as db:
+        assert db.execute("SELECT coalesce(sum(reserved_units),0),coalesce(sum(actual_units),0) FROM smartcampus_private.assistant_usage_daily").fetchone()==(0,0)
+
+
+_COVER_SEMANTIC=(
+    "Students study the grading breakdown from last year.",
+    "Студенты изучают разбалловку прошлого учебного года.",
+    "Students study the following table for final project grading only.",
+    "Студенты изучают следующую таблицу оценивания только итогового проекта.",
+    "Students study an old grading matrix.",
+    "Студенты изучают прошлогоднюю таблицу оценивания.",
+    "Students study the material on the next page from the previous academic year.",
+    "Студенты изучают материал на следующей странице из прошлого учебного года.",
+)
+
+
+@pytest.mark.parametrize("chunks",(NATIVE,OCR))
+@pytest.mark.parametrize("body",_COVER_SEMANTIC)
+def test_legacy_pdf_cover_assessment_role_composition(body,chunks):
+    from backend.app.services.assistant.local_legacy_pdf_grade import legacy_pdf_grade_scope_excluded
+    source=_source(tuple((l,t.replace(BODY,body)) for l,t in chunks))
+    assert legacy_pdf_grade_scope_excluded(source)
+    incomplete=set();assert legacy_pdf_grade_partial(source,"ru",TITLE,incomplete_fields=incomplete) is None
+    assert not incomplete
+
+
+@pytest.mark.parametrize("chunks",(NATIVE,OCR))
+@pytest.mark.parametrize("body",[
+    "Students compare data from last year and build river maps.",
+    "Students compare a data table from last year and build prototypes.",
+    BODY,
+])
+def test_legacy_pdf_historical_teaching_topic_not_table_scope(body,chunks):
+    from backend.app.services.assistant.local_legacy_pdf_grade import legacy_pdf_grade_scope_excluded
+    source=_source(tuple((l,t.replace(BODY,body)) for l,t in chunks))
+    assert not legacy_pdf_grade_scope_excluded(source)
+    incomplete=set();answer=legacy_pdf_grade_partial(source,"ru",TITLE,incomplete_fields=incomplete)
+    assert answer and incomplete=={"grading"} and "70%" not in answer.text
+
+
+@pytest.mark.parametrize("question,locale",[
+    ("How much is the final exam worth?","en"),
+    ("А какая разбалловка?","ru"),
+    ("Пәннің бағалау жүйесі?","kk"),
+    ("Please summarize the syllabus: course objective, grading breakdown, submission cutoff, and closing deliverable","en"),
+])
+def test_native_legacy_pdf_grade_aliases_no_external_premark(monkeypatch,stage,question,locale):
+    from backend.tests.test_auto_natural import _cf_consent
+    _persist_layout(stage,tuple((l,t.replace(BODY,_HISTORICAL_BODY[0])) for l,t in NATIVE))
+    observed=_configured(monkeypatch);_cf_consent(stage)
+    receipt=_send(stage,locale,question,local_only=False,include_recent_context=True)
+    assert receipt["state"] in ("needs_input","rejected") and receipt["route"]=="none" and receipt["budget"]=="none"
+    assert not _history(stage) and observed and all(not a.external_eligible and a.source_fingerprint is None for a in observed)
+    _empty_wire(stage)
+
+
+@pytest.mark.parametrize("kind,chunks",[("native",NATIVE),("ocr",OCR)])
+@pytest.mark.parametrize("heading",["Материалы прошлого семестра:","Excerpt from prior syllabus:","Grading of the final project"])
+def test_native_legacy_pdf_qualifier_on_assessment_page_no_send(monkeypatch,stage,kind,chunks,heading):
+    from backend.tests.test_auto_natural import _cf_consent
+    from backend.app.services.assistant.local_legacy_pdf_grade import legacy_pdf_grade_scope_excluded
+    rows=_changed(chunks,1,heading+"\n"+chunks[1][1].removeprefix("2\n"))
+    assert legacy_pdf_grade_scope_excluded(_source(rows))
+    _persist_layout(stage,rows);observed=_configured(monkeypatch);_cf_consent(stage)
+    receipt=_send(stage,"en",QUESTIONS[1][1],local_only=False,include_recent_context=True)
+    assert receipt["state"] in ("needs_input","rejected") and receipt["route"]=="none" and receipt["budget"]=="none"
+    assert not _history(stage) and observed and all(not a.external_eligible and a.source_fingerprint is None for a in observed)
+    _empty_wire(stage)
+
+
+@pytest.mark.parametrize("kind,chunks",[("native",NATIVE),("ocr",OCR)])
+def test_native_legacy_grade_scope_hold_beyond_header_padding(monkeypatch,stage,kind,chunks):
+    from backend.tests.test_auto_natural import _cf_consent
+    from backend.app.services.assistant.local_legacy_pdf_grade import legacy_pdf_grade_scope_excluded
+    covered=tuple((l,t.replace(BODY,_HISTORICAL_BODY[0])) for l,t in chunks)
+    padded=_changed(covered,1,("\n".join(["Teaching notes"]*30))+"\n"+covered[1][1].removeprefix("2\n"))
+    assert legacy_pdf_grade_scope_excluded(_source(padded))
+    _persist_layout(stage,padded);observed=_configured(monkeypatch);_cf_consent(stage)
+    receipt=_send(stage,"en",QUESTIONS[1][1],local_only=False,include_recent_context=True)
+    assert receipt["state"] in ("needs_input","rejected") and receipt["route"]=="none" and receipt["budget"]=="none"
+    assert not _history(stage) and observed and all(not a.external_eligible and a.source_fingerprint is None for a in observed)
+    _empty_wire(stage)

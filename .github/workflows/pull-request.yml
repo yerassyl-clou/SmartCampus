@@ -237,6 +237,14 @@ jobs:
               "test_native_legacy_pdf_grade_returns_literal_partial_no_send": 12,
               "test_native_legacy_pdf_grade_rejects_ambiguous_or_qualified_source": 20,
               "test_native_legacy_pdf_cannot_select_foreign_document": 1,
+              "test_native_legacy_pdf_historical_cover_not_current_grade": 12,
+              "test_native_legacy_pdf_scope_miss_never_admits_consented_cf": 12,
+              "test_native_legacy_pdf_historical_cover_consented_context_no_send": 24,
+              "test_legacy_pdf_cover_assessment_role_composition": 16,
+              "test_legacy_pdf_historical_teaching_topic_not_table_scope": 6,
+              "test_native_legacy_pdf_grade_aliases_no_external_premark": 4,
+              "test_native_legacy_pdf_qualifier_on_assessment_page_no_send": 6,
+              "test_native_legacy_grade_scope_hold_beyond_header_padding": 2,
           }
           if any(sum(case.attrib.get("name","").split("[",1)[0] == name for case in cases) != count
                  for name,count in required.items()) or any(

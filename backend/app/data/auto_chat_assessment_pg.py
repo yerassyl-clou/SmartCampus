@@ -194,12 +194,14 @@ def _broad_source_clear(source,course_title):
     from ..services.assistant.local_natural_answer import source_conflict,broad_identity_clear
     from ..services.assistant.local_focus import _current_scope
     from ..services.assistant.local_explicit_paragraph_grade import native_explicit_grade_prefix_conflict
+    from ..services.assistant.local_legacy_pdf_grade import legacy_pdf_grade_scope_excluded
     # Whole native manifest and actual source identity, not the local
     # front-matter/schedule boundary length. Retain the explicit native
     # ambiguous grade prefix guard already reviewed on mixed-document cases.
     return (source.coverage=="manifest_verified" and _current_scope(source) is not None
             and not source_conflict(source) and not native_explicit_grade_prefix_conflict(source)
-            and broad_identity_clear(source,course_title))
+            and broad_identity_clear(source,course_title)
+            and not legacy_pdf_grade_scope_excluded(source))
 
 
 def _broad_allowed(db,actor,active,selected,source,body):
@@ -535,6 +537,23 @@ def evaluate_local(db, actor, active, body):
     if catalogue_identity_conflict(source):
         return LocalAssessment("conflict",document)
     locale = resolve_effective_locale(clean, body.locale)
+    # One negative-only grade scope gate before the exact, common and
+    # natural routes. A cover that introduces a historical/subordinate
+    # teaching table cannot lend that table to the current course just
+    # because a later generic renderer or consented child is eligible.
+    if selected["is_syllabus"]:
+        from ..services.assistant.local_legacy_pdf_grade import legacy_pdf_grade_scope_excluded
+        if legacy_pdf_grade_scope_excluded(source):
+            from ..services.assistant.local_natural_intents import natural_intent
+            common_check=common_intent(clean)
+            compose_check=compose_intent(clean)
+            fields=tuple(dict.fromkeys((
+                *(_exact_requirements(clean) or ()),*plan(clean,locale).fields,
+                *natural_intent(clean,active["course_title"]).fields,
+                *((common_check.topic,) if common_check else ()),
+                *(COMPOSE_FIELDS if compose_check and compose_check.valid else ()))))
+            if set(fields)&{"grading","exam_weight","midterm_exam_weight"}:
+                return LocalAssessment("not_found",document,requested=fields,missing=fields)
     compose = compose_intent(body.question)
     if compose is not None:
         # Raw full match: a filename removed by a local selector cannot
