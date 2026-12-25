@@ -12,6 +12,7 @@ from unicodedata import normalize
 from . import validate as v
 from .context import FullSyllabusContext
 from .local_focus import _current_scope
+from .local_noncurrent_section import noncurrent_section_end
 from .local_natural_answer import broad_identity_clear, source_conflict
 from .local_natural_intents import natural_intent
 
@@ -141,25 +142,31 @@ def _query(question, locale, course_title):
     if intent.blocked or intent.fields or not intent.unknown:
         return None
     clean=_GREETING.sub("", " ".join(question.casefold().replace("ё","е").strip().rstrip(".?!").split()))
-    for method,pattern in _FRAMES[locale]:
-        match=pattern.fullmatch(clean)
-        if match:
-            topic=match["topic"].strip()
-            if (not re.fullmatch(r"[^\W\d_]+(?:[ -][^\W\d_]+){0,7}",topic)
-                    or _TOPIC_BLOCK.search(topic) or _QUALIFIER.search(topic)):
-                return None
-            tokens=tuple(t for t in _anchors(topic) if t not in _STOP)
-            if not 1<=len(tokens)<=6 or any(t in _GENERIC or len(t)<3 for t in tokens):
-                return None
-            # An arbitrary single word is not strong evidence by itself.
-            # It needs an explicit method, or a reviewed semantic concept.
-            if len(set(tokens))==1 and not (method or tokens[0].startswith("concept:")):
-                return None
-            verb=match.groupdict().get("verb") or ""
-            kind=("evaluate" if re.match(r"(?:test|evaluat|assess|measur|провер|тестир|оценива|измер|тексер|бағала|өлше|тест|сынақ)",verb)
-                  else "learn" if verb else "any") if method else None
-            return kind,tokens
-    return None
+    # Display locale is not authority about the grammar of the question.
+    # A student can ask in RU/EN/KK while viewing another interface language.
+    # Require exactly one reviewed complete frame across all three languages,
+    # then run the very same topic and safety gates. No new synonyms, fuzzy
+    # match or fallback to loose keywords; an ambiguous frame stays unknown.
+    matches=[(method,match) for frames in _FRAMES.values() for method,pattern in frames
+             if (match:=pattern.fullmatch(clean))]
+    if len(matches)!=1:
+        return None
+    method,match=matches[0]
+    topic=match["topic"].strip()
+    if (not re.fullmatch(r"[^\W\d_]+(?:[ -][^\W\d_]+){0,7}",topic)
+            or _TOPIC_BLOCK.search(topic) or _QUALIFIER.search(topic)):
+        return None
+    tokens=tuple(t for t in _anchors(topic) if t not in _STOP)
+    if not 1<=len(tokens)<=6 or any(t in _GENERIC or len(t)<3 for t in tokens):
+        return None
+    # An arbitrary single word is not strong evidence by itself.
+    # It needs an explicit method, or a reviewed semantic concept.
+    if len(set(tokens))==1 and not (method or tokens[0].startswith("concept:")):
+        return None
+    verb=match.groupdict().get("verb") or ""
+    kind=("evaluate" if re.match(r"(?:test|evaluat|assess|measur|провер|тестир|оценива|измер|тексер|бағала|өлше|тест|сынақ)",verb)
+          else "learn" if verb else "any") if method else None
+    return kind,tokens
 
 # Descriptive academic text must be recognizable independently of query.
 # A repeated question, bare keyword list, assertion without an activity,
@@ -308,13 +315,17 @@ def selected_question_excerpt(source, *, question, locale, document_id, course_t
     scope=_current_scope(source)
     if scope is None or not alive():
         return None
-    root=False; blocked_section=False; candidate=None
+    scope=noncurrent_section_end(source,scope,alive)
+    if scope is None:
+        return None
+    root=False; blocked_section=False; candidate=None; nonempty=0
     for i,span in enumerate(source.spans):
         if not alive():return None
         for match in re.finditer(r"[^\r\n]+",span.excerpt):
             if not alive():return None
             raw=match[0];line=raw.strip()
             if not line:continue
+            nonempty+=1
             key=" ".join(line.casefold().split())
             start=match.start()+len(raw)-len(raw.lstrip());stop=start+len(line)
             # Competing claims about this exact topic (even beyond our local
@@ -327,6 +338,13 @@ def selected_question_excerpt(source, *, question, locale, document_id, course_t
             title=v._LOCAL_OVERVIEW_TITLE.fullmatch(key)
             if (title and title["title"]) or (course_title and key==" ".join(course_title.casefold().split())):
                 root=True;continue
+            # The already-reviewed exact no-prerequisite front-matter role
+            # is not a material section. It cannot establish/reopen root or
+            # excuse named/qualified/later prerequisites; only skip the same
+            # standalone leading metadata before a positive current title.
+            if (not root and not blocked_section and nonempty<=4
+                    and v._LOCAL_NO_PREREQ_METADATA.fullmatch(key)):
+                continue
             if _NON_CURRENT_SECTION.fullmatch(key) or _QUALIFIER.search(line) and len(line)<100:
                 # Do not promote a subordinate/reference section into
                 # course content, even when its own text matches a topic.

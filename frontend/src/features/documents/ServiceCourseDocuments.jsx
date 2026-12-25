@@ -4,6 +4,7 @@ import {Glyph} from '../../app/Glyph.jsx'
 import { Action, Card, Loading, MoreActions } from '../../app/components.jsx'
 import { requireWorkspaceUuid } from '../auth/verifiedWorkspace.js'
 import { formatDemoDate } from '../demo/syntheticReplay.js'
+import { isCalendarDate } from '../../lib/deadlines.js'
 
 async function pages(read, parse, signal) {
   const seen = new Set()
@@ -36,13 +37,16 @@ function excerpt(row) {
 }
 
 function parseCandidate(row, courseId, documentIds) {
-  if (row?.course_id !== courseId || typeof row.literal !== 'string' ||
+  if (row?.course_id !== courseId || typeof row.literal !== 'string' || !row.literal.trim() ||
       typeof row.title !== 'string' || (row.date !== null &&
-        (typeof row.date !== 'string' || !/^\d{4}-\d{2}-\d{2}$/.test(row.date)))) {
+        !isCalendarDate(row.date))) {
     throw new Error('Invalid deadline candidate')
   }
   const source = excerpt(row.source)
   if (!documentIds.has(source.document_id)) throw new Error('Unknown candidate document')
+  // The server-supplied literal must appear verbatim in the same source.
+  // Do not normalize whitespace: the literal may span exact line breaks.
+  if (!source.quote.includes(row.literal)) throw new Error('Candidate source mismatch')
   return { ...row, id: requireWorkspaceUuid(row.id), source }
 }
 
@@ -140,6 +144,7 @@ function CandidateSuggestions({client, courseId, documents, decided, locale, t, 
   const items = current.items.filter(row=>!decided.has(row.id))
   return items.length > 0 && <section className="sc-work-result">
   <h3>{t('suggestions')}</h3>
+  <p className="sc-muted">{t('candidateDateOnly')}</p>
   <ul className="sc-work-list">
     {items.map(row => <li key={row.id}>
       <strong>{row.title}</strong>
@@ -269,7 +274,9 @@ export default function ServiceCourseDocuments({
   function decide(event, row, confirm) {
     const action = confirm ? 'confirm' : 'reject'
     openMutation(event, action + ':' + row.id, {
-      title: t(action), text: row.title, action: t(action),
+      title: t(action), text: confirm ?
+        row.title + ' · ' + formatDemoDate(row.date, locale) + '. ' + t('candidateDateOnly') : row.title,
+      action: t(action),
     }, () => null, (_, options) => confirm ? client.confirmCandidate(row.id, options)
       : client.rejectCandidate(row.id, options), data => {
       if (confirm) updateDeadline(data)

@@ -3,6 +3,7 @@ import campusImage from '../../assets/campus.webp'
 import { Glyph } from '../../app/Glyph.jsx'
 import { Action, Card, CourseTabs, Loading, MoreActions } from '../../app/components.jsx'
 import { formatDemoDate } from '../demo/syntheticReplay.js'
+import { isCalendarDate } from '../../lib/deadlines.js'
 import ServiceCourseDocuments from '../documents/ServiceCourseDocuments.jsx'
 import WorkspaceDialog from './WorkspaceDialog.jsx'
 import { workspaceTranslator } from './workspaceCopy.js'
@@ -21,7 +22,7 @@ function courseRow(row) {
 
 function deadlineRow(row) {
   if (!uuid.test(row?.id) || !uuid.test(row.course_id) || typeof row.title !== 'string' ||
-      !/^\d{4}-\d{2}-\d{2}$/.test(row.date) || typeof row.completed !== 'boolean' ||
+      !isCalendarDate(row.date) || typeof row.completed !== 'boolean' ||
       !Object.hasOwn(deadlineGroups, row.state) || !['manual', 'document'].includes(row.origin)) {
     throw new Error('Invalid deadline')
   }
@@ -414,6 +415,7 @@ function ServiceWorkspaceView({ client, route, paneRef, locale, translate, inspe
         {course && <Action primary disabled={pending} onClick={event=>editDeadline(event)}><Glyph n="plus"/>{t('newDeadline')}</Action>}
         {!snapshot.courses.length && <Action href="/app/courses">{t('newCourse')}</Action>}
         {!deadlines.length && !snapshot.next && <p className="sc-work-result sc-muted">{t(courseId ? 'emptyCourseDates' : 'emptyDeadlines')}</p>}
+        {!!deadlines.length && <p className="sc-muted">{t('calendarDateOnly')}</p>}
         {Object.entries(deadlineGroups).map(([state,label])=>{
           const rows = deadlines.filter(row=>row.state===state)
           return rows.length > 0 && <section key={state} className="sc-work-result" data-state={state}>

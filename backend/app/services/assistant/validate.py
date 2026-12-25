@@ -2015,6 +2015,11 @@ _LOCAL_OVERVIEW_ALTERNATE_COURSE = re.compile(
     r"\b(?:для|из)\s+(?:другого|иного|смежного|предшествующего)\s+(?:курса|предмета)\b|"
     r"\b(?:басқа|бөлек)\s+(?:пән|курс)\s+үшін\b", re.I,
 )
+# This exact current-course metadata is not a prerequisite's syllabus.
+# Normal extraction may flatten the standalone «Силлабус» cover and this
+# next field into a joined heading. Do not reopen any named/unknown,
+# foreign, or qualified prerequisite section.
+_LOCAL_NO_PREREQ_METADATA = re.compile(r"^пререквизиты\s*[:|–—-]\s*не предусмотрены\s*\.?$",re.I)
 _LOCAL_OVERVIEW_OTHER_SYLLABUS = re.compile(
     r"^(?:(?:appendix|section|annex|приложение|раздел|қосымша|бөлім)"
     r"(?:\s+[\w.-]{1,8})?\s*[:.)—–-]\s*)?"
@@ -2026,7 +2031,7 @@ _LOCAL_OVERVIEW_OTHER_SYLLABUS = re.compile(
     r"(?:another|other|different|unrelated|foreign|prerequisite|sample|example|reference|referenced)"
     r"(?:[\s‐‑–—-]+(?:course|subject|module|discipline))?|"
     r"(?:силлабус|программа курса)\s+(?:другого|иного|смежного|предшествующего)\s+(?:курса|дисциплины|предмета)|"
-    r"(?:силлабус|программа курса)\s+(?:(?:для )?пререквизит\w*|(?:другой|иной) дисциплины)|"
+    r"(?:силлабус|программа курса)\s+(?:(?!пререквизиты\s*[:|–—-]\s*не предусмотрены\s*\.?$)(?:для )?пререквизит\w*|(?:другой|иной) дисциплины)|"
     r"(?:другой|иной|вспомогательный|учебный образец)\s+силлабус|"
     r"(?:басқа|бөлек|алдыңғы)\s+(?:пәннің|курстың)\s+силлабус\w*|"
     r"(?:пререквизит\w*|үлгі)\s+силлабус\w*"
@@ -2068,7 +2073,7 @@ def local_course_overview_scope_end(snapshot: FullSyllabusContext) -> int | None
         if (_LOCAL_OVERVIEW_OTHER_SYLLABUS.match(line)
                 or previous and _LOCAL_OVERVIEW_OTHER_SYLLABUS.match(previous + " " + line)):
             return None
-        if _LOCAL_OVERVIEW_SUBSECTION.match(line):
+        if _LOCAL_OVERVIEW_SUBSECTION.match(line) and not _LOCAL_NO_PREREQ_METADATA.fullmatch(line):
             boundary = min(boundary, offset)
         previous = line
         title = _LOCAL_OVERVIEW_TITLE.fullmatch(line)

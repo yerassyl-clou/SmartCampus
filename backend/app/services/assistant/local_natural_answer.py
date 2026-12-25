@@ -509,7 +509,7 @@ def _week_block(source,field,locale):
     return ValidatedAnswer("partial","grounded",text,citations)
 
 
-def _grading_block(source,locale,course_title):
+def _grading_block(source,locale,course_title,*,allow_partial=False,incomplete_fields=None,complete_percent_fields=None):
     answer=_outline_block(source,"grading",locale)
     if answer is None:
         answer=_scoped_weight_block(source,locale)
@@ -518,10 +518,13 @@ def _grading_block(source,locale,course_title):
         answer=explicit_paragraph_grade_answer(source,locale)
     if answer is None and course_title:
         from .local_course_root import local_table_grade_answer
-        answer=local_table_grade_answer(source,locale,course_title)
+        answer=local_table_grade_answer(source,locale,course_title,incomplete_fields=incomplete_fields,
+                                        complete_percent_fields=complete_percent_fields)
     if answer is None and course_title:
         from .local_current_percentage import local_current_percent_answer
-        answer=local_current_percent_answer(source,locale,course_title)
+        answer=local_current_percent_answer(source,locale,course_title,allow_partial=allow_partial,
+                                            incomplete_fields=incomplete_fields,
+                                            complete_percent_fields=complete_percent_fields)
     return answer
 
 
@@ -546,8 +549,11 @@ def _assignment_block(source,locale,course_title):
     return replace(assessed,text=note+"\n"+assessed.text)
 
 
-def local_natural_answer(source,intent,locale,*,course_title=""):
-    """Return (canonical local history shape, covered fields) or no evidence."""
+def local_natural_answer(source,intent,locale,*,course_title="",incomplete_fields=None,complete_percent_fields=None):
+    """Return (history shape, evidence fields); optional private caller-owned
+    sets identify incomplete fields and positively proved percentage sums.
+    A proved sum is not a whole grading policy. No metadata enters history.
+    """
     if source.coverage!="manifest_verified" or intent.blocked or source_conflict(source,local_prefix=True):
         return None,()
     from .local_focus import local_focused_answer
@@ -555,8 +561,10 @@ def local_natural_answer(source,intent,locale,*,course_title=""):
     out=[];items=[];used={};covered=[]
     focused={}
     for field in intent.fields:
+        incomplete=set(); complete_percent=set()
         if field=="grading":
-            answer=_grading_block(source,locale,course_title)
+            answer=_grading_block(source,locale,course_title,allow_partial=True,incomplete_fields=incomplete,
+                                  complete_percent_fields=complete_percent)
         elif field=="deadlines":
             answer=_outline_block(source,field,locale)
         elif field=="assignments":
@@ -621,6 +629,10 @@ def local_natural_answer(source,intent,locale,*,course_title=""):
                 continue
             items,used=trial,allocated
             out.append(text);covered.append(field)
+            if incomplete_fields is not None:
+                incomplete_fields.update(incomplete)
+            if complete_percent_fields is not None:
+                complete_percent_fields.update(complete_percent)
     if not out:
         return None,()
     if intent.unknown or len(covered)!=len(intent.fields):

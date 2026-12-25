@@ -19,6 +19,7 @@ BOUNDARY = re.compile(
     r"^(?:[A-ZА-ЯЁ][A-ZА-ЯЁ &/-]{4,}(?=[:\n]|$)|(?i:(?:course |learning )?(?:description|outcomes|aims|objectives|"
     r"prerequisites|assessment|evaluation|grading|calendar|policy|schedule|literature|instructors?|"
     r"contacts?|e-?mail|syllabus|references|преподаватель|оценивание|литература|результаты обучения|"
+    r"пререквизиты|распределение баллов|веса оценивания|система оценивания|"
     r"цели курса|требования)\b[^\n]{0,55}))[ \t]*[:–—]?", re.MULTILINE)
 
 

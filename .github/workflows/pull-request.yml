@@ -132,6 +132,63 @@ jobs:
               raise SystemExit("All five named native PostgreSQL cases must actually pass (no skips).")
           print("Verified 5/5 executed native PostgreSQL cases with no skips.")
           PYTHON
+      - name: Verify local syllabus grading, source isolation and cross-locale evidence (no provider)
+        env:
+          SMARTCAMPUS_CHAT_TEST: '1'
+          SMARTCAMPUS_TEST_TCP_LOOPBACK: '0'
+          PYTHON_DOTENV_DISABLED: '1'
+          SMARTCAMPUS_RELEASE_MODE: fixture
+          OPENAI_API_KEY: ''
+          GROQ_API_KEY: ''
+          CLOUDFLARE_API_TOKEN: ''
+          AXFORGE_API_KEY: ''
+          GEMINI_API_KEY: ''
+        run: |
+          set -euo pipefail
+          unset SMARTCAMPUS_DATABASE_URL DATABASE_URL SUPABASE_DB_URL PGHOST PGHOSTADDR PGSERVICE PGDATABASE PGPORT PGUSER PGPASSWORD
+          export PATH="$(pg_config --bindir):$PATH"
+          report="$(mktemp "$RUNNER_TEMP/sc-local-quality.XXXXXX")"
+          trap 'rm -f "$report"' EXIT
+          .venv/bin/python -B -m pytest -q --junitxml="$report" \
+            backend/tests/test_d4_prereq_grade.py backend/tests/test_general_question_excerpt.py \
+            backend/tests/test_p0_prototype_followups.py
+          .venv/bin/python -B - "$report" <<'PYTHON'
+          import sys
+          from xml.etree import ElementTree
+          cases = ElementTree.parse(sys.argv[1]).findall(".//testcase")
+          required = {
+              "test_fictional_ingested_equivalence_returns_all_explicit_weights_and_course_overview": 6,
+              "test_isolated_native_auto_preserves_history_replay_and_zero_provider_attempts": 3,
+              "test_native_reported_f1_exact_english_question_completes_local": 3,
+              "test_native_final_grade_requires_course_level_scope": 40,
+              "test_native_incomplete_grade_is_honest_local_with_exact_rows_and_no_send": 3,
+              "test_native_two_verified_students_cannot_select_or_read_foreign_document": 1,
+              "test_reported_question_real_docx_extraction_and_literal_citation": 9,
+              "test_native_auto_local_zero_exact_source_history_and_replay": 3,
+              "test_native_accounted_invalid_origin_recovers_exact_local_once": 1,
+              "test_native_prototype_extended_fictional_standalone": 6,
+              "test_native_prototype_followup_after_grading_same_thread": 3,
+              "test_native_original_f1_without_prototype_facts_never_invents": 3,
+              "test_native_date_only_or_unzoned_clock_does_not_infer": 2,
+              "test_native_named_deadline_denies_wrong_unresolved_foreign_or_competing_targets": 16,
+              "test_native_qualitative_scope_does_not_reopen_foreign_prerequisite_or_invent_method": 7,
+              "test_native_reference_section_is_persistent": 48,
+              "test_native_reference_boundary_across_layouts": 26,
+              "test_native_current_reference_boundary_controls": 6,
+              "test_native_inline_reference_section": 2,
+              "test_native_reference_miss_never_admits_consented_cf": 6,
+              "test_native_long_split_reference_label": 1,
+              "test_native_past_semester_exact_consented_hold": 24,
+              "test_native_semantic_past_epoch_scope_across_layout": 90,
+              "test_native_epoch_ordinary_teaching_prose_not_a_boundary": 18,
+              "test_native_epoch_current_fact_before_later_prior_section": 2,
+          }
+          if any(sum(case.attrib.get("name","").split("[",1)[0] == name for case in cases) != count
+                 for name,count in required.items()) or any(
+                 case.find(result) is not None for case in cases for result in ("skipped","error","failure")):
+              raise SystemExit("All required local ingestion, locale and native ownership tests must execute without skips.")
+          print(f"Verified {len(cases)} executed local-quality cases; all named native and ingestion cases present.")
+          PYTHON
       - name: Verify Assistant release budgets in disposable PostgreSQL
         if: github.ref == 'refs/heads/feature/full-syllabus-assistant' || github.ref == 'refs/heads/integration/smartcampus-course-ai-v2' || github.ref == 'refs/heads/main' || github.head_ref == 'integration/smartcampus-course-ai-v2' || github.ref == 'refs/heads/integration/smartcampus-assistant-multi-v1' || github.head_ref == 'integration/smartcampus-assistant-multi-v1' || github.ref == 'refs/heads/integration/smartcampus-assistant-phase2' || github.head_ref == 'integration/smartcampus-assistant-phase2' || github.ref == 'refs/heads/integration/smartcampus-assistant-reliability' || github.head_ref == 'integration/smartcampus-assistant-reliability'
         run: |
