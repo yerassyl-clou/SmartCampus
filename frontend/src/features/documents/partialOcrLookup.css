@@ -1,0 +1,23 @@
+#documents .sc-partial-lookup {display:grid;gap:12px;min-width:0;margin-block:10px;padding:16px;border:1px solid var(--sc-edge);border-radius:14px;background:var(--sc-surface);overflow-wrap:anywhere}
+#documents .sc-partial-lookup-header {display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap}
+#documents .sc-partial-lookup h3,#documents .sc-partial-lookup h4 {margin:0;line-height:1.35}
+#documents .sc-partial-lookup h3 {font-size:1.06rem}
+#documents .sc-partial-lookup button {min-height:44px;white-space:normal;overflow-wrap:anywhere;max-width:100%}
+#documents .sc-partial-file {font-weight:650}
+#documents .sc-partial-disclosure {padding:10px 12px;border-inline-start:3px solid var(--sc-accent);background:var(--sc-tint);border-radius:8px;line-height:1.5}
+#documents .sc-partial-form {display:grid;gap:8px;min-width:0}
+#documents .sc-partial-form label {font-weight:650}
+#documents .sc-partial-form textarea {box-sizing:border-box;width:100%;min-width:0;resize:vertical;min-height:86px;padding:12px;font:inherit;color:inherit;background:var(--sc-bg);border:1px solid var(--sc-edge);border-radius:10px}
+#documents .sc-partial-form textarea[aria-invalid=true] {outline:2px solid var(--sc-danger, #b42318)}
+#documents .sc-partial-form-foot {display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap}
+#documents .sc-partial-form-foot small {color:var(--sc-muted)}
+#documents .sc-partial-turns {display:grid;gap:12px;min-width:0}
+#documents .sc-partial-turn {display:grid;gap:10px;padding-block:12px;border-top:1px solid var(--sc-edge);min-width:0;scroll-margin-block:90px}
+#documents .sc-partial-question {font-weight:620;white-space:pre-wrap;overflow-wrap:anywhere}
+#documents .sc-partial-lookup figure {margin:0;min-width:0}
+#documents .sc-partial-lookup figcaption {font-size:14px;font-weight:650;line-height:1.45;overflow-wrap:anywhere}
+#documents .sc-partial-lookup blockquote {margin:8px 0 12px;padding:10px 12px;background:var(--sc-bg);border-inline-start:2px solid var(--sc-edge);white-space:pre-wrap;overflow-wrap:anywhere;line-height:1.55}
+#documents .sc-partial-evidence {padding:12px;border:1px solid var(--sc-edge);border-radius:10px;display:grid;gap:10px;min-width:0}
+#documents .sc-partial-launch {margin-block:8px;min-height:44px}
+#documents .sc-partial-invalid {display:grid;gap:8px;min-width:0}
+@media(max-width:500px){#documents .sc-partial-lookup {padding:12px}#documents .sc-partial-lookup-header .sc-action {width:100%;justify-content:center}#documents .sc-partial-form-foot .sc-primary {width:100%;justify-content:center}#documents .sc-partial-quote .sc-action {width:100%;justify-content:center}}
