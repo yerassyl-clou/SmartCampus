@@ -344,14 +344,22 @@ def _incomplete_current_percent_rows(source,source_lines,records,by_id,begin,sco
     return _grade_signature(facts),facts
 
 
-def local_current_percent_answer(source,locale,course_title,*,allow_partial=False,incomplete_fields=None,complete_percent_fields=None):
+def local_current_percent_answer(source,locale,course_title,*,allow_partial=False,incomplete_fields=None,complete_percent_fields=None,before_benign_suffix=False):
     if (locale not in ('en','ru','kk') or source.coverage!='manifest_verified'
             or source.full_text.count('\n')+1>_MAX_FALLBACK_LINES
-            or known_prompt_directive(source.full_text) or source_conflict(source,local_prefix=True)):
+            or known_prompt_directive(source.full_text)):
+        return None
+    bounded=None
+    if before_benign_suffix is True:
+        from .local_grade_prefix import benign_grade_prefix_scope
+        bounded=benign_grade_prefix_scope(source,course_title)
+        if bounded is None:return None
+    elif source_conflict(source,local_prefix=True):
         return None
     by_id={str(span.chunk_id):(i,span) for i,span in enumerate(source.spans)}
     scope=_current_scope(source)
     if scope is None:return None
+    if bounded is not None:scope=min(scope,bounded)
     blocks=tuple(passages(_rows(source)))
     existing=_current_root(source,course_title,allow_untitled=True)
     records=list(_structural_lines(source,blocks,by_id))

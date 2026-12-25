@@ -306,6 +306,56 @@ def _scoped_current_grade_after_role_hold(source,rows,clean,locale,body,request,
                            result=result,rows=rows,overview_scoped=True)
 
 
+def _local_grade_before_benign_suffix(source,rows,clean,locale,body,request,fields,course_title):
+    """Only independently proved current grade evidence before an original
+    benign cutoff. Never imply completeness of the excluded syllabus or
+    set fingerprint/external eligibility.
+    """
+    from hashlib import sha256
+    from ..services.assistant.local_grade_prefix import benign_grade_prefix_scope
+    from ..services.assistant.local_course_root import local_table_grade_answer
+    from ..services.assistant.local_current_percentage import local_current_percent_answer
+    if fields!=("grading",) or clean!=body.question or request.target:return None
+    scope=benign_grade_prefix_scope(source,course_title)
+    if scope is None:return None
+    # A proved cutoff is not a route to the excluded section, even if no
+    # current grade qualifies. Close this specific grade request locally.
+    miss=LocalAssessment("not_found",source.document_id,requested=fields,missing=fields)
+    incomplete=set();complete_percent=set()
+    answer=local_table_grade_answer(source,locale,course_title,
+        incomplete_fields=incomplete,complete_percent_fields=complete_percent)
+    if answer is None:
+        answer=local_current_percent_answer(source,locale,course_title,allow_partial=True,
+            incomplete_fields=incomplete,complete_percent_fields=complete_percent,before_benign_suffix=True)
+    if answer is None or answer.kind!="grounded" or not answer.citations:return miss
+    # Native proved current assessment values only; never use untyped
+    # points, a lexical extract_answer, or unqualified foreign source.
+    if "grading" not in incomplete and "grading" not in complete_percent:return miss
+    by_id={span.chunk_id:span for span in source.spans};refs=[]
+    seen=set()
+    for cite in answer.citations:
+        span=by_id.get(cite.chunk_id)
+        if (span is None or cite.chunk_id in seen or cite.locator!=span.locator
+                or not 0<=cite.quote_start<cite.quote_end<=len(span.excerpt)
+                or span.start+cite.quote_end>scope):return miss
+        quote=span.excerpt[cite.quote_start:cite.quote_end]
+        if sha256((span.locator+"\0"+quote).encode()).hexdigest()!=cite.digest:return miss
+        seen.add(cite.chunk_id)
+        refs.append(dict(document_id=str(source.document_id),chunk_id=str(span.chunk_id),
+                         page_or_section=span.locator,quote=quote))
+    caveat={"en":"Only verified course assessment evidence before the later section is shown.",
+            "ru":"Показаны только подтверждённые данные оценивания курса до последующего раздела.",
+            "kk":"Кейінгі бөлімге дейінгі расталған пән бағалау деректері ғана көрсетілді."}[locale]
+    result=dict(kind="grounded",locale=locale,text=answer.text+"\n"+caveat,citations=refs)
+    if not _verified_local(result,rows,source=source,scope_end=scope) or _grade_role_conflict(source,result):
+        return miss
+    complete=bool("grading" in complete_percent and not incomplete and not body.include_recent_context
+                  and (_exact_requirements(clean)==("grading",) or _WEIGHT_CALCULATION.fullmatch(clean.strip(" ?.!"))))
+    return LocalAssessment("complete" if complete else "partial",source.document_id,
+                           requested=fields,covered=fields if complete else (),missing=() if complete else fields,
+                           result=result,rows=rows,overview_scoped=True)
+
+
 def _closed_course_grade_assessment(selected,source,rows,request,scope,course_title):
     """Preserve the standing single-paragraph explicit COURSE assessment
     positive, without restoring arbitrary typed grade scope or legacy PDFs.
@@ -776,6 +826,9 @@ def evaluate_local(db, actor, active, body):
             *natural_intent(clean,active["course_title"]).fields,*((common_check.topic,) if common_check else ()))))
         if set(fields)&_GRADE_FIELDS:
             grade_scope=_current_scope(source)
+            if grade_scope is not None and (grade_scope<len(source.full_text) or source_conflict(source,local_prefix=True)):
+                if local:=_local_grade_before_benign_suffix(source,rows,clean,locale,body,planned,fields,active["course_title"]):
+                    return local
             if grade_scope is None or source_conflict(source,local_prefix=True):
                 return LocalAssessment("conflict",document,requested=fields,missing=fields)
             legacy_hold=recognizable_legacy_grade_layout(source)
