@@ -4,11 +4,12 @@ import {assistantDocumentRow,assistantStatusRow} from './chatClient.js'
 import {assistantLabel,providerLabel} from './assistantCopy.js'
 import {syllabusChoice} from './chatV3State.js'
 import {assistantMode} from './assistantMode.js'
+import {mayShareChatMode,setChatMode} from './chatModePreference.js'
 
 const docState = status => status==='ready'?'ready':status==='failed'?'incomplete':'processing'
 
-/** State belongs to this verified client, course and thread; no browser persistence. */
-export function useAssistant({client,courseId,conversation,readRows,readyVersion,readyDocuments,pendingSourceId,pendingOrdinary}) {
+/** Live state belongs to this verified client, course and thread. Only a restrictive mode hint is stored. */
+export function useAssistant({client,courseId,preferenceUser,thread,conversation,readRows,readyVersion,readyDocuments,pendingSourceId,pendingOrdinary}) {
   const scope = useMemo(()=>({client,courseId,conversation}),[client,courseId,conversation])
   const [statusView,setStatus] = useState(null)
   const [docView,setDocuments] = useState(null)
@@ -25,13 +26,21 @@ export function useAssistant({client,courseId,conversation,readRows,readyVersion
   const primaryOffered = statusView?.scope===scope && statusView.primaryOffered===true
   const prefs = preference?.scope===scope ? preference : {}
   const {allowRecent=false,includeRecent=false,localSelected}=prefs
-  const {active,localOnly} = assistantMode({status,checking,preferred:prefs.active,primaryOffered,
+  const scopeLocal = !mayShareChatMode(conversation,preferenceUser,courseId,thread)
+  const {active,localOnly} = assistantMode({status,checking,preferred:scopeLocal?false:prefs.active,primaryOffered,
     pendingSourceId,pendingOrdinary})
-  const resolvingDefault = prefs.active===undefined && !pendingSourceId && !pendingOrdinary && checking && !status
+  const resolvingDefault = !scopeLocal && prefs.active===undefined && !pendingSourceId && !pendingOrdinary && checking && !status
   const docs = docView?.scope===scope && docView.readyVersion===readyVersion ? docView : {}
   const write = writeView?.scope===scope ? writeView : {}
 
-  function choose(patch) {
+  function choose(patch,{ordinary=false}={}) {
+    // Legacy "ordinary chat" is a different explicit route and may have
+    // separate Groq consent. It may retain, but never create, a live scoped
+    // grant. Auto's "only local" and revocation always close that grant.
+    if (Object.hasOwn(patch,'active') && !(ordinary && patch.active===false && mayShareChatMode(conversation,preferenceUser,courseId,thread))) {
+      const allowed=setChatMode(conversation,patch.active,preferenceUser,courseId,thread)
+      patch={...patch,active:allowed}
+    }
     setPreference(previous=>({...(previous?.scope===scope?previous:{}),scope,...patch}))
   }
 
@@ -143,14 +152,14 @@ export function useAssistant({client,courseId,conversation,readRows,readyVersion
   }
 
   return {
-    eligible, readySyllabuses, staleInventory, status, checking, active, localOnly, localSelected, resolvingDefault, choose, docs, selectedDoc, selected, allowRecent, includeRecent,
+    eligible, readySyllabuses, staleInventory, status, checking, active, localOnly:localOnly||scopeLocal, scopeLocal, modeStorageError:conversation?.chatMode?.error, localSelected, resolvingDefault, choose, docs, selectedDoc, selected, allowRecent, includeRecent,
     recheck, consent, write, consentEpoch,
     explicitSyllabus:prefs.selected ? {id:prefs.selected,version:prefs.selectedVersion} : null,
     clearDocs:()=>{
       setDocuments({scope,readyVersion,loading:true})
       refreshDocs(value=>value+1)
     },
-    canSend:active && !checking && !write.pending && !write.revokedRequested && status?.available &&
+    canSend:!scopeLocal && active && !checking && !write.pending && !write.revokedRequested && status?.available &&
       status.consent.current && status.used < status.limit && eligible(selectedDoc),
   }
 }
@@ -174,7 +183,7 @@ export function AssistantPanel({value,locale,locked,auto=false,autoAvailable=fal
     allowRecent,includeRecent,consent,write}=value
   const localMode=(patch={})=>{
     if (autoAvailable) onChooseLocal?.()
-    choose({active:false,includeRecent:false,...patch})
+    choose({active:false,includeRecent:false,...patch},{ordinary:!autoAvailable})
   }
   const revoke=()=>{
     if (autoAvailable) onChooseLocal?.()

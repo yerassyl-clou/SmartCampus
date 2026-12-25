@@ -10,8 +10,9 @@ import '../src/styles/shell.css'
 const course='11111111-1111-4111-8111-111111111111',doc='33333333-3333-4333-8333-333333333333'
 const first='22222222-2222-4222-8222-222222222222',second='44444444-4444-4444-8444-444444444444'
 const config=new URLSearchParams(location.search)
-const paused=config.get('paused')==='1',initialLocale=config.get('locale')||'en'
-let cf=paused,gemini=paused,groq=paused,gRev=2,rRev=3
+const paused=config.get('paused')==='1',geminiOnly=config.get('geminiOnly')==='1',initialLocale=config.get('locale')||'en'
+let cf=paused,gemini=paused||geminiOnly,groq=paused,gRev=2,rRev=3
+const historyByThread=new Map(),turnsByThread=new Map()
 const axs=new Map([[first,{accepted:true,revision:4}],[second,{accepted:false,revision:7}]])
 window.fixtureCalls=[]
 const text={
@@ -41,8 +42,25 @@ async function call(method,path,options={}){
     if(window.fixtureHoldNextThreads){window.fixtureHoldNextThreads=false;await new Promise(resolve=>{window.fixtureReleaseThreads=resolve})}
     return rows([{id:first,course_id:course,title:'First local chat'},{id:second,course_id:course,title:'Second local chat'}])
   }
-  if(get&&endpoint.endsWith('/messages'))return rows([])
-  if(get&&endpoint.endsWith('/turns'))return wrap({enabled:true,items:[]})
+  if(get&&endpoint.endsWith('/messages'))return rows(historyByThread.get(endpoint.split('/')[2])||[])
+  if(get&&endpoint.endsWith('/turns'))return wrap({enabled:true,items:turnsByThread.get(endpoint.split('/')[2])||[]})
+  if(geminiOnly&&method==='POST'&&/\/threads\/[a-f0-9-]+\/turns$/.test(endpoint)){
+    // In-memory server models separate Gemini eligibility, not live AI.
+    options.beforeDispatch?.()
+    const id=endpoint.split('/')[2],body=options.body,local=body.local_only===true
+    if(!local&&(!gemini||cf))throw Error('Synthetic fixture expects separate Gemini-only grant')
+    const userId=crypto.randomUUID(),assistantId=crypto.randomUUID(),turnId=crypto.randomUUID()
+    const existing=historyByThread.get(id)||[],number=existing.length/2+1
+    const result={id:assistantId,role:'assistant',locale:body.locale,kind:'grounded',
+      text:(local?'Synthetic local result ':'Synthetic Gemini reviewed result ')+number+' [1]',
+      citations:[{document_id:doc,chunk_id:'77777777-7777-4777-8777-777777777777',page_or_section:'page:1',quote:'Synthetic reviewed grade breakdown.'}],
+      ...(!local?{provider:'gemini',model:'gemini-3.1-flash-lite',outcome:'grounded'}:{})}
+    historyByThread.set(id,[...existing,{id:userId,role:'user',text:body.question},result])
+    const receipt={turn_id:turnId,state:'completed',route:local?'local':'external',error_code:null,next_action:null,question:null,locale:body.locale,
+      document_id:doc,user_message_id:userId,assistant_message_id:assistantId,budget:local?'local_zero':'external_metered'}
+    turnsByThread.set(id,[...(turnsByThread.get(id)||[]),receipt])
+    return wrap(receipt)
+  }
   if(get&&endpoint==='/assistant/status')return wrap(cfState())
   if(endpoint==='/assistant/consent'&&method==='POST'){
     if(options.body.accepted&&(paused||options.body.notice_version!=='assistant-v1'))throw Error('consent scope')
@@ -90,7 +108,7 @@ function Fixture(){
   const [locale,setLocale]=useState(initialLocale),[route,setRoute]=useState({id:'thread',params:{courseId:course,threadId:first}})
   const draftRef=useRef(new Map()),paneRef=useRef(null),handoff=useRef(null)
   const access=useMemo(()=>new AbortController(),[])
-  const session=useMemo(()=>({call,role:'student',noticeVersion:'base-v1',consentGranted:true,accessToken:'fixture-only',draftRef,paneRef}),[])
+  const session=useMemo(()=>({call,role:'student',identity:{user:'d6666666-6666-4666-8666-666666666666'},noticeVersion:'base-v1',consentGranted:true,accessToken:'fixture-only',draftRef,paneRef}),[])
   useEffect(()=>{
     function onPop(){const next=matchRoute(location.pathname);if(next.id==='thread'&&next.params.courseId===course)setRoute(next)}
     window.addEventListener('popstate',onPop)

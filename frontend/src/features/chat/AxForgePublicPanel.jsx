@@ -34,7 +34,7 @@ const copy = {
     localCancelled:'Сыртқы сұрау жіберілмей тоқтатылды.'},
 }
 
-export function AxForgePublicPanel({client,thread,locale,locked,selectedDocumentId,readyDocuments=[],onReceipt,onCheck,renderSource,accordionName,lazyOffer=false,separateWithdrawal=false}) {
+export function AxForgePublicPanel({client,thread,locale,locked,selectedDocumentId,readyDocuments=[],onReceipt,onCheck,renderSource,accordionName,lazyOffer=false,separateWithdrawal=false,canShareNow=()=>true}) {
   const lang=Object.hasOwn(copy,locale) ? locale : 'en'
   const t=copy[lang]
   const [scope,setScope]=useState(null)
@@ -89,7 +89,7 @@ export function AxForgePublicPanel({client,thread,locale,locked,selectedDocument
   }
 
   function consent(accepted) {
-    if (!scope || (accepted && (!scope.available || !exactSelection || scope.accepted || locked))) return
+    if (!scope || (accepted && (!scope.available || !exactSelection || scope.accepted || locked || !canShareNow()))) return
     if (!accepted) { setExplicitSource(null); setLocalExcerpt(null) }
     const expected_revision=scope.consent_revision
     if (!Number.isSafeInteger(expected_revision) || expected_revision<0) return
@@ -129,7 +129,7 @@ export function AxForgePublicPanel({client,thread,locale,locked,selectedDocument
   }
 
   function send() {
-    if (!scope?.available || !scope.accepted || !exactSelection || locked || pending.current || inflight.current) return
+    if (!scope?.available || !scope.accepted || !exactSelection || locked || pending.current || inflight.current || !canShareNow()) return
     const key=crypto.randomUUID()
     setLocalExcerpt(null)
     pending.current=key

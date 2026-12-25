@@ -29,7 +29,7 @@ test.beforeEach(async ({page}) => {
   await page.addInitScript(() => {
     localStorage.setItem('sb-127-auth-token', JSON.stringify({
       access_token:'test-access', refresh_token:'test-refresh', token_type:'bearer',
-      expires_at:Math.floor(Date.now()/1000)+3600, user:{id:'test'},
+      expires_at:Math.floor(Date.now()/1000)+3600, user:{id:'d2222222-2222-4222-8222-222222222222'},
     }))
   })
 })

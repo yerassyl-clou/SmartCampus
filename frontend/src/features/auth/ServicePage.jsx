@@ -62,7 +62,7 @@ export default function ServicePage({ session, authConfig, route, t, locale, sig
     translate={t} inspectDocuments
     documentProps={{accessToken,recheck,consentGranted,noticeVersion}}
     courseContent={(course, options) => <React.Suspense fallback={<p role="status">{t('loading')}</p>}>
-      <CourseChat call={call} courseId={course.id} locale={locale}
-        draftRef={session.draftRef} requested={thread ? route.params.threadId.toLowerCase() : null} {...options}/>
+      <CourseChat key={session.identity?.user} call={call} courseId={course.id} locale={locale}
+        preferenceUser={session.identity?.user} draftRef={session.draftRef} requested={thread ? route.params.threadId.toLowerCase() : null} {...options}/>
     </React.Suspense>}/>
 }
