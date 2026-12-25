@@ -92,8 +92,11 @@ _EN_PREDICATE = re.compile(
     r"^(?:(?:is|are|was|were|has been|have been|had been|will be)\s+)?"
     r"(?:(?:now|already|officially|only|explicitly|clearly|subsequently|entirely)\s+)*", re.I)
 _FOREIGN_ATTACHMENT = re.compile(r"^(?:for|from|of|belongs? to|appl(?:ies|y) to)\s+",re.I)
+# A neutral definite article is not a backward status assertion.
+# “The objective of the course is to …” can restate a current field,
+# while “The objective above …” still enters the backward-role guard.
 _DEFINITE_ROLE = re.compile(
-    r"^(?:this|these|the|that|those|above|preceding|данн\w*|эт\w*|указанн\w*|осы|бұл|аталған)\b"
+    r"^(?:this|these|that|those|above|preceding|данн\w*|эт\w*|указанн\w*|осы|бұл|аталған)\b"
     r"|\b(?:above|preceding|mentioned|указанн\w*|аталған)\s*$", re.I)
 # Closed affirmative status clauses are not proof of a new objective; they
 # are simply not evidence against an already independently verified one.

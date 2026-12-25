@@ -255,6 +255,7 @@ jobs:
               "test_native_current_method_before_pure_reference": 3,
               "test_native_auto_objective_terminal_local_receipt_and_zero_egress": 37,
               "test_native_closed_outline_objective_cannot_bypass_status": 2,
+              "test_native_objective_definite_descriptive_role_preserved": 2,
           }
           if any(sum(case.attrib.get("name","").split("[",1)[0] == name for case in cases) != count
                  for name,count in required.items()) or any(

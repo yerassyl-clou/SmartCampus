@@ -190,3 +190,42 @@ def test_native_closed_outline_objective_cannot_bypass_status(monkeypatch, stage
         assert (result["state"],result["route"],result["budget"]) == ("needs_input","none","none")
     assert not _history(stage)
     _empty_wire(stage)
+
+
+@pytest.mark.parametrize("case,rows,expected",[
+    ("affirmative_restatement",ROOT+(EN,"The objective of the course is to learn to compare fictional contour maps."),"complete"),
+    ("reference_exercise",ROOT+("Semester: Spring 2027",EN,*REFERENCE_SUFFIX,
+                                 "The objective of the reference exercise is to compare historical maps."),"partial"),
+],ids=("affirmative-restatement","reference-exercise"))
+def test_native_objective_definite_descriptive_role_preserved(monkeypatch,stage,case,rows,expected):
+    import psycopg
+    from backend.app.data import auto_chat_turns_pg as turns
+    insert_docx(stage,_docx(rows))
+    with psycopg.connect(stage[0]) as db:
+        db.execute("UPDATE public.courses SET title=%s WHERE owner_key=%s",(TITLE,stage[2]))
+    _cf_consent(stage)
+    monkeypatch.setenv("SMARTCAMPUS_AUTO_BROAD_CF","1")
+    def no_egress(*_a,**_kw):pytest.fail("objective resolved external sender")
+    monkeypatch.setattr(auto_turns,"get_assistant_service",no_egress)
+    monkeypatch.setattr(auto_broad_cf,"ask_auto_cf_only",no_egress)
+    observed=[];actual=turns.evaluate_local
+    def observe(*args,**kw):
+        result=actual(*args,**kw);observed.append(result);return result
+    monkeypatch.setattr(turns,"evaluate_local",observe)
+    for locale,q in OBJECTIVES.items():
+        result=_send(stage,"en",q,include_recent_context=True)
+        assert (result["state"],result["route"],result["budget"])==("completed","local","local_zero")
+    assert len(observed)==3 and all(a.outcome==expected and not a.external_eligible for a in observed)
+    items=_history(stage)
+    assert len(items)==6
+    for item in items[1::2]:
+        assert EN in item["text"] and [c["quote"] for c in item["citations"]]==[EN]
+    _verify_history_citations(stage,items);_empty_wire(stage)
+
+
+@pytest.mark.parametrize("status",("The objective of the course was replaced.",
+    "The objective above should be treated only as an exercise."))
+def test_objective_definite_status_still_vetoes(status):
+    from backend.app.services.assistant.local_course_objective import objective_status_conflict
+    source=source_for(_docx(ROOT+(EN,*REFERENCE_SUFFIX,status)))
+    assert objective_status_conflict(source)
