@@ -72,6 +72,8 @@ jobs:
           node http-tests/axforge-public-panel.browser.mjs --bounded
           node http-tests/axforge-public-panel.browser.mjs --local-invalid
           node http-tests/axforge-public-panel.browser.mjs --local-cancelled
+      - name: Verify Gemini readiness and prewire local-only fallback (synthetic)
+        run: npx playwright test -c playwright.gemini-readiness.config.js
       - run: npx playwright test -c http-tests/playwright.documents.config.js
       - name: Check native file chooser across session revalidation
         run: npx playwright test -c http-tests/playwright.mobile-upload.config.js --project='Android Chromium (emulated)' --project='Desktop Chromium'
