@@ -38,6 +38,7 @@ _BODY = re.compile(r"^(?:(?:the|this) (?:course|discipline|subject)\s+(?:aims?|i
     r"(?:to\s+)?(?:learn|build|develop|understand|apply|design|create|study|explore|analy[sz]e|compare|evaluate|"
     r"introduce|acquire|demonstrate|practice|practise|investigate|interpret|identify|explain)\b|"
     r"(?:курс|дисциплина)\s+(?:направлен\w*|предназначен\w*|знакомит|охватывает)|"
+    r"(?:студенты|обучающиеся)\s+(?:будут|научатся|смогут|освоят|изучат)\b|"
     r"(?:изучить|освоить|развить|научиться|сформировать)|(?:бұл|осы) пән\b)",re.I)
 _DIRECT_COURSE_SUBJECT = re.compile(r"^(?:(?:the|this) (?:course|discipline|subject)\s+(?P<body>.+)|"
                                     r"(?:the )?(?:aim|purpose|objective) of (?:this|the) (?:course|discipline|subject) is\s+(?P<aim>.+))$",re.I)
@@ -61,8 +62,8 @@ _NAMED = re.compile(r'["“«]([^"”»\r\n]+)["”»]\s+(?:course|subject|disci
 _TABLE = re.compile(r"^table:(\d+),row:(\d+)$")
 _PARAGRAPH = re.compile(r"^paragraph:(\d+)$")
 _LABEL_HEAD = re.compile(r"^(?:(?:course )?(?:assessment|grading|evaluation)(?: component| components| criteria| criterion| type| item| items| activity| activities)?|"
-                         r"component|components|activity|activities|type of (?:assessment|work)|criteria|assessment methods?)$",re.I)
-_PERCENT_HEAD = re.compile(r"^(?:%|percentage|percent|(?:grade |assessment )?weight(?:s)?\s*[,(:]?\s*%\s*\)?|share\s*\(\s*%\s*\))$",re.I)
+                         r"component|components|activity|activities|type of (?:assessment|work)|criteria|assessment methods?|компонент(?:ы)?(?: оценивания)?|вид(?:ы)? (?:работ|оценивания|контроля))$",re.I)
+_PERCENT_HEAD = re.compile(r"^(?:%|percentage|percent|процент(?:ы)?|(?:grade |assessment )?weight(?:s)?\s*[,(:]?\s*%\s*\)?|share\s*\(\s*%\s*\)|(?:вес|доля)\s*\(\s*%\s*\))$",re.I)
 _BARE_WEIGHT_HEAD = re.compile(r"^(?:weight|weights)$",re.I)
 _STRONG_COMPONENT_HEAD = re.compile(r"^(?:course )?(?:assessment components?|assessment methods?|type of assessment|evaluation criteria)$",re.I)
 _POINTS_HEAD = re.compile(r"^(?:points?|marks?|max(?:imum)?\s+(?:(?:number of|score in)\s+)?(?:points?|marks?))$",re.I)
@@ -76,7 +77,8 @@ _ASSESSMENT_FOR = re.compile(r"^(?:the|this) (?:next |following )?(?:assessment|
                              r"(?:is for|applies to) (?P<name>[^.!?]{2,120})[.!?]?$",re.I)
 _STRUCTURAL_TAIL = re.compile(r"(?:[.!?;]\s+|\|\s*)(?=\S)")
 _OVERVIEW_SUBSECTION = re.compile(r"^(?:week|section|chapter|unit|module|lab(?:oratory)?|lesson|assignment|(?:course )?prerequisites?|недел\w*|раздел\w*|модул\w*|апта)\b",re.I)
-_GRADE_ROW_BAD = re.compile(r"\b(?:penalt\w*|minimum|threshold|bonus|late|missed|at least|pass|fail|example|sample|obsolete|old)\b",re.I)
+_GRADE_ROW_BAD = re.compile(r"\b(?:penalt\w*|minimum|threshold|bonus|late|missed|at least|pass|fail|example|sample|obsolete|old|"
+    r"минимум|порог\w*|не менее|не более|выше|больше|должн\w*|обязательн\w*|штраф\w*|пропуск\w*)\b|[<>≥≤]",re.I)
 _SCOPE_STOP = re.compile(r"^(?:prerequisite|co-requisite|course schedule|calendar|weekly plan|assessment|grading|evaluation|"
                          r"learning outcomes|attendance policy|references|literature|contact|instructor)\b",re.I)
 
@@ -719,7 +721,7 @@ def _weekly_assessment_matrix(group):
     return facts
 
 
-def local_table_grade_answer(source,locale,course_title=None):
+def local_table_grade_answer(source,locale,course_title=None,*,incomplete_fields=None,complete_percent_fields=None):
     """Coherent current assessment table, no guessed points-to-% conversion.
 
     Exact selected-document identity and root scope stop on foreign material.
@@ -799,12 +801,27 @@ def local_table_grade_answer(source,locale,course_title=None):
         refs=tuple(r for evidence in fact.evidence for r in evidence.refs)
         if i==0 and root.anchor is not None:refs=root.anchor.refs+refs
         output.append((f"{category(label,locale=='ru')} — {value}",refs))
-    heading={"en":"Confirmed values from an assessment table in the selected document (may be incomplete):",
-             "ru":"Подтверждённые значения из таблицы оценивания в выбранном документе (возможно, не все компоненты):",
-             "kk":"Таңдалған құжаттағы бағалау кестесінің расталған мәндері (толық болмауы мүмкін):"}[locale]
+    signature=_grade_signature(facts)
+    full_percent=bool(signature and all(unit=="%" for _,unit,_ in signature)
+                      and sum(value for _,_,value in signature)==Decimal(100))
+    # Summing the verified published assessment values does not prove
+    # eligibility rules, rubrics or the entire assessment policy.
+    heading=({"en":"Confirmed assessment values in the selected document (sum 100%):",
+              "ru":"Подтверждённые доли оценивания из выбранного документа (сумма 100%):",
+              "kk":"Таңдалған құжаттағы расталған бағалау үлестері (жалпы 100%):"} if full_percent else
+             {"en":"Confirmed values from an assessment table in the selected document (may be incomplete):",
+              "ru":"Подтверждённые значения из таблицы оценивания в выбранном документе (возможно, не все компоненты):",
+              "kk":"Таңдалған құжаттағы бағалау кестесінің расталған мәндері (толық болмауы мүмкін):"})[locale]
     title_label={"en":"Course named in the document","ru":"Название курса в документе","kk":"Құжаттағы пән атауы"}[locale]
     if root.name is not None:output.insert(0,(title_label+": «"+root.name+"»",root.anchor.refs))
-    return _emit(source,locale,heading,output,root.scope)
+    answer=_emit(source,locale,heading,output,root.scope)
+    if answer is not None and full_percent and complete_percent_fields is not None:
+        complete_percent_fields.add("grading")
+    if (answer is not None and incomplete_fields is not None and signature
+            and all(unit=="%" for _,unit,_ in signature)
+            and sum(value for _,_,value in signature)<Decimal(100)):
+        incomplete_fields.add("grading")
+    return answer
 
 def local_root_evidence(source,field,locale,course_title):
     """Only separately verified root-local overview/grade, never external scope."""

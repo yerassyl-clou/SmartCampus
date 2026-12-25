@@ -13,7 +13,7 @@ TOTAL = re.compile(r"^(?:total|overall|итого|всего)\b", re.I)
 PERCENT_CONTEXT = re.compile(r"(?:maximums?|scores?|weights?|grading|максимум)[^\n]{0,20}%", re.I)
 CATEGORY = re.compile(
     r"exam|assess|quiz|particip|activit|attendance|practice|labs?\b|assignment|project|term|"
-    r"\bt?sis\b|homework|test|coursework|presentation|essay|report|экзам|работ|посещ|контрол|проект", re.I)
+    r"\bt?sis\b|homework|test|coursework|presentation|essay|report|экзам|работ|посещ|контрол|проект|^\s*лабораторные\s*:?[ \t]*$", re.I)
 EACH = re.compile(
     r"\b(?:two\s+(?:intermediate\s+)?attestations|(?:intermediate\s+)?attestations\s*"
     r"\(\s*(?:on\s+)?\d{1,2}(?:\s*th|st|nd|rd|[\"”']{1,2})?\s+and\s+"
@@ -280,7 +280,7 @@ _INLINE_PERCENT = re.compile(rf"[ \t]*([^|;\r\n]{{2,45}}?)[ \t]+({NUMBER})[ \t]*
 _GRADE_TOTAL_LABELS = {"total", "итого"}
 _GRADE_LABELS = {
     "lab": "lab", "labs": "lab", "laboratory work": "lab", "лабораторные работы": "lab",
-    "лабораторная работа": "lab",
+    "лабораторная работа": "lab", "лабораторные": "lab",
     "project": "project", "проект": "project",
     "final exam": "exam", "final examination": "exam", "итоговый экзамен": "exam",
     "midterm exam": "midterm", "промежуточный экзамен": "midterm",

@@ -21,7 +21,7 @@ from .local_natural_answer import source_conflict
 from .validate import (
     _LOCAL_OVERVIEW_TITLE,local_course_overview_scope_quote_safe,known_prompt_directive,
 )
-from ..grading import WEIGHT,TOTAL,_grade_label,_grade_signature,_legacy_complete_candidates
+from ..grading import WEIGHT,TOTAL,_grade_label,_grade_signature,_legacy_complete_candidates,_GRADE_LABELS,_NONCURRENT_GRADE_CONTEXT
 from ..syllabus_evidence import Fact,passages,lines
 
 
@@ -34,9 +34,10 @@ _MAX_FALLBACK_LINES = 4_096
 _SYLLABUS_HEADING = re.compile(r"^(?:syllabus|course syllabus|силлабус|пән силлабусы)\s*[:.]?$",re.I)
 # A rubric/subcomponent heading is not a course-grade declaration. Never
 # let a remote earlier course-grade marker authorize its unrelated weights.
-_SUBGRADE_HEAD = re.compile(r"^(?:(?:detailed|individual|assessment|grading|marking|project|exam|assignment|lab)\s+)*(?:rubric|rubrics|subcomponents?|scoring criteria)\b",re.I)
-_GENERIC_GRADE_HEAD = re.compile(r"^(?:(?:course|final|overall)\s+)?(?:assessment|grading|evaluation)(?:\s+(?:criteria|parameters|breakdown|components?|weights?|system|policy))?(?:\s+(?:and|&)\s+(?:assessment|grading|evaluation)(?:\s+(?:criteria|parameters|breakdown|components?|weights?|system|policy))?)?\s*[:.]?$",re.I)
-_COURSE_LEVEL_GRADE_HEAD = re.compile(r"^(?:course|overall|final)\s+(?:assessment|grading|evaluation)(?:\s+(?:criteria|parameters|breakdown|components?|weights?|system|policy))?(?:\s+(?:and|&)\s+(?:assessment|grading|evaluation)(?:\s+(?:criteria|parameters|breakdown|components?|weights?|system|policy))?)?\s*[:.]?$",re.I)
+_SUBGRADE_HEAD = re.compile(r"^(?:(?:(?:detailed|individual|assessment|grading|marking|project|exam|assignment|lab)\s+)*(?:rubric|rubrics|subcomponents?|scoring criteria)|"
+    r"(?:рубрика|критерии оценивания) (?:отдельн\w+|лабораторн\w+|проект\w*|задани\w*))\b",re.I)
+_GENERIC_GRADE_HEAD = re.compile(r"^(?:(?:(?:course|final|overall)\s+)?(?:assessment|grading|evaluation)(?:\s+(?:criteria|parameters|breakdown|components?|weights?|system|policy))?(?:\s+(?:and|&)\s+(?:assessment|grading|evaluation)(?:\s+(?:criteria|parameters|breakdown|components?|weights?|system|policy))?)?|распределение баллов|веса оценивания|система оценивания)\s*[:.]?$",re.I)
+_COURSE_LEVEL_GRADE_HEAD = re.compile(r"^(?:(?:course|overall|final)\s+(?:assessment|grading|evaluation)(?:\s+(?:criteria|parameters|breakdown|components?|weights?|system|policy))?(?:\s+(?:and|&)\s+(?:assessment|grading|evaluation)(?:\s+(?:criteria|parameters|breakdown|components?|weights?|system|policy))?)?|распределение баллов|веса оценивания|система оценивания)\s*[:.]?$",re.I)
 _NUMBERED_HEADING = re.compile(r"^\s*\d{1,2}(?:\.\d{1,2})*\s*[.)-]?\s+")
 # An ordinary institutional approval date is not a course identifier.
 # The code scanner otherwise reads "On 12 .09.2026, protocol №42" as
@@ -182,6 +183,7 @@ def _explicit_percentage_rows(facts):
 _WEEKLY_SCHEDULE_HEAD = re.compile(r"^(?:weeks?|недел\w*|апта\w*)$",re.I)
 _WEEKLY_SCHEDULE_TOTAL = re.compile(r"^(?:total|итого|жалпы)$",re.I)
 _ATTENDANCE_THRESHOLD = re.compile(r"^(?:class\s+)?attendance\s+must\s+be\s+more\s+than\s+([0-9]{1,3}(?:[.,][0-9]{1,2})?)\s*%\s*[.]?$",re.I)
+_RU_ATTENDANCE_THRESHOLD = re.compile(r"^посещаемость\s+должна\s+быть\s+выше\s+([0-9]{1,3}(?:[.,][0-9]{1,2})?)\s*%\s*[.]?$",re.I)
 _SCHEDULE_NUMBER = re.compile(r"^(?:[0-9]{1,4}(?:[.,][0-9]{1,2})?|\*)?$")
 _SCHEDULE_ORDINAL = re.compile(r"^[1-9][0-9]?[.)]?$")
 
@@ -242,7 +244,107 @@ def _merged_nonpercent_weekly_schedule(group):
     return threshold
 
 
-def local_current_percent_answer(source,locale,course_title):
+def _contiguous_page_grade_refs(source, facts, by_id, scope):
+    """One exact citation for contiguous proven weight lines on an OCR page.
+
+    Native PDF ingestion often stores percentage rows separately, while
+    verified full-page OCR keeps them in a single physical page span. The
+    history schema allows one citation per chunk. Widen only across blank
+    separators between independently proven grade rows, never across
+    a qualifier, policy, another table or other non-whitespace material.
+    """
+    groups={}
+    for fact in facts:
+        for row in fact.evidence:
+            for ref in row.refs:
+                interval=_safe_ref(source,ref,by_id,scope)
+                if interval is None:return None
+                i,a,b=interval
+                if re.fullmatch(r"page:[1-9]\d*",source.spans[i].locator):
+                    groups.setdefault(i,set()).add((a,b))
+    merged={}
+    for i,parts in groups.items():
+        if len(parts)<=1:continue
+        span=source.spans[i]
+        start,end=sorted(parts)[0]
+        for a,b in sorted(parts)[1:]:
+            if a>end and span.excerpt[end:a].strip():return None
+            end=max(end,b)
+        quote=span.excerpt[start:end]
+        if (len(quote)>800 or span.excerpt.count(quote)!=1
+                or not local_course_overview_scope_quote_safe(quote)):
+            return None
+        merged[str(span.chunk_id)]=quote
+    return merged
+
+
+def _incomplete_current_percent_rows(source,source_lines,records,by_id,begin,scope):
+    """One explicitly headed, contiguous run of positively cited known rows.
+
+    A missing total can leave useful component evidence. An inconsistent
+    total, second declaration, malformed row, qualifier, or intervening
+    material cannot. Read the original text (not just the citable rows) so
+    an ambiguous/repeated line cannot disappear before this decision.
+    """
+    if not 0<=begin<scope<=len(source.full_text):
+        return None
+    original=[]
+    for hit in re.finditer(r"[^\r\n]+",source.full_text[begin:scope]):
+        raw=hit[0]; text=raw.strip()
+        if text:
+            start=begin+hit.start()+len(raw)-len(raw.lstrip())
+            original.append((text,start,start+len(text)))
+    heads=[(t,a,b) for t,a,b in original if _COURSE_LEVEL_GRADE_HEAD.fullmatch(_head(t))]
+    if len(heads)!=1:return None
+    head=heads[0]
+    if len([1 for t,_,a,b in records if (t,a,b)==head])!=1:return None
+    by_bounds={}
+    for row in source_lines:
+        bounds=_bounds(source,row,by_id)
+        if bounds is not None:by_bounds.setdefault(bounds,[]).append(row)
+    seen=set();facts=[];total=Decimal(0);ended=False;policy=False;previous_native_row=None
+    for text,a,b in original:
+        if a<head[2]:continue
+        if (_NONCURRENT_GRADE_CONTEXT.search(text) or _SUBGRADE_HEAD.match(_head(text))
+                or _GENERIC_GRADE_HEAD.fullmatch(_head(text)) or TOTAL.match(text)):
+            return None
+        if m:=(_ATTENDANCE_THRESHOLD.fullmatch(text) or _RU_ATTENDANCE_THRESHOLD.fullmatch(text)):
+            if not facts or policy or not 0<=Decimal(m[1].replace(",","."))<=100:return None
+            policy=True;ended=True;continue
+        match=WEIGHT.fullmatch(text)
+        if match:
+            name,value,unit=match.groups()
+            key=_GRADE_LABELS.get(_grade_label(name))
+            if key is not None:
+                n=Decimal(value.replace(",","."))
+                exact=by_bounds.get((a,b),[])
+                if (ended or unit!="%" or key in seen or not 0<n<100
+                        or not _safe_component_label(name,False) or _GRADE_ROW_BAD.search(name)
+                        or len(exact)!=1 or len(exact[0].refs)!=1
+                        or not re.fullmatch(r"(?:page:[1-9]\d*(?:,row:[1-9]\d*)?|paragraph:[1-9]\d*)",
+                                            exact[0].locator)):
+                    return None
+                # Native PDF extracts adjacent grade rows with physical
+                # page:*,row:* locators. Preserve that exact sequence, not
+                # just their textual order. OCR full-page spans stay whole.
+                native=re.fullmatch(r"page:([1-9]\d*),row:([1-9]\d*)",exact[0].locator)
+                here=tuple(map(int,native.groups())) if native else None
+                if facts and (here is not None or previous_native_row is not None):
+                    if (here is None or previous_native_row is None
+                            or here!=(previous_native_row[0],previous_native_row[1]+1)):
+                        return None
+                previous_native_row=here
+                seen.add(key);total+=n
+                facts.append(Fact(f"{name} — {value}%",(exact[0],)))
+                continue
+        # No unknown/ambiguous numeric percentages may be omitted.
+        if _percent_token(text) or not facts:return None
+        ended=True
+    if not 1<=len(facts)<=14 or not 0<total<100:return None
+    return _grade_signature(facts),facts
+
+
+def local_current_percent_answer(source,locale,course_title,*,allow_partial=False,incomplete_fields=None,complete_percent_fields=None):
     if (locale not in ('en','ru','kk') or source.coverage!='manifest_verified'
             or source.full_text.count('\n')+1>_MAX_FALLBACK_LINES
             or known_prompt_directive(source.full_text) or source_conflict(source,local_prefix=True)):
@@ -278,15 +380,24 @@ def local_current_percent_answer(source,locale,course_title):
     source_lines=[line for line in lines(blocks) if (bounds:=_bounds(source,line,by_id)) is not None
                   and begin<=bounds[0] and bounds[1]<=scope]
     if not source_lines:return None
-    candidates=[];all_percent_signatures=set()
+    candidates=[];all_percent_signatures=set();legacy_complete=False
     for facts in _legacy_complete_candidates(source_lines,False):
+        legacy_complete=True
         raw_signature=_grade_signature(facts)
         if raw_signature and all(unit=='%' for _,unit,_ in raw_signature):
             all_percent_signatures.add(raw_signature)
         sig=_explicit_percentage_rows(facts)
         if sig is not None:candidates.append((sig,facts))
-    if not candidates or len(all_percent_signatures)!=1:return None
-    signature,facts=candidates[0]
+    partial=False
+    if candidates and len(all_percent_signatures)==1:
+        signature,facts=candidates[0]
+    elif allow_partial is True and not legacy_complete and not all_percent_signatures and not candidates:
+        incomplete=_incomplete_current_percent_rows(source,source_lines,records,by_id,begin,scope)
+        if incomplete is None:return None
+        signature,facts=incomplete
+        if signature is None:return None
+        partial=True
+    else:return None
     grade_bounds=[_bounds(source,row,by_id) for fact in facts for row in fact.evidence]
     if not grade_bounds or any(bounds is None for bounds in grade_bounds):return None
     grade_start=min(bounds[0] for bounds in grade_bounds)
@@ -342,6 +453,8 @@ def local_current_percent_answer(source,locale,course_title):
         if match and match[3]=='%' and not TOTAL.fullmatch(match[1]):
             raw=_grade_label(match[1]);key=_GRADE_LABELS.get(raw,raw)
             if key in values and values[key]!=Decimal(match[2].replace(',','.')):return None
+    merged=_contiguous_page_grade_refs(source,facts,by_id,scope)
+    if merged is None:return None
     output=[]
     for fact in facts:
         refs=tuple(ref for row in fact.evidence for ref in row.refs)
@@ -354,8 +467,21 @@ def local_current_percent_answer(source,locale,course_title):
         # Legacy grammar already preserves exact labels, source values and
         # percent units. Use its English rendered labels with localized
         # heading; original excerpts are never translated or fabricated.
+        refs=tuple(dict(ref,quote=merged[ref['chunk_id']])
+                   if ref['chunk_id'] in merged else ref for ref in refs)
         output.append((fact.text,refs))
-    heading={"en":"Confirmed assessment percentages in this syllabus (sum 100%):",
+    heading=({"en":"Confirmed assessment percentages; the complete breakdown could not be verified:",
+              "ru":"Подтверждённые доли оценивания; полное распределение не подтверждено:",
+              "kk":"Расталған бағалау үлестері; толық бөлініс расталмады:"} if partial else
+             {"en":"Confirmed assessment percentages in this syllabus (sum 100%):",
              "ru":"Подтверждённые доли оценивания из силлабуса (сумма 100%):",
-             "kk":"Силлабустағы расталған бағалау үлестері (жалпы 100%):"}[locale]
-    return _emit(source,locale,heading,output,scope)
+             "kk":"Силлабустағы расталған бағалау үлестері (жалпы 100%):"})[locale]
+    answer=_emit(source,locale,heading,output,scope)
+    if answer is not None:
+        if partial and incomplete_fields is not None:
+            incomplete_fields.add("grading")
+        elif not partial and complete_percent_fields is not None:
+            # The complete candidate passed _explicit_percentage_rows:
+            # original percentage rows, arithmetic sum 100 and safe scope.
+            complete_percent_fields.add("grading")
+    return answer

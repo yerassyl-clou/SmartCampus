@@ -1,4 +1,4 @@
-"""Offline chat checks. The integration test uses an isolated, migrated Unix-socket cluster."""
+"""Offline chat checks with a disposable migrated native PostgreSQL cluster."""
 import os
 from uuid import uuid4
 
@@ -28,7 +28,54 @@ def synthetic_chat_cluster(monkeypatch):
 
     if os.environ.get("SMARTCAMPUS_CHAT_TEST") != "1":
         pytest.skip("set SMARTCAMPUS_CHAT_TEST=1 with local PostgreSQL 16")
-    script = Path(__file__).resolve().parents[2] / "tools/closed_stage/stage.py"
+    root = Path(__file__).resolve().parents[2]
+    script = root / "tools/closed_stage/stage.py"
+    if os.getenv("SMARTCAMPUS_TEST_TCP_LOOPBACK") == "1":
+        # Some isolated Dot hosts forbid AF_UNIX. Keep the exact fixture SQL
+        # and API role, but connect only to a fresh private loopback server
+        # with SCRAM and a random disposable password (no inherited DSN).
+        import psycopg
+        from psycopg import sql
+        from psycopg.conninfo import make_conninfo
+        import secrets
+        import socket
+        pg=Path(os.environ["SMARTCAMPUS_LOCAL_POSTGRES_BIN"]).resolve(strict=True)
+        closed=root/"tools/closed_stage"
+        database=root/"database/supabase"
+        with tempfile.TemporaryDirectory(prefix="sc-chat-loopback.",dir="/tmp") as scratch:
+            home=Path(scratch);data=home/"cluster";pw=home/"pw"
+            password=secrets.token_hex(32)
+            pw.write_text(password+"\n");pw.chmod(0o600)
+            env={"PATH":"/usr/bin:/bin","LC_ALL":"C","HOME":scratch}
+            def run(tool,*args):
+                subprocess.run([pg/tool,*map(str,args)],env=env,check=True,stdout=subprocess.DEVNULL)
+            run("initdb","-D",data,"-U","postgres","-E","UTF8","--locale=C",
+                "--auth-local=reject","--auth-host=scram-sha-256","--pwfile",pw)
+            pw.unlink()
+            with socket.socket(socket.AF_INET,socket.SOCK_STREAM) as sock:
+                sock.bind(("127.0.0.1",0));port=sock.getsockname()[1]
+            run("pg_ctl","-D",data,"-l",home/"postgres.log","-o",f"-h 127.0.0.1 -k '' -p {port}","-w","start")
+            dsn=make_conninfo(host="127.0.0.1",hostaddr="127.0.0.1",port=port,user="postgres",
+                              dbname="smartcampus",password=password,sslmode="disable",connect_timeout=5)
+            try:
+                with psycopg.connect(dsn,dbname="postgres",autocommit=True) as db:
+                    assert db.execute("select host(inet_server_addr())").fetchone()==("127.0.0.1",)
+                    assert db.execute("show listen_addresses").fetchone()==("127.0.0.1",)
+                    assert Path(db.execute("show data_directory").fetchone()[0]).resolve()==data.resolve()
+                    db.execute("CREATE DATABASE smartcampus")
+                with psycopg.connect(dsn,autocommit=True) as db:
+                    for path in (closed/"bootstrap.sql",*sorted((database/"migrations").glob("*.sql")),
+                                 closed/"accounts.sql",closed/"release.sql",database/"operations/preview_api.sql",
+                                 database/"operations/profile_api.sql",closed/"server_login.sql"):
+                        db.execute(path.read_text())
+                    # Same NOINHERIT fixture login as Unix mode, only a
+                    # temporary SCRAM password for the test transport.
+                    db.execute(sql.SQL("ALTER ROLE sc_preview_login PASSWORD {}").format(sql.Literal(password)))
+                    assert db.execute("select rolcanlogin,rolsuper,rolinherit from pg_roles where rolname='sc_preview_login'").fetchone()==(True,False,False)
+                yield dsn
+            finally:
+                run("pg_ctl","-D",data,"-m","immediate","-w","stop")
+        return
     with tempfile.TemporaryDirectory(prefix="sc-chat.", dir="/tmp") as home:
         monkeypatch.setenv("HOME", str(Path(home).resolve()))
         def stage(action):

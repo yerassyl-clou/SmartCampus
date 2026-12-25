@@ -141,25 +141,31 @@ def _query(question, locale, course_title):
     if intent.blocked or intent.fields or not intent.unknown:
         return None
     clean=_GREETING.sub("", " ".join(question.casefold().replace("ё","е").strip().rstrip(".?!").split()))
-    for method,pattern in _FRAMES[locale]:
-        match=pattern.fullmatch(clean)
-        if match:
-            topic=match["topic"].strip()
-            if (not re.fullmatch(r"[^\W\d_]+(?:[ -][^\W\d_]+){0,7}",topic)
-                    or _TOPIC_BLOCK.search(topic) or _QUALIFIER.search(topic)):
-                return None
-            tokens=tuple(t for t in _anchors(topic) if t not in _STOP)
-            if not 1<=len(tokens)<=6 or any(t in _GENERIC or len(t)<3 for t in tokens):
-                return None
-            # An arbitrary single word is not strong evidence by itself.
-            # It needs an explicit method, or a reviewed semantic concept.
-            if len(set(tokens))==1 and not (method or tokens[0].startswith("concept:")):
-                return None
-            verb=match.groupdict().get("verb") or ""
-            kind=("evaluate" if re.match(r"(?:test|evaluat|assess|measur|провер|тестир|оценива|измер|тексер|бағала|өлше|тест|сынақ)",verb)
-                  else "learn" if verb else "any") if method else None
-            return kind,tokens
-    return None
+    # Display locale is not authority about the grammar of the question.
+    # A student can ask in RU/EN/KK while viewing another interface language.
+    # Require exactly one reviewed complete frame across all three languages,
+    # then run the very same topic and safety gates. No new synonyms, fuzzy
+    # match or fallback to loose keywords; an ambiguous frame stays unknown.
+    matches=[(method,match) for frames in _FRAMES.values() for method,pattern in frames
+             if (match:=pattern.fullmatch(clean))]
+    if len(matches)!=1:
+        return None
+    method,match=matches[0]
+    topic=match["topic"].strip()
+    if (not re.fullmatch(r"[^\W\d_]+(?:[ -][^\W\d_]+){0,7}",topic)
+            or _TOPIC_BLOCK.search(topic) or _QUALIFIER.search(topic)):
+        return None
+    tokens=tuple(t for t in _anchors(topic) if t not in _STOP)
+    if not 1<=len(tokens)<=6 or any(t in _GENERIC or len(t)<3 for t in tokens):
+        return None
+    # An arbitrary single word is not strong evidence by itself.
+    # It needs an explicit method, or a reviewed semantic concept.
+    if len(set(tokens))==1 and not (method or tokens[0].startswith("concept:")):
+        return None
+    verb=match.groupdict().get("verb") or ""
+    kind=("evaluate" if re.match(r"(?:test|evaluat|assess|measur|провер|тестир|оценива|измер|тексер|бағала|өлше|тест|сынақ)",verb)
+          else "learn" if verb else "any") if method else None
+    return kind,tokens
 
 # Descriptive academic text must be recognizable independently of query.
 # A repeated question, bare keyword list, assertion without an activity,
