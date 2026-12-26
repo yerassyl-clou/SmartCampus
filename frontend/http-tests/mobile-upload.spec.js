@@ -24,7 +24,7 @@ function fixtureSession(serial, sub=ids.user, session_id='00000000-0000-4000-800
   return {access_token:[enc({typ:'JWT',alg:'HS256'}),enc({sub,session_id,exp:now+3600,iat:now,serial}),'test'].join('.'),
     refresh_token:'local-fixture-'+serial,token_type:'bearer',expires_in:3600,expires_at:now+3600,user:{id:sub}}
 }
-async function openCourse(page, file=pdf, start='materials') {
+async function openCourse(page, file=pdf, start='materials',locale='en') {
   const engine=test.info().project.use
   const webkit=(engine.browserName??engine.defaultBrowserType)==='webkit'
   const initial=fixtureSession(1)
@@ -48,6 +48,8 @@ async function openCourse(page, file=pdf, start='materials') {
       sessionStorage.setItem('qa-initialized','1')
     }
   },initial)
+  await page.addInitScript(value=>localStorage.setItem('sc-v2-locale',value),locale)
+  await page.route('**/*',route=>new URL(route.request().url()).hostname==='127.0.0.1'?route.continue():route.abort('blockedbyclient'))
   await page.route('**/auth/v1/token?**', route=>{
     const auth=fixture.nextLogin ?? fixtureSession(2)
     fixture.active=auth.access_token
@@ -111,7 +113,7 @@ async function openCourse(page, file=pdf, start='materials') {
     return fixture
   }
   await page.goto('/app/courses/'+ids.course)
-  await label(page,'Materials').click()
+  await label(page,{en:'Materials',ru:'Материалы',kk:'Материалдар'}[locale]).click()
   await expect(page.locator('.sc-upload')).toBeVisible()
   return fixture
 }
@@ -207,6 +209,57 @@ test('cancel, invalid selection, and reselect start no transfer',async({page})=>
   expect(f.writes).toEqual([])
 })
 
+// Source-only recovery guidance. Exact invalid sizes/types remain local and
+// never reserve; an ordinary filename cannot auto-mark the recovery copy.
+for(const [locale,width,oldText,sizeText,uploadName,markerName,tip] of [
+  ['en',1440,'.DOC is not supported','over 10 MB','Upload file','This is a syllabus','For a file part'],
+  ['ru',375,'Формат .DOC не поддерживается','Файл больше 10 МБ','Загрузить файл','Это силлабус','Для части файла'],
+  ['kk',320,'.DOC пішімі қолдау таппайды','Файл 10 МБ-тан үлкен','Файлды жүктеу','Бұл силлабус','Файлдың бөлігі үшін'],
+])test('upload recovery '+locale+' invalid inputs stay local and explicit material reserve',async({page})=>{
+  await page.setViewportSize({width,height:900})
+  const valid={...pdf,name:'Local-syllabus.pdf'}
+  const f=await openCourse(page,valid,'materials',locale)
+  const picker=page.locator('.sc-upload [data-document-picker]')
+  const mark=page.getByRole('checkbox',{name:markerName,exact:true})
+  await mark.check()
+  const help=page.locator('.sc-upload-help')
+  await expect(help.locator('summary')).toContainText('.DOC')
+  await help.locator('summary').focus();await page.keyboard.press('Enter')
+  await expect(help).toHaveAttribute('open','')
+  await expect(help).toContainText({en:'No online converter needed.',ru:'Онлайн-конвертер не нужен.',kk:'Онлайн конвертер қажет емес.'}[locale])
+  await help.locator('summary').press('Enter')
+  expect(f.writes).toEqual([])
+  const select=async file=>{
+    await picker.focus()
+    const [chooser]=await Promise.all([page.waitForEvent('filechooser'),picker.press('Enter')])
+    await chooser.setFiles(file)
+  }
+  await select({name:'Local-syllabus.DOC',mimeType:'application/msword',buffer:Buffer.from('synthetic')})
+  const alert=page.locator('.sc-upload [role=alert]')
+  await expect(alert).toContainText(oldText)
+  await expect(mark).not.toBeChecked()
+  await expect(label(page,uploadName)).toHaveCount(0)
+  expect(f.writes).toEqual([])
+  const shots=process.env.SMARTCAMPUS_UPLOAD_RECOVERY_CAPTURE_DIR
+  if(shots)await page.screenshot({path:shots+'/invalid-doc-'+locale+'.png'})
+  await select({name:'Local-syllabus.pdf',mimeType:'application/pdf',buffer:Buffer.alloc(10_000_001)})
+  await expect(alert).toContainText(sizeText)
+  await expect(label(page,uploadName)).toHaveCount(0)
+  expect(f.reserveKeys).toHaveLength(0)
+  if(shots)await page.screenshot({path:shots+'/oversize-'+locale+'.png'})
+  await select(valid)
+  await expect(page.locator('.sc-upload')).toContainText(tip)
+  await expect(mark).not.toBeChecked()
+  await expect(label(page,uploadName)).toBeEnabled()
+  expect(await page.evaluate(()=>document.documentElement.scrollWidth)).toBeLessThanOrEqual(width)
+  expect(f.writes).toEqual([])
+  if(shots)await page.screenshot({path:shots+'/material-recovery-'+locale+'.png'})
+  await label(page,uploadName).click()
+  await expect.poll(()=>f.writes.map(row=>row[0])).toEqual(['reserve','HEAD','PATCH','finalize'])
+  expect(f.reserveKeys).toHaveLength(1)
+  expect(f.writes[0][1]).toEqual({name:valid.name,bytes:valid.buffer.length,mime:valid.mimeType,syllabus:false,
+    sha256:createHash('sha256').update(valid.buffer).digest('hex')})
+})
 test('syllabus filename suggestion never overrides explicit draft intent or carries it to replacement',async({page})=>{
   const f=await openCourse(page)
   const mark=page.getByRole('checkbox',{name:'This is a syllabus'})
@@ -231,6 +284,18 @@ test('syllabus filename suggestion never overrides explicit draft intent or carr
   await mark.check(); await replace(pdf)
   await expect(mark).not.toBeChecked()
   await expect(page.locator('.sc-upload')).toContainText(pdf.name)
+  await replace({...suggested,name:'Course-syllabus-part-2.pdf'})
+  await expect(mark).not.toBeChecked()
+  await expect(page.locator('.sc-upload')).toContainText('For a file part')
+  for(const name of ['Силлабус-часть-2.pdf','Силлабус-2-бет.pdf','Syllabus-part1of3.pdf','Syllabus-part-A.pdf','Syllabus-split.pdf','Силлабус-часть1из3.pdf','Силлабус-бөлік-А.pdf']){
+    await label(page,'Cancel').click()
+    await (await openChooser(page)).setFiles({...suggested,name})
+    await expect(mark).not.toBeChecked()
+    await expect(page.locator('.sc-upload')).toContainText('For a file part')
+  }
+  await label(page,'Cancel').click()
+  await (await openChooser(page)).setFiles({...suggested,name:'Course-semester-2-syllabus.pdf'})
+  await expect(mark).toBeChecked()
   expect(f.writes).toEqual([])
 })
 

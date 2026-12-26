@@ -18,12 +18,34 @@ const labels = {
   syllabusSaved:['Syllabus marked. You can ask a new question.','Силлабус отмечен. Можно задать новый вопрос.','Силлабус белгіленді. Жаңа сұрақ қоюға болады.'],
   partialOcrStatus:['Partly recognized','Распознано частично','Ішінара танылды'],
   partialOcrMissing:['Unreadable PDF pages','Нераспознанные страницы PDF','Танылмаған PDF беттері'],
-  partialOcrUnavailable:['Recovered excerpts are saved here for reading. This incomplete file is not used for AI answers or deadline suggestions.',
-    'Распознанные фрагменты сохранены здесь для просмотра. Неполный файл не используется для ответов ИИ и подсказок о сроках.',
-    'Танылған үзінділер осында оқуға сақталған. Толық емес файл ЖИ жауаптары мен мерзім ұсыныстарына пайдаланылмайды.'],
-  partialOcrChatUnavailable:['Recovered excerpts are available in Course materials. This incomplete file is not used for course answers.',
-    'Распознанные фрагменты доступны в материалах курса. Неполный файл не используется для ответов по курсу.',
-    'Танылған үзінділер курс материалдарында қолжетімді. Толық емес файл курс бойынша жауаптарға пайдаланылмайды.'],
+  legacyDoc:['.DOC is not supported. Open it in a local word processor and save as DOCX or PDF; do not just rename the extension.',
+    'Формат .DOC не поддерживается. Откройте файл в локальном текстовом редакторе и сохраните как DOCX или PDF, а не просто смените расширение.',
+    '.DOC пішімі қолдау таппайды. Файлды жергілікті мәтіндік редакторда ашып, DOCX немесе PDF ретінде сақтаңыз; тек кеңейтімін өзгертпеңіз.'],
+  oversizeFile:['This file is over 10 MB. Save a smaller local copy or split it into files of up to 10 MB each.',
+    'Файл больше 10 МБ. Сохраните уменьшенную локальную копию или разделите файл на части до 10 МБ.',
+    'Файл 10 МБ-тан үлкен. Кіші жергілікті көшірме сақтаңыз немесе әрқайсысы 10 МБ-қа дейінгі файлдарға бөліңіз.'],
+  recoveryMaterial:['For a file part, leave the syllabus checkbox unchecked. Each part has its own PDF page numbers. Mark it only if it is a full syllabus.',
+    'Для части файла оставьте поле «Это силлабус» пустым. У каждой части своя нумерация страниц PDF. Отмечайте только полный силлабус.',
+    'Файлдың бөлігі үшін «Бұл силлабус» белгісін қоймаңыз. Әр бөліктің PDF беттері бөлек нөмірленеді. Тек толық силлабусты белгілеңіз.'],
+  uploadRecoveryTitle:['File help: .DOC or over 10 MB','Помощь с файлом: .DOC или больше 10 МБ','Файл бойынша көмек: .DOC немесе 10 МБ-тан үлкен'],
+  uploadRecoveryHelp:['Open .DOC in a local word processor and save as DOCX/PDF; just renaming the extension will not work. For files over 10 MB, make a smaller local copy or split them. Keep file parts as materials, not a full syllabus. No online converter needed.',
+    'Откройте .DOC в локальном текстовом редакторе и сохраните как DOCX/PDF. Простая смена расширения не поможет. Файлы больше 10 МБ уменьшите в локальной программе или разделите. Части добавляйте как материалы, а не как полный силлабус. Онлайн-конвертер не нужен.',
+    'Ескі .DOC файлын жергілікті мәтіндік редакторда ашып, DOCX/PDF ретінде сақтаңыз; тек кеңейтімін өзгерту жеткіліксіз. 10 МБ-тан үлкен файлды жергілікті бағдарламада кішірейтіңіз немесе бөліңіз. Бөліктерді толық силлабус емес, бөлек материал ретінде қосыңыз. Онлайн конвертер қажет емес.'],
+  partialOcrRecovered:['Pages with recovered text','Страниц с распознанным текстом','Мәтіні танылған беттер'],
+  partialOcrUnavailable:['You can read the recovered excerpts below. This incomplete PDF is not used for ordinary AI answers or deadline suggestions.',
+    'Распознанные фрагменты можно прочитать ниже. Неполный PDF не используется для обычных ответов ИИ или подсказок о сроках.',
+    'Танылған үзінділерді төменде оқуға болады. Толық емес PDF әдеттегі ЖИ жауаптары мен мерзім ұсыныстарына қолданылмайды.'],
+  partialOcrLookupAvailable:['Read the recovered excerpts or search them locally for information you need. Missing pages are not searched; this is not an ordinary AI answer or deadline suggestion.',
+    'Прочитайте распознанные фрагменты или найдите нужную информацию локальным поиском по ним. Нераспознанные страницы не участвуют в поиске; это не обычный ответ ИИ и не подсказка о сроке.',
+    'Танылған үзінділерді оқыңыз немесе қажетті ақпаратты олардан жергілікті іздеумен табыңыз. Танылмаған беттер ізделмейді; бұл әдеттегі ЖИ жауабы не мерзім ұсынысы емес.'],
+  partialOcrChatUnavailable:['Open Course materials to read recovered excerpts and, if available, search those pages locally. This incomplete PDF is not used for ordinary course answers.',
+    'В материалах курса можно прочитать распознанные фрагменты и, если доступно, найти информацию локальным поиском по этим страницам. Неполный PDF не используется для обычных ответов по курсу.',
+    'Курс материалдарында танылған үзінділерді оқып, қолжетімді болса, сол беттерден жергілікті іздеумен ақпарат табуға болады. Толық емес PDF курс бойынша әдеттегі жауаптарға қолданылмайды.'],
+  partialOcrRecoveryTitle:['Need information from a missing page?','Нужна информация с нераспознанной страницы?','Танылмаған беттен ақпарат қажет пе?'],
+  partialOcrRecoveryHint:['Keep your original PDF locally. If needed, rescan only the unreadable pages or save a clear local copy of them. Add them as separate material; a new PDF has its own page numbers.',
+    'Сохраните исходный PDF у себя. При необходимости пересканируйте только нераспознанные страницы или сохраните их чёткую локальную копию. Добавьте их как отдельный материал: у нового PDF своя нумерация страниц.',
+    'Түпнұсқа PDF-ті жергілікті жерде сақтаңыз. Қажет болса, тек танылмаған беттерді қайта сканерлеңіз немесе олардың анық жергілікті көшірмесін сақтаңыз. Бөлек материал ретінде қосыңыз: жаңа PDF беттері бөлек нөмірленеді.'],
+  partialOcrRecoveryAction:['Add missing pages as material','Добавить недостающие страницы как материал','Жетіспейтін беттерді материал ретінде қосу'],
   unreadableChat:['No reliable extracted text is available for course answers.',
     'Нет надёжно распознанного текста для ответов по курсу.',
     'Курс бойынша жауаптарға сенімді танылған мәтін қолжетімсіз.'],
@@ -56,7 +78,7 @@ export function documentTranslator(locale,t) {
 }
 
 export function FileFields({t,pending,creating=false,cancel}) {
-  const {formId, choose, drop, clear, file, syllabus, setSyllabus, problem, transfer, created} = useUploadDraft()
+  const {formId, choose, drop, clear, file, syllabus, setSyllabus, problem, transfer, created, recoveryMaterial} = useUploadDraft()
   const locked = pending || !!transfer.current
   return <div className="sc-upload">
     <div className="sc-drop" onDragOver={e=>e.preventDefault()} onDrop={e=>{
@@ -81,12 +103,14 @@ export function FileFields({t,pending,creating=false,cancel}) {
     {problem && <div role="alert" className="sc-error">
       {created && <strong>{t('partial')} </strong>}{t(problem)}
     </div>}
+    {recoveryMaterial && <small className="sc-upload-recovery-tip">{t('recoveryMaterial')}</small>}
     {(file || !creating) && <label>
       <input type="checkbox" form={formId} checked={syllabus} disabled={locked}
         aria-label={t('isSyllabus')} onChange={event=>setSyllabus(event.target.checked)}/>
       <span>{t('isSyllabus')}<small>{t('findDates')}</small></span>
     </label>}
     <small className="sc-muted">{t('textOnly')}</small>
+    <details className="sc-upload-help"><summary>{t('uploadRecoveryTitle')}</summary><small>{t('uploadRecoveryHelp')}</small></details>
     <details><summary>{t('uploadLimits')}</summary><small>{t('formats')} · {t('uploadPolicy')}</small></details>
   </div>
 }
