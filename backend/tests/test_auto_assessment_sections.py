@@ -115,3 +115,34 @@ def test_calendar_cell_does_not_complete_course_code(stage, monkeypatch):
     items = _history(stage)
     _verify_history_citations(stage, items)
     assert "PDF" in items[1]["text"] and "2032-03-16" in items[1]["text"]
+
+
+@pytest.mark.parametrize("sections,ask,values", [
+    (("Assessment weights", "Final exam: 52%", "Project: 33%"), QUESTION, ("52%", "33%")),
+    (("Survey", "Preferred assessment", "Final exam: 52%", "Project: 33%"), QUESTION, ()),
+    (("Grade weights", "Final exam: 52%", "Project: 53%"), QUESTION, ()),
+    ((*SCALE, "New bulletin", "The project contributes 17 percent."), QUESTION, ()),
+    (("Assignment: Canal plan", "Deadline: 12 February 2033", "Requirements: 3 diagrams.",
+      "Revised deadline: 19 February 2033"), "When is Canal plan due and what do I submit?", ()),
+    (("Canal plan is due on 12 February 2033.",),
+     "What should I hand in for Canal plan and when?", ()),
+    (("Canal plan is due on 12 February 2033.", "Canal plan shall include 3 maps and a key."),
+     "What should I hand in for Canal plan and when?", ("2033-02-12", "3 maps and a key")),
+])
+def test_obligations_through_history(stage, monkeypatch, sections, ask, values):
+    _configure(monkeypatch)
+    _load(stage, [TITLE, *sections])
+    _cf_consent(stage)
+    receipt = _send(stage, "kk", ask)
+    _empty_wire(stage)
+    items = _history(stage)
+    if values:
+        assert receipt["route"] == "local" and receipt["locale"] == "en"
+        assert len(items) == 2 and all(value in items[-1]["text"] for value in values)
+        assert len(items[-1]["citations"]) == 2
+        _verify_history_citations(stage, items)
+    else:
+        assert receipt["route"] == "none" and not items
+    with psycopg.connect(stage[0]) as db:
+        assert db.execute("SELECT child_fingerprint FROM smartcampus_private.auto_chat_turns "
+                          "WHERE thread_id=%s", (stage[5],)).fetchall() == [(None,)]

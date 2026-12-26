@@ -35,7 +35,7 @@ def _event_key(line):
 
 _CANCELLED = re.compile(
     r"\b(?:cancelled|canceled|will not (?:be held|take place)|отмен[её]н\w*|не состоится|"
-    r"\w+(?:майды|мейді|байды|бейді|пайды|пейді)|жойылды)\b", re.I)
+    r"\w+(?:майды|мейді|байды|бейді|пайды|пейді)|жойылды|тоқтатыл\w*)\b", re.I)
 
 
 def source_veto(source, question):
