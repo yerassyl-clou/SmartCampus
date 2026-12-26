@@ -30,9 +30,9 @@ def _roles(value):
 def task(question):
     subjects = _roles(question)
     measures = set(v._requested_fields(question)[1])
-    if re.search(r"\b(?:dates?|day|дат\w*|числа|күн\w*)\b", question, re.I):
+    if re.search(r"\b(?:dates?|day|дат\w*|день|числа|күн\w*)\b", question, re.I):
         measures.add("date")
-    if re.search(r"\b(?:percent\w*|процент\w*|пайыз\w*|worth|үлес\w*)\b|%", question, re.I):
+    if re.search(r"\b(?:weights?|percent\w*|процент\w*|пайыз\w*|worth|үлес\w*)\b|%", question, re.I):
         measures.add("percent")
     comparison = bool(re.search(r"\b(?:compar\w*|differ\w*|versus|vs|contrast\w*|сравн\w*|"
                                 r"отлич\w*|разниц\w*|салыстыр\w*|айырмашыл\w*)\b", question, re.I))
@@ -65,7 +65,7 @@ def _visible(row, statements):
         if not values <= _measurements(statement):
             continue
         if roles:
-            if roles == v._labels(statement) & v._ASSESSMENTS:
+            if _roles(row) == _roles(statement):
                 return True
         elif v._words(row) & v._words(statement):
             return True
@@ -124,7 +124,7 @@ def _named_rows(question, source):
         key = " ".join(label[0].casefold().split())
         if (3 <= len(key) <= 60 and key not in names and key in query
                 and re.search(r"(?<!\w)" + re.escape(key) + r"(?!\w)", query)
-                and not _subjects(key) and _units(label[1])):
+                and not _subjects(key) and "total" not in v._labels(key) and _units(label[1])):
             names.add(key)
     return names
 
@@ -133,7 +133,13 @@ def _coverage(question, source, locale, text, quotes):
     from .local_question_excerpt import _matches_subject, _query
 
     request = task(question)
-    statements = [line.strip() for line in re.sub(r"\[\d+\]", "", text).splitlines() if line.strip()]
+    from .claim_binding import visible_parts
+    statements = []
+    for line in re.sub(r"\[\d+\]", "", text).splitlines():
+        try:
+            statements.extend(visible_parts(line.strip()))
+        except v.ValidationError:
+            return False
     subjects = request.subjects
     if request.weeks and not request.weeks <= set().union(*(v._weeks(q) for q in quotes)):
         return False
@@ -263,7 +269,7 @@ def check_delivery(body, source, question, locale):
 
 # Property signals are deliberately independent of the document's values.
 # A signal is never proof, nor is it permission to choose a source.
-_OBJECTIVE = re.compile(r"\b(?:objectives?|goals?|skills?|learn|цель|науч\w*|мақсат\w*|үйрен\w*)\b", re.I)
+_OBJECTIVE = re.compile(r"\b(?:objectives?|goals?|skills?|learn|цель|навык\w*|науч\w*|мақсат\w*|меңгер\w*|үйрен\w*)\b", re.I)
 _TOPICS = re.compile(r"\b(?:topics?|covers?|overview|тем[ыау]|тақырып\w*|мазмұн\w*)\b", re.I)
 _JOIN = re.compile(r"\s+(?:and|и|және)\s+|[?;]+", re.I)
 
@@ -286,10 +292,20 @@ def compact_plan(question, assignments):
     for key in sorted(assignments, key=len, reverse=True):
         scope = re.sub(r"(?<!\w)" + re.escape(key) + r"(?!\w)", " ", scope)
     if (re.search(r"\b(?:in|for|по|для)\s+(?!(?:(?:this|our|the) (?:course|class)|week [0-9]{1,2}|"
-                  r"(?:этом|нашем) курсе|курсу)\b)\w", scope)
+                  r"(?:этом|нашем) курсе|(?:этому |нашему )?курсу)\b)\w", scope)
             or re.search(r"\b(?:groups?|section|групп\w*|топтағы|points?|балл\w*|ұпай\w*)\b", scope)
             or re.search(r"\bpercent\w* of (?:the |our )?(?:final )?exam\b", scope)):
         return None
+    # Two explicit subjects and a single shared calendar property can
+    # be bound without carrying a pronoun or inferring a missing date.
+    request = task(question)
+    if (request.measures == {"date"} and "final" in request.subjects
+            and request.subjects <= {"project", "assignment", "final"}
+            and v._ALIASES["exam"].search(question)):
+        matches = [key for key in assignments if re.search(
+            r"(?<!\w)" + re.escape(key) + r"(?!\w)", question.casefold().replace("ё", "е"))]
+        if len(matches) == 1:
+            return ["due", "date"], matches[0]
     fields = []
     name = None
     for clause in filter(str.strip, _JOIN.split(question.casefold().replace("ё", "е"))):

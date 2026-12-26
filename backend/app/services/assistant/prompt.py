@@ -296,16 +296,22 @@ def resolve_effective_locale(question: str, ui_locale: Locale) -> Locale:
     matches = [locale for locale, cues in _CUES.items() if (
         words & cues or any(f" {cue} " in padded for cue in _PHRASES[locale])
     )]
-    if not matches and len(originals) >= 3:
-        # Use sentence grammar when no existing cue resolves the question.
-        # Avoid classifying quoted titles, codes or mixed-script fragments.
-        if all(re.fullmatch(r"[a-z]+", w) for w in words) and words & {"what", "which", "when", "how"}:
-            return "en"
-        if all(re.fullmatch(r"[а-яёәғқңөұүһі]+", w) for w in words):
-            if re.search(r"[әғқңөұүһі]", phrase) and words & {"қай", "осы", "не", "қалай"}:
+    if not matches and question_transform(requested) != "translate":
+        # Use the surrounding sentence, not a quoted name or course code.
+        # Keep title fragments and competing languages ambiguous.
+        prose = [word.casefold() for word in originals if not word.isupper()]
+        cy = [w for w in prose if re.fullmatch(r"[а-яёәғқңөұүһі]+", w)]
+        en = [w for w in prose if w.isascii() and w.isalpha()]
+        if len(cy) >= 3 and len(cy) > len(en):
+            if any(re.search(r"[әғқңөұүһі]", w) for w in cy):
                 return "kk"
-            if words & {"чему", "как", "чем", "чего"} and not re.search(r"[әғқңөұүһі]", phrase):
+            if (clean.rstrip().endswith("?") or len(cy) >= 4
+                    or words & {"чему", "как", "чем", "чего"}):
                 return "ru"
+        if len(en) >= 3 and len(en) > len(cy) and (clean.rstrip().endswith("?")
+                or sum(w.islower() and w.isascii() for w in originals) >= 4
+                or words & {"what", "which", "when", "how", "please", "give", "tell"}):
+            return "en"
     return matches[0] if len(matches) == 1 else ui_locale
 
 

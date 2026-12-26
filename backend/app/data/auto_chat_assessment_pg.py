@@ -799,12 +799,18 @@ def evaluate_local(db, actor, active, body):
     rows = tuple(dict(document_id=selected["document_id"], chunk_id=str(span.chunk_id),
                       page_or_section=span.locator, quote=span.excerpt) for span in source.spans)
     from ..services.assistant.local_course_root import catalogue_identity_conflict
+    from ..services.assistant.source_veto import source_veto
     if catalogue_identity_conflict(source):
         return LocalAssessment("conflict",document)
+    if not body.local_only and source_veto(source, clean):
+        # Continue independently scoped local proofs, never create a child.
+        body = body.model_copy(update={"local_only": True})
     if selected["is_syllabus"] and clean == body.question:
-        from ..services.assistant.local_compact_syllabus import ConflictingExamDates, compact_excerpts
+        from ..services.assistant.local_compact_syllabus import AmbiguousComponent, ConflictingExamDates, compact_excerpts
         try:
             compact = compact_excerpts(source, active["course_title"], clean, body.locale)
+        except AmbiguousComponent:
+            return LocalAssessment("clarify", document, requested=("grading",))
         except ConflictingExamDates:
             return LocalAssessment("conflict", document, requested=("final_exam_schedule",))
         if compact:

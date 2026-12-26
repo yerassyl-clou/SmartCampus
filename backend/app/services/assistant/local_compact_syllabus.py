@@ -222,6 +222,36 @@ def _classify(lines):
     return facts, assignments
 
 
+class AmbiguousComponent(Exception):
+    """A comparison names a role with multiple possible component rows."""
+
+
+def _grade_subset(question, rows):
+    """Project explicit subjects onto distinct verified rows, without totals."""
+    from .task_evidence import _subjects, task
+    request = task(question)
+    if (not rows or request.weeks or request.measures - {"points", "percent"}
+            or not (request.comparison or "percent" in request.measures)
+            or v._flags(question) or re.search(r'[«“"0-9]', question)
+            or re.search(r"\b(?:other|another|except|not|кроме|басқа|емес)\b", question, re.I)):
+        return ()
+    chosen = {}
+    for row in rows:
+        label = _label(re.split(_SPLIT, row, maxsplit=1)[0])
+        keys = _subjects(label) & request.subjects
+        if not keys and re.search(r"(?<!\w)" + re.escape(label) + r"(?!\w)", _label(question)):
+            keys = {label}
+        for key in keys:
+            if key in chosen:
+                if request.comparison and len(request.subjects) > 1:
+                    raise AmbiguousComponent
+                return ()
+            chosen[key] = row
+    if not request.subjects <= chosen.keys() or not 2 <= len(set(chosen.values())) <= 3:
+        return ()
+    return list(dict.fromkeys(chosen.values()))
+
+
 def compact_excerpts(source, title, question, ui_locale):
     if source.coverage != "manifest_verified" or source.utf8_bytes > 8192:
         return None
@@ -257,7 +287,11 @@ def compact_excerpts(source, title, question, ui_locale):
         locale, fields, name = intent
     else:
         from .task_evidence import compact_plan
-        planned = compact_plan(response_language(question)[1], assignments)
+        query = response_language(question)[1]
+        subset = _grade_subset(query, facts.get("grading"))
+        if subset:
+            facts["grading"] = subset
+        planned = (["grading"], None) if subset else compact_plan(query, assignments)
         if not planned:
             return None
         fields, name = planned

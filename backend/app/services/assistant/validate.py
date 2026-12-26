@@ -248,7 +248,8 @@ _MONTHS = (
 _MONTH_NUMBER = {alias: i for i, aliases in enumerate(_MONTHS, 1) for alias in aliases.split()}
 _MONTH = "(?:" + "|".join(sorted(_MONTH_NUMBER, key=len, reverse=True)) + ")"
 _DATE = re.compile(
-    rf"(?<!\w)(?:(?P<iso>\d{{4}}-\d{{2}}-\d{{2}})|"
+    rf"(?<!\w)(?:(?P<ky>\d{{4}}) (?:жылғы|жылдың) (?P<kd>\d{{1,2}}) "
+    rf"(?P<km>{_MONTH})(?:да|де|та|те|ға|ге|қа|ке)?|(?P<iso>\d{{4}}-\d{{2}}-\d{{2}})|"
     rf"(?P<a>\d{{1,2}})(?P<sep>[./-])(?P<b>\d{{1,2}})(?P=sep)(?P<year_last>\d{{4}})|"
     rf"(?P<day>[0-9]{{1,2}})(?:st|nd|rd|th)?[ .-]+(?P<month>{_MONTH})(?:[ ,]+(?P<year>[0-9]{{4}}))?|"
     rf"(?P<mfirst>{_MONTH})[ .-]+(?P<dfirst>[0-9]{{1,2}})(?:st|nd|rd|th)?(?:[ ,]+(?P<yfirst>[0-9]{{4}}))?)(?!\w)", re.I,
@@ -408,6 +409,8 @@ def _flags(text: str) -> frozenset[str]:
 
 
 def _date_key(match: re.Match) -> str:
+    if match["ky"]:
+        return date(int(match["ky"]), _MONTH_NUMBER[match["km"].casefold()], int(match["kd"])).isoformat()
     if match["iso"]:
         return date.fromisoformat(match["iso"]).isoformat()
     if match["year_last"]:
@@ -1326,7 +1329,7 @@ def _verify_claim(
     text: str, quotes: tuple[_LocatedQuote, ...], snapshot: FullSyllabusContext,
     *, locale: Locale, question: str, status: Status, requested_week: set[str], grading,
     explicit_translation: bool = False, translation_excerpt_only: bool = False,
-    indexed_literal: bool = False,
+    indexed_literal: bool = False, bound_claim: bool = False,
 ) -> tuple[str, str, bool]:
     notes = _NOTES[locale]
     if not all(_line_matches(question, quote, snapshot) for quote in quotes):
@@ -1353,6 +1356,10 @@ def _verify_claim(
     if requested_week and not any(week_scopes):
         raise _Unsupported(AnswerRejection.SEMANTIC)
 
+    if bound_claim and not different_script and all(not _flags(q.surrounding) for q in quotes):
+        # This packet already matched each complete quoted row against
+        # one assertion. Do not pool its values across different labels.
+        return text, text, True
     quote_fallback = False
     if (
         status in ("grounded", "partial") and not explicit_translation
@@ -1536,7 +1543,7 @@ def _validate(
     delivery: bool,
     allow_compact_quote_overflow: bool = False,
     allow_extended_cf_overflow: bool = False,
-    compact_rows: tuple[str, ...] = (),
+    compact_rows: tuple[str, ...] = (), allow_row_binding: bool = False,
 ) -> ValidatedAnswer:
     """Return only verified text and stable citation offsets; ignore all model notes."""
     if locale not in _NOTES:
@@ -1578,6 +1585,18 @@ def _validate(
     verified = False
     verified_provider_assertion = False
     translation = explicit_translation_locale(question)
+    binding = ()
+    if (delivery and allow_row_binding and dropped is None and not requested_week
+            and result.status in ("grounded", "partial") and not translation
+            and not _LINE_QUERY.search(question)
+            and not any(_wrong_script(c.text, locale) for c in result.claims)):
+        from .claim_binding import bind, requested
+        try:
+            candidate = bind(result.claims, snapshot)
+            if candidate and requested(candidate, question, snapshot):
+                binding = candidate
+        except _Unsupported:
+            binding = ()
     indexed_literal = bool(
         delivery and compact_rows and snapshot.coverage == "manifest_verified"
         and result.status in ("partial", "grounded") and dropped is None
@@ -1623,7 +1642,7 @@ def _validate(
                 text, quotes, snapshot, locale=locale, question=question,
                 status=result.status, requested_week=requested_week, grading=grading,
                 explicit_translation=translation is not None, translation_excerpt_only=excerpt_only,
-                indexed_literal=indexed_literal,
+                indexed_literal=indexed_literal, bound_claim=bool(binding),
             )
         except _Unsupported as exc:
             if result.status == "conflict":
@@ -1636,6 +1655,18 @@ def _validate(
                 continue
             withheld = exc.reason
             excerpt = _relevant_excerpt(question, quotes, snapshot) if delivery else None
+            if (not excerpt and allow_row_binding and exc.reason is AnswerRejection.SEMANTIC
+                    and len(quotes) == 1 and not requested_week
+                    and dropped is None and not translation and not _flags(text) and not any(c.isdigit() for c in text)
+                    and quotes[0].text == quotes[0].surrounding.strip()):
+                # Do not display doubtful qualitative paraphrases. A
+                # complete requested source field may stand as an excerpt.
+                from .claim_binding import inventory, requested
+                fact = inventory(snapshot).get(quotes[0].text)
+                if (fact and fact.kind in ("objective", "overview")
+                        and requested((fact,), question, snapshot)
+                        and _line_matches(question, quotes[0], snapshot)):
+                    excerpt = fact.row
             if not excerpt:
                 continue
             text = excerpt
@@ -1765,11 +1796,14 @@ def _validate(
         raise _Unsupported(withheld or AnswerRejection.SEMANTIC)
 
     status = "partial" if withheld else result.status
+    if binding:
+        _require_conflicts(status, [fact.row for fact in binding], snapshot)
     _require_conflicts(status, texts, snapshot)
     if status == "conflict" and not _conflicts(texts):
         raise ValidationError()
     try:
-        _require_requested_fields(question, texts, status)
+        if not binding:
+            _require_requested_fields(question, texts, status)
         if grading and status != "partial":
             _require_complete_breakdown(question, texts, grading)
         if status == "grounded" and locale=="en":
@@ -2512,12 +2546,13 @@ def validate_for_delivery(
     content: str, snapshot: FullSyllabusContext, *, locale: Locale, question: str,
     allow_focused_original_partial: bool = False,
     allow_compact_quote_overflow: bool = False,
-    compact_rows: tuple[str, ...] = (),
+    compact_rows: tuple[str, ...] = (), allow_row_binding: bool = False,
 ) -> ValidatedAnswer:
     """Server delivery may also return a labelled excerpt or a local missing notice."""
     try:
         return _validate(content, snapshot, locale=locale, question=question, delivery=True,
-                         allow_compact_quote_overflow=allow_compact_quote_overflow, compact_rows=compact_rows)
+                         allow_compact_quote_overflow=allow_compact_quote_overflow, compact_rows=compact_rows,
+                         allow_row_binding=allow_row_binding)
     except ValidationError as rejected:
         if (allow_focused_original_partial is True and rejected.reason is AnswerRejection.QUOTE
                 and (allow_compact_quote_overflow is not True or rejected.quote_detail is QuoteDetail.ABSENT)):
