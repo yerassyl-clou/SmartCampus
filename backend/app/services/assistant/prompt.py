@@ -202,17 +202,21 @@ _CUES: dict[Locale, frozenset[str]] = {
 _PHRASES: dict[Locale, tuple[str, ...]] = {
     "ru": (
         "о чем", "о чём", "что такое", "что входит", "кто ведет", "кто ведёт", "до какого",
+        "как распределяются", "как начисляются", "как считается", "как рассчитывается",
+        "какого числа", "когда у нас", "что будет на", "что проходим", "что изучаем", "какова цель", "в чем цель", "в чём цель",
         "можно ли", "как оценивается", "баллов за", "вес финального", "на какой неделе",
         "что ты можешь вкратце сказать о предмете", "что проходит этот предмет", "какие темы изучает предмет",
         "что полезного", "что нового", "что интересного", "что практического", "чему я научусь", "чему мы научимся",
     ),
     "kk": (
+        "қалай бағаланады", "қалай есептеледі", "қалай бөлінеді", "не өтеміз",
         "не туралы", "кім жүргізеді", "кім береді", "бағалау тәртібі", "не кіреді",
         "қай аптада", "қай пән", "қандай тақырып", "айтып бер", "көрсете аласыз", "не үйренеміз",
     ),
     "en": (
         "what is", "what s", "what are", "what do", "what does", "what topics",
-        "which week", "which topics", "how is", "how many", "how much", "how long",
+        "what will", "what percentage", "what day", "what date", "which date", "what week", "when will", "when the", "when s", "which day",
+        "could you", "would you", "which week", "which topics", "how is", "how many", "how much", "how long",
         "how do", "how are", "when is", "when are", "when does", "when do", "where is",
         "who teaches", "who is", "why is", "can i", "can you", "tell me", "give me",
         "explain the", "describe the", "grading breakdown", "course overview",
@@ -251,11 +255,29 @@ def _locale(locale: Locale) -> None:
         raise ValueError("invalid_request")
 
 
+# Standalone reply instructions only. Do not interpret a language in
+# a course title, a negation or an alternative as an output directive.
+_REPLY_LANGUAGE = {
+    "ru": r"(?:answer in russian|ответь(?:те)? на русском|орысша жауап бер(?:іңіз)?)",
+    "kk": r"(?:answer in kazakh|ответь(?:те)? на казахском|қазақша жауап бер(?:іңіз)?)",
+    "en": r"(?:answer in english|ответь(?:те)? на английском|ағылшынша жауап бер(?:іңіз)?)",
+}
+
+
+def response_language(question: str) -> tuple[Locale | None, str]:
+    for lang, command in _REPLY_LANGUAGE.items():
+        request = r"(?:(?:please|пожалуйста|өтінемін)[, ]+)?" + command + r"(?:,? (?:please|пожалуйста))?"
+        match = re.fullmatch(rf"{request}[,:.!?]+\s*(.+)|(.+?)[,:.!?]+\s*{request}[.!?]*", question.strip(), re.I)
+        if match and not _MULTIPLE_TRANSLATION_TARGETS.search(_request_phrase(question)):
+            return lang, match[1] or match[2]
+    return None, question
+
+
 def resolve_effective_locale(question: str, ui_locale: Locale) -> Locale:
     """Choose a language only on unambiguous linguistic cues; otherwise use the UI language."""
     _locale(ui_locale)
     requested = _question(question)
-    target = explicit_translation_locale(requested)
+    target = response_language(requested)[0] or explicit_translation_locale(requested)
     if target is not None:
         return target
     clean = unicodedata.normalize("NFKC", requested)

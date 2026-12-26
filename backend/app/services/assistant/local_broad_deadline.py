@@ -6,6 +6,9 @@ a comprehensive deadline list, a time, a calendar event or provider access.
 """
 from hashlib import sha256
 import time
+import re
+
+from .local_natural_intents import _normalize
 
 from ..deadline_candidates import extract_candidates
 from .context import FullSyllabusContext
@@ -34,6 +37,19 @@ def broad_deadline_question(question):
             and " ".join(question.casefold().strip().removesuffix("?").split()) in _QUESTIONS)
 
 
+_PROJECT_REQUEST = re.compile(
+    r"when (?:is the project due|the project is due|do we (?:submit|hand in) the project)"
+    r"|what is the project deadline|когда (?:нужно )?(?:сдавать|сдать) проект"
+    r"|до какого числа (?:нужно )?сдать проект|жобаны қашан (?:тапсырамыз|тапсыру керек)")
+
+
+def project_deadline_question(question):
+    return (type(question) is str and 1 <= len(question) <= 120
+            and not any(ord(c) < 32 for c in question)
+            and v._safe_quote_for_text(question) and not v.known_prompt_directive(question)
+            and bool(_PROJECT_REQUEST.fullmatch(_normalize(question))))
+
+
 def selected_broad_deadline(source, *, question, locale, document_id, course_title):
     """Give a verified literal, single-span partial or no evidence."""
     deadline = time.monotonic() + .3
@@ -41,7 +57,7 @@ def selected_broad_deadline(source, *, question, locale, document_id, course_tit
     def alive():
         return time.monotonic() < deadline
 
-    if (not broad_deadline_question(question) or locale not in _COPY
+    if (not (broad_deadline_question(question) or project_deadline_question(question)) or locale not in _COPY
             or type(source) is not FullSyllabusContext or source.document_id != document_id
             or source.coverage != "manifest_verified" or not source.spans or len(source.spans) > 200
             or source.utf8_bytes > 128 * 1024

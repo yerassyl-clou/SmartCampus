@@ -55,6 +55,7 @@ _BRIEF_OVERVIEW = _rx(
 _FIELDS = {
  "overview": _rx(
      rf"about\s+(?:(?:the\s+)?content\s+of\s+)?{_COURSE}",
+     rf"what\s+{_COURSE}\s+is\s+(?:all\s+)?about",
      rf"what(?:'s| is| will be)\s+(?:{_COURSE}|it)\s+(?:all\s+)?about",
      rf"what\s+(?:do|will|can)\s+(?:i|we|students)\s+(?:learn|study|cover)(?:\s+in\s+{_COURSE})?",
      rf"(?:(?:give|show|write|provide)\s+(?:me\s+)?(?:a\s+)?(?:short|quick|brief|concise)\s+(?:summary|overview|rundown)(?:\s+of)?|(?:briefly\s+)?(?:summari[sz]e|describe|outline|explain)|(?:a\s+)?(?:brief\s+)?(?:summary|overview)\s+of)\s+{_COURSE}(?:\s+(?:briefly|in simple words|in plain language))?",
