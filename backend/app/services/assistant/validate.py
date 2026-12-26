@@ -1326,6 +1326,7 @@ def _verify_claim(
     text: str, quotes: tuple[_LocatedQuote, ...], snapshot: FullSyllabusContext,
     *, locale: Locale, question: str, status: Status, requested_week: set[str], grading,
     explicit_translation: bool = False, translation_excerpt_only: bool = False,
+    indexed_literal: bool = False,
 ) -> tuple[str, str, bool]:
     notes = _NOTES[locale]
     if not all(_line_matches(question, quote, snapshot) for quote in quotes):
@@ -1397,7 +1398,13 @@ def _verify_claim(
     if len(relied_on) != len(quotes):
         raise ValidationError()
 
-    _require_requested_fields(question, [text], "partial")
+    # A literal from a fully matched set of independently pinned local
+    # rows already has a subject/property binding. Applying the union of
+    # all requested fields to each row can drop one side of a compound.
+    # Quote safety, language, support above and whole-answer conflict and
+    # completeness checks below remain mandatory.
+    if not indexed_literal:
+        _require_requested_fields(question, [text], "partial")
     return text, render_text, not quote_fallback and not different_script
 
 
@@ -1529,6 +1536,7 @@ def _validate(
     delivery: bool,
     allow_compact_quote_overflow: bool = False,
     allow_extended_cf_overflow: bool = False,
+    compact_rows: tuple[str, ...] = (),
 ) -> ValidatedAnswer:
     """Return only verified text and stable citation offsets; ignore all model notes."""
     if locale not in _NOTES:
@@ -1570,6 +1578,14 @@ def _validate(
     verified = False
     verified_provider_assertion = False
     translation = explicit_translation_locale(question)
+    indexed_literal = bool(
+        delivery and compact_rows and snapshot.coverage == "manifest_verified"
+        and result.status in ("partial", "grounded") and dropped is None
+        and translation is None and not requested_week and not question_transform(question)
+        and len(compact_rows) == len(result.claims)
+        and set(compact_rows) == {claim.text for claim in result.claims}
+        and all(tuple(claim.quotes) == (claim.text,) for claim in result.claims)
+    )
     for claim in result.claims:
         text = claim.text.strip()
         if not _safe_quote_for_text(text) or any(ord(char) < 32 for char in text):
@@ -1607,6 +1623,7 @@ def _validate(
                 text, quotes, snapshot, locale=locale, question=question,
                 status=result.status, requested_week=requested_week, grading=grading,
                 explicit_translation=translation is not None, translation_excerpt_only=excerpt_only,
+                indexed_literal=indexed_literal,
             )
         except _Unsupported as exc:
             if result.status == "conflict":
@@ -2495,11 +2512,12 @@ def validate_for_delivery(
     content: str, snapshot: FullSyllabusContext, *, locale: Locale, question: str,
     allow_focused_original_partial: bool = False,
     allow_compact_quote_overflow: bool = False,
+    compact_rows: tuple[str, ...] = (),
 ) -> ValidatedAnswer:
     """Server delivery may also return a labelled excerpt or a local missing notice."""
     try:
         return _validate(content, snapshot, locale=locale, question=question, delivery=True,
-                         allow_compact_quote_overflow=allow_compact_quote_overflow)
+                         allow_compact_quote_overflow=allow_compact_quote_overflow, compact_rows=compact_rows)
     except ValidationError as rejected:
         if (allow_focused_original_partial is True and rejected.reason is AnswerRejection.QUOTE
                 and (allow_compact_quote_overflow is not True or rejected.quote_detail is QuoteDetail.ABSENT)):

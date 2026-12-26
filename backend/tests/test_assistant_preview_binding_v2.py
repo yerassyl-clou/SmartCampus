@@ -536,7 +536,7 @@ def test_combined_host_change_invalidates_an_existing_issue_guard():
 
 
 @pytest.mark.parametrize("version", [None, "", SYSTEM_VERSION, True, 2, ["full-syllabus-v8-cf-compact-v1"],
-                                     "full-syllabus-v8-cf-compact-v1-extra"])
+                                     "full-syllabus-v8-cf-compact-v1", "full-syllabus-v8-cf-compact-v1-extra"])
 def test_only_explicit_exact_compact_proof_version_accepted(version):
     now = int(time.time())
     env, row = values(now)

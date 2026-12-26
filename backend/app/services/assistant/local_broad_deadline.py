@@ -1,4 +1,4 @@
-"""First-party literal project due date for a broad submission question.
+"""First-party literal submission date for a broad submission question.
 
 A date recognizer accepts exams, admin and other calendar events; those are
 not submission evidence. This bounded rescue proves ONE exact example, not
@@ -117,8 +117,14 @@ def selected_broad_deadline(source, *, question, locale, document_id, course_tit
                     or not v.local_course_overview_scope_quote_safe(quote) or v._flags(quote)):
                 continue
             skeleton = v._key(quote.replace(literal, "@", 1))
+            subject = "project"
             if not _PROJECT.fullmatch(skeleton):
-                continue
+                # A course-wide submission date can answer a general
+                # request, never a request for a particular project.
+                if not (broad_deadline_question(question)
+                        and v._MISSING_DEADLINE_FRAMES["submission"].fullmatch(skeleton)):
+                    continue
+                subject = "submission"
             start = span.excerpt.index(quote)
             end = start + len(quote)
             if not title_end <= span.start + start < span.start + end <= scope:
@@ -128,13 +134,13 @@ def selected_broad_deadline(source, *, question, locale, document_id, course_tit
                 continue
             if picked is not None:
                 return None
-            picked = (i, start, end, quote)
+            picked = (i, start, end, quote, subject)
     if picked is None or not alive():
         return None
-    i, start, end, quote = picked
+    i, start, end, quote, subject = picked
     # Preserve the established global ambiguity/alternate-group safeguards
     # even though the quote itself is limited to the proved current prefix.
-    if not v._missing_deadline_scope_clear(source, quote, "project",
+    if not v._missing_deadline_scope_clear(source, quote, subject,
                                            allow_following_independent_exam=True) or not alive():
         return None
     try:

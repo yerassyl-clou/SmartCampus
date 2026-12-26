@@ -198,7 +198,8 @@ def open_turn(actor, ident, key, body):
             """, (turn, actor, ident, key, fingerprint, _child_fp(ident, child) if child else None,
                    assessment.document_id, source_pin, question, body.locale, state, route, code,
                    action, budget, user_id, message_id)).fetchone()
-        return _outward(row), ((row["child_key"], child, source_pin, row["child_fingerprint"], assessment.broad_cf_only) if child else None)
+        return _outward(row), ((row["child_key"], child, source_pin, row["child_fingerprint"],
+                                assessment.broad_cf_only, assessment.compact_rows) if child else None)
 
 
 _BEFORE_SEND = {

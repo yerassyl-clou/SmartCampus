@@ -236,7 +236,9 @@ def compact_excerpts(source, title, question, ui_locale):
         return None
     intent = _intent(question, ui_locale)
     if not intent:
-        return None
+        from .local_natural_intents import natural_intent
+        if natural_intent(question, title).blocked or _UNSAFE.search(question):
+            return None
     # An exact term column is metadata only on the already matched first
     # line. Inspect every other line unchanged for a second course identity.
     root = re.split(r"\s*[|•]", lines[0], maxsplit=1)[0]
@@ -245,13 +247,21 @@ def compact_excerpts(source, title, question, ui_locale):
     try:
         parsed = _classify(lines[1:])
     except ConflictingExamDates:
-        if "date" in intent[1]:
+        if intent and "date" in intent[1]:
             raise
         return None
     if not parsed:
         return None
     facts, assignments = parsed
-    locale, fields, name = intent
+    if intent:
+        locale, fields, name = intent
+    else:
+        from .task_evidence import compact_plan
+        planned = compact_plan(response_language(question)[1], assignments)
+        if not planned:
+            return None
+        fields, name = planned
+        locale = resolve_effective_locale(question, ui_locale)
     if "date" in fields and final_exam_schedule_intent(question) == "short" and ambiguous_short_final(source):
         return None
     if name:
@@ -284,4 +294,4 @@ def compact_excerpts(source, title, question, ui_locale):
         if [line.strip() for line in passage.splitlines() if line.strip()] != parts:
             return None
         passages.append(passage)
-    return locale, fields, passages
+    return locale, fields, passages, bool(intent)
