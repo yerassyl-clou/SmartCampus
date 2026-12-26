@@ -1242,6 +1242,9 @@ export function CourseChat({client, courseId, requested, t, locale, draftRef, ma
     const frozen=operation.autoInput?.document_id
     if(frozen && review.documentId && frozen!==review.documentId) return false
     const id=frozen??review.documentId
+    // A restored receipt has no frozen inventory. A sole file today may
+    // have been added after the refusal and cannot identify its source.
+    if(!id && operation.autoReadyVersion===undefined) return false
     const source=id?ready.find(row=>row.id===id):ready.length===1?ready[0]:null
     if(!source || source.is_syllabus!==true) return false
     // A known selection must still identify the same Ready version. An

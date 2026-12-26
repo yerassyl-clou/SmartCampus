@@ -780,8 +780,11 @@ def evaluate_local(db, actor, active, body):
     if catalogue_identity_conflict(source):
         return LocalAssessment("conflict",document)
     if selected["is_syllabus"] and clean == body.question:
-        from ..services.assistant.local_compact_syllabus import compact_excerpts
-        compact = compact_excerpts(source, active["course_title"], clean)
+        from ..services.assistant.local_compact_syllabus import ConflictingExamDates, compact_excerpts
+        try:
+            compact = compact_excerpts(source, active["course_title"], clean, body.locale)
+        except ConflictingExamDates:
+            return LocalAssessment("conflict", document, requested=("final_exam_schedule",))
         if compact:
             language, fields, quotes = compact
             citations = [dict(row, quote=q) for q in quotes for row in rows if q in row["quote"]]
@@ -1034,6 +1037,10 @@ def evaluate_local(db, actor, active, body):
             return LocalAssessment("not_found", document, requested=request.fields,
                                    covered=(), missing=request.fields)
     elif not safe and not request.fields:
+        # Lexical overlap cannot establish a due date or disambiguate
+        # two assignment rows. Existing typed and broad routes ran above.
+        if re.search(r"\b(?:deadlines?|due|submit|turn in|дедлайн\w*|сдавать|сдать|тапсыру|тапсырамыз|мерзім\w*)\b", clean, re.I):
+            return LocalAssessment("not_found", document, requested=("deadlines",), missing=("deadlines",))
         if unresolved_weight(clean):
             return LocalAssessment("clarify", document, requested=("exam_weight",), missing=("exam_weight",))
         typed = extract_answer(local_body, rows)
