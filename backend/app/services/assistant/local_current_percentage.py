@@ -158,7 +158,7 @@ def _positive_course_start(source,records,course_title,by_id,existing):
     return None
 
 
-def _explicit_percentage_rows(facts):
+def _explicit_percentage_rows(facts,*,allow_laboratory_alias=False):
     """No points, inferred missing weights, or unit-free cells in this lane."""
     signature=_grade_signature(facts)
     if (signature is None or not 2<=len(signature)<=14 or len({x[0] for x in signature})!=len(signature)
@@ -171,7 +171,13 @@ def _explicit_percentage_rows(facts):
         matching=[]
         for row in fact.evidence:
             match=WEIGHT.fullmatch(row.text.strip())
-            if (match and match[3]=='%' and _safe_component_label(match[1],False)
+            # The strict existing map already identifies "Laboratory work"
+            # as a lab. Admit that exact synonym only in this local grading
+            # reader; the original scope/grade-role proof still follows.
+            laboratory=(allow_laboratory_alias and match is not None
+                        and _grade_label(match[1])=="laboratory work"
+                        and local_course_overview_scope_quote_safe(match[1]))
+            if (match and match[3]=='%' and (_safe_component_label(match[1],False) or laboratory)
                     and not _GRADE_ROW_BAD.search(match[1]) and not TOTAL.fullmatch(match[1])
                     and _grade_signature((fact,))==_grade_signature((Fact(f'{match[1]} — {match[2]}%',(row,)),))):
                 matching.append(row)
@@ -360,6 +366,13 @@ def local_current_percent_answer(source,locale,course_title,*,allow_partial=Fals
     scope=_current_scope(source)
     if scope is None:return None
     if bounded is not None:scope=min(scope,bounded)
+    if allow_partial is True and before_benign_suffix is False:
+        # A narrow local grade proof over original Kazakh page text. Do not
+        # change generic course root/overview grammar or candidate send rules.
+        from .local_kazakh_page_grade import local_kazakh_page_grade_answer
+        kk=local_kazakh_page_grade_answer(source,locale,course_title,scope=scope,
+                                          incomplete_fields=incomplete_fields)
+        if kk is not None:return kk
     blocks=tuple(passages(_rows(source)))
     existing=_current_root(source,course_title,allow_untitled=True)
     records=list(_structural_lines(source,blocks,by_id))
@@ -394,7 +407,7 @@ def local_current_percent_answer(source,locale,course_title,*,allow_partial=Fals
         raw_signature=_grade_signature(facts)
         if raw_signature and all(unit=='%' for _,unit,_ in raw_signature):
             all_percent_signatures.add(raw_signature)
-        sig=_explicit_percentage_rows(facts)
+        sig=_explicit_percentage_rows(facts,allow_laboratory_alias=allow_partial is True and before_benign_suffix is False)
         if sig is not None:candidates.append((sig,facts))
     partial=False
     if candidates and len(all_percent_signatures)==1:
