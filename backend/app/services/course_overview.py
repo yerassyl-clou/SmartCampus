@@ -19,6 +19,7 @@ BOUNDARY = re.compile(
     r"^(?:[A-ZА-ЯЁ][A-ZА-ЯЁ &/-]{4,}(?=[:\n]|$)|(?i:(?:course |learning )?(?:description|outcomes|aims|objectives|"
     r"prerequisites|assessment|evaluation|grading|calendar|policy|schedule|literature|instructors?|"
     r"contacts?|e-?mail|syllabus|references|преподаватель|оценивание|литература|результаты обучения|"
+    r"пререквизиты|распределение баллов|веса оценивания|система оценивания|"
     r"цели курса|требования)\b[^\n]{0,55}))[ \t]*[:–—]?", re.MULTILINE)
 
 
@@ -26,6 +27,11 @@ def overview_target(clause: str) -> str | None:
     """An empty target means the selected course. None means a different intent."""
     clause = clause.strip(" \t.,")
     if re.fullmatch(r"(?:course (?:description|overview)|learning outcomes)", clause, re.IGNORECASE):
+        return ""
+    # A finite verb phrase after "темы" is not a named course. Bind
+    # only a complete selected-course clause, never strip a trailing name.
+    if re.fullmatch(r"какие темы (?:мы )?(?:будем )?(?:изуча[а-яё]+|проход[а-яё]+)"
+                    r" (?:на|в) (?:этом |нашем )?(?:курсе|предмете)", clause, re.I):
         return ""
     match = REQUEST.search(clause)
     if not match:

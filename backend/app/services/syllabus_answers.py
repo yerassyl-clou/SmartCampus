@@ -143,7 +143,24 @@ def state_answer(states, locale):
     return None
 
 
+@dataclass(frozen=True, slots=True)
+class StructuredCoverage:
+    covered: tuple[str, ...]
+    missing: tuple[str, ...]
+    conflicts: tuple[str, ...]
+    incomplete: bool
+    overflow: bool
+
+
 def structured_answer(request, rows, states, *, course_title="", syllabus_ids=None):
+    result, _ = structured_assessment(
+        request, rows, states, course_title=course_title, syllabus_ids=syllabus_ids
+    )
+    return result
+
+
+def structured_assessment(request, rows, states, *, course_title="", syllabus_ids=None):
+    """Existing rendered answer plus independent machine-readable coverage."""
     locale = request.locale
     ru = locale == "ru"
     refs = References(rows)
@@ -192,10 +209,12 @@ def structured_answer(request, rows, states, *, course_title="", syllabus_ids=No
                     found[key] = [fact]
     output = []
     missing = []
+    covered_fields, missing_fields, conflicting_fields = [], [], []
     overflow = False
     for field in request.fields:
         versions = list(variants.get(field, {}).values())
         if len(versions) > 1:
+            conflicting_fields.append(field)
             output.append("Данные в документах различаются. Уточните, какая версия действует." if ru else
                           "The documents differ. Please check which version applies.")
             for number, items in enumerate(versions, 1):
@@ -207,6 +226,7 @@ def structured_answer(request, rows, states, *, course_title="", syllabus_ids=No
             continue
         facts = versions[0] if versions else found.get(field, [])
         if not facts:
+            missing_fields.append(field)
             if field == "overview" and request.target:
                 output.append("Не удалось подтвердить описание этого курса. Уточните название или выберите нужный курс."
                               if ru else "I could not verify this description. Check the title or select the course.")
@@ -220,8 +240,10 @@ def structured_answer(request, rows, states, *, course_title="", syllabus_ids=No
                 label = label.replace("экзамена", "итогового экзамена").replace("exam", "final exam")
             missing.append(label)
             continue
+        complete_field = True
         for fact in facts:
             marked = refs.mark(fact)
+            complete_field &= bool(marked)
             if not marked:
                 overflow = True
             if marked:
@@ -230,6 +252,10 @@ def structured_answer(request, rows, states, *, course_title="", syllabus_ids=No
                 if field == "contact":
                     marked = ("Почта — " if ru else "Email — ") + marked
                 output.append(marked)
+        if complete_field:
+            covered_fields.append(field)
+        else:
+            missing_fields.append(field)
     if overflow:
         output.append("Часть ответа не показана из-за лимита цитат. Уточните вопрос." if ru else
                       "Some facts exceeded the citation limit. Please narrow your question.")
@@ -247,5 +273,7 @@ def structured_answer(request, rows, states, *, course_title="", syllabus_ids=No
         if rows:
             output.append(("В доступных источниках не удалось найти " if ru else
                            "I could not verify ") + ", ".join(missing) + ".")
-    return dict(kind="grounded" if refs.items else "insufficient", locale=locale,
-                text="\n".join(output) or EMPTY[locale], citations=refs.items)
+    return (dict(kind="grounded" if refs.items else "insufficient", locale=locale,
+                text="\n".join(output) or EMPTY[locale], citations=refs.items),
+            StructuredCoverage(tuple(covered_fields), tuple(missing_fields),
+                               tuple(conflicting_fields), incomplete, overflow))

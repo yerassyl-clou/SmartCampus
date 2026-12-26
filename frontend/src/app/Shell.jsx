@@ -1,8 +1,11 @@
 import React, { useEffect, useLayoutEffect, useRef, useState } from 'react'
+import campusImage from '../assets/campus.webp'
 import { locales, readPreference, translator, writePreference } from '../i18n/locale.js'
 import { Glyph } from './Glyph.jsx'
 import { Action, Card, ExampleAnswer, SourceDialog } from './components.jsx'
 import { matchRoute } from './v2Routes.js'
+import { Analytics } from '@vercel/analytics/react'
+import { beforePublicPageview, mayMeasurePage } from './publicAnalytics.js'
 import { AuthCallback, ProtectedPage, SignIn, authConfig } from '../features/auth/WorkspaceAuth.jsx'
 import { DemoCourse, DemoHome } from '../features/demo/Demo.jsx'
 import { readSyntheticCourse, sampleCourseSlug, replaySyntheticAnswer, researchBriefPrompt } from '../features/demo/syntheticReplay.js'
@@ -15,10 +18,11 @@ function Landing({ t, locale }) {
     <section className="sc-intro">
       <h1>{t('headline')}</h1>
       <p>{t('intro')}</p>
+      <p className="sc-adult-audience">{t('adultAudience')}</p>
       <Action primary href="/demo"><Glyph n="book"/>{t('tryGuest')}</Action>
     </section>
     <section className="sc-scene" aria-label={t('exampleQuestion')}>
-      <img className="sc-panorama" src="/campus.png" alt={t('panorama')} fetchpriority="high"/>
+      <img className="sc-panorama" src={campusImage} alt={t('panorama')} fetchpriority="high"/>
       <div className="sc-example">
         <small><Glyph n="chat"/>{t('exampleQuestion')}</small>
         <h2>{t('question')}</h2>
@@ -39,6 +43,8 @@ function Page({ route, locale, t, callback }) {
     case 'demoCourse': return <DemoCourse slug={route.params.slug} locale={locale} t={t} />
     case 'privacy': return <Card narrow className="sc-privacy">
       <h1>{t('privacy')}</h1><p>{t('privacyText')}</p>
+      <p>{t('publicTraffic')}</p>
+      <h2>{t('adultServiceTerms')}</h2><p>{t('adultAudience')}</p><p>{t('adultDataNotice')}</p>
       <h2>{t('documents')}</h2><p>{t('consentInfo')}</p>
       <h2>{t('accountData')}</h2><p>{t('dataControls')}</p>
       <h2>{t('demo')}</h2><p>{t('guestReadOnly')}</p>
@@ -57,7 +63,13 @@ export default function Shell({ pathname, callback }) {
   })
   const [theme,setTheme] = useState(()=>readPreference('sc-v2-theme')==='dark'?'dark':'light')
   const t = translator(locale)
-  const route = matchRoute(pathname)
+  const [path, setPath] = useState(pathname)
+  useEffect(() => {
+    const navigate = () => setPath(location.pathname)
+    window.addEventListener('popstate', navigate)
+    return () => window.removeEventListener('popstate', navigate)
+  }, [])
+  const route = matchRoute(path)
   const main = useRef(null)
 
   useEffect(()=>{
@@ -90,6 +102,8 @@ export default function Shell({ pathname, callback }) {
     }
   },[])
   return <div className="sc-shell" data-route={route.id} data-private={privateRoute}>
+    {import.meta.env.PROD && import.meta.env.VITE_RELEASE_MODE === 'workspace' && mayMeasurePage() &&
+      <Analytics mode="production" beforeSend={beforePublicPageview} />}
     <a href="#sc-main" className="sc-skip" onClick={event=>{
       event.preventDefault()
       main.current.focus()

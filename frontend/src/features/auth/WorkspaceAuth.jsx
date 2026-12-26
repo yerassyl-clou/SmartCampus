@@ -1,5 +1,5 @@
 import React, { useEffect, useRef, useState } from 'react'
-import { allowedReturn, v2Routes } from '../../app/v2Routes.js'
+import { allowedReturn, phase2AxForgePreview, phase2GroqPreview, v2Routes } from '../../app/v2Routes.js'
 import { Glyph } from '../../app/Glyph.jsx'
 import { Action, Card } from '../../app/components.jsx'
 import { authState, readAuthConfig } from './config.js'
@@ -7,12 +7,40 @@ import { callbackError, callbackPath, clearPendingSignIn, rememberSignIn } from 
 
 import { CourseUploadDraft } from '../documents/UploadDraft.jsx'
 import { openWorkspaceSession } from './verifiedWorkspace.js'
-const ServicePage = React.lazy(() => import('./ServicePage.jsx'))
+import { loadServicePage, warmServicePage } from './serviceBundles.js'
+import {
+  beginDeleteReauth, cancelDeleteReview, finishDeleteReauth, logoutPending,
+  logoutStorageKey, sameSessionScope, sessionScope, setLogoutPending, settingsPath,
+} from './accountLifecycle.js'
+
+const ServicePage = React.lazy(loadServicePage)
+function needsServicePage(id) {
+  return ['courses','course','deadlines','thread','admin','settings','profile'].includes(id) ||
+    (phase2GroqPreview && id === 'groqPreview') || (phase2AxForgePreview && id === 'axForgePreview')
+}
 
 export const authConfig = readAuthConfig(import.meta.env)
 
 const useService = import.meta.env.VITE_SMARTCAMPUS_WORKSPACE_SERVICE === '1' &&
   !!authConfig && (!authConfig.apiOrigin || authConfig.apiOrigin === location.origin)
+
+async function startGoogleFlow(next, accountDeletion) {
+  clearPendingSignIn()
+  const { authClient } = await import('./client.js')
+  const { data, error } = await authClient(authConfig).auth.signInWithOAuth({
+    provider: 'google',
+    options: {
+      redirectTo: location.origin + callbackPath, skipBrowserRedirect: true,
+      scopes: 'openid email profile', queryParams: {prompt: 'select_account'},
+    },
+  })
+  if (error || !data?.url) throw new Error('OAuth authorization is unavailable')
+  const url = new URL(data.url)
+  if (url.origin !== authConfig.authOrigin || url.pathname !== '/auth/v1/authorize' ||
+      url.searchParams.get('code_challenge_method') !== 's256') throw new Error('Invalid OAuth authorization URL')
+  rememberSignIn(data.flowId,next,accountDeletion)
+  location.assign(url)
+}
 
 export function SignIn({ t }) {
   const [state, setState] = useState('')
@@ -20,21 +48,13 @@ export function SignIn({ t }) {
     setState(authState.loading)
     const next = allowedReturn(new URLSearchParams(location.search).get('next'))
     try {
-      clearPendingSignIn()
-      const { authClient } = await import('./client.js')
-      const { data, error } = await authClient(authConfig).auth.signInWithOAuth({
-        provider: 'google',
-        options: {
-          redirectTo: location.origin + callbackPath, skipBrowserRedirect: true,
-          scopes: 'openid email profile', queryParams: {prompt: 'select_account'},
-        },
-      })
-      if (error || !data?.url) throw new Error('OAuth authorization is unavailable')
-      const url = new URL(data.url)
-      if (url.origin !== authConfig.authOrigin || url.pathname !== '/auth/v1/authorize' ||
-        url.searchParams.get('code_challenge_method') !== 's256') throw new Error('Invalid OAuth authorization URL')
-      rememberSignIn(data.flowId, next)
-      location.assign(url)
+      cancelDeleteReview()
+      if (logoutPending(authConfig)) {
+        const {revokeSession} = await import('./client.js')
+        await revokeSession(authConfig)
+        setLogoutPending(authConfig,false)
+      }
+      await startGoogleFlow(next)
     } catch {
       clearPendingSignIn()
       setState(authState.failed)
@@ -44,6 +64,7 @@ export function SignIn({ t }) {
     <h1>{t('signin')}</h1>
     {authConfig ? <>
       <p>{t(import.meta.env.VITE_WORKSPACE_ORIGIN === 'https://smartcampus.live' ? 'studentSignIn' : 'signIntro')}</p>
+      <p>{t('adultAudience')}</p><a href="/privacy">{t('adultServiceTerms')}</a>
       {state && <p className={state===authState.failed?'sc-error':''} role="status">{t(state)}</p>}
       <div className="sc-actions">
         <Action onClick={start} primary disabled={state===authState.loading}>{t('google')}</Action>
@@ -71,8 +92,12 @@ export function AuthCallback({ t, callback }) {
     const controller = new AbortController()
     async function finish() {
       try {
-        const {authClient, verifySession} = await import('./client.js')
+        const {authClient, verifySession, clearLocalSession} = await import('./client.js')
         if (controller.signal.aborted) return
+        if (logoutPending(authConfig)) {
+          setResult(authState.failed)
+          return
+        }
         const {auth} = authClient(authConfig)
         exchange.current ??= auth.exchangeCodeForSession(code, {flowId})
         const {data, error} = await exchange.current
@@ -83,7 +108,25 @@ export function AuthCallback({ t, callback }) {
         }
         const verified = await verifySession(authConfig, data.session, controller.signal)
         if (controller.signal.aborted) return
-        if (verified.state === authState.verified) {
+        if (callback.deletionFlow) {
+          // This callback has no deletion side effect. It can only prepare a
+          // new, same-owner verified session for a separate Settings action.
+          const identity=sessionScope(data.session)
+          if (verified.state===authState.verified && verified.role==='student' &&
+              await finishDeleteReauth(callback.accountDeletion,identity,Date.now(),controller.signal)) {
+            if (!controller.signal.aborted) location.replace(settingsPath)
+            return
+          }
+          cancelDeleteReview()
+          // A mismatched callback must not leave a newly selected account
+          // open even if its local SDK cleanup fails or the page is reloaded.
+          setLogoutPending(authConfig,true)
+          await clearLocalSession(authConfig,identity)
+          setLogoutPending(authConfig,false)
+          if (!controller.signal.aborted) setResult('deleteReauthMismatch')
+          return
+        }
+        if ([authState.verified, authState.adultPending].includes(verified.state)) {
           location.replace(next)
           return
         }
@@ -96,11 +139,13 @@ export function AuthCallback({ t, callback }) {
     finish()
     return () => controller.abort()
   }, [callback, initial])
-  const retry = result === authState.unavailable ? callback.next :
-    '/signin?next=' + encodeURIComponent(allowedReturn(callback.next))
+  const retry = callback.deletionFlow ? '/signin?next='+encodeURIComponent(settingsPath) :
+    result === authState.unavailable ? callback.next :
+      '/signin?next=' + encodeURIComponent(allowedReturn(callback.next))
   return <Card narrow>
     <h1>{t('signin')}</h1>
     <p role="status">{t(result)}</p>
+    {callback.deletionFlow && result!==authState.loading && <p>{t('deleteReauthNoRequest')}</p>}
     <div className="sc-actions">
       {result !== authState.loading && authConfig && <Action href={retry}>{t('retry')}</Action>}
       <Action href="/demo" primary>{t('demo')}</Action>
@@ -113,74 +158,78 @@ const headings = {
   profile:'profile', settings:'settings', admin:'admin', missing:'routeMissing',
 }
 
-// A continuity hint for temporary UI state only. Authentication always comes
-// from the server. A new bearer alone does not prove the same login session.
-function sessionScope(session) {
-  if (!session?.user?.id || !session.access_token) return null
-  const token = session.access_token
-  let id
-  try {
-    const parts = token.split('.')
-    if (parts.length === 3) {
-      const claims = JSON.parse(atob(parts[1].replace(/-/g,'+').replace(/_/g,'/')))
-      if (claims.sub === session.user.id && typeof claims.session_id === 'string' && claims.session_id)
-        id = claims.session_id
-    }
-  } catch { /* Opaque tokens can match only the exact previously verified bearer. */ }
-  return { user:session.user.id, token, id }
-}
-
-function useEligibility(attempt) {
+function useEligibility(attempt, routeId, enabled) {
+  const currentRoute = useRef(routeId)
+  currentRoute.current = routeId
   const [result,setResult] = useState({state:authConfig ? authState.loading : authState.held})
   const sequence = useRef(0)
+  const stop = useRef(()=>{})
   useEffect(() => {
-    if (!authConfig) return
+    if (!authConfig || !enabled) return
     let current
     let verified
     let subscription
     let active = true
+    function discardVerified() {
+      verified?.draftRef?.current?.clear()
+      if (verified?.handoff) verified.handoff.current=null
+      if (verified?.paneRef) verified.paneRef.current=null
+      verified=undefined
+    }
+    function closeAccess() {
+      active=false
+      current?.abort()
+      discardVerified()
+      subscription?.unsubscribe()
+    }
+    stop.current=closeAccess
     const verify = async (session,verifySession) => {
+      if (!active || logoutPending(authConfig)) return
       current?.abort()
       const identity = sessionScope(session)
       const old = verified?.identity
-      if (!identity || !old || identity.user !== old.user ||
-        (identity.token !== old.token && (!identity.id || identity.id !== old.id))) verified = undefined
+      if (!sameSessionScope(identity,old)) discardVerified()
       const controller = new AbortController()
       current = controller
       if (active) setResult({state:authState.loading, uploadScope:verified?.uploadScope})
+      // Download and evaluate public code concurrently with /session.
+      // Rendering and all private API requests still wait for verification.
+      if (useService && identity && needsServicePage(currentRoute.current)) warmServicePage(currentRoute.current)
       const next = useService
         ? await openWorkspaceSession(authConfig, session, {
           signal: controller.signal,
           onAccessDenied(reason) {
             if (!controller.signal.aborted && active) {
               controller.abort()
-              verified = undefined
-              if (reason === 'consent_required') void verify(session,verifySession)
-              else setResult({state:authState.denied,hasSession:true})
+              discardVerified()
+              if (['consent_required','adult_attestation_required'].includes(reason)) void verify(session,verifySession)
+              else setResult({state:authState.denied,hasSession:true,identity})
             }
           },
         }).then(result => ({
           ...result, hasSession: !!session, accessToken: result.call ? session.access_token : undefined,
         })).catch(() => ({state:authState.unavailable,hasSession:!!session}))
         : await verifySession(authConfig,session,controller.signal)
-      if (!active || controller.signal.aborted) return
+      if (!active || controller.signal.aborted || logoutPending(authConfig)) return
+      next.identity=identity
       // Private UI is removed while checking. Only a matching verified scope
       // may recover unsent drafts; stale checks cannot restore a previous user.
       if (next.state === authState.verified && next.accessToken && next.consentGranted) {
         const sameScope = verified?.role === next.role && verified.noticeVersion === next.noticeVersion
-        next.identity = identity
+        if (!sameScope) discardVerified()
         next.uploadScope = sameScope ? verified.uploadScope : ++sequence.current
         next.accessSignal = controller.signal
-        next.draftRef = sameScope ? verified.draftRef : React.createRef()
+        next.draftRef = sameScope ? verified.draftRef : { current: new Map() }
+        next.handoff = sameScope ? verified.handoff : React.createRef()
         next.paneRef = sameScope ? verified.paneRef : React.createRef()
         verified = next
       } else {
-        verified = undefined
+        discardVerified()
       }
       setResult(next)
     }
     import('./client.js').then(({authClient,verifySession}) => {
-      if (!active) return
+      if (!active || logoutPending(authConfig)) return
       const sdk = authClient(authConfig)
       const {data} = sdk.auth.onAuthStateChange((event,session) => {
         // Supabase releases its auth lock after this callback returns.
@@ -192,23 +241,77 @@ function useEligibility(attempt) {
     }).catch(() => {
       if (active) setResult({state:authState.unavailable})
     })
-    return () => {
-      active = false
-      current?.abort()
-      subscription?.unsubscribe()
-    }
-  }, [attempt])
+    return closeAccess
+  }, [attempt,enabled])
   function updateName({display_name, name_source}) {
     setResult(current => current.call === result.call
       ? {...current, displayName:display_name, nameSource:name_source} : current)
   }
-  return {...result, updateName}
+  return {...result, updateName, stopAccess:()=>{stop.current();setResult({state:authState.signedOut})}}
+}
+
+function AdultAttestation({ session, t, signOut, recheck }) {
+  const [adult,setAdult] = useState(false)
+  const [terms,setTerms] = useState(false)
+  const [pending,setPending] = useState(false)
+  const [error,setError] = useState(false)
+  const [privacyAction,setPrivacyAction]=useState('')
+  const [privacyResult,setPrivacyResult]=useState(null)
+  async function privacyConfirm() {
+    if (!privacyAction || pending || typeof session.adultPrivacyAction!=='function') return
+    setPending(true);setError(false)
+    try {
+      setPrivacyResult(await session.adultPrivacyAction(privacyAction,true))
+      setPrivacyAction('')
+    } catch { setError(true) }
+    finally { setPending(false) }
+  }
+  async function confirm() {
+    if (!adult || !terms || pending || typeof session.acceptAdultAttestation !== 'function') return
+    setPending(true); setError(false)
+    try {
+      await session.acceptAdultAttestation(adult,terms)
+      recheck()
+    } catch { setPending(false); setError(true) }
+  }
+  return <Card narrow>
+    <h1>{t('adultVerification')}</h1>
+    <p>{t('adultAudience')}</p>
+    <p>{t('adultDataNotice')}</p>
+    <p><a href="/privacy">{t('adultServiceTerms')} · {t('privacy')}</a></p>
+    <p><label><input type="checkbox" checked={adult} disabled={pending} onChange={e=>setAdult(e.target.checked)} /> {t('adultAffirmation')}</label></p>
+    <p><label><input type="checkbox" checked={terms} disabled={pending} onChange={e=>setTerms(e.target.checked)} /> {t('adultTermsAffirmation')}</label></p>
+    {error && <p role="alert">{t('consentError')}</p>}
+    <div className="sc-actions">
+      <Action primary disabled={!adult || !terms || pending || typeof session.acceptAdultAttestation !== 'function'} onClick={confirm}>{t('acceptNotice')}</Action>
+      <Action disabled={pending} onClick={signOut}>{t('declineNotice')}</Action>
+    </div>
+    <section aria-label={t('accountData')}>
+      <h2>{t('accountData')}</h2>
+      <p>{t('adultPrivacyRights')}</p>
+      {privacyResult && <p role="status">{privacyResult.status==='withdrawn' ? t('adultPrivacyWithdrawn') :
+        <>{t('adultPrivacyPending')} <code>{privacyResult.receipt_id}</code></>}</p>}
+      {!privacyAction ? <div className="sc-actions">
+        <Action disabled={pending} onClick={()=>setPrivacyAction('withdraw')}>{t('withdrawConsent')}</Action>
+        <Action disabled={pending} onClick={()=>setPrivacyAction('request_delete')}>{t('adultPrivacyDelete')}</Action>
+        <Action disabled={pending} onClick={()=>setPrivacyAction('request_data')}>{t('adultPrivacyData')}</Action>
+      </div> : <div>
+        <p>{t(privacyAction==='withdraw'?'withdrawEffect':privacyAction==='request_delete'?'adultPrivacyDeleteInfo':'adultPrivacyDataInfo')}</p>
+        <Action disabled={pending} onClick={()=>setPrivacyAction('')}>{t('cancel')}</Action>
+        <Action disabled={pending} onClick={privacyConfirm}>{t('confirm')}</Action>
+      </div>}
+    </section>
+  </Card>
 }
 
 export function ProtectedPage({ route, t, locale }) {
   const [attempt,setAttempt] = useState(0)
-  const [logout,setLogout] = useState('')
-  const session = useEligibility(attempt)
+  const [logout,setLogout] = useState(()=>authConfig && logoutPending(authConfig) ? 'logoutError' : '')
+  const [reauth,setReauth] = useState('')
+  const [deletionReceipt,setDeletionReceipt] = useState('')
+  const cleanupIdentity = useRef(null)
+  const actionBusy = useRef(false)
+  const session = useEligibility(attempt, route.id, !logout && !reauth && !deletionReceipt)
   const {state, role, displayName, email, hasSession} = session
   const privateContent = useRef(null)
   const signIn = '/signin?next=' + encodeURIComponent(allowedReturn(location.pathname))
@@ -230,29 +333,119 @@ export function ProtectedPage({ route, t, locale }) {
     }
   }, [])
 
+  // Abort the verified transport *before* scheduling React state changes or
+  // calling Auth. Late responses cannot restore a previous owner's view.
+  function hideWorkspace() {
+    if (privateContent.current) privateContent.current.hidden=true
+    session.stopAccess()
+  }
+  useEffect(()=>{
+    if (!authConfig) return
+    const storage = event => {
+      if (event.key===logoutStorageKey(authConfig) && event.newValue==='1') {
+        if (actionBusy.current) return
+        hideWorkspace()
+        clearPendingSignIn()
+        cancelDeleteReview()
+        setLogout('logoutError')
+      }
+    }
+    window.addEventListener('storage',storage)
+    return ()=>window.removeEventListener('storage',storage)
+  })
+
+  function fenceLogout() {
+    cleanupIdentity.current ??= session.identity
+    hideWorkspace()
+    setLogoutPending(authConfig,true)
+    clearPendingSignIn()
+    cancelDeleteReview()
+  }
   async function signOut() {
+    if (actionBusy.current) return
+    actionBusy.current=true
+    fenceLogout()
     setLogout('signingOut')
     try {
       const {revokeSession} = await import('./client.js')
-      await revokeSession(authConfig)
-      clearPendingSignIn()
-      location.replace('/signin')
+      const {remoteConfirmed} = await revokeSession(authConfig,cleanupIdentity.current)
+      setLogoutPending(authConfig,false)
+      if (remoteConfirmed) location.replace('/signin')
+      else setLogout('logoutLocalUnconfirmed')
     } catch {
       setLogout('logoutError')
-    }
+    } finally { actionBusy.current=false }
   }
+
+  async function startAccountReauth() {
+    if (actionBusy.current || session.role!=='student' || !session.accountCleanup) return
+    actionBusy.current=true
+    const identity=session.identity
+    hideWorkspace()
+    setReauth('deleteReauthStarting')
+    try {
+      const binding=await beginDeleteReauth(identity)
+      const {authClient}=await import('./client.js')
+      const {data,error}=await authClient(authConfig).auth.getSession()
+      if (error || !sameSessionScope(identity,sessionScope(data.session)) || logoutPending(authConfig))
+        throw new Error('Session changed')
+      await startGoogleFlow(settingsPath,binding)
+    } catch {
+      clearPendingSignIn()
+      cancelDeleteReview()
+      setReauth('deleteReauthFailed')
+    } finally { actionBusy.current=false }
+  }
+
+  async function finishDeletion(receipt) {
+    if (actionBusy.current) return
+    actionBusy.current=true
+    // The accepted server receipt is shown outside the verified app. It
+    // records a pending erasure, not completion. The old session is revoked.
+    fenceLogout()
+    setDeletionReceipt(receipt)
+    setLogout('signingOut')
+    try {
+      const {clearLocalSession}=await import('./client.js')
+      await clearLocalSession(authConfig,cleanupIdentity.current)
+      setLogoutPending(authConfig,false)
+      setLogout('')
+    } catch { setLogout('logoutError') }
+    finally { actionBusy.current=false }
+  }
+
+  if (deletionReceipt) return <Card narrow>
+    <h1>{t('deleteAccount')}</h1>
+    <p role="status">{t('requestPending')} <code>{deletionReceipt}</code></p>
+    {logout && <p role="alert">{t(logout)}</p>}
+    {logout==='logoutError' && <Action onClick={()=>finishDeletion(deletionReceipt)}>{t('retry')}</Action>}
+    {!logout && <Action href="/signin">{t('signin')}</Action>}
+  </Card>
 
   if (logout) return <Card narrow>
     <h1>{t('personal')}</h1>
     <p role="status">{t(logout)}</p>
-    {logout==='logoutError' && <Action onClick={signOut}>{t('retry')}</Action>}
+    <div className="sc-actions">
+      {logout==='logoutError' && <Action onClick={signOut}>{t('retry')}</Action>}
+      {['logoutError','logoutLocalUnconfirmed'].includes(logout) && <Action href="/signin">{t('signin')}</Action>}
+    </div>
+  </Card>
+
+  if (reauth) return <Card narrow>
+    <h1>{t('deleteAccount')}</h1>
+    <p role="status">{t(reauth)}</p>
+    {reauth==='deleteReauthFailed' && <Action href={settingsPath}>{t('settings')}</Action>}
   </Card>
 
   const course = route.id === 'course' ? route.params.id : route.id === 'thread' ? route.params.courseId : null
-  const withDraft = content => course && session.uploadScope && useService
-    ? <CourseUploadDraft key={session.uploadScope + ':' + course} accessSignal={session.accessSignal}>{content}</CourseUploadDraft>
+  const withDraft = content => (course || route.id === 'courses') && session.uploadScope && useService
+    ? <CourseUploadDraft key={session.uploadScope + ':' + course} accessSignal={session.accessSignal}
+        handoff={session.handoff} courseId={course}>{content}</CourseUploadDraft>
     : content
   if (access===authState.loading) return withDraft(<p className="sc-pending" role="status">{t(access)}</p>)
+  if (access===authState.adultPending) return <AdultAttestation
+    key={session.acceptAdultAttestation ? 'adult-pending' : 'adult-unavailable'}
+    {...{session,t,signOut}} recheck={()=>setAttempt(n=>n+1)}/>
   if (access !== authState.verified) return <Card narrow>
     <h1>{t('personal')}</h1>
     <p role="status" className="sc-warm">{t(access)}</p>
@@ -282,13 +475,18 @@ export function ProtectedPage({ route, t, locale }) {
           <Glyph n="person"/>
           <span>{t('profile')}<strong dir="auto">{session.nameSource === 'default' ? t('student') : displayName}</strong></span>
         </a>}
+        {workspace && needsServicePage(route.id) && route.id!=='settings' &&
+          <Action className="sc-rail-logout" aria-label={t('logout')} title={t('logout')} onClick={signOut}>
+            <Glyph n="exit"/><span>{t('logout')}</span>
+          </Action>}
         <a className="sc-privacy-link" href="/privacy">{t('privacy')}</a>
       </nav>
     </aside>
     <div className="sc-content">
-    {session.call && ['courses','course','deadlines','thread','admin','settings','profile'].includes(route.id)
+    {session.call && needsServicePage(route.id)
       ? <React.Suspense fallback={<p role="status">{t('authChecking')}</p>}>
-        <ServicePage {...{session,authConfig,route,t,locale,signOut}} recheck={()=>setAttempt(n=>n+1)}/>
+        <ServicePage {...{session,authConfig,route,t,locale,signOut,startAccountReauth,finishDeletion}}
+          recheck={()=>setAttempt(n=>n+1)}/>
       </React.Suspense>
       : route.id === 'missing' ? <Card><h1>{t('routeMissing')}</h1>
         <Action href="/app/courses" primary>{t('backCourses')}</Action></Card>

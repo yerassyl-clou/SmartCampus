@@ -222,7 +222,7 @@ test('malformed and unsolicited callbacks scrub their URLs and never exchange a 
   expect(exchanges).toEqual([])
 })
 
-test('server eligibility gates the restored fixture session and logout', async ({page}) => {
+test('server eligibility gates the restored fixture session and failed remote logout still clears the local session', async ({page}) => {
   const token = 'fixture-session-access-token'
   await page.addInitScript(({value,origin})=>{
     if (location.origin!==origin || sessionStorage.getItem('seeded')) return
@@ -267,20 +267,17 @@ test('server eligibility gates the restored fixture session and logout', async (
   eligibility = allowed
   await page.reload()
   await page.getByRole('button',{name:dictionaries.en.logout}).click()
-  await expect(page.getByRole('status')).toHaveText(dictionaries.en.logoutError)
+  await expect(page.getByRole('status')).toHaveText(dictionaries.en.logoutLocalUnconfirmed)
   await expect(page.getByText(allowed.email)).toHaveCount(0)
-  await page.getByRole('button',{name:dictionaries.en.retry}).click()
+  expect(await page.evaluate(()=>localStorage.getItem('sb-127-auth-token'))).toBeNull()
+  await page.getByRole('link',{name:dictionaries.en.signin}).click()
   await expect(page).toHaveURL(workspace+'/signin')
-  expect(revocations).toBe(2)
+  expect(revocations).toBe(1)
   await page.goto(workspace+'/app/courses')
   await expect(page.getByRole('status')).toHaveText(dictionaries.en.authRequired)
-  await page.evaluate(value=>localStorage.setItem('sb-127-auth-token',JSON.stringify({
-    access_token:value, refresh_token:'revoked-fixture', token_type:'bearer',
-    expires_at:Math.floor(Date.now()/1000)+3600, user:{id:'test-only',aud:'authenticated'},
-  })),token)
-  await page.reload()
-  await expect(page.getByRole('status')).toHaveText(dictionaries.en.denied)
-  await expect(page.getByText(allowed.email)).toHaveCount(0)
+  // This is deliberately only local logout: the mock backend did NOT
+  // acknowledge revocation. Never label it a successful server revocation.
+  expect(revoked).toBe(false)
 })
 
 test('successful PKCE fixture restores only the allowlisted route and leaves demo isolated', async ({page}) => {

@@ -90,7 +90,7 @@ def require_metrics_scope(db):
 
 
 @contextmanager
-def transaction(actor, consent=True, *, repeatable=False):
+def _verified_transaction(actor, consent=True, *, repeatable=False):
     import psycopg
     from psycopg.rows import dict_row
 
@@ -130,7 +130,7 @@ def transaction(actor, consent=True, *, repeatable=False):
                 raise HTTPException(403, "consent_required")
             if consent and os.getenv("VERCEL"):
                 require_metrics_scope(db)
-            yield db
+            yield db, row
     except psycopg.Error as exc:
         # Keep SQL, constraint details, data and credentials out of API errors.
         import logging
@@ -159,22 +159,42 @@ def transaction(actor, consent=True, *, repeatable=False):
         raise HTTPException(503, "storage_unavailable") from None
 
 
+@contextmanager
+def transaction(actor, consent=True, *, repeatable=False):
+    # Keep the existing locked profile / role / RLS guard for every caller.
+    with _verified_transaction(actor, consent, repeatable=repeatable) as (db, _):
+        yield db
+
+
 def cleanup_enabled():
-    return not os.getenv("VERCEL") and os.getenv("SMARTCAMPUS_ACCOUNT_CLEANUP") == "1"
+    # Hosted activation is deliberately held until the managed Auth, worker
+    # and quota-continuity review. An environment flag alone cannot enable it.
+    return (not os.getenv("VERCEL") and os.getenv("VERCEL_ENV") != "production"
+            and os.getenv("SMARTCAMPUS_ACCOUNT_CLEANUP") == "1")
+
+
+def cleanup_ready(db):
+    if not cleanup_enabled():
+        return False
+    installed = db.execute("""SELECT
+        to_regprocedure('smartcampus_private.account_lifecycle_mounted()') IS NOT NULL
+        AND to_regprocedure('smartcampus_private.account_lifecycle_available()') IS NOT NULL
+        AND to_regprocedure('public.verify_account_cleanup_scope(uuid,uuid)') IS NOT NULL
+        AND to_regprocedure('public.verify_account_cleanup_ready(uuid,uuid)') IS NOT NULL
+        AS installed""").fetchone()["installed"]
+    return installed and db.execute("SELECT smartcampus_private.account_lifecycle_mounted() AS enabled").fetchone()["enabled"] is True
 
 
 def may_delete_account(db):
-    if not cleanup_enabled():
-        return False
-    ready = db.execute("SELECT to_regprocedure('smartcampus_private.api_account_cleanup_allowed()') "
-                       "IS NOT NULL AS installed").fetchone()["installed"]
-    return ready and db.execute("SELECT smartcampus_private.api_account_cleanup_allowed() AS allowed").fetchone()["allowed"]
+    return cleanup_ready(db) and db.execute(
+        "SELECT smartcampus_private.account_lifecycle_available() AS allowed").fetchone()["allowed"] is True
 
 
 def session_info(actor):
     from .profile_names import owner_name
-    with transaction(actor, consent=False) as db:
-        row = profile(db, actor)
+    # This is the same verified, locked profile selected by transaction setup.
+    # It is not cached or shared outside this one transaction.
+    with _verified_transaction(actor, consent=False) as (db, row):
         identity = owner_name(db, actor)
         deletion = may_delete_account(db)
     current, accepted = row["current_version"], row["consent_version"]
@@ -214,6 +234,42 @@ COURSES = """
             AND d.deleted_at IS NULL) AS document_count
     FROM public.courses c WHERE c.owner_key=%s AND c.deleted_at IS NULL
 """
+COURSE_PAGE = """
+    WITH owner_courses AS MATERIALIZED (
+        SELECT c.id, c.owner_key, c.title AS name, c.created_at
+        FROM public.courses c
+        WHERE c.owner_key=%s AND c.deleted_at IS NULL
+    ), course_page AS MATERIALIZED (
+        SELECT id, owner_key, name, created_at
+        FROM owner_courses WHERE id>%s ORDER BY id LIMIT %s
+    ), document_totals AS (
+        SELECT d.course_id, count(*) AS document_count
+        FROM public.documents d
+        JOIN course_page p ON p.owner_key=d.owner_key AND p.id=d.course_id
+        WHERE d.deleted_at IS NULL
+        GROUP BY d.course_id
+    ), owner_total AS (
+        SELECT count(*) AS owned_count FROM owner_courses
+    )
+    SELECT p.id::text AS id, p.name, p.created_at,
+           coalesce(d.document_count, 0) AS document_count, c.owned_count
+    FROM owner_total c
+    LEFT JOIN course_page p ON true
+    LEFT JOIN document_totals d ON d.course_id=p.id
+    ORDER BY p.id
+"""
+
+
+def course_page(db, actor, cursor, limit):
+    rows = db.execute(COURSE_PAGE, (actor, cursor, limit + 1)).fetchall()
+    # The left join retains the owner's total even when the visible page is
+    # empty (including a cursor past the end). Do not emit the sentinel row.
+    owned_count = rows[0]["owned_count"]
+    items = [{k: row[k] for k in ("id", "name", "created_at", "document_count")}
+             for row in rows if row["id"] is not None]
+    return items, owned_count
+
+
 DEADLINES = """
     SELECT d.id::text AS id,d.course_id::text AS course_id,d.title,
            to_char(d.due_on,'YYYY-MM-DD') AS date,d.status='completed' AS completed,

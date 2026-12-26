@@ -1,0 +1,46 @@
+name: Standing AxForge public contract observer (disabled until reviewed)
+
+on:
+  schedule:
+    - cron: '17 * * * *'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: smartcampus-standing-ax-public-contract-v3
+  cancel-in-progress: false
+
+jobs:
+  observe:
+    # Public standard runner only. A private repo or disabled owner switch
+    # skips before reading secrets. No inference/key/wallet action here.
+    if: github.repository == 'yerassyl-clou/SmartCampus' && github.ref == 'refs/heads/main' && github.event.repository.visibility == 'public' && toJSON(github.event.repository.private) == 'false' && vars.SMARTCAMPUS_STANDING_AX_CONTRACT_V3_ENABLED == 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 4
+    environment: smartcampus-standing-ax-public-contract-v3
+    steps:
+      - name: Checkout immutable public main (no machine secret)
+        shell: bash
+        run: |
+          set -eu
+          git init .
+          git remote add origin https://github.com/yerassyl-clou/SmartCampus.git
+          git fetch --no-tags --depth=1 origin "$GITHUB_SHA"
+          git checkout --detach FETCH_HEAD
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+      - name: Install pinned minimal dependencies (no machine secret)
+        shell: bash
+        run: |
+          set -eu
+          python3.12 -m venv "$RUNNER_TEMP/sc-ax-contract-venv"
+          "$RUNNER_TEMP/sc-ax-contract-venv/bin/python" -m pip install --no-input --disable-pip-version-check -r backend/requirements-standing-operator.txt
+      - name: Observe fixed public contract and guard exact native registration
+        shell: bash
+        env:
+          SC_AX_PUBLIC_CONTRACT_V3_OPERATOR: reviewed-byte-contract-observer-v3
+          SC_AX_PUBLIC_CONTRACT_PROD_DSN: ${{ secrets.SC_AX_PUBLIC_CONTRACT_PROD_DSN }}
+        run: |
+          set -eu
+          "$RUNNER_TEMP/sc-ax-contract-venv/bin/python" -B -m tools.full_syllabus.axforge_public_contract_v3_observe

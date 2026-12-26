@@ -1,0 +1,3 @@
+To change language, use the Language menu at the top of SmartCampus.
+
+To switch the theme, use the Theme button at the top of SmartCampus.

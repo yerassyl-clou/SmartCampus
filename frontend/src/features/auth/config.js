@@ -1,7 +1,7 @@
 export const authState = Object.freeze({
   held: 'held', loading: 'authChecking', signedOut: 'authRequired',
   cancelled: 'cancelled', expired: 'expired', failed: 'authFailure',
-  denied: 'denied', unavailable: 'authUnavailable', verified: 'verified',
+  denied: 'denied', unavailable: 'authUnavailable', verified: 'verified', adultPending: 'adultVerification',
 })
 
 export function safeOrigin(value) {

@@ -1,8 +1,9 @@
 import { maxFileBytes } from './tusUpload.js'
+import {partialSearchBody,partialCitationBody} from './partialOcrContract.js'
 
 // Control requests from the v2 playbook, with request examples pinned to PR #55.
 // Storage transfer uses a separately authorized TUS resource.
-const mimeTypes = {
+export const mimeTypes = {
   pdf: 'application/pdf',
   docx: 'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
 }
@@ -37,12 +38,27 @@ export function documentOperations({ call, uuid, pagination, invalidInput }) {
     async retryDocument(id, version, options) {
       return versioned('/retry', id, version, options)
     },
+    async declareSyllabus(id,{idempotencyKey,signal}={}) {
+      return call('PATCH',documentPath(id)+'/syllabus',{body:{syllabus:true},idempotencyKey,signal})
+    },
     async deleteDocument(id, { idempotencyKey, signal } = {}) {
       return call('DELETE', documentPath(id), { idempotencyKey, signal })
     },
     async getDocumentSource(id, { signal, chunkId } = {}) {
       const query = chunkId === undefined ? '' : '?chunk_id=' + uuid(chunkId)
       return call('GET', documentPath(id) + '/source' + query, { signal })
+    },
+    async getPartialDocumentSource(id, { signal, offset = 0 } = {}) {
+      if (!Number.isSafeInteger(offset) || offset < 0 || offset > 499) throw invalidInput()
+      return call('GET', documentPath(id) + '/partial-source?offset=' + offset, { signal })
+    },
+    async searchPartialDocument(courseId,id,input,{signal}={}) {
+      const body=partialSearchBody(input)
+      return call('POST',coursePath(courseId)+documentPath(id)+'/partial-search',{body,signal,idempotencyKey:crypto.randomUUID()})
+    },
+    async openPartialCitation(courseId,id,input,{signal}={}) {
+      const body=partialCitationBody(input)
+      return call('POST',coursePath(courseId)+documentPath(id)+'/partial-citation',{body,signal,idempotencyKey:crypto.randomUUID()})
     },
     async listCandidates(courseId, options = {}) {
       return call('GET', coursePath(courseId) + '/candidates' + pagination(options), { signal: options.signal })

@@ -1,12 +1,8 @@
 #documents { max-width:850px; margin-inline:auto }
-.sc-upload { display:flex; flex-wrap:wrap; gap:8px 16px; align-items:center; padding:18px; background:var(--sc-bg); border-radius:12px; margin-bottom:18px }
-.sc-upload > :is(small,details,div[role]) { flex-basis:100% }
-.sc-upload > small:first-child { color:var(--sc-ink); font-weight:600 }
 .sc-upload details { font-size:14px; order:1 }
 .sc-upload label { display:flex; align-items:center; min-height:44px; gap:8px }
 .sc-upload input[type=checkbox] { flex:none; width:20px; height:20px; accent-color:var(--sc-accent) }
 .sc-upload .sc-action { justify-content:center }
-.sc-upload progress { width:100% }
 #documents li { display:flex; flex-wrap:wrap; align-items:center; gap:8px 16px }
 #documents li > :first-child { flex:1 1 180px }
 #documents li p { margin:0; font-size:14px }
@@ -15,5 +11,76 @@
 #documents .sc-actions button { font-size:14px; padding-inline:9px }
 @media(max-width:650px) {
   #documents .sc-actions { margin-left:0 }
-  .sc-upload { padding:12px; gap:6px 12px }
 }
+
+.sc-dialog.sc-new { width:min(550px,calc(100% - 28px)); padding:28px; overscroll-behavior:contain }
+.sc-new > h2 { margin-bottom:8px }
+.sc-new footer { position:sticky; bottom:-28px; background:var(--sc-surface); padding:16px 0 4px }
+.sc-course-name { display:grid; gap:6px; font-size:15px; font-weight:600 }
+.sc-course-name input { width:100%; min-width:0 }
+.sc-upload { display:grid; align-items:center; gap:10px; margin-bottom:12px }
+.sc-upload small { display:block; font-size:14px; line-height:1.45; color:var(--sc-muted) }
+.sc-upload > label { margin:2px 0; gap:12px; font-weight:570 }
+.sc-upload label small { font-weight:400 }
+.sc-upload input[type=checkbox] { margin:0 2px }
+.sc-upload summary { min-height:32px }
+.sc-drop { display:flex; gap:8px 12px; align-items:center; flex-wrap:wrap; border:1px dashed var(--sc-edge);
+  padding:18px; border-radius:16px; background:var(--sc-bg) }
+.sc-drop > svg { color:var(--sc-accent); width:28px; height:28px; flex:none }
+.sc-drop > div:first-of-type { flex:1 1 190px }
+.sc-drop .sc-actions { gap:6px; margin-left:auto }
+.sc-drop .sc-action { padding:8px 12px; font-size:14px }
+.sc-drop .sc-action:first-child { color:var(--sc-accent); border-color:var(--sc-edge) }
+.sc-file-form { margin-block:16px; width:100%; max-width:680px }
+.sc-file-form > .sc-primary { margin-top:2px }
+.sc-file-type { display:inline-block; background:var(--sc-tint); color:var(--sc-accent); margin-right:10px;
+  padding:3px 7px; font-size:12px; font-weight:650; border-radius:6px }
+.sc-transfer,.sc-ready { padding:12px 16px; background:var(--sc-tint); border-radius:12px; color:var(--sc-accent); margin-top:14px }
+.sc-ready { display:flex; flex-wrap:wrap; align-items:center; gap:8px }
+.sc-ready .sc-action { margin-left:auto }
+.sc-transfer progress { display:block; height:8px; margin:8px 0 }
+#documents .sc-heading h2 { margin-bottom:0 }
+#documents .sc-actions { position:relative }
+#documents .sc-more { position:static }
+#documents .sc-options { max-width:calc(100vw - 48px) }
+#documents .sc-document-state { max-width:48ch }
+@media(max-width:600px) {
+  .sc-dialog.sc-new { width:100%; max-width:none; height:var(--viewport); max-height:100dvh; margin:0; border:0;
+    border-radius:0; padding:22px 18px 0 }
+  .sc-new[open] { display:flex; flex-direction:column }
+  .sc-new form { display:flex; flex:1; flex-direction:column }
+  .sc-new footer { margin-top:auto; bottom:0; padding-block:14px max(14px,env(safe-area-inset-bottom)) }
+  .sc-new footer .sc-actions { flex-direction:column-reverse; gap:4px; align-items:stretch }
+  .sc-new footer .sc-action { justify-content:center; font-size:15px }
+  .sc-new footer .sc-action:first-child { border-color:transparent }
+  .sc-drop { padding:14px }
+  .sc-drop .sc-actions { margin-left:0; width:100% }
+  .sc-drop .sc-action { flex:1 1 auto }
+  .sc-upload { gap:8px }
+  .sc-upload small { font-size:13px }
+  #documents .sc-actions { margin-left:auto; width:100%; justify-content:space-between }
+}
+
+.sc-dialog.sc-attachment { width:min(540px,calc(100% - 24px)) }
+.sc-new { scroll-padding-block:12px 108px }
+@media(max-height:480px) {
+  .sc-new footer { position:static; padding-bottom:max(12px,env(safe-area-inset-bottom)) }
+  .sc-new { scroll-padding-bottom:8px }
+  .sc-dialog.sc-new { padding:16px }
+}
+
+#documents .sc-partial-ocr { flex:1 1 100%; min-width:0; overflow-wrap:anywhere }
+#documents .sc-partial-excerpts { margin-top:8px; font-size:14px }
+#documents .sc-partial-excerpts summary { cursor:pointer; padding-block:4px }
+#documents .sc-partial-excerpts figure { margin:12px 0 }
+#documents .sc-partial-excerpts figcaption { font-weight:650 }
+#documents .sc-partial-excerpts blockquote { margin:4px 0; white-space:pre-wrap }
+
+.sc-upload .sc-upload-recovery-tip { overflow-wrap:anywhere }
+.sc-upload-help summary { cursor:pointer; min-height:44px; padding-block:10px }
+#documents .sc-partial-ocr > p + p { margin-top:6px }
+#documents .sc-partial-coverage strong { color:var(--sc-ink) }
+#documents .sc-partial-recovery { margin-top:10px; font-size:14px }
+#documents .sc-partial-recovery summary { cursor:pointer; min-height:44px; padding-block:10px }
+#documents .sc-partial-recovery p { margin-block:6px }
+#documents .sc-partial-recovery .sc-action { white-space:normal; text-align:start }
