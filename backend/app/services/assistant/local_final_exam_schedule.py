@@ -32,16 +32,18 @@ _SHORT = re.compile(r"(?:(?:когда|какого числа) (?:у нас )?(
 _DATE = re.compile(r"(?:(?:on )?(?:what|which) (?:is the )?date (?:is |of )?(?:the )?final exam(?:ination)?"
                    rf"|(?:on )?(?:what|which) (?:day|date) (?:is {_EN_EVENT}|{_EN_EVENT} (?:is|will be)(?: held)?)"
                    r"|what(?:['’]s| is) the final exam(?:ination)? date"
+                   rf"|(?:on )?(?:what|which) date is {_EN_EVENT} scheduled(?: for)?"
+                   rf"|на какое число назначен {_RU_EVENT}"
                    r"|какого числа (?:итоговый|финальный) экзамен"
                    r"|какая дата (?:итогового|финального) экзамена"
                    r"|(?:на )?какую дату назначен (?:итоговый|финальный) экзамен"
-                   r"|қорытынды емтиханның күні қандай)", re.I)
+                   r"|қорытынды емтиханның күні (?:қандай|қашан))", re.I)
 _WEEK = re.compile(r"(?:(?:in )?(?:which|what) week (?:is|will) (?:the )?final exam(?:ination)?(?: be)?"
                    r"|на какой неделе (?:будет |состоится |пройдет )?(?:итоговый|финальный) экзамен"
                    r"|қорытынды емтихан қай аптада(?: (?:болады|өтеді))?)", re.I)
 # Detection is deliberately broader than positive proof. Even an
 # unresolved, negated or compound timing request must bypass lexical hits.
-_TIMING = re.compile(r"\b(?:when|dates?|day|week|time|scheduled?|deadline|когда|числа|дат[аыуе]|"
+_TIMING = re.compile(r"\b(?:when|dates?|day|week|time|scheduled?|deadline|когда|числа|число|дат[аыуе]|"
                      r"недел\w*|время|времени|во сколько|қашан|күні|қай күні|апта\w*|уақыты)\b")
 _SHORT_TARGET = re.compile(r"\b(?:финал|final)\b(?! (?:project|assignment|report|presentation)\b)")
 _TARGET = re.compile(r"\b(?:final exam(?:ination)?|(?:итогов\w*|финальн\w*) экзамен\w*|қорытынды емтихан\w*)\b", re.I)

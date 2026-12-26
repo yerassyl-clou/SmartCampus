@@ -764,7 +764,7 @@ const refusalCta=(page,locale='en')=>bubble(page).getByRole('button',{name:refus
 for(const [locale,width] of [['en',1440],['ru',375],['kk',320]])for(const outcome of ['choose-source','no-evidence']){
   test('P2 review refusal '+locale+' '+outcome+' opens materials without new write and survives return/reload',async({page})=>{
     await page.setViewportSize({width,height:900})
-    const labels=refusalLabels[locale],calls=await fixture(page,{outcome,consent:false,optIn:false,locale})
+    const labels=refusalLabels[locale],calls=await fixture(page,{outcome,consent:false,optIn:false,locale,refusalDocumentId:doc})
     const field=page.locator('#sc-chat-question')
     await field.fill(question)
     await page.getByRole('button',{name:labels.send,exact:true}).click()
@@ -1366,4 +1366,18 @@ test('D4-SAFE external unknown ACK stays exact-key readback after peer local vet
  await bubble(page).getByRole('button',{name:'Check status'}).click()
  await expect(bubble(page)).toHaveCount(0)
  expect(calls.auto).toHaveLength(1);expect(calls.external).toHaveLength(0);expect(calls.consent).toHaveLength(0)
+})
+
+test('reloaded unbound refusal cannot acquire a different sole syllabus',async({page})=>{
+  const calls=await fixture(page,{outcome:'choose-source',multipleReady:true,consent:false,optIn:false})
+  await ask(page)
+  await expect(bubble(page).getByRole('alert')).toContainText('Choose the exact syllabus')
+  expect(calls.auto[0].body.document_id).toBeUndefined()
+  const writes=structuredClone(calls.writes)
+  calls.setDocuments([{id:'88888888-8888-4888-8888-888888888888',title:'New syllabus',status:'ready',version:1,is_syllabus:true}])
+  await page.reload()
+  await expect(page.locator('.sc-v3-document')).toContainText('New syllabus')
+  await expect(bubble(page).getByRole('alert')).toBeVisible()
+  await expect(refusalCta(page)).toHaveCount(0)
+  expect(calls.writes).toEqual(writes)
 })

@@ -5,34 +5,64 @@ from ..deadline_candidates import _calendar_matches
 from . import validate as v
 from .local_focus import _current_scope
 from .local_natural_answer import source_conflict, text_identity_clear
-from .local_natural_intents import _normalize
-from .prompt import response_language
+from .local_natural_intents import _normalize, week_request
+from .auto_common_intents import common_intent
+from .local_final_exam_schedule import ambiguous_short_final, final_exam_schedule_intent
+from .local_student_questions import student_field
+from .prompt import resolve_effective_locale, response_language
 
 # Only whole questions qualify. Never infer an assignment from a shared word.
 _INTENTS = (
+    ("en", "objective", r"what(?: is|['’]s) (?:the )?(?:main|primary) (?:aim|purpose|goal|objective) of (?:this|the) course"),
+    ("ru", "objective", r"(?:какая|какова|в чем) (?:основная|главная) цель (?:этого )?(?:курса|предмета)"),
+    ("kk", "objective", r"(?:осы |бұл )?(?:пәннің|курстың) негізгі мақсаты қандай"),
     ("ru", "objective", r"зачем (?:мы )?(?:вообще )?изучаем (?:этот )?(?:курс|предмет)"),
     ("ru", "overview", r"(?:в двух словах,? )?что (?:мы )?будем (?:проходить|изучать)"),
+    ("ru", "overview", r"(?:расскажи(?:те)? (?:вкратце|кратко),? )?о чем (?:этот )?(?:курс|предмет)"),
     ("ru", "date", r"(?:а )?(?:финальный|итоговый) экзамен (?:у нас )?какого числа"),
-    ("ru", "weight", r"сколько процентов (?:дает|весит) (?:итоговый|финальный) экзамен"),
-    ("ru", "grading", r"как (?:делятся|распределяются) баллы(?: между работами и экзаменом)?"),
+    ("ru", "weight", r"(?:а )?сколько (?:процентов )?(?:дает|весит) (?:итоговый|финальный) экзамен"),
+    ("ru", "weight", r"какой процент (?:итоговой )?оценки приходится на (?:итоговый|финальный) экзамен"),
+    ("ru", "grading", r"как (?:делятся|распределяются) баллы(?: по курсу| между работами и экзаменом)?"),
+    ("ru", "grading", r"(?:из чего складывается|как рассчитывается) (?:итоговая )?оценка(?: по курсу)?"),
     ("en", "objective", r"what should i be able to do by the end of (?:this|the) course"),
-    ("en", "overview", r"(?:give me )?a (?:quick|short) (?:rundown|overview) of (?:the|this) course"),
+    ("en", "overview", r"(?:give me )?a (?:quick|short|brief) (?:rundown|overview) of (?:the|this) course"),
+    ("en", "overview", r"what is (?:the|this) course about"),
     ("en", "date", r"what day is (?:our|the) final(?: exam)?(?: on)?"),
     ("en", "weight", r"how much of my grade comes from (?:the )?final exam"),
+    ("en", "weight", r"what percentage of (?:my|the) (?:final )?grade is (?:the )?final exam(?: worth)?"),
     ("en", "grading", r"how is (?:my|the) (?:overall )?grade split(?: up)?"),
-    ("en", "date weight", r"when is (?:the |our )?final exam and what percentage is it worth"),
+    ("en", "grading", r"how are (?:marks|points|grades) distributed(?: (?:across|in) (?:the|this) course)?"),
+    ("en", "grading", r"(?:what is (?:the )?(?:grading|grade|assessment) breakdown|how is this course graded)"),
     ("kk", "objective", r"(?:бұл )?(?:пәнді|курсты) не үшін оқимыз"),
     ("kk", "overview", r"(?:курста|пәнде) не өтеміз(?:,? қысқаша айтып берші)?"),
+    ("kk", "overview", r"(?:бұл |осы )?(?:пән|курс) (?:не туралы|туралы (?:қысқаша )?мәлімет бере аласың ба)"),
     ("kk", "date", r"қорытынды емтихан қай күні(?: болады| өтеді)?"),
-    ("kk", "weight", r"(?:қорытынды )?емтиханның үлесі қанша пайыз"),
-    ("kk", "grading", r"баға қалай бөлінеді"),
+    ("kk", "weight", r"(?:қорытынды )?емтиханның үлесі қанша(?: пайыз)?"),
+    ("kk", "weight", r"(?:қорытынды )?емтихан (?:неше|қанша) пайыз(?:ды құрайды)?"),
+    ("kk", "grading", r"(?:қорытынды )?баға қалай (?:бөлінеді|есептеледі)"),
 )
+# Implicit subjects are bound only inside the same question, never by
+# reading a prior answer. Both fields still require independent evidence.
+_SECOND = {
+    ("en", "date"): ("weight", r"(?:what percentage is it worth|how much is it worth)"),
+    ("ru", "date"): ("weight", r"сколько (?:процентов )?он (?:весит|дает)"),
+    ("kk", "date"): ("weight", r"(?:оның )?үлесі қанша(?: пайыз)?"),
+    ("ru", "due"): ("weight", r"сколько весит экзамен"),
+    ("kk", "due"): ("date", r"емтихан қай күні"),
+}
+_WEEK_LINE = re.compile(
+    r"(?:week|неделя) ([1-9]\d?)\s*[:|—–]\s*(?:(?:topic|тема)\s*:\s*)?[^|%\d]+"
+    r"|([1-9]\d?)[- ]апта\s*[:|—–]\s*(?:тақырып\s*:\s*)?[^|%\d]+", re.I)
 _NAMED = (
+    ("en", "due", r"when (?:is|are) (?:the )?([\w -]+) due"),
+    ("en", "due", r"what(?: is|['’]s) the (?:deadline|due date) for (?:the )?([\w -]+)"),
+    ("ru", "due", r"когда (?:нужно )?(?:сдавать|сдать) ((?:отчет |проект )?«[^»]+»)"),
+    ("kk", "due", r"([\w -]+?)(?:ді|ды|ті|ты|ні|ны) қашан (?:тапсырамыз|тапсыру керек)"),
     ("en", "due", r"when (?:do i need to turn in|must i submit) (?:the )?([\w -]+)"),
     ("ru", "due", r"до какого числа (?:нужно )?сдать ((?:отчет |проект )?«[^»]+»)"),
-    ("ru", "due weight", r"когда сдавать «([^»]+)» и сколько весит экзамен"),
+    ("ru", "due", r"(?:когда |какой )?(?:крайний )?срок сдачи ((?:отчета|проекта) «[^»]+»)"),
     ("kk", "due", r"([\w -]+?)(?:ді|ды|ті|ты|ні|ны) қай күнге дейін тапсырамыз"),
-    ("kk", "due date", r"([\w -]+?)(?:ді|ды|ті|ты|ні|ны) қашан тапсырамыз және емтихан қай күні"),
+    ("kk", "due", r"«([\w -]+)» жобасын қашан (?:тапсырамыз|тапсыру керек)"),
 )
 _EXAM = r"(?:final exam|итоговый экзамен|финальный экзамен|қорытынды емтихан)"
 _SPLIT = r"\s*(?:[|:—–])\s*"
@@ -40,15 +70,61 @@ _UNSAFE = re.compile(r"\b(?:archiv\w*|old|previous|other|draft|sample|example|ca
                      r"архив\w*|прошл\w*|пример\w*|друг\w*|отмен\w*|перен\w*|бұрынғы|ескі|басқа|үлгі|кейінге)\b", re.I)
 
 
-def _intent(question):
+def _intent(question, ui_locale):
     if len(question) > 300 or v.known_prompt_directive(question) or not v._safe_quote_for_text(question):
         return None
     explicit, phrase = response_language(question)
     query = _normalize(phrase)
-    for lang, fields, pattern in _INTENTS + _NAMED:
-        if match := re.fullmatch(pattern, query):
-            return explicit or lang, fields.split(), match[1] if match.groups() else None
+    # Try the complete question first, including names containing "and".
+    single = _single(query, ui_locale)
+    if single:
+        lang, field, name = single
+        return explicit or lang, [field], name
+    parts = re.split(r" (?:and|и|және) ", query)
+    if len(parts) != 2:
+        return None
+    first = _single(parts[0], ui_locale)
+    if not first:
+        return None
+    lang, field, name = first
+    follow = _SECOND.get((lang, field))
+    if follow and re.fullmatch(follow[1], parts[1]):
+        return explicit or lang, [field, follow[0]], name
+    second = _single(parts[1], ui_locale)
+    if second and second[0] == lang and second[1] != field:
+        return explicit or lang, [field, second[1]], name or second[2]
     return None
+
+
+def _single(query, ui_locale):
+    if not query or len(query) > 300:
+        return None
+    for lang, field, pattern in _INTENTS + _NAMED:
+        if match := re.fullmatch(pattern, query):
+            return lang, field, match[1] if match.groups() else None
+    if week := week_request(query):
+        lang, number = week
+        if 1 <= number <= 52:
+            return lang, f"week:{number}", None
+    # Reuse only whole-question grammars, never a partial intent or
+    # guessed subject. A calendar date cannot answer a week request.
+    locale = resolve_effective_locale(query, ui_locale)
+    if final_exam_schedule_intent(query) in ("when", "date", "short"):
+        return locale, "date", None
+    field = student_field(query)
+    if field in ("exam_weight", "objective"):
+        return locale, ("weight" if field == "exam_weight" else field), None
+    common = common_intent(query)
+    if common and common.topic in ("objective", "grading"):
+        return common.language, common.topic, None
+    return None
+
+
+def _label(value):
+    # Greetings are meaningful in a source label, even when the question
+    # normalizer would strip them from the start of an utterance.
+    label = " ".join(value.casefold().replace("ё", "е").split())
+    return re.sub(r"^(отчет|проект)а (?=«)", r"\1 ", label)
 
 
 def _date_field(line, table):
@@ -61,19 +137,28 @@ def _date_field(line, table):
     prefix = line[:start].strip()
     if re.fullmatch(_EXAM + r"(?: date| күні)?(?: состоится|\s*[|:—–])", prefix, re.I):
         return "date", None
-    for pattern in (r"((?:отч[её]т|проект) «[\w -]+») сдайте до",
+    for pattern in (r"([\w -]+?) deadline\s*[:—–]",
+                    r"(?:крайний )?срок сдачи ((?:отч[её]та|проекта) «[\w -]+»)\s*[:—–]",
+                    r"«([\w -]+)» жобасын тапсыру мерзімі\s*[:—–]",
+                    r"((?:отч[её]т|проект) «[\w -]+») сдайте до",
                     r"«([\w -]+)» тапсырмасының соңғы мерзімі\s*[—:–]",
                     r"([\w -]+)\s*\|" if table else r"(?!)"):
         if match := re.fullmatch(pattern, prefix, re.I):
-            return "due", _normalize(match[1])
+            if re.search(r"\b(?:exam\w*|экзамен\w*|емтихан\w*)\b", match[1], re.I):
+                return None
+            return "due", _label(match[1])
     return None
+
+
+class ConflictingExamDates(Exception):
+    """Two current declarations in the same verified compact course."""
 
 
 def _classify(lines):
     """Reject unknown sections, repeated facts, unbalanced weights and competing dates."""
     facts = {}
     grades = {}
-    assignment = None
+    assignments = {}
     grading = table = closed = False
     for line in lines:
         if grading:
@@ -85,8 +170,10 @@ def _classify(lines):
             row = re.fullmatch(r"([^|:—–%\d]{2,60}?)" + _SPLIT + r"([1-9]\d?)%", line)
             if closed or not row:
                 return None
-            label = _normalize(row[1])
-            if label in grades or re.search(r"\b(?:total|итого|барлығы|шегі|threshold|порог|bonus|бонус|minimum)\b", label):
+            label = _label(row[1])
+            if label in grades or re.search(
+                    r"\b(?:total|итого|барлығы|шегі|threshold|bonus|бонус|minimum|requirement\w*|"
+                    r"required|порог\w*|требован\w*|тала[бп]\w*)\b", label):
                 return None
             grades[label] = int(row[2]), line
             if re.fullmatch(_EXAM, label):
@@ -96,15 +183,21 @@ def _classify(lines):
             elif re.search(r"exam|экзамен|емтихан", label):
                 return None
             continue
-        if re.fullmatch(r"grading breakdown|оценивание|бағалау жүйесі", line, re.I):
+        if re.fullmatch(r"grading breakdown|course grading|оценивание|распределение баллов|бағалау жүйесі", line, re.I):
             grading = True
             continue
         if not table and re.fullmatch(r"assignment\s*\|\s*due date", line, re.I):
             table = True
             continue
-        if re.fullmatch(r"(?:learning objective|цель курса|курстың мақсаты)" + _SPLIT + r"[^|%\d]+", line, re.I):
+        week = _WEEK_LINE.fullmatch(line)
+        if week:
+            number = int(week[1] or week[2])
+            if number > 52 or re.search(r"\b(?:exam\w*|экзамен\w*|емтихан\w*|midterm|final|deadline)\b", line, re.I):
+                return None
+            key = f"week:{number}"
+        elif re.fullmatch(r"(?:(?:learning|course) objectives?|цель курса|(?:курстың|пәннің) мақсаты)" + _SPLIT + r"[^|%\d]+", line, re.I):
             key = "objective"
-        elif re.fullmatch(r"(?:course overview|темы курса|курс мазмұны)" + _SPLIT + r"[^|%\d]+", line, re.I):
+        elif re.fullmatch(r"(?:course (?:overview|description)|(?:темы|описание) курса|курс мазмұны|(?:пәннің|курстың) сипаттамасы)" + _SPLIT + r"[^|%\d]+", line, re.I):
             key = "overview"
         else:
             dated = _date_field(line, table)
@@ -112,20 +205,25 @@ def _classify(lines):
                 return None
             key, name = dated
             if name:
-                assignment = name
+                if name in assignments:
+                    return None
+                assignments[name] = line
+                continue
+        table = False
         if key in facts:
+            if key == "date" and _calendar_matches(facts[key][0])[0][2] != _calendar_matches(line)[0][2]:
+                raise ConflictingExamDates
             return None
         facts[key] = [line]
     if grading:
         if len(grades) < 2 or sum(value for value, _ in grades.values()) != 100:
             return None
         facts["grading"] = [line for _, line in grades.values()]
-    return facts, assignment
+    return facts, assignments
 
 
-def compact_excerpts(source, title, question):
-    intent = _intent(question)
-    if not intent or source.coverage != "manifest_verified" or source.utf8_bytes > 8192:
+def compact_excerpts(source, title, question, ui_locale):
+    if source.coverage != "manifest_verified" or source.utf8_bytes > 8192:
         return None
     lines = [line.strip() for line in source.full_text.splitlines() if line.strip()]
     if (not 2 <= len(lines) <= 32 or not title or lines[0] != title.strip()
@@ -136,20 +234,36 @@ def compact_excerpts(source, title, question):
                    (v._flags(line) and not re.fullmatch(r"(?:passing threshold|өту шегі|проходной балл)" + _SPLIT + r"\d{1,2}%", line, re.I))
                    for line in lines)):
         return None
+    intent = _intent(question, ui_locale)
+    if not intent:
+        return None
     # An exact term column is metadata only on the already matched first
     # line. Inspect every other line unchanged for a second course identity.
     root = re.split(r"\s*[|•]", lines[0], maxsplit=1)[0]
     if not text_identity_clear("\n".join([root, *lines[1:]]), root):
         return None
-    parsed = _classify(lines[1:])
+    try:
+        parsed = _classify(lines[1:])
+    except ConflictingExamDates:
+        if "date" in intent[1]:
+            raise
+        return None
     if not parsed:
         return None
-    facts, assignment = parsed
+    facts, assignments = parsed
     locale, fields, name = intent
-    if assignment and name and "«" in assignment and not name.startswith(("отчет ", "проект ")):
-        assignment = assignment.split("«", 1)[1].rstrip("»")
-        name = name.strip("«»")
-    if (name and assignment != name) or any(key not in facts for key in fields):
+    if "date" in fields and final_exam_schedule_intent(question) == "short" and ambiguous_short_final(source):
+        return None
+    if name:
+        name = _label(name)
+        # Preserve an explicit report/project qualifier. A short quoted
+        # name must identify exactly one assignment across all rows.
+        matches = [line for label, line in assignments.items()
+                   if label == name or ("«" in label and label.split("«", 1)[1].rstrip("»") == name.strip("«»"))]
+        if len(matches) != 1:
+            return None
+        facts["due"] = matches
+    if any(key not in facts for key in fields):
         return None
     quotes = [quote for key in fields for quote in facts[key]]
     if any(source.full_text.count(quote) != 1 for quote in quotes):

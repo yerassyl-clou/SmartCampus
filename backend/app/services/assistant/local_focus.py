@@ -19,7 +19,7 @@ from .validate import (
     local_course_overview_scope_quote_safe,
 )
 from ..course_facts import week_topics
-from ..course_overview import overview as structured_overview
+from ..course_overview import LABELS, overview as structured_overview
 from ..grading import grades
 from ..syllabus_evidence import passages
 
@@ -245,7 +245,19 @@ def _safe_ref(source, ref, by_id, end):
     except (KeyError,TypeError,ValueError):
         return None
 
-def _overview(source,blocks,scope):
+_KK_LABELS = {"description": "Пәннің сипаттамасы", "outcomes": "Оқу нәтижелері", "aims": "Пәннің мақсаттары"}
+
+
+def _localized_overview(text, locale):
+    # Translate only the generated heading. Keep the literal body and
+    # original evidence intact, even when the source language differs.
+    for key, (ru, en) in LABELS.items():
+        if text.startswith(en + " — «"):
+            return {"ru": ru, "en": en, "kk": _KK_LABELS[key]}[locale] + text[len(en):]
+    return text
+
+
+def _overview(source,blocks,scope,locale):
     boundary=local_course_overview_scope_end(source)
     if boundary is None:return []
     end=min(boundary,scope)
@@ -257,7 +269,7 @@ def _overview(source,blocks,scope):
     for fact in structured_overview(blocks,"","",False):
         refs=tuple(ref for evidence in fact.evidence for ref in evidence.refs)
         if refs and all(_safe_ref(source,r,by_id,end) is not None for r in refs):
-            old.append(_Candidate(fact.text,refs,"overview"))
+            old.append(_Candidate(_localized_overview(fact.text, locale),refs,"overview"))
     if old:return old[:2]
     literal=local_course_overview_excerpt(source)
     if literal:
@@ -408,8 +420,8 @@ def local_focused_answer(source: FullSyllabusContext, *, question: str, locale: 
     scope=_current_scope(source)
     if scope is None:return None
     rows=_rows(source);blocks=list(passages(rows))
-    if kind=="overview": candidates=_overview(source,blocks,scope)
-    elif kind=="topics": candidates=_week_rows(source,blocks,scope,midterm=False) or _overview(source,blocks,scope)
+    if kind=="overview": candidates=_overview(source,blocks,scope,locale)
+    elif kind=="topics": candidates=_week_rows(source,blocks,scope,midterm=False) or _overview(source,blocks,scope,locale)
     elif kind=="attendance": candidates=_attendance_policy(source,blocks,scope)+_table_grade(source,blocks,scope)
     else:candidates=_week_rows(source,blocks,scope,midterm=True) or _intermediate_schedule(source,blocks,scope)
     if not candidates:return None

@@ -97,10 +97,17 @@ _FIELDS = {
                r"(?:мидтерм\s+қай\s+аптада\s+(?:болады|өтеді)|мидтерм\s+қашан)"),
 }
 _WEEK = (
-    re.compile(r"(?:what(?:'s| is| are)\s+(?:the\s+)?(?:topic\w*|covered|planned)\s+(?:for|in|on)\s+week\s+(?P<n>\d{1,2})|what\s+(?:will|do)\s+(?:we|i)\s+(?:study|learn|cover)\s+(?:in|on)\s+week\s+(?P<m>\d{1,2})|week\s+(?P<k>\d{1,2})\s+topics?)",re.I),
-    re.compile(r"(?:(?:что\s+(?:будет|изучаем|проходим)|какие\s+темы)\s+на\s+(?P<n>\d{1,2})(?:[- ]?(?:й|ой))?\s+недел\w*|тем[аы]\s+(?:недели\s+(?P<m>\d{1,2})|(?P<k>\d{1,2})(?:[- ]?й)?\s+недели))",re.I),
-    re.compile(r"(?:(?P<n>\d{1,2})[- ]?апта(?:да|ның)\s+(?:қандай\s+тақырып(?:тар)?(?:\s+(?:оқытылады|қарастырылады|қаралады))?|тақырыбы\s+қандай|не\s+өтеміз))",re.I),
+    re.compile(r"(?:what(?:'s| is| are)\s+(?:the\s+)?(?:topic\w*|covered|planned)\s+(?:for|in|on)\s+week\s+(?P<n>\d{1,2})|what\s+(?:(?:will|do)\s+(?:we|i)\s+(?:study|learn|cover)|are we (?:covering|studying))\s+(?:in|on)\s+week\s+(?P<m>\d{1,2})|week\s+(?P<k>\d{1,2})\s+topics?)",re.I),
+    re.compile(r"(?:(?:что\s+(?:будет|изучаем|проходим|(?:мы )?будем (?:изучать|проходить))|какие\s+темы)\s+на\s+(?P<n>\d{1,2})(?:[- ]?(?:й|ой))?\s+недел\w*|тем[аы]\s+(?:недели\s+(?P<m>\d{1,2})|(?P<k>\d{1,2})(?:[- ]?й)?\s+недели))",re.I),
+    re.compile(r"(?:(?P<n>\d{1,2})[- ]?апта(?:да|ның)\s+(?:қандай\s+тақырып(?:тар)?(?:\s+(?:оқытылады|қарастырылады|қаралады))?|тақырыбы\s+қандай|не\s+(?:өтеміз|оқимыз|үйренеміз)))",re.I),
 )
+
+
+def week_request(clause):
+    for language, rule in zip(("en", "ru", "kk"), _WEEK):
+        if match := rule.fullmatch(clause):
+            return language, int(next(value for value in match.groups() if value is not None))
+    return None
 
 
 @dataclass(frozen=True, slots=True)
@@ -135,9 +142,9 @@ def natural_intent(question,course_title=""):
         clause=_normalize(raw)
         if not clause or clause in {"привет","здравствуйте","здравствуй","добрый день","hello","hi","hey","сәлем","сәлеметсіз бе","пожалуйста","please"}:
             continue
-        week=next((match for rule in _WEEK if (match:=rule.fullmatch(clause))),None)
+        week=week_request(clause)
         if week:
-            n=int(next(v for v in week.groups() if v is not None))
+            _, n = week
             if 1<=n<=52:
                 fields.append(f"week:{n}")
             else:
