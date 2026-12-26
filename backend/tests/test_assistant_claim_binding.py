@@ -134,3 +134,44 @@ def test_local_projection_requires_distinct_unambiguous_rows():
     assert [item["quote"] for item in result.result["citations"]] == list(ROWS[-2:])
     conflict = (*ROWS[:-3], "Group project | 18%", *ROWS[-2:])
     assert not ask(conflict).result
+
+
+def test_embedded_balanced_table_and_narrative_predicates():
+    from backend.app.services.assistant.claim_binding import inventory
+
+    lines = ("Urban hydrology", "Students will learn to map seasonal streams.",
+             "Reading list", "Please return maps to the library.",
+             "The site diary must be submitted by 23 September 2031.",
+             "The final exam is scheduled for 15 October 2031.",
+             "Assessment weights", "Site diary: 38%", "Final exam: 62%", "Total: 100%",
+             "Contact hours", "Consultations take place on Tuesdays.")
+    assert len(inventory(_source(lines))) == 5
+    for question, claim, indices in [
+        ("What skills will I learn?", "You will learn to map seasonal streams.", [1]),
+        ("When is the site diary due?", "The site diary is due on 23 September 2031.", [4]),
+        ("What is the final exam date and weight?",
+         "The final exam is on 15 October 2031 and counts for 62%.", [5, 8]),
+        ("Compare the site diary and final exam.",
+         "The site diary is worth 38% and the final exam is worth 62%.", [7, 8]),
+    ]:
+        body = deliver(question, claim, [lines[i] for i in indices], source=lines)
+        assert body.status == "grounded" and claim in body.text
+    for suffix in ("Project: 12%", "Final exam is optional.", "Weights may change."):
+        assert not any(f.kind == "percent" for f in inventory(_source((*lines, suffix))).values())
+    bad = "The site diary is optional and is due on 23 September 2031."
+    assert bad not in deliver("When is the site diary due?", bad, [lines[4]], source=lines).text
+
+
+def test_local_schedule_needs_exact_source_and_complete_properties():
+    from backend.app.services.assistant.local_compact_syllabus import section_excerpts
+
+    lines = ("Forest management", "Reading list", "Consult the library.",
+             "The final exam is scheduled for 14 May 2029.",
+             "Assessment", "Project: 36%", "Final exam: 64%", "Total: 100%")
+    question = "When is the final exam and how much does it count towards my grade?"
+    extract = section_excerpts(_source(lines), lines[0], question, "en")
+    assert extract[2] == [lines[3], lines[6]]
+    assert not section_excerpts(_source(lines), "Unrelated", question, "en")
+    assert not section_excerpts(_source(lines[:4]), lines[0], question, "en")
+    for modifier in (" for another course", " for group B", " for the resit"):
+        assert not section_excerpts(_source(lines), lines[0], question[:-1] + modifier + "?", "en")

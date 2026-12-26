@@ -813,6 +813,9 @@ def evaluate_local(db, actor, active, body):
             return LocalAssessment("clarify", document, requested=("grading",))
         except ConflictingExamDates:
             return LocalAssessment("conflict", document, requested=("final_exam_schedule",))
+        if not compact and body.document_id and not body.include_recent_context:
+            from ..services.assistant.local_compact_syllabus import section_excerpts
+            compact = section_excerpts(source, active["course_title"], clean, resolve_effective_locale(clean, body.locale))
         if compact:
             language, fields, quotes, exact = compact
             citations = [dict(row, quote=q) for q in quotes for row in rows if q in row["quote"]]

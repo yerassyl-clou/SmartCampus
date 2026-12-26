@@ -1356,7 +1356,10 @@ def _verify_claim(
     if requested_week and not any(week_scopes):
         raise _Unsupported(AnswerRejection.SEMANTIC)
 
-    if bound_claim and not different_script and all(not _flags(q.surrounding) for q in quotes):
+    if bound_claim and not different_script and all(
+            not _flags(q.surrounding) or (
+                _flags(q.surrounding) == {"mandatory"} and q.text == q.surrounding.strip()
+            ) for q in quotes):
         # This packet already matched each complete quoted row against
         # one assertion. Do not pool its values across different labels.
         return text, text, True

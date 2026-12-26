@@ -17,6 +17,94 @@ class Fact:
     kind: str
 
 
+_GRADE_HEADING = re.compile(
+    r"\b(?:grad(?:ing|es?)|assessment|weights?|оценк\w*|оцениван\w*|балл\w*|вес|бағалау|үлес\w*)\b", re.I)
+_TOTAL = re.compile(r"(?:total|итого|всего|барлығы|жалпы)\s*[|:—–]\s*100%", re.I)
+_CALENDAR = re.compile(r"\b(?:calendar|deadlines?|due date|календарь|срок\w*|кестесі|мерзім\w*)\b", re.I)
+_CONTENT = re.compile(
+    r"(?:(?P<objective>(?:learning|course) objectives?|цель курса|(?:курстың|пәннің) мақсаты)|"
+    r"(?P<overview>course (?:overview|description)|темы (?:курса|занятий)|описание курса|"
+    r"курс мазмұны|(?:пәннің|курстың) сипаттамасы|(?:негізгі )?тақырыптар))\s*[|:—–]\s*"
+    r"|(?P<learn>students (?:will )?learn to )|(?P<cover>(?:the |this )?course covers )", re.I)
+
+
+def _weight_rows(lines):
+    """Index standalone measurements, independent of table order or title.
+
+    Require a complete 100% partition with distinct subjects and a grading
+    context. Do not infer grade weights from an arbitrary percentage list.
+    """
+    from .task_evidence import _subjects
+    entries = {}
+    total = 0
+    closed = False
+    for row in lines:
+        if "%" not in row:
+            continue
+        if _TOTAL.fullmatch(row):
+            if closed:
+                return {}
+            closed = True
+            continue
+        measured = re.fullmatch(r"([^|:—–%]{2,60}?)\s*[|:—–]\s*([1-9]\d?)\s*%[.]?", row)
+        if not measured or v._flags(row) or not v.local_course_overview_scope_quote_safe(row):
+            return {}
+        label = _norm(measured[1])
+        if (label in entries or "total" in v._labels(label) or len(entries) >= 32
+                or not re.fullmatch(r"[\w -]+", label) or v._weeks(label)):
+            return {}
+        entries[label] = Fact(row, label, "percent")
+        total += int(measured[2])
+    if total != 100 or len(entries) < 2:
+        return {}
+    if not (any(_GRADE_HEADING.search(row) for row in lines if "%" not in row)
+            or (closed and any(_subjects(label) for label in entries))):
+        return {}
+    return {fact.row: fact for fact in entries.values()}
+
+
+def _sections(lines):
+    """Additional prose is never evidence for a measured predicate."""
+    from .local_compact_syllabus import _EXAM
+    from .source_veto import calendar_veto, _event_key
+    rows = _weight_rows(lines)
+    calendar = False
+    unsafe_dates = calendar_veto("\n".join(lines))
+    for row in lines:
+        if len(row) > 512 or not v.local_course_overview_scope_quote_safe(row):
+            calendar = False
+            continue
+        match = _CONTENT.match(row)
+        if match and not v._flags(row) and not any(c.isdigit() for c in row):
+            kind = "objective" if match.lastgroup in {"objective", "learn"} else "overview"
+            rows[row] = Fact(row, "", kind)
+        dates = list(v._DATE.finditer(row))
+        if len(dates) != 1 or unsafe_dates:
+            calendar = bool(_CALENDAR.search(row) and not v._flags(row) and not dates)
+            continue
+        date, = dates
+        if date.start() == 0 or not re.fullmatch(r"(?: года)?[.]?", row[date.end():]):
+            calendar = False
+            continue
+        prefix = _norm(row[:date.start()]).strip(" :|—–")
+        exam = re.fullmatch(r"(?:the )?"+_EXAM+r"(?: date| is (?:scheduled for|on)| күні)?", prefix)
+        if exam:
+            rows[row] = Fact(row, "final exam", "date")
+            continue
+        event, label = _event_key(row)
+        label = re.sub(r"^the ", "", label)
+        if (event != "submission" and not calendar) or not re.fullmatch(r"[\w -]{2,60}", label):
+            continue
+        if v._flags(row) and not _SUBMITTED.fullmatch(v._DATE.sub("#", row)):
+            continue
+        if not v._ALIASES["exam"].search(label):
+            rows[row] = Fact(row, label, "due")
+    return rows
+
+
+_SUBMITTED = re.compile(r"(?:the )?[\w -]+ must be submitted by #[.]?", re.I)
+
+
 def inventory(source):
     from .local_compact_syllabus import _classify, ConflictingExamDates
     from .local_natural_answer import source_conflict
@@ -32,23 +120,7 @@ def inventory(source):
     except ConflictingExamDates:
         return {}
     facts, names = parsed or ({}, {})
-    # In longer documents, only a single independently closed grade
-    # table can establish weights. Do not discard competing numeric rows.
-    if not parsed:
-        starts = [i for i, line in enumerate(lines) if re.fullmatch(
-            r"grading breakdown|course grading|оценивание|распределение баллов|бағалау жүйесі", line, re.I)]
-        if len(starts) != 1:
-            return {}
-        start, = starts
-        end = next((i + 1 for i in range(start + 1, min(len(lines), start + 32))
-                    if "total" in v._labels(lines[i]) and "100%" in lines[i]), None)
-        if not end or any("%" in line or v._flags(line) for line in lines[:start] + lines[end:]):
-            return {}
-        table = _classify(lines[start:end])
-        if not table:
-            return {}
-        facts, _ = table
-    result = {}
+    result = _sections(lines)
     for kind in ("objective", "overview", "date"):
         for row in facts.get(kind, ()):
             result[row] = Fact(row, "final exam" if kind == "date" else "", kind)
@@ -57,8 +129,12 @@ def inventory(source):
     for row in facts.get("grading", ()):
         label = re.split(r"[|:—–]", row, maxsplit=1)[0].strip()
         result[row] = Fact(row, label, "percent")
+    from .source_veto import relation_veto
+    if relation_veto(source.full_text, {"percent"}):
+        result = {row: fact for row, fact in result.items() if fact.kind != "percent"}
     return {row: fact for row, fact in result.items()
-            if source.full_text.count(row) == 1 and not v._flags(row) and not v._weeks(row)}
+            if source.full_text.count(row) == 1 and not v._weeks(row)
+            and (not v._flags(row) or (fact.kind == 'due' and _SUBMITTED.fullmatch(v._DATE.sub('#', row))))}
 
 
 # Sentence segmentation must not split a decimal, calendar date or topic list.
@@ -84,9 +160,9 @@ def _norm(text):
 def _subject(label):
     # Translate only a complete role, retaining modifiers and proper names.
     if re.fullmatch(r"final exam(?:ination)?|(?:итоговый|финальный) экзамен|қорытынды емтихан", label):
-        return r"(?:final exam(?:ination)?|(?:итогов|финальн)(?:ый экзамен|ого экзамена)|қорытынды емтихан(?:ның)?)"
-    if label in {"project", "проект", "жоба"}:
-        return r"(?:project|проект(?:а)?|жоба(?:ның|ға)?)"
+        return r"(?:final exam(?:ination)?|(?:итогов|финальн)(?:ый экзамен|ого экзамена)|қорытынды емтихан(?:ның|ға)?)"
+    if label in {"project", "проект", "жоба", "жобаны"}:
+        return r"(?:project|проект(?:а)?|жоба(?:ны|ның|ға)?)"
     # Genitive/dative case modifies the label, never a separate entity.
     return re.escape(label) + (r"(?:ның|нің|дың|дің|тың|тің|ға|ге|қа|ке)?" if re.search("[а-яәғқңөұүһі]", label) else "")
 
@@ -94,24 +170,32 @@ def _subject(label):
 # Functional grammar around a measured fact. Content words must be
 # consumed by the actual row label. No catch-all adjective/verb slot.
 _GRADE = re.compile(
-    r"(?:(?:the |your |my |на )?@(?: work)?|@) ?(?:is worth|counts for|accounts for|contributes|for|"
-    r"да[её]т|приходится|үлесі|—|–|:|\|)? ?(?:жалпы )?(?:қорытынды )?(?:бағаның )?#"
+    r"(?:(?:the |your |my |на |за )?@(?: work)?|@) ?(?:is worth|counts for|accounts for|contributes|for|"
+    r"да[её]т|дают|составляет|приходится|үлесі|—|–|:|\|)? ?(?:жалпы )?(?:қорытынды )?(?:бағаның )?#"
     r"(?: of (?:the |your |my )?(?:overall |final )?grade| оценки|(?:-ын|-ін)? құрайды| беріледі)?")
 _EVENT = re.compile(r"(?:the )?@ (?:is (?:scheduled )?(?:for |on )?|takes place (?:on )?|"
-                    r"состоится |пройдет |— |: )?#(?: года| өтеді)?")
-_DUE = re.compile(r"(?:the )?@ (?:is due (?:on |by )?|(?:нужно сдать |сдается |сдайте )до |"
-                  r"(?:тапсырмасын |— )?)#(?: года| дейін (?:тапсыру|өткізу) керек)?")
+                    r"состоится |пройдет |проходит |назначен на |will take place on |— |: )?#(?: года| өтеді)?")
+_DUE = re.compile(r"(?:the )?@ (?:is due (?:on |by )?|(?:нужно сдать |сдается |сдайте )(?:до )?|"
+                  r"(?:тапсырмасын |— )?)#(?: года| тапсырасыз| тапсырылады| дейін (?:тапсыру|өткізу) керек)?")
 
 
 def _qualitative(text, fact):
     # Retain the entire ordered content, including objects and modifiers.
-    content = _norm(re.split(r"[|:—–]", fact.row, maxsplit=1)[-1])
+    heading = _CONTENT.match(fact.row)
+    if not heading:
+        return False
+    content = _norm(fact.row[heading.end():])
     if len(v._words(content)) < 2:
         return False
     if fact.kind == "overview":
-        return bool(re.fullmatch(r"(?:(?:the |this )?course covers |на курсе изучают |курста )"
-                                 + re.escape(content) + r"(?: қарастырылады)?", text))
+        return bool(re.fullmatch(r"(?:(?:the |this )?course covers |(?:you|students) will study |"
+                                 r"на курсе изучают |курста )" + re.escape(content) + r"(?: қарастырылады)?", text)
+                    or text == content + " тақырыптарын өтеміз")
     if fact.kind == "objective":
+        if content.startswith("научиться ") and text == "вы научитесь " + content[len("научиться "):]:
+            return True
+        if content.endswith(" үйрету") and text == content.removesuffix(" үйрету") + " үйренесіз":
+            return True
         if re.fullmatch(r"(?:you|students) (?:will |can )?learn to " + re.escape(content), text):
             return True
         # Kazakh verbal noun with a case suffix under a teaching predicate.
@@ -122,7 +206,7 @@ def _qualitative(text, fact):
     return False
 
 
-def _matches(part, fact, previous):
+def _matches(part, fact, previous, *, sole_exam=False):
     text = _norm(part)
     if text == _norm(fact.row):
         return True
@@ -142,9 +226,13 @@ def _matches(part, fact, previous):
         text = re.sub(r"^(?:date of |дата )", "", text)
     if fact.kind == "due":
         text = re.sub(r"^срок сдачи (проекта|отчета) ", lambda m: m[1][:-1] + " ", text)
-    text, count = re.subn(r"(?<!\w)" + _subject(label) + r"(?!\w)", "@", text)
-    if not count and previous and previous.kind == "date" and fact.kind == "percent" and _subject(label) == _subject("final exam"):
-        text = "@ " + text
+    pattern = _subject(label)
+    if sole_exam and fact.kind == "date":
+        pattern = "(?:" + pattern + r"|exam|экзамен|емтихан" + ")"
+    text, count = re.subn(r"(?<!\w)" + pattern + r"(?!\w)", "@", text)
+    if (not count and previous and previous.kind in ("date", "due") and fact.kind == "percent"
+            and _subject(label) == _subject(_norm(previous.subject))):
+        text = "@ " + text.removeprefix("оның ")
     grammar = {"date": _EVENT, "due": _DUE, "percent": _GRADE}[fact.kind]
     return bool(grammar.fullmatch(text))
 
@@ -154,6 +242,10 @@ def bind(claims, source):
     if not claims or len(claims) > 12:
         return ()
     index = inventory(source)
+    # A shortened event name is valid only if the entire selected source
+    # uses that role exclusively for the same final examination.
+    sole_exam = (any(f.kind == "date" for f in index.values()) and
+                 not v._ALIASES["exam"].search(re.sub(_subject("final exam"), "", source.full_text, flags=re.I)))
     bound = []
     for claim in claims:
         if not all(row in index for row in claim.quotes):
@@ -173,7 +265,7 @@ def bind(claims, source):
                 clauses = [clauses[0][first.end():], clauses[1][second.end():]]
                 clauses[0] = re.sub(r"^сда[её]тся (.+) до ", r"\1 сдается до ", clauses[0], flags=re.I)
         for part in clauses:
-            matches = [fact for fact in remaining if _matches(part, fact, previous)]
+            matches = [fact for fact in remaining if _matches(part, fact, previous, sole_exam=sole_exam)]
             if len(matches) != 1:
                 return ()
             previous, = matches
@@ -187,11 +279,14 @@ def bind(claims, source):
 def visible_parts(text):
     """Resolve only a shared subject in two predicates of one sentence."""
     split = parts(text)
-    if len(split) == 2 and v._ALIASES["exam"].search(split[0]):
-        lead = re.search(_subject("final exam"), split[0], re.I)
-        if (lead and _EVENT.fullmatch(re.sub(_subject("final exam"), "@", v._DATE.sub("#", _norm(split[0]))))
-                and _GRADE.fullmatch("@ " + v._NUMBER.sub("#", _norm(split[1])))):
-            split[1] = lead.group() + " " + split[1]
+    if len(split) == 2:
+        for role, predicate in (("final exam", _EVENT), ("project", _DUE)):
+            lead = re.search(_subject(role), split[0], re.I)
+            tail = _norm(split[1]).removeprefix("оның ")
+            if (lead and predicate.fullmatch(re.sub(_subject(role), "@", v._DATE.sub("#", _norm(split[0]))))
+                    and _GRADE.fullmatch("@ " + v._NUMBER.sub("#", tail))):
+                split[1] = lead.group() + " " + split[1]
+                break
     return split
 
 
@@ -201,6 +296,12 @@ def requested(binding, question, source):
     intent = task(question)
     names = _named_rows(question, source)
     targets = intent.subjects | names
+    all_grades = (v._BREAKDOWN.search(question) or
+                  re.search(r"\b(?:all|всем\w*|әр)\b", question, re.I))
+    if (all_grades and "percent" in intent.measures and
+            {f for f in binding if f.kind == "percent"} ==
+            {f for f in inventory(source).values() if f.kind == "percent"}):
+        targets = frozenset()
     kinds = {"date" if f.kind == "due" else f.kind for f in binding}
     if (not intent.measures and kinds & {"percent", "date"} and not
             (intent.comparison or v._BREAKDOWN.search(question) or v._ASSESS_PROBE.search(question)

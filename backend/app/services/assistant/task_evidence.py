@@ -30,11 +30,11 @@ def _roles(value):
 def task(question):
     subjects = _roles(question)
     measures = set(v._requested_fields(question)[1])
-    if re.search(r"\b(?:dates?|day|дат\w*|день|числа|күн\w*)\b", question, re.I):
+    if re.search(r"\b(?:dates?|day|дат\w*|день|числ[оа]|күн(?:ге|і|дері|дерін|ін|де|нен|ді)?)\b", question, re.I):
         measures.add("date")
-    if re.search(r"\b(?:weights?|percent\w*|процент\w*|пайыз\w*|worth|үлес\w*)\b|%", question, re.I):
+    if re.search(r"\b(?:weights?|percent\w*|процент\w*|пайыз\w*|worth|counts? towards?|дол(?:я|и|ей|ю|е)|үлес\w*)\b|%", question, re.I):
         measures.add("percent")
-    comparison = bool(re.search(r"\b(?:compar\w*|differ\w*|versus|vs|contrast\w*|сравн\w*|"
+    comparison = bool(re.search(r"\b(?:сопостав\w*|compar\w*|differ\w*|versus|vs|contrast\w*|сравн\w*|"
                                 r"отлич\w*|разниц\w*|салыстыр\w*|айырмашыл\w*)\b", question, re.I))
     return Task(subjects, frozenset(v._weeks(question)), frozenset(measures), comparison)
 
@@ -115,18 +115,22 @@ def _named_rows(question, source):
     Only use complete table labels attached to a measured value. Never
     infer identity from a fuzzy prefix or treat a heading as an entity.
     """
-    names = set()
+    from .claim_binding import _subject
+    matches = set()
     query = " ".join(question.casefold().split())
     for line in source.full_text.splitlines():
         label = re.split(r"[|:—–]", line, maxsplit=1)
         if len(label) != 2:
             continue
         key = " ".join(label[0].casefold().split())
-        if (3 <= len(key) <= 60 and key not in names and key in query
-                and re.search(r"(?<!\w)" + re.escape(key) + r"(?!\w)", query)
-                and not _subjects(key) and "total" not in v._labels(key) and _units(label[1])):
-            names.add(key)
-    return names
+        if (3 <= len(key) <= 60 and key in query and not _subjects(key)
+                and key != "жалпы" and "total" not in v._labels(key) and _units(label[1])):
+            matches.update((m.start(), m.end(), key) for m in
+                           re.finditer(r"(?<!\w)" + _subject(key) + r"(?!\w)", query))
+    # A shorter label embedded in a qualified subject is not a second
+    # reference. Independent mentions at different offsets remain valid.
+    return {key for a, b, key in matches if not any(
+        start <= a and b <= end and (a, b) != (start, end) for start, end, _ in matches)}
 
 
 def _coverage(question, source, locale, text, quotes):
@@ -183,8 +187,8 @@ def _coverage(question, source, locale, text, quotes):
     names = _named_rows(question, source)
 
     def mentioned(value):
-        normalized = " ".join(value.casefold().split())
-        return (_subjects(value) & subjects) | {name for name in names if name in normalized}
+        named = _named_rows(value, source) & names if names else set()
+        return (_subjects(value) & subjects) | named
 
     targets = subjects | names
     dimensions = {subject: set() for subject in targets}
@@ -258,7 +262,13 @@ def check_delivery(body, source, question, locale):
         return body
     by_id = {span.chunk_id: span.excerpt for span in source.spans}
     quotes = [by_id[c.chunk_id][c.quote_start:c.quote_end] for c in body.citations]
-    coverage = _coverage(question, source, locale, body.text, quotes)
+    # A true quotation from one row cannot settle a disputed date.
+    # Repeat this check after all provider and excerpt recovery paths.
+    from .source_veto import source_veto
+    if body.status != "conflict" and source_veto(source, question):
+        coverage = False
+    else:
+        coverage = _coverage(question, source, locale, body.text, quotes)
     if coverage == "partial" and body.status == "grounded":
         return replace(body, status="partial", text=body.text + "\n" + v._NOTES[locale]["partial"])
     if coverage:
@@ -269,8 +279,8 @@ def check_delivery(body, source, question, locale):
 
 # Property signals are deliberately independent of the document's values.
 # A signal is never proof, nor is it permission to choose a source.
-_OBJECTIVE = re.compile(r"\b(?:objectives?|goals?|skills?|learn|цель|навык\w*|науч\w*|мақсат\w*|меңгер\w*|үйрен\w*)\b", re.I)
-_TOPICS = re.compile(r"\b(?:topics?|covers?|overview|тем[ыау]|тақырып\w*|мазмұн\w*)\b", re.I)
+_OBJECTIVE = re.compile(r"\b(?:objectives?|goals?|skills?|learn|цель|навык\w*|науч\w*|мақсат\w*|меңгер\w*|істей ала\w*|үйрен\w*)\b", re.I)
+_TOPICS = re.compile(r"\b(?:topics?|subjects|covers?|overview|тем[ыау]|тақырып\w*|мазмұн\w*)\b", re.I)
 _JOIN = re.compile(r"\s+(?:and|и|және)\s+|[?;]+", re.I)
 
 
