@@ -412,8 +412,15 @@ jobs:
           GEMINI_API_KEY: ''
         run: |
           PG_BIN="$(pg_config --bindir)"
-          .venv/bin/python -B tools/full_syllabus/check_standing_cf_runtime_v2_postgres.py "$PG_BIN"
-          .venv/bin/python -B tools/full_syllabus/check_standing_cf_runtime_v2_postgres.py "$PG_BIN" --with-fairshare
+          # The fixture expects a successful launch with >=3s remaining in
+          # the real UTC minute. Allow time for cluster startup and seeding.
+          run_standing_check() {
+            local second=$((10#$(date -u +%S)))
+            if (( second >= 40 )); then sleep "$((60 - second))"; fi
+            .venv/bin/python -B tools/full_syllabus/check_standing_cf_runtime_v2_postgres.py "$PG_BIN" "$@"
+          }
+          run_standing_check
+          run_standing_check --with-fairshare
       - name: Verify Gemini Main native standing, owner-static and terminal local recovery (no provider)
         env:
           PYTHON_DOTENV_DISABLED: '1'

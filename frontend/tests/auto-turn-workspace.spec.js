@@ -753,8 +753,8 @@ test('a known unverified Full AI answer and missing local fallback show one trut
 // Only exact settled, no-charge Auto refusals can navigate to existing
 // materials. No retry/source guess/action key is created by this CTA.
 const refusalLabels={
-  en:{send:'Send',materials:'Course materials',noEvidence:'Could not verify an answer. The information may still be in your material. Check the relevant section. Your question was not resent.',
-    ambiguous:'The material could not be matched to this question. The information may still be in your material. Check the relevant section. Your question was not resent.'},
+  en:{send:'Send',materials:'Course materials',noEvidence:'Could not verify an answer. The information may still be in your material. Check the relevant section. The question was not resent.',
+    ambiguous:'The material could not be matched to this question. The information may still be in your material. Check the relevant section. The question was not resent.'},
   ru:{send:'Отправить',materials:'Материалы курса',noEvidence:'Не удалось подтвердить ответ. Это не значит, что его нет в материале. Проверьте нужный раздел. Повторной отправки не было.',
     ambiguous:'Не удалось сопоставить материал с вопросом. Это не значит, что нужной информации нет в материале. Проверьте нужный раздел. Повторной отправки не было.'},
   kk:{send:'Жіберу',materials:'Курс материалдары',noEvidence:'Жауапты растау мүмкін болмады. Ақпарат материалда болуы мүмкін. Қажетті бөлімді тексеріңіз. Сұрақ қайта жіберілген жоқ.',
