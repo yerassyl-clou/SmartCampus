@@ -81,13 +81,14 @@ def validate_delivery(source: PreparedRequest, payload, result: ProviderResult, 
     # established outline relevance gate. Provider prompt, user history,
     # locale, source/child fingerprints and citation checks remain verbatim.
     # No new alias may widen the exceptional focused quote-salvage lane.
+    from ..services.assistant.auto_compose import compose_intent
     compose = None
     common = None
     broad_alias = False
     validation_question = payload.question
     if (pin:=auto_source_pin.get()) is not None:
         from ..services.assistant.auto_compose import (
-            CANONICAL_OUTLINE_QUESTION,compose_intent,local_outline_proof)
+            CANONICAL_OUTLINE_QUESTION,local_outline_proof)
         from ..services.assistant.auto_common_intents import common_intent,local_common_proof
 
         # Exact private pin remains attached to this prepared source and
@@ -117,10 +118,17 @@ def validate_delivery(source: PreparedRequest, payload, result: ProviderResult, 
                 raise AssistantFailure("text_incomplete")
             common=selected
             validation_question=common.validation_question
+    indexed = {}
+    if (result.provider == "cloudflare" and result.model == CLOUDFLARE_MODEL
+            and validation_question == payload.question and not payload.include_recent_context
+            and not source.include_tasks and not broad_alias and compose_intent(payload.question) is None):
+        indexed["allow_row_binding"] = True
+    if pin and pin.broad_cf_only and pin.compact_rows and not payload.include_recent_context:
+        indexed["compact_rows"] = pin.compact_rows
     try:
         body = validate_for_delivery(result.content, source.source, locale=payload.locale, question=validation_question,
                                      allow_focused_original_partial=(focused_partial and validation_question == payload.question and not broad_alias),
-                                     allow_compact_quote_overflow=compact_overflow)
+                                     allow_compact_quote_overflow=compact_overflow, **indexed)
     except ValidationError as rejected:
         # One already-metered, complete structured CF response and the
         # current explicitly selected authorized source. The same writer
@@ -232,6 +240,12 @@ def validate_delivery(source: PreparedRequest, payload, result: ProviderResult, 
         # validated claims/citations and report partial rather than
         # claiming multilingual field completeness not proven here.
         body = replace(body, status="partial", text=body.text + "\n" + _NOTES[payload.locale]["partial"])
+    # The compact system also serves direct Full and signed Preview.
+    # Always check the original task after every recovery, regardless of
+    # Auto pin presence. Only the private pin can supply local row proofs.
+    if result.provider == "cloudflare" and result.model == CLOUDFLARE_MODEL:
+        from ..services.assistant.task_evidence import check_delivery
+        body = check_delivery(body, source.source, payload.question, payload.locale)
     if body.withheld:
         diagnostic(result.provider, "validation", body.withheld.value, usage_known=result.usage_known)
     return CheckedDelivery(

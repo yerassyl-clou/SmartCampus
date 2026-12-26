@@ -92,6 +92,9 @@ class LocalAssessment:
     rows: tuple[dict, ...] = field(default=(), repr=False)
     overview_scoped: bool = False
     broad_cf_only: bool = False
+    # In-process only. Exact current-source passages already independently
+    # checked for this request. Never included in a prompt, DTO or log.
+    compact_rows: tuple[str, ...] = field(default=(), repr=False)
 
 
 def _exact_requirements(question):
@@ -592,6 +595,25 @@ def _possible_cf_consent(db, actor):
     return bool(row and row["ok"] is True)
 
 
+def _soft_miss(local, db, actor, active, selected, source, body):
+    """Retain independently verified fallback evidence through one private child.
+
+    Only call after local ownership, intent, target and conflict vetoes.
+    Keep all history-sensitive and noncurrent scopes on their old routes.
+    """
+    if (body.include_recent_context or not _broad_allowed(db, actor, active, selected, source, body)
+            or _public_candidate(db, actor, active, selected, source, body)):
+        return local
+    import time
+    from ..services.assistant.local_noncurrent_section import noncurrent_section_end
+    end = len(source.full_text)
+    limit = time.monotonic() + .3
+    if noncurrent_section_end(source, end, lambda: time.monotonic() < limit) != end:
+        return local
+    return replace(local, external_eligible=True, source_fingerprint=source.fingerprint,
+                   broad_cf_only=True, overview_scoped=True)
+
+
 def _natural_assessment(db,actor,active,selected,source,rows,body,clean,locale,request):
     from ..services.assistant.local_natural_intents import natural_intent
     from ..services.assistant.local_natural_answer import local_natural_answer,source_conflict,broad_identity_clear
@@ -620,8 +642,9 @@ def _natural_assessment(db,actor,active,selected,source,rows,body,clean,locale,r
                 dict(by_row[str(c.chunk_id)],quote=by_id[str(c.chunk_id)].excerpt[c.quote_start:c.quote_end])
                 for c in checked.citations])
             if _verified_local(result,rows,source=source,scope_end=_current_scope(source)):
-                return LocalAssessment("partial",source.document_id,requested=("other",),missing=("other",),
-                                       result=result,rows=rows,overview_scoped=True)
+                literal = LocalAssessment("partial", source.document_id, requested=("other",), missing=("other",),
+                                          result=result, rows=rows, overview_scoped=True)
+                return _soft_miss(literal, db, actor, active, selected, source, body)
     if recognized_literal and source.coverage=="manifest_verified":
         # A local reference/history scope miss is not authorization to send
         # that same qualifying section to the broad CF child, even with
@@ -675,13 +698,12 @@ def _natural_assessment(db,actor,active,selected,source,rows,body,clean,locale,r
                 _verified_local(typed,rows,source=source,scope_end=scope)):
             result,covered=typed,coverage.covered
             requested=tuple(dict.fromkeys((*intent.fields,*planned_fields)))
-            if intent.unknown and not typed_fields:
-                requested+=("other",)
-            # A verified typed field with current source can be useful even
-            # when the model has no capacity. Keep it local, honestly partial.
-            return LocalAssessment("partial",document,requested=requested,covered=covered,
-                                   missing=tuple(f for f in requested if f not in covered),
-                                   result=result,rows=rows,overview_scoped=True)
+            if intent.unknown and "other" in request.fields:
+                requested += ("other",)
+            missing = tuple(f for f in requested if f not in covered)
+            local = LocalAssessment("partial", document, requested=requested, covered=covered,
+                                    missing=missing, result=result, rows=rows, overview_scoped=True)
+            return _soft_miss(local, db, actor, active, selected, source, body) if missing else local
     # A single positively proved grade, topic or assignment quick action
     # is useful without sending the full private syllabus externally. The
     # renderer explicitly labels schedule examples/assessment components
@@ -777,23 +799,68 @@ def evaluate_local(db, actor, active, body):
     rows = tuple(dict(document_id=selected["document_id"], chunk_id=str(span.chunk_id),
                       page_or_section=span.locator, quote=span.excerpt) for span in source.spans)
     from ..services.assistant.local_course_root import catalogue_identity_conflict
+    from ..services.assistant.source_veto import assess_source
     if catalogue_identity_conflict(source):
         return LocalAssessment("conflict",document)
+    from ..services.assistant.assessment_sections import local_identity, render
+    from ..services.assistant.local_natural_intents import natural_intent
+    from ..services.assistant.local_focus import _current_scope
+    facts, veto = assess_source(source, clean)
+    if facts == ():
+        return LocalAssessment("not_found", document)
+    if facts and veto and assess_source(source, clean, for_answer=True)[1]:
+        return LocalAssessment("conflict", document)
+    if not body.local_only and veto:
+        # Continue independently scoped local proofs, never create a child.
+        body = body.model_copy(update={"local_only": True})
     if selected["is_syllabus"] and clean == body.question:
-        from ..services.assistant.local_compact_syllabus import ConflictingExamDates, compact_excerpts
+        from ..services.assistant.local_compact_syllabus import AmbiguousComponent, ConflictingExamDates, compact_excerpts
         try:
             compact = compact_excerpts(source, active["course_title"], clean, body.locale)
+        except AmbiguousComponent:
+            return LocalAssessment("clarify", document, requested=("grading",))
         except ConflictingExamDates:
             return LocalAssessment("conflict", document, requested=("final_exam_schedule",))
+        if facts and not body.include_recent_context and not (body.local_only and compact):
+            title = active["course_title"]
+            if (not _safe_quote_for_text(clean)
+                    or natural_intent(clean, title).blocked or _current_scope(source) != len(source.full_text)
+                    or not (_broad_source_clear(source, title) or local_identity(source, title, facts))):
+                return LocalAssessment("conflict", document)
+            result = render(facts, rows, resolve_effective_locale(clean, body.locale))
+            if (_verified_local(result, rows, source=source, scope_end=len(source.full_text))
+                    and (facts[0].property != "percent" or not _grade_role_conflict(source, result))):
+                fields = tuple(dict.fromkeys(item.property for item in facts))
+                return LocalAssessment("complete", document, requested=fields, covered=fields,
+                                       result=result, rows=rows, overview_scoped=True)
+            return LocalAssessment("not_found", document)
+        if not compact and body.document_id and not body.include_recent_context:
+            from ..services.assistant.local_compact_syllabus import section_excerpts
+            compact = section_excerpts(source, active["course_title"], clean, resolve_effective_locale(clean, body.locale))
         if compact:
-            language, fields, quotes = compact
+            language, fields, quotes, exact = compact
             citations = [dict(row, quote=q) for q in quotes for row in rows if q in row["quote"]]
             text = [_COMPOSE_INTRO[language], *(f"«{q}» [{i}]" for i, q in enumerate(quotes, 1))]
             result = dict(kind="grounded", locale=language, text="\n".join(text), citations=citations)
             if (len(citations) == len(quotes)
                     and _verified_local(result, rows, source=source, scope_end=len(source.full_text))
                     and (not {"weight", "grading"}.intersection(fields) or not _grade_role_conflict(source, result))):
-                return LocalAssessment("complete", document, requested=tuple(fields), covered=tuple(fields),
+                if not exact:
+                    # Source-bound excerpts are useful offline, but a property
+                    # match cannot establish full understanding of free prose.
+                    # Never override a target, a history request or a closed
+                    # local-only deadline policy with a new provider route.
+                    from ..services.assistant.local_broad_deadline import broad_deadline_question, project_deadline_question
+                    from ..services.assistant.local_named_deadline import named_prototype_deadline_question
+                    if (not body.include_recent_context and not plan(clean, language).target
+                            and not broad_deadline_question(clean) and not project_deadline_question(clean)
+                            and not named_prototype_deadline_question(clean)):
+                        local = LocalAssessment("partial", document, requested=tuple(fields),
+                            missing=tuple(fields), result=result, rows=rows, overview_scoped=True,
+                            compact_rows=tuple(line for quote in quotes for line in quote.splitlines() if line.strip()))
+                        return _soft_miss(local, db, actor, active, selected, source, body)
+                else:
+                    return LocalAssessment("complete", document, requested=tuple(fields), covered=tuple(fields),
                                        result=result, rows=rows, overview_scoped=True)
     locale = resolve_effective_locale(clean, body.locale)
     from ..services.assistant.local_final_exam_schedule import (
@@ -925,7 +992,12 @@ def evaluate_local(db, actor, active, body):
                     return local
                 return LocalAssessment("not_found",document,requested=fields,missing=fields)
     if field and clean == body.question and not common_intent(clean) and not _exact_requirements(clean):
-        return _student_answer(field, selected, source, rows, body, locale, active)
+        local = _student_answer(field, selected, source, rows, body, locale, active)
+        if (local.outcome == "not_found" and not body.include_recent_context
+                and selected["is_syllabus"] and source.coverage == "manifest_verified"
+                and not planned.target and not natural_intent(clean, active["course_title"]).blocked):
+            return _soft_miss(local, db, actor, active, selected, source, body)
+        return local
     common = common_intent(body.question)
     if (common is None and os.getenv("SMARTCAMPUS_AUTO_PUBLIC_ROUTING")=="reviewed-public-fallback-v1"
             and os.getenv("VERCEL")=="1" and os.getenv("VERCEL_ENV")=="production"

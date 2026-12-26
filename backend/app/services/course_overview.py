@@ -28,6 +28,11 @@ def overview_target(clause: str) -> str | None:
     clause = clause.strip(" \t.,")
     if re.fullmatch(r"(?:course (?:description|overview)|learning outcomes)", clause, re.IGNORECASE):
         return ""
+    # A finite verb phrase after "темы" is not a named course. Bind
+    # only a complete selected-course clause, never strip a trailing name.
+    if re.fullmatch(r"какие темы (?:мы )?(?:будем )?(?:изуча[а-яё]+|проход[а-яё]+)"
+                    r" (?:на|в) (?:этом |нашем )?(?:курсе|предмете)", clause, re.I):
+        return ""
     match = REQUEST.search(clause)
     if not match:
         return None

@@ -70,6 +70,14 @@ def test_native_complete_common_objectives_and_grade_zero_sender(monkeypatch,sta
 def test_native_deadline_local_and_other_common_local_only(monkeypatch,stage):
     _replace_source(stage,ROWS)
     monkeypatch.setattr(auto_turns,"get_assistant_service",lambda *_:pytest.fail("local-only question resolved sender"))
+    # The shared fixture is titled Data, while ROWS declares a different
+    # course. Check isolation first, then bind the intended course.
+    import psycopg
+    assert not _send(stage, "ru", DEADLINES)["assistant_message_id"]
+    with psycopg.connect(stage[0]) as db:
+        db.execute("UPDATE public.courses SET title=%s WHERE owner_key=%s",
+                   (ROWS[0].split(": ", 1)[1], stage[2]))
+    assert not _send(stage, "en", "When is the project due?")["assistant_message_id"]
     for locale,q,local_only in (("ru",DEADLINES,False),("kk",KK_DEADLINES,False),
                                 ("kk",KK_GRADE,True),("ru",GREETING,True)):
         result=_send(stage,locale,q,local_only=local_only)

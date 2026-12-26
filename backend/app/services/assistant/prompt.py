@@ -80,7 +80,7 @@ tool calls or hidden reasoning."""
 # synthetic Preview prompt fingerprints unmodified. The response contract's
 # hard maxima are unchanged. Compact guidance is deliberately soft so a
 # necessary complete quote/condition is never chopped into invalid evidence.
-CLOUDFLARE_COMPACT_SYSTEM_VERSION = "full-syllabus-v8-cf-compact-v1"
+CLOUDFLARE_COMPACT_SYSTEM_VERSION = "full-syllabus-v8-cf-compact-v2"
 _CF_OUTPUT_OLD = '''"claims" is an array; for grounded, partial or conflict include 1 to 12 claims.
 Each claim is an object with exactly two required keys: "text" (one non-empty
 statement, max 650 characters) and "quotes" (an array of 1 to 3 non-empty
@@ -111,16 +111,16 @@ Keep only quotes that support their claim, including relevant conditions.
 Check each object before returning JSON. Never use empty text, empty quotes,
 blank strings or placeholders inside claims. Omit a fact if it has no valid
 quote. If other facts remain, use partial. If none remain, use missing.'''
-_CF_DETAIL_NEW = '''Scan the whole source independently for each requested field; do not stop
-after the first match. Check opening, assessment and final project sections
-for objectives, grading, deadlines and deliverables; do not substitute one
-for another. Prefer distinct priority facts, not repeated explanations.
-For grading use one labelled item per claim, omit a merely summing total.
-Grounded only if every requested field is covered; otherwise partial.
-Include necessary conditions with exact evidence; don't cut longer evidence
-just to meet a preferred length. Never return empty text, quotes, placeholders
-or unsupported claims. Omit unsupported facts; partial if others remain,
-missing if none. Reserve room for closing brackets and the empty note.'''
+_CF_DETAIL_NEW = '''Infer the student's task, subjects and requested properties in any wording.
+Scan the whole source for EACH. Answer that task directly in locale.
+For comparisons, contrast both subjects on the SAME documented property,
+one labelled claim per side. State only supported differences. Never replace
+a requested fact with a nearby date, weight, total or unrelated detail.
+For grading use one claim per component, omit a merely summing total.
+Keep conditions intact. Omit unsupported claims and empty placeholders.
+Check each claim answers the question and its quote proves it. Grounded
+only for complete coverage; partial for useful supported parts, missing
+if none. Reserve room for closing brackets and the empty note.'''
 # Preserve all other instructions and schema. The canonical variant should
 # not raise input reservations for a given user/source payload.
 CLOUDFLARE_COMPACT_SYSTEM = SYSTEM.replace(_CF_OUTPUT_OLD, _CF_OUTPUT_NEW).replace(_CF_DETAIL_OLD, _CF_DETAIL_NEW)
@@ -296,6 +296,22 @@ def resolve_effective_locale(question: str, ui_locale: Locale) -> Locale:
     matches = [locale for locale, cues in _CUES.items() if (
         words & cues or any(f" {cue} " in padded for cue in _PHRASES[locale])
     )]
+    if not matches and question_transform(requested) != "translate":
+        # Use the surrounding sentence, not a quoted name or course code.
+        # Keep title fragments and competing languages ambiguous.
+        prose = [word.casefold() for word in originals if not word.isupper()]
+        cy = [w for w in prose if re.fullmatch(r"[а-яёәғқңөұүһі]+", w)]
+        en = [w for w in prose if w.isascii() and w.isalpha()]
+        if len(cy) >= 3 and len(cy) > len(en):
+            if any(re.search(r"[әғқңөұүһі]", w) for w in cy):
+                return "kk"
+            if (clean.rstrip().endswith("?") or len(cy) >= 4
+                    or words & {"чему", "как", "чем", "чего"}):
+                return "ru"
+        if len(en) >= 3 and len(en) > len(cy) and (clean.rstrip().endswith("?")
+                or sum(w.islower() and w.isascii() for w in originals) >= 4
+                or words & {"what", "which", "when", "how", "please", "give", "tell"}):
+            return "en"
     return matches[0] if len(matches) == 1 else ui_locale
 
 

@@ -23,6 +23,9 @@ class AutoSourcePin:
     # HTTP DTO has no such field. A broad CF-only child keeps the original
     # question's general strict validation instead of P1 alias semantics.
     broad_cf_only: bool = False
+    # In-process only. Exact current-source passages already independently
+    # checked for this request. Never included in a prompt, DTO or log.
+    compact_rows: tuple[str, ...] = field(default=(), repr=False)
 
     def matches(self, actor, thread, key, document, source_fingerprint, child_fingerprint):
         return (

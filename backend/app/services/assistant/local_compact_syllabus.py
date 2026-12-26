@@ -222,6 +222,36 @@ def _classify(lines):
     return facts, assignments
 
 
+class AmbiguousComponent(Exception):
+    """A comparison names a role with multiple possible component rows."""
+
+
+def _grade_subset(question, rows):
+    """Project explicit subjects onto distinct verified rows, without totals."""
+    from .task_evidence import _subjects, task
+    request = task(question)
+    if (not rows or request.weeks or request.measures - {"points", "percent"}
+            or not (request.comparison or "percent" in request.measures)
+            or v._flags(question) or re.search(r'[«“"0-9]', question)
+            or re.search(r"\b(?:other|another|except|not|кроме|басқа|емес)\b", question, re.I)):
+        return ()
+    chosen = {}
+    for row in rows:
+        label = _label(re.split(_SPLIT, row, maxsplit=1)[0])
+        keys = _subjects(label) & request.subjects
+        if not keys and re.search(r"(?<!\w)" + re.escape(label) + r"(?!\w)", _label(question)):
+            keys = {label}
+        for key in keys:
+            if key in chosen:
+                if request.comparison and len(request.subjects) > 1:
+                    raise AmbiguousComponent
+                return ()
+            chosen[key] = row
+    if not request.subjects <= chosen.keys() or not 2 <= len(set(chosen.values())) <= 3:
+        return ()
+    return list(dict.fromkeys(chosen.values()))
+
+
 def compact_excerpts(source, title, question, ui_locale):
     if source.coverage != "manifest_verified" or source.utf8_bytes > 8192:
         return None
@@ -236,7 +266,9 @@ def compact_excerpts(source, title, question, ui_locale):
         return None
     intent = _intent(question, ui_locale)
     if not intent:
-        return None
+        from .local_natural_intents import natural_intent
+        if natural_intent(question, title).blocked or _UNSAFE.search(question):
+            return None
     # An exact term column is metadata only on the already matched first
     # line. Inspect every other line unchanged for a second course identity.
     root = re.split(r"\s*[|•]", lines[0], maxsplit=1)[0]
@@ -245,13 +277,25 @@ def compact_excerpts(source, title, question, ui_locale):
     try:
         parsed = _classify(lines[1:])
     except ConflictingExamDates:
-        if "date" in intent[1]:
+        if intent and "date" in intent[1]:
             raise
         return None
     if not parsed:
         return None
     facts, assignments = parsed
-    locale, fields, name = intent
+    if intent:
+        locale, fields, name = intent
+    else:
+        from .task_evidence import compact_plan
+        query = response_language(question)[1]
+        subset = _grade_subset(query, facts.get("grading"))
+        if subset:
+            facts["grading"] = subset
+        planned = (["grading"], None) if subset else compact_plan(query, assignments)
+        if not planned:
+            return None
+        fields, name = planned
+        locale = resolve_effective_locale(question, ui_locale)
     if "date" in fields and final_exam_schedule_intent(question) == "short" and ambiguous_short_final(source):
         return None
     if name:
@@ -284,4 +328,64 @@ def compact_excerpts(source, title, question, ui_locale):
         if [line.strip() for line in passage.splitlines() if line.strip()] != parts:
             return None
         passages.append(passage)
-    return locale, fields, passages
+    return locale, fields, passages, bool(intent)
+
+
+def section_excerpts(source, title, question, locale):
+    """Local-only projection for a selected current syllabus with extra prose.
+
+    No new dispatch path. Require a unique row per requested event and
+    measurement, preserving a separate citation per source span.
+    """
+    from .claim_binding import inventory
+    from .local_natural_intents import natural_intent
+    from .source_veto import source_veto
+    from .task_evidence import task, _subjects, _named_rows, _coverage, _TOPICS
+    # An interrogative with a finite predicate and a demonstrative
+    # classroom adjunct has no free slot for a named course. This
+    # distinction is local only and cannot authorize a provider.
+    topic = _TOPICS.search(question) and re.fullmatch(
+        r"(?:какие|что за) [а-яё]+ (?:мы )?[а-яё]+(?:ут|ют|ат|ят|ем|им) "
+        r"(?:в|на) (?:наши|эти|наших|этих) (?:заняти[яй]|лекции|семинары|занятиях|лекциях|семинарах)[?.! ]*",
+        question, re.I)
+    if not topic and final_exam_schedule_intent(question) != "blocked":
+        return None
+    lines = source.full_text.splitlines()
+    if (not title or not lines or lines[0].strip() != title.strip()
+            or not v._safe_quote_for_text(question) or v.known_prompt_directive(question)
+            or v._flags(question) - {"before", "mandatory"} or _UNSAFE.search(question)
+            or re.search(r'["«»“”0-9]|\b(?:group\w*|section|retake|resit|midterm|room|time|'
+                         r'групп\w*|пересда\w*|время|аудитори\w*|қайта|топ\w*|сағат)\b', question, re.I)
+            or not text_identity_clear(source.full_text, title) or source_veto(source, question)):
+        return None
+    request = task(question)
+    if not topic and (natural_intent(question, title).blocked or request.weeks
+                      or "date" not in request.measures or "final" not in request.subjects
+                      or not v._ALIASES["exam"].search(question)):
+        return None
+    index = tuple(inventory(source).values())
+    if not index:
+        return None
+    if topic:
+        groups = [[f for f in index if f.kind == "overview"]]
+    else:
+        if (request.measures - {"date", "percent"} or
+                any(v._ALIASES["exam"].search(line) and v._DATE.search(line)
+                    and not any(f.kind == "date" and f.row == line.strip() for f in index)
+                    for line in lines)):
+            return None
+        groups = [[f for f in index if f.kind == "date"]]
+        if "percent" in request.measures:
+            groups.append([f for f in index if f.kind == "percent" and "final" in _subjects(f.row)])
+        for subject in sorted((request.subjects - {"final"}) | _named_rows(question, source)):
+            groups.append([f for f in index if f.kind == "due"
+                           and (subject in _subjects(f.row) or subject == f.subject)])
+    if any(len(group) != 1 for group in groups):
+        return None
+    selected = sorted((group[0] for group in groups), key=lambda f: source.full_text.index(f.row))
+    quotes = [f.row for f in selected]
+    spans = [s.chunk_id for quote in quotes for s in source.spans if quote in s.excerpt]
+    if (len(spans) != len(quotes) or len(set(spans)) != len(spans)
+            or _coverage(question, source, locale, "\n".join(quotes), quotes) is not True):
+        return None
+    return locale, ["weight" if f.kind == "percent" else f.kind for f in selected], quotes, True
