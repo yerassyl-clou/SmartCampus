@@ -748,6 +748,32 @@ def evaluate_local(db, actor, active, body):
     if catalogue_identity_conflict(source):
         return LocalAssessment("conflict",document)
     locale = resolve_effective_locale(clean, body.locale)
+    from ..services.assistant.local_final_exam_schedule import final_exam_schedule_intent, selected_final_exam_schedule
+    exam_schedule = final_exam_schedule_intent(clean)
+    if exam_schedule is not None:
+        # Temporal intent cannot fall through to lexical exam-weight hits
+        # or a provider. Calendar proof is scoped and local-only.
+        requested = ("final_exam_schedule",)
+        if exam_schedule == "blocked" or clean != body.question:
+            return LocalAssessment("clarify", document, requested=requested, missing=requested)
+        if not selected["is_syllabus"]:
+            return LocalAssessment("source_ineligible", document, requested=requested, missing=requested)
+        if source.coverage != "manifest_verified":
+            return LocalAssessment("legacy_source", document, requested=requested, missing=requested)
+        proof = selected_final_exam_schedule(source, question=clean, locale=locale,
+                                             document_id=document, course_title=active["course_title"])
+        if proof is not None:
+            from ..services.assistant.local_focus import _current_scope
+            cite, = proof.citations
+            span = next(s for s in source.spans if s.chunk_id == cite.chunk_id)
+            row = next(r for r in rows if r["chunk_id"] == str(cite.chunk_id))
+            result = dict(kind="grounded", locale=locale, text=proof.text, citations=[
+                dict(row, quote=span.excerpt[cite.quote_start:cite.quote_end])])
+            scope = _current_scope(source)
+            if scope is not None and _verified_local(result, rows, source=source, scope_end=scope):
+                return LocalAssessment("partial", document, requested=requested, missing=requested,
+                                       result=result, rows=rows, overview_scoped=True)
+        return LocalAssessment("not_found", document, requested=requested, missing=requested)
     from ..services.assistant.local_named_deadline import named_prototype_deadline_question, selected_prototype_deadline
     if named_prototype_deadline_question(clean):
         # Named submission requests must never fall back to the generic
