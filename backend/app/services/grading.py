@@ -1,5 +1,6 @@
 """Find coherent grade breakdowns, keeping table rows and policy spans."""
 from decimal import Decimal
+from itertools import groupby
 import re
 
 from .syllabus_evidence import Fact, lines
@@ -12,7 +13,7 @@ TOTAL = re.compile(r"^(?:total|overall|итого|всего)\b", re.I)
 PERCENT_CONTEXT = re.compile(r"(?:maximums?|scores?|weights?|grading|максимум)[^\n]{0,20}%", re.I)
 CATEGORY = re.compile(
     r"exam|assess|quiz|particip|activit|attendance|practice|labs?\b|assignment|project|term|"
-    r"\bt?sis\b|homework|test|coursework|presentation|essay|report|экзам|работ|посещ|контрол|проект", re.I)
+    r"\bt?sis\b|homework|test|coursework|presentation|essay|report|экзам|работ|посещ|контрол|проект|^\s*лабораторные\s*:?[ \t]*$", re.I)
 EACH = re.compile(
     r"\b(?:two\s+(?:intermediate\s+)?attestations|(?:intermediate\s+)?attestations\s*"
     r"\(\s*(?:on\s+)?\d{1,2}(?:\s*th|st|nd|rd|[\"”']{1,2})?\s+and\s+"
@@ -260,9 +261,227 @@ def _partial_table(rows, ru):
     return [Fact(f"{category(label, ru)} — {value}{suffix}", (row,)) for row, label, value in known]
 
 
+# Word paragraphs do not imply a table, and arbitrary PDF prose does not
+# imply a grade breakdown. Recognize only these two explicitly marked forms.
+_PARAGRAPH_GRADE_HEADINGS = {
+    "assessment breakdown", "grading breakdown", "распределение баллов",
+}
+_INLINE_GRADE = re.compile(
+    r"^(?:assessment|assessment breakdown|grading breakdown|распределение баллов)"
+    r":[ \t]+(?P<body>[^.\r\n][^\r\n]{0,319})\.$", re.I,
+)
+_INLINE_GRADE_HEAD = re.compile(
+    r"^(?:assessment|assessment breakdown|grading breakdown|распределение баллов):", re.I,
+)
+_GRADE_PARAGRAPH = re.compile(r"paragraph:([1-9]\d{0,5})")
+_GRADE_LOCATOR = re.compile(r"(?:page|paragraph):[1-9]\d{0,5}")
+_PARAGRAPH_PERCENT = re.compile(rf"([^|\r\n]{{2,45}})[ \t]*\|[ \t]*({NUMBER})[ \t]*%")
+_INLINE_PERCENT = re.compile(rf"[ \t]*([^|;\r\n]{{2,45}}?)[ \t]+({NUMBER})[ \t]*%[ \t]*")
+_GRADE_TOTAL_LABELS = {"total", "итого"}
+_GRADE_LABELS = {
+    "lab": "lab", "labs": "lab", "laboratory work": "lab", "лабораторные работы": "lab",
+    "лабораторная работа": "lab", "лабораторные": "lab",
+    "project": "project", "проект": "project",
+    "final exam": "exam", "final examination": "exam", "итоговый экзамен": "exam",
+    "midterm exam": "midterm", "промежуточный экзамен": "midterm",
+    "assignment": "assignment", "assignments": "assignment", "задания": "assignment",
+    "quiz": "quiz", "quizzes": "quiz", "квиз": "quiz", "квизы": "quiz",
+    "attendance": "attendance", "посещение": "attendance",
+    "participation": "participation", "участие": "participation",
+    "map exercise": "map", "field notebook": "notebook", "final review": "review",
+}
+
+
+def _grade_label(text):
+    return re.sub(r"[ \t]+", " ", text.strip()).casefold()
+
+
+def _positive_grade_rows(rows, ru):
+    if not 2 <= len(rows) <= 14:
+        return []
+    labels = [_GRADE_LABELS.get(_grade_label(label)) for _, label, _ in rows]
+    if None in labels or len(set(labels)) != len(labels):
+        return []
+    weights = [numeric(value) for _, _, value in rows]
+    if any(not 0 < value < 100 for value in weights) or sum(weights) != 100:
+        return []
+    return [Fact(f"{category(label, ru)} — {value}%", (evidence,)) for evidence, label, value in rows]
+
+
+_GRADE_CONTEXT = re.compile(
+    r"\b(?:assessment|grading|grades?|marks?|scores?|weight(?:s|ing)?|breakdown|"
+    r"оцен\w*|балл\w*|разбал+\w*)\b", re.I,
+)
+_NONCURRENT_GRADE_CONTEXT = re.compile(
+    r"\b(?:examples?|samples?|obsolete|archived|superseded|historical|hypothetical|"
+    r"former|previous|old|not in force|not current|not valid|not applicable|"
+    r"пример\w*|образец|устарев\w*|архив\w*|прежн\w*|бывш\w*|"
+    r"не действу\w*|не актуальн\w*|недействительн\w*|черновик\w*)\b", re.I,
+)
+_NONCURRENT_STANDALONE = re.compile(
+    r"(?:examples?|samples?|obsolete|archived|superseded|not in force|"
+    r"пример|образец|архив|не действует|устаревшее)\s*[:.]?", re.I,
+)
+
+
+def _adjacent_noncurrent(near, anchor):
+    if len(near.refs) != 1 or len(anchor.refs) != 1:
+        return False
+    if near.refs[0]["document_id"] != anchor.refs[0]["document_id"]:
+        return False
+    first = re.fullmatch(r"(page|paragraph):([1-9]\d{0,5})", near.locator)
+    second = re.fullmatch(r"(page|paragraph):([1-9]\d{0,5})", anchor.locator)
+    if (not first or not second or first[1] != second[1]
+            or abs(int(first[2]) - int(second[2])) > 1):
+        return False
+    text = near.text.strip()
+    return bool(_NONCURRENT_STANDALONE.fullmatch(text) or (
+        _GRADE_CONTEXT.search(text) and _NONCURRENT_GRADE_CONTEXT.search(text)))
+
+
+def _near_noncurrent(rows, start):
+    return ((start > 0 and _adjacent_noncurrent(rows[start - 1], rows[start]))
+            or (start + 1 < len(rows) and _adjacent_noncurrent(rows[start + 1], rows[start])))
+
+
+def _paragraph_grade_weights(blocks, start, ru):
+    heading = blocks[start]
+    head = _GRADE_PARAGRAPH.fullmatch(heading.locator)
+    if not head or len(heading.refs) != 1 or "\n" in heading.text or "\r" in heading.text:
+        return []
+    if _near_noncurrent(blocks, start):
+        return []
+    doc = heading.refs[0]["document_id"]
+    rows = []
+    for offset, block in enumerate(blocks[start + 1:start + 16], 1):
+        adjacent = _GRADE_PARAGRAPH.fullmatch(block.locator)
+        if (not adjacent or int(adjacent[1]) != int(head[1]) + offset or len(block.refs) != 1
+                or block.refs[0]["document_id"] != doc):
+            return []
+        part = _PARAGRAPH_PERCENT.fullmatch(block.text.strip(" \t"))
+        if not part:
+            return []
+        label, value = part.groups()
+        if _grade_label(label) in _GRADE_TOTAL_LABELS:
+            if numeric(value) != 100:
+                return []
+            # A trailing pipe-percentage row before another heading would
+            # leave an ambiguous boundary; never silently omit it.
+            end = start + offset + 1
+            if end < len(blocks):
+                tail = blocks[end]
+                after = _GRADE_PARAGRAPH.fullmatch(tail.locator)
+                if (after and int(after[1]) == int(adjacent[1]) + 1
+                        and tail.refs[0]["document_id"] == doc
+                        and _PARAGRAPH_PERCENT.fullmatch(tail.text.strip(" \t"))):
+                    return []
+                if _adjacent_noncurrent(tail, block):
+                    return []
+            return _positive_grade_rows(rows, ru)
+        rows.append((block, label, value))
+    return []
+
+
+def _inline_grade_weights(row, ru):
+    if len(row.refs) != 1 or not _GRADE_LOCATOR.fullmatch(row.locator):
+        return []
+    line = _INLINE_GRADE.fullmatch(row.text)
+    if not line:
+        return []
+    rows = []
+    offset = line.start("body")
+    for text in line["body"].split(";"):
+        part = _INLINE_PERCENT.fullmatch(text)
+        if not part:
+            return []
+        rows.append((row.excerpt(offset, offset + len(text)), *part.groups()))
+        offset += len(text) + 1
+    return _positive_grade_rows(rows, ru)
+
+
+def _explicit_non_table_weights(blocks, rows, ru):
+    # One declared grading source only, even if a competing declaration
+    # is incomplete, malformed, or disagrees with the first one. Old-only
+    # documents retain the pre-existing behavior if no explicit form is valid.
+    if len({ref["document_id"] for block in blocks for ref in block.refs}) != 1:
+        return [], False
+    candidates = [
+        _paragraph_grade_weights(blocks, idx, ru)
+        for idx, block in enumerate(blocks)
+        if _GRADE_PARAGRAPH.fullmatch(block.locator)
+        and _grade_label(block.text) in _PARAGRAPH_GRADE_HEADINGS
+    ]
+    candidates.extend(
+        [] if _near_noncurrent(rows, idx) else _inline_grade_weights(row, ru)
+        for idx, row in enumerate(rows) if _INLINE_GRADE_HEAD.match(row.text)
+    )
+    if len(candidates) != 1:
+        return [], any(candidates)
+    return candidates[0], False
+
+
+def _grade_signature(facts):
+    """Exact Decimal values, labelled category and unit, never a semantic guess."""
+    result = []
+    for fact in facts:
+        label, sep, value = fact.text.rpartition(" — ")
+        number = re.fullmatch(rf"({NUMBER})\s*(%|points|балл\.)", value)
+        if not sep or not number:
+            return None
+        label = _grade_label(label)
+        result.append((_GRADE_LABELS.get(label, label), number[2], numeric(number[1])))
+    return tuple(sorted(result))
+
+
+def _legacy_complete_candidates(rows, ru):
+    """Compare existing complete grammars; do not change legacy-only selection."""
+    for parser in (_vertical, _columns):
+        facts = parser(rows, ru)
+        if facts:
+            yield facts
+    previous = []
+    for _, group in groupby(rows, _section):
+        section = list(group)
+        # Preserve Word's preceding percent table heading as _vertical does.
+        prefix = previous if (previous and previous[0].locator.startswith("paragraph:")
+                               and section[0].locator.startswith("table:")) else []
+        scope = prefix + section
+        start = 0
+        for idx, row in enumerate(scope):
+            first = row.text.split("|", 1)[0]
+            if not (TOTAL.search(first) or re.search(r"\btotal\b", first, re.I)):
+                continue
+            part = scope[start:idx + 1]
+            start = idx + 1
+            for parser in (_vertical, _columns):
+                facts = parser(part, ru)
+                if facts:
+                    yield facts
+        for parser in (_vertical, _columns):
+            facts = parser(scope[start:], ru)
+            if facts:
+                yield facts
+        # A PDF page can contain more than one contiguous percentage run
+        # without a total. The existing grammar independently defines these.
+        for run in _percentages(scope):
+            facts = _vertical([source for source, _, _ in run], ru)
+            if facts:
+                yield facts
+        previous = section
+
+
 def grades(blocks, ru, *, calculation):
     rows = list(lines(blocks))
-    weights = _vertical(rows, ru) or _columns(rows, ru)
+    legacy = _vertical(rows, ru) or _columns(rows, ru)
+    explicit, ambiguous = _explicit_non_table_weights(blocks, rows, ru)
+    if ambiguous:
+        return [], False
+    if explicit:
+        signature = _grade_signature(explicit)
+        if signature is None or any(_grade_signature(facts) != signature
+                                    for facts in _legacy_complete_candidates(rows, ru)):
+            return [], False
+    weights = legacy or explicit
     formula = _calculation(blocks, ru) if calculation or not weights else None
     if weights or formula:
         return ([formula] if formula else []) + weights, bool(weights)

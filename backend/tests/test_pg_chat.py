@@ -1,4 +1,4 @@
-"""Offline chat checks. The integration test uses an isolated, migrated Unix-socket cluster."""
+"""Offline chat checks with a disposable migrated native PostgreSQL cluster."""
 import os
 from uuid import uuid4
 
@@ -28,7 +28,54 @@ def synthetic_chat_cluster(monkeypatch):
 
     if os.environ.get("SMARTCAMPUS_CHAT_TEST") != "1":
         pytest.skip("set SMARTCAMPUS_CHAT_TEST=1 with local PostgreSQL 16")
-    script = Path(__file__).resolve().parents[2] / "tools/closed_stage/stage.py"
+    root = Path(__file__).resolve().parents[2]
+    script = root / "tools/closed_stage/stage.py"
+    if os.getenv("SMARTCAMPUS_TEST_TCP_LOOPBACK") == "1":
+        # Some isolated Dot hosts forbid AF_UNIX. Keep the exact fixture SQL
+        # and API role, but connect only to a fresh private loopback server
+        # with SCRAM and a random disposable password (no inherited DSN).
+        import psycopg
+        from psycopg import sql
+        from psycopg.conninfo import make_conninfo
+        import secrets
+        import socket
+        pg=Path(os.environ["SMARTCAMPUS_LOCAL_POSTGRES_BIN"]).resolve(strict=True)
+        closed=root/"tools/closed_stage"
+        database=root/"database/supabase"
+        with tempfile.TemporaryDirectory(prefix="sc-chat-loopback.",dir="/tmp") as scratch:
+            home=Path(scratch);data=home/"cluster";pw=home/"pw"
+            password=secrets.token_hex(32)
+            pw.write_text(password+"\n");pw.chmod(0o600)
+            env={"PATH":"/usr/bin:/bin","LC_ALL":"C","HOME":scratch}
+            def run(tool,*args):
+                subprocess.run([pg/tool,*map(str,args)],env=env,check=True,stdout=subprocess.DEVNULL)
+            run("initdb","-D",data,"-U","postgres","-E","UTF8","--locale=C",
+                "--auth-local=reject","--auth-host=scram-sha-256","--pwfile",pw)
+            pw.unlink()
+            with socket.socket(socket.AF_INET,socket.SOCK_STREAM) as sock:
+                sock.bind(("127.0.0.1",0));port=sock.getsockname()[1]
+            run("pg_ctl","-D",data,"-l",home/"postgres.log","-o",f"-h 127.0.0.1 -k '' -p {port}","-w","start")
+            dsn=make_conninfo(host="127.0.0.1",hostaddr="127.0.0.1",port=port,user="postgres",
+                              dbname="smartcampus",password=password,sslmode="disable",connect_timeout=5)
+            try:
+                with psycopg.connect(dsn,dbname="postgres",autocommit=True) as db:
+                    assert db.execute("select host(inet_server_addr())").fetchone()==("127.0.0.1",)
+                    assert db.execute("show listen_addresses").fetchone()==("127.0.0.1",)
+                    assert Path(db.execute("show data_directory").fetchone()[0]).resolve()==data.resolve()
+                    db.execute("CREATE DATABASE smartcampus")
+                with psycopg.connect(dsn,autocommit=True) as db:
+                    for path in (closed/"bootstrap.sql",*sorted((database/"migrations").glob("*.sql")),
+                                 closed/"accounts.sql",closed/"release.sql",database/"operations/preview_api.sql",
+                                 database/"operations/profile_api.sql",closed/"server_login.sql"):
+                        db.execute(path.read_text())
+                    # Same NOINHERIT fixture login as Unix mode, only a
+                    # temporary SCRAM password for the test transport.
+                    db.execute(sql.SQL("ALTER ROLE sc_preview_login PASSWORD {}").format(sql.Literal(password)))
+                    assert db.execute("select rolcanlogin,rolsuper,rolinherit from pg_roles where rolname='sc_preview_login'").fetchone()==(True,False,False)
+                yield dsn
+            finally:
+                run("pg_ctl","-D",data,"-m","immediate","-w","stop")
+        return
     with tempfile.TemporaryDirectory(prefix="sc-chat.", dir="/tmp") as home:
         monkeypatch.setenv("HOME", str(Path(home).resolve()))
         def stage(action):
@@ -88,16 +135,113 @@ def test_chat_roundtrip(monkeypatch, synthetic_chat_cluster):
     path = f"/courses/{course}"
     thread = post(path + "/threads").json()["data"]["id"]
     endpoint = f"/threads/{thread}/messages"
-    question, key = {"question": "When is the quiz?"}, str(uuid4())
+    # Contains letters, so a differently cased UUID can exercise the exact
+    # legacy text-equality rule deterministically.
+    question, key = {"question": "When is the quiz?"}, "2f70ebde-4fc3-43c7-af4d-b804b0ebbb4f"
     first = post(endpoint, question, key)
     assert first.status_code == 200, first.text
     result = first.json()["data"]
     assert result["kind"] == "grounded"
     assert post(endpoint, question, key).json()["data"] == result
     assert post(endpoint, {"question": "different"}, key).status_code == 409
+    empty = post(path + "/threads").json()["data"]["id"]
+    listing = client.get(path + "/threads").json()["data"]["items"]
+    latest, unused = sorted(listing, key=lambda row: row["activity_rank"])
+    assert latest["id"] == thread and latest["preview"] == question["question"]
+    assert unused["id"] == empty and unused["preview"] is None
     history = client.get(endpoint).json()["data"]["items"]
     assert [item["role"] for item in history] == ["user", "assistant"]
     assert history[-1] == result
+    check = {"Idempotency-Key": key}
+    # Count actual route-level SQL statements (the unchanged auth/consent
+    # transaction setup is deliberately outside this proxy). The capability
+    # check and optional receipt now share the selected-message query.
+    from contextlib import contextmanager
+    statements = []
+    revoke_after_selection = [False]
+    transaction = pg_chat.transaction
+    class CountingDB:
+        def __init__(self, connection):
+            self.connection = connection
+        def execute(self, sql, params=None):
+            statements.append((sql, params))
+            result = self.connection.execute(sql, params)
+            if revoke_after_selection[0] and "WITH selected AS" in sql:
+                revoke_after_selection[0] = False
+                # A second local administrator connection revokes between
+                # this page's capability snapshot and its metadata query.
+                with psycopg.connect(dsn) as owner_db:
+                    owner_db.execute("SET LOCAL lock_timeout='2s'")
+                    owner_db.execute("""REVOKE SELECT ON smartcampus_private.assistant_message_metadata
+                                     FROM smartcampus_workspace_api""")
+            return result
+
+    @contextmanager
+    def counted(*args, **kwargs):
+        with transaction(*args, **kwargs) as db:
+            yield CountingDB(db)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(pg_chat, "transaction", counted)
+        def counted_page(url, headers, expected_queries, receipt_sql=False):
+            statements.clear()
+            outcome = client.get(url, headers=headers)
+            assert outcome.status_code == 200, outcome.text
+            assert len(statements) == expected_queries
+            selected = statements[1][0]
+            assert "has_table_privilege" in selected
+            assert ("r.operation_id=%s" in selected) == receipt_sql
+            assert "operation_id::text=%s" not in selected
+            if receipt_sql:
+                from uuid import UUID
+                assert statements[1][1][-2:] == (actor, UUID(key))
+            return outcome.json()["data"]
+
+        # This initial ordinary-only fixture deliberately has no additive
+        # assistant metadata SELECT grant. Do not perform a metadata query.
+        assert counted_page(endpoint, {}, 2)["items"] == history
+        assert counted_page(endpoint, check, 2, True)["acknowledged_id"] == result["id"]
+        with psycopg.connect(dsn) as db:
+            db.execute("SELECT smartcampus_private.configure_assistant_history_grants()")
+        # A fresh page must see the newly installed grant without a cache.
+        assert counted_page(endpoint, {}, 3)["items"] == history
+        assert counted_page(endpoint, check, 3, True)["acknowledged_id"] == result["id"]
+        first_page = counted_page(endpoint + "?limit=1", check, 2, True)
+        assert "acknowledged_id" not in first_page
+        assert first_page["items"] == history[:1] and first_page["next_cursor"]
+        second_page = counted_page(endpoint + "?limit=1&cursor=" + first_page["next_cursor"], check, 3, True)
+        assert second_page == {"items": history[1:], "next_cursor": None, "acknowledged_id": result["id"]}
+        assert "acknowledged_id" not in counted_page(f"/threads/{empty}/messages", check, 2, True)
+        for invalid_key in (key.upper(), key.replace("-", ""), "{"+key+"}", "invalid", "x' OR TRUE --"):
+            page = counted_page(endpoint, {"Idempotency-Key": invalid_key}, 3)
+            assert page["items"] == history and "acknowledged_id" not in page
+        # A concurrent ACL revoke is still a database-enforced failure,
+        # never an unguarded metadata disclosure or successful stale response.
+        revoke_after_selection[0] = True
+        denied = client.get(endpoint, headers=check)
+        assert not revoke_after_selection[0] and denied.status_code == 403
+        assert "data" not in denied.json()
+        # Readback after revoke uses the ordinary rollback-safe envelope.
+        assert counted_page(endpoint, check, 2, True)["acknowledged_id"] == result["id"]
+
+    # This is the disposable fixture's actual PostgreSQL planner, not a
+    # production EXPLAIN. Disable seq scans only in this transaction to make
+    # the distinction deterministic even on the tiny test table.
+    from uuid import UUID
+    with psycopg.connect(dsn) as db:
+        db.execute("SET LOCAL enable_seqscan=off")
+        def index_conditions(plan):
+            return ([plan["Index Cond"]] if "Index Cond" in plan else []) + [
+                condition for child in plan.get("Plans", []) for condition in index_conditions(child)]
+        old = db.execute("""EXPLAIN (FORMAT JSON, COSTS OFF)
+            SELECT result->>'id' FROM smartcampus_private.workspace_requests
+            WHERE owner_key=%s AND operation_id::text=%s""", (owner, key)).fetchone()[0][0]["Plan"]
+        new = db.execute("""EXPLAIN (FORMAT JSON, COSTS OFF)
+            SELECT result->>'id' FROM smartcampus_private.workspace_requests
+            WHERE owner_key=%s AND operation_id=%s""", (owner, UUID(key))).fetchone()[0][0]["Plan"]
+        assert any("owner_key" in condition for condition in index_conditions(old))
+        assert all("operation_id" not in condition for condition in index_conditions(old))
+        assert any("owner_key" in condition and "operation_id" in condition for condition in index_conditions(new))
     source = f"/documents/{document}/source?chunk_id="
     full = client.get(source + chunk).json()["data"]
     assert full["quote"] == "Quiz due 2027-01-10. Week 3"
@@ -106,7 +250,7 @@ def test_chat_roundtrip(monkeypatch, synthetic_chat_cluster):
     assert citation["quote"] in full["quote"]
     assert client.get(source + str(uuid4())).status_code == 404
     actor = other
-    for url in (endpoint, source + chunk, path + "/candidates"):
+    for url in (endpoint, source + chunk, path + "/candidates", path + "/threads"):
         assert client.get(url).status_code == 404
     actor = owner
     explicit, vague = client.get(path + "/candidates").json()["data"]["items"]

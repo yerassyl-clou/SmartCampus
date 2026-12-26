@@ -415,9 +415,8 @@ def course_count(db, actor):
 def pg_courses(request: Request, cursor: UUID | None = None, limit: int = Query(20, ge=1, le=50),
                actor=Depends(require_actor)):
     with pg.transaction(actor) as db:
-        rows = db.execute(pg.COURSES + " AND c.id>%s ORDER BY c.id LIMIT %s",
-                          (actor, cursor or UUID(int=0), limit + 1)).fetchall()
-        return response(request, {**page(rows, limit), "owned_count": course_count(db, actor),
+        rows, owned_count = pg.course_page(db, actor, cursor or UUID(int=0), limit)
+        return response(request, {**page(rows, limit), "owned_count": owned_count,
                                   "course_limit": 10})
 
 
@@ -521,31 +520,27 @@ def pg_delete_account(body: AccountDeletion, request: Request, key: Key, actor=D
     if not pg.cleanup_enabled():
         raise HTTPException(503, "cleanup_unavailable")
 
-    with pg.transaction(actor, consent=True) as db:
-        # The profile lock serializes workspace mutations. All preflight reads
-        # must precede request_cleanup, which revokes consent and visibility.
-        if not pg.may_delete_account(db):
-            raise HTTPException(403, "student_required")
-        if db.execute("""
-            SELECT 1 FROM public.upload_intents i
-            WHERE i.owner_key=%s AND NOT EXISTS (
-                SELECT FROM smartcampus_private.text_uploads t WHERE t.intent_id=i.id)
-            UNION ALL
-            SELECT 1 FROM public.documents d
-            WHERE d.owner_key=%s AND d.source_key IS NOT NULL AND NOT EXISTS (
-                SELECT 1 FROM public.upload_intents i
-                JOIN smartcampus_private.text_uploads t ON t.intent_id=i.id
-                WHERE i.owner_key=d.owner_key AND i.document_id=d.id
-                  AND i.bucket_id=d.source_bucket AND i.object_key=d.source_key)
-            LIMIT 1
-        """, (actor, actor)).fetchone() is not None:
+    # A verified owner need not renew processing consent to erase their data.
+    # All security/eligibility, Storage, session and accounting checks now
+    # happen under the native actor lock, before the irreversible tombstone.
+    from psycopg import Error as PgError
+    with pg.transaction(actor, consent=False) as db:
+        if not pg.cleanup_ready(db):
             raise HTTPException(503, "cleanup_unavailable")
-        if db.execute("""
-            SELECT 1 FROM smartcampus_private.workspace_requests
-            WHERE owner_key=%s AND operation_id=%s
-        """, (actor, key)).fetchone():
-            raise HTTPException(409, "idempotency_conflict")
-        row = db.execute("""
-            SELECT job_id FROM public.request_cleanup('account',%s,%s)
-        """, (actor, key)).fetchone()
+        try:
+            row = db.execute("""SELECT job_id FROM public.request_cleanup('account',%s,%s)""",
+                             (actor, key)).fetchone()
+        except PgError as exc:
+            # Fixed outward codes only; don't leak owner, Storage path or SQL.
+            codes = {
+                ("42501", "student_required"): (403, "student_required"),
+                ("42501", "reauthentication_required"): (403, "reauthentication_required"),
+                ("P0001", "account_cleanup_busy"): (409, "account_cleanup_busy"),
+                ("P0001", "cleanup_unavailable"): (503, "cleanup_unavailable"),
+                ("23505", "idempotency_conflict"): (409, "idempotency_conflict"),
+            }
+            matched = codes.get((exc.sqlstate, exc.diag.message_primary))
+            if matched:
+                raise HTTPException(*matched) from None
+            raise
         return response(request, {"status": "pending", "receipt_id": str(row["job_id"])})

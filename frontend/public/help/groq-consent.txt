@@ -1,0 +1,1 @@
+To withdraw Groq consent, open Groq privacy in ordinary course chat and choose Withdraw Groq consent.

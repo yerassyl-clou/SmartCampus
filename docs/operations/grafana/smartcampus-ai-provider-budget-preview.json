@@ -1,0 +1,282 @@
+{
+  "__inputs": [
+    {
+      "name": "DS_SMARTCAMPUS_PREVIEW_PG",
+      "label": "Isolated SmartCampus Preview PostgreSQL",
+      "description": "Budget view-only login to the verified Preview database. Do not select SmartCampus Production.",
+      "type": "datasource",
+      "pluginId": "grafana-postgresql-datasource",
+      "pluginName": "PostgreSQL"
+    }
+  ],
+  "annotations": {
+    "list": []
+  },
+  "editable": false,
+  "graphTooltip": 0,
+  "schemaVersion": 39,
+  "style": "dark",
+  "tags": [
+    "SmartCampus",
+    "preview",
+    "private",
+    "provider-budgets"
+  ],
+  "title": "SmartCampus — AI provider budgets (isolated Preview)",
+  "uid": "smartcampus-ai-provider-budget-preview",
+  "description": "Private, Preview-only technical metrics. Provider evidence and application admission are separate. Missing or stale values are unknown.",
+  "version": 1,
+  "timezone": "utc",
+  "refresh": "5m",
+  "time": {
+    "from": "now-24h",
+    "to": "now"
+  },
+  "panels": [
+    {
+      "id": 1,
+      "type": "text",
+      "title": "Read this first",
+      "gridPos": {
+        "x": 0,
+        "y": 0,
+        "w": 24,
+        "h": 4
+      },
+      "options": {
+        "mode": "markdown",
+        "content": "**ISOLATED PREVIEW — no student or production usage in this dashboard.** Local reserves are not provider billing. `Unknown` is neither zero nor full quota; a paid hard stop and fresh evidence are required to display headroom. Account quotas may be shared with other applications. Ordinary chat and Full Syllabus Assistant are distinct lanes."
+      }
+    },
+    {
+      "id": 2,
+      "type": "table",
+      "title": "Quota evidence by provider and scope",
+      "description": "RPD/RPM/TPM/TPD, neurons, grant tokens and concurrency use separate units/windows. Values are shown only when evidence is current. UTC timestamps. These are reporting receipts, not configuration.",
+      "gridPos": {
+        "x": 0,
+        "y": 4,
+        "w": 24,
+        "h": 12
+      },
+      "datasource": {
+        "type": "grafana-postgresql-datasource",
+        "uid": "${DS_SMARTCAMPUS_PREVIEW_PG}"
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "grafana-postgresql-datasource",
+            "uid": "${DS_SMARTCAMPUS_PREVIEW_PG}"
+          },
+          "editorMode": "code",
+          "format": "table",
+          "rawQuery": true,
+          "rawSql": "SELECT provider, scope, dimension, evidence, limit_units, reported_window_debit, remaining_units,\n            observed_at, window_start, window_end\n     FROM sc_provider_budget_preview.limit_status\n     ORDER BY provider,scope,dimension"
+        }
+      ],
+      "options": {
+        "showHeader": true,
+        "cellHeight": "sm"
+      },
+      "fieldConfig": {
+        "defaults": {
+          "noValue": "Unknown",
+          "custom": {
+            "align": "auto",
+            "cellOptions": {
+              "type": "auto"
+            },
+            "inspect": false
+          }
+        },
+        "overrides": []
+      }
+    },
+    {
+      "id": 3,
+      "type": "table",
+      "title": "Full Syllabus Assistant — local reservations",
+      "description": "Application-only ceilings and held units on the installed Preview policy; separate from provider account evidence. Gray headroom when the route is off. An open route is not a release decision.",
+      "gridPos": {
+        "x": 0,
+        "y": 16,
+        "w": 24,
+        "h": 8
+      },
+      "datasource": {
+        "type": "grafana-postgresql-datasource",
+        "uid": "${DS_SMARTCAMPUS_PREVIEW_PG}"
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "grafana-postgresql-datasource",
+            "uid": "${DS_SMARTCAMPUS_PREVIEW_PG}"
+          },
+          "editorMode": "code",
+          "format": "table",
+          "rawQuery": true,
+          "rawSql": "SELECT provider, dimension, local_cap, held_units, local_headroom,evidence,first_bucket\n    FROM sc_provider_budget_preview.assistant_local_brakes\n    ORDER BY provider,dimension"
+        }
+      ],
+      "options": {
+        "showHeader": true,
+        "cellHeight": "sm"
+      },
+      "fieldConfig": {
+        "defaults": {
+          "noValue": "Unknown",
+          "custom": {
+            "align": "auto",
+            "cellOptions": {
+              "type": "auto"
+            },
+            "inspect": false
+          }
+        },
+        "overrides": []
+      }
+    },
+    {
+      "id": 4,
+      "type": "table",
+      "title": "Recorded application dispatches — trailing 24 hours",
+      "description": "From the local ledgers: recorded send markers, not proof of external delivery. Token columns only include known usage, not uncertain reserved tokens. Lower-bound Assistant 429 counts omit generic or interrupted responses; ordinary exact 429 is unknown in the legacy ledger.",
+      "gridPos": {
+        "x": 0,
+        "y": 24,
+        "w": 24,
+        "h": 8
+      },
+      "datasource": {
+        "type": "grafana-postgresql-datasource",
+        "uid": "${DS_SMARTCAMPUS_PREVIEW_PG}"
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "grafana-postgresql-datasource",
+            "uid": "${DS_SMARTCAMPUS_PREVIEW_PG}"
+          },
+          "editorMode": "code",
+          "format": "table",
+          "rawQuery": true,
+          "rawSql": "SELECT provider,lane,marked_dispatches,recorded_success,unknown_usage,known_input,known_output,\n           known_total,known_429_minimum,provider_billing_guard_rejects,sampled_at\n    FROM sc_provider_budget_preview.dispatch_24h\n    ORDER BY provider,lane"
+        }
+      ],
+      "options": {
+        "showHeader": true,
+        "cellHeight": "sm"
+      },
+      "fieldConfig": {
+        "defaults": {
+          "noValue": "Unknown",
+          "custom": {
+            "align": "auto",
+            "cellOptions": {
+              "type": "auto"
+            },
+            "inspect": false
+          }
+        },
+        "overrides": []
+      }
+    },
+    {
+      "id": 5,
+      "type": "table",
+      "title": "Exact upstream HTTP 429 — previous 24 closed UTC hours",
+      "description": "Requires a confirmed complete telemetry row for each hour, including zeros. Local throttles are not counted. Missing coverage is unknown.",
+      "gridPos": {
+        "x": 0,
+        "y": 32,
+        "w": 24,
+        "h": 9
+      },
+      "datasource": {
+        "type": "grafana-postgresql-datasource",
+        "uid": "${DS_SMARTCAMPUS_PREVIEW_PG}"
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "grafana-postgresql-datasource",
+            "uid": "${DS_SMARTCAMPUS_PREVIEW_PG}"
+          },
+          "editorMode": "code",
+          "format": "table",
+          "rawQuery": true,
+          "rawSql": "SELECT provider,lane,covered_hours,exact_http_429,window_start,window_end\n    FROM sc_provider_budget_preview.upstream_429\n    ORDER BY provider,lane"
+        }
+      ],
+      "options": {
+        "showHeader": true,
+        "cellHeight": "sm"
+      },
+      "fieldConfig": {
+        "defaults": {
+          "noValue": "Unknown",
+          "custom": {
+            "align": "auto",
+            "cellOptions": {
+              "type": "auto"
+            },
+            "inspect": false
+          }
+        },
+        "overrides": []
+      }
+    },
+    {
+      "id": 6,
+      "type": "table",
+      "title": "Recorded local Assistant throttles — trailing 24 hours",
+      "description": "Only explicit durable pre-send terminal reasons; no provider attribution or claim of complete HTTP 429 coverage. Older and ordinary local denials are not fully recorded here.",
+      "gridPos": {
+        "x": 0,
+        "y": 41,
+        "w": 24,
+        "h": 6
+      },
+      "datasource": {
+        "type": "grafana-postgresql-datasource",
+        "uid": "${DS_SMARTCAMPUS_PREVIEW_PG}"
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "grafana-postgresql-datasource",
+            "uid": "${DS_SMARTCAMPUS_PREVIEW_PG}"
+          },
+          "editorMode": "code",
+          "format": "table",
+          "rawQuery": true,
+          "rawSql": "SELECT lane,reason,recorded_local_throttles,sampled_at\n     FROM sc_provider_budget_preview.assistant_local_throttles_24h\n     ORDER BY reason"
+        }
+      ],
+      "options": {
+        "showHeader": true,
+        "cellHeight": "sm"
+      },
+      "fieldConfig": {
+        "defaults": {
+          "noValue": "Unknown",
+          "custom": {
+            "align": "auto",
+            "cellOptions": {
+              "type": "auto"
+            },
+            "inspect": false
+          }
+        },
+        "overrides": []
+      }
+    }
+  ]
+}

@@ -4,7 +4,7 @@ on:
   # PR jobs validate GitHub's proposed merge. Repeat the same gates on
   # the actual commit used by Preview and, after approval, production.
   push:
-    branches: [main, 'integration/smartcampus-release-candidate']
+    branches: [main, 'integration/smartcampus-release-candidate', 'feature/full-syllabus-assistant', 'integration/smartcampus-course-ai-v2', 'integration/smartcampus-assistant-multi-v1', 'integration/smartcampus-assistant-phase2', 'integration/smartcampus-assistant-reliability', 'integration/smartcampus-assistant-local-recovery']
   pull_request:
     branches: [main, 'codex/final-*', 'integration/**', 'rc/**']
 
@@ -39,7 +39,7 @@ jobs:
   frontend:
     name: ${{ github.event_name == 'push' && 'Commit - Frontend build' || 'Frontend build' }}
     runs-on: ubuntu-latest
-    timeout-minutes: 10
+    timeout-minutes: 15
     defaults:
       run:
         working-directory: frontend
@@ -58,14 +58,55 @@ jobs:
       - run: npm test
       - run: node --test http-tests/*.test.mjs
       - run: npx playwright test -c playwright.workspace.config.js
+      - name: Verify AI and privacy consent center (local fixtures only)
+        run: npx playwright test -c playwright.ai-privacy.config.js
+      - name: Verify protected Groq and AxForge canary browser flows
+        if: github.ref == 'refs/heads/integration/smartcampus-assistant-phase2' || github.head_ref == 'integration/smartcampus-assistant-phase2' || github.ref == 'refs/heads/integration/smartcampus-assistant-reliability' || github.head_ref == 'integration/smartcampus-assistant-reliability'
+        run: |
+          npx playwright test -c playwright.protected-groq.config.js
+          npx playwright test -c playwright.protected-axforge.config.js
+      - name: Verify dormant public AxForge panel (local fixtures only)
+        if: github.ref == 'refs/heads/main' || github.ref == 'refs/heads/integration/smartcampus-assistant-phase2' || github.head_ref == 'integration/smartcampus-assistant-phase2' || github.ref == 'refs/heads/integration/smartcampus-assistant-reliability' || github.head_ref == 'integration/smartcampus-assistant-reliability'
+        run: |
+          node http-tests/axforge-public-panel.browser.mjs
+          node http-tests/axforge-public-panel.browser.mjs --bounded
+          node http-tests/axforge-public-panel.browser.mjs --local-invalid
+          node http-tests/axforge-public-panel.browser.mjs --local-cancelled
+      - name: Verify Gemini readiness and prewire local-only fallback (synthetic)
+        run: npx playwright test -c playwright.gemini-readiness.config.js
       - run: npx playwright test -c http-tests/playwright.documents.config.js
       - name: Check native file chooser across session revalidation
         run: npx playwright test -c http-tests/playwright.mobile-upload.config.js --project='Android Chromium (emulated)' --project='Desktop Chromium'
 
+  assistant-ui:
+    name: ${{ github.event_name == 'push' && 'Commit - Assistant UI safety and budget' || 'Assistant UI safety and budget' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    defaults:
+      run:
+        working-directory: frontend
+    steps:
+      - uses: actions/checkout@v4
+      - name: Verify checked-out revision
+        run: test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: npm
+          cache-dependency-path: frontend/package-lock.json
+      - run: npm ci
+      - run: npx playwright install --with-deps chromium
+      - name: Verify Auto turn and pending UI (synthetic)
+        run: npx playwright test -c playwright.auto-turns.config.js
+      - name: Verify usage freshness and truthful percentage (synthetic)
+        run: npx playwright test -c playwright.privacy-ai-budget.config.js
+      - name: Verify recovered PDF local lookup (synthetic)
+        run: npx playwright test -c playwright.partial-ocr.config.js
+
   closed-stage:
     name: ${{ github.event_name == 'push' && 'Commit - Synthetic workspace on loopback' || 'Synthetic workspace on loopback' }}
     runs-on: ubuntu-24.04
-    timeout-minutes: 12
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@v4
       - name: Verify checked-out revision
@@ -86,9 +127,324 @@ jobs:
           .venv/bin/python tools/closed_stage/compatibility.py
           SMARTCAMPUS_CHAT_TEST=1 SMARTCAMPUS_POSTGRES_TEST=1 .venv/bin/python -m pytest -q \
             backend/tests/test_pg_chat.py backend/tests/test_groq_chat.py backend/tests/test_text_uploads.py backend/tests/test_account_control.py
+      - name: Verify all partial OCR search and scope cases on native PostgreSQL (no skips)
+        env:
+          SMARTCAMPUS_POSTGRES_TEST: '1'
+          PYTHON_DOTENV_DISABLED: '1'
+          OPENAI_API_KEY: ''
+          GROQ_API_KEY: ''
+        run: |
+          test -x "$(pg_config --bindir)/initdb"
+          export PATH="$(pg_config --bindir):$PATH"
+          report="$(mktemp "$RUNNER_TEMP/partial-ocr-search.XXXXXX")"
+          trap 'rm -f "$report"' EXIT
+          .venv/bin/python -B -m pytest -q --junitxml="$report" backend/tests/test_partial_pdf_search.py
+          .venv/bin/python -B - "$report" <<'PYTHON'
+          import sys
+          from xml.etree import ElementTree
+
+          required = {
+              "test_native_partial_pdf_search_and_citation_owner_lifecycle",
+              "test_native_partial_identity_and_persistent_scope_hold",
+              "test_qualifier_persists_across_multiple_retained_chunks",
+              "test_partial_exact_selected_unicode_code_title_not_fuzzy",
+              *(f"test_partial_identity_and_persistent_scope[{name}]" for name in (
+                  "bare_competing_code", "distant_example", "example_across_missing_page",
+                  "cyrillic_competing_code", "lowercase_cyrillic_code", "kazakh_competing_code",
+                  "labeled_foreign_syllabus", "labeled_foreign_code_title", "labeled_cyrillic_syllabus",
+                  "wrong_current_root", "ambiguous_initialism_root", "split_code_across_gap",
+                  "reference_only_across_missing_page", "current_marker_cannot_cross_gap",
+                  "plural_examples_across_gap", "plural_samples_across_gap", "for_reference_across_gap",
+                  "reference_material_across_gap", "historical_syllabus_across_gap", "prerequisites_across_gap",
+                  "previous_courses_across_gap", "ru_samples_across_gap", "ru_previous_course_across_gap",
+                  "kk_examples_across_gap", "kk_samples_across_gap", "kk_previous_course_across_gap",
+                  "prerequisites_none_across_gap", "positive_same_page_current_title", "positive_current_root_after_gap",
+                  "positive_labeled_same_code_title", "positive_current_labeled_syllabus", "positive_unqualified_gap")),
+          }
+          cases = ElementTree.parse(sys.argv[1]).findall(".//testcase")
+          names = {case.attrib.get("name") for case in cases}
+          if (len(cases) != 71 or len(names) != 71 or not required <= names
+              or any(case.find(result) is not None for case in cases
+                     for result in ("skipped", "error", "failure"))):
+              raise SystemExit("All 71 partial OCR tests, including both native endpoint cases and HOLD regressions, must execute/pass without skips.")
+          print("Verified 71/71 executed partial OCR cases, no skips; both native endpoint cases present.")
+          PYTHON
+      - name: Verify local recovery on native PostgreSQL without provider traffic
+        if: github.ref == 'refs/heads/main' || github.ref == 'refs/heads/integration/smartcampus-assistant-local-recovery' || github.head_ref == 'integration/smartcampus-assistant-local-recovery' || github.ref == 'refs/heads/integration/smartcampus-assistant-phase2' || github.head_ref == 'integration/smartcampus-assistant-phase2' || github.ref == 'refs/heads/integration/smartcampus-assistant-reliability' || github.head_ref == 'integration/smartcampus-assistant-reliability'
+        env:
+          SMARTCAMPUS_CHAT_TEST: '1'
+          PYTHON_DOTENV_DISABLED: '1'
+          OPENAI_API_KEY: ''
+          GROQ_API_KEY: ''
+        run: |
+          test -x "$(pg_config --bindir)/initdb"
+          export PATH="$(pg_config --bindir):$PATH"
+          report="$(mktemp "$RUNNER_TEMP/assistant-local-recovery.XXXXXX")"
+          trap 'rm -f "$report"' EXIT
+          .venv/bin/python -B -m pytest -q --junitxml="$report" \
+            backend/tests/test_assistant_publish_pg.py::test_real_pg_success_atomic_rollback_and_duplicate \
+            backend/tests/test_assistant_preview_local_recovery.py::test_native_signed_preview_faults
+          .venv/bin/python -B - "$report" <<'PYTHON'
+          import sys
+          from xml.etree import ElementTree
+
+          names = {f"test_real_pg_success_atomic_rollback_and_duplicate[{name}]"
+                   for name in ("grounded", "partial", "uncertain", "invalid_output")}
+          names.add("test_native_signed_preview_faults")
+          cases = ElementTree.parse(sys.argv[1]).findall(".//testcase")
+          if (len(cases) != 5 or {case.attrib.get("name") for case in cases} != names
+                  or any(case.find(result) is not None for case in cases
+                         for result in ("skipped", "error", "failure"))):
+              raise SystemExit("All five named native PostgreSQL cases must actually pass (no skips).")
+          print("Verified 5/5 executed native PostgreSQL cases with no skips.")
+          PYTHON
+      - name: Verify local syllabus grading, source isolation and cross-locale evidence (no provider)
+        env:
+          SMARTCAMPUS_CHAT_TEST: '1'
+          SMARTCAMPUS_TEST_TCP_LOOPBACK: '0'
+          PYTHON_DOTENV_DISABLED: '1'
+          SMARTCAMPUS_RELEASE_MODE: fixture
+          OPENAI_API_KEY: ''
+          GROQ_API_KEY: ''
+          CLOUDFLARE_API_TOKEN: ''
+          AXFORGE_API_KEY: ''
+          GEMINI_API_KEY: ''
+        run: |
+          set -euo pipefail
+          unset SMARTCAMPUS_DATABASE_URL DATABASE_URL SUPABASE_DB_URL PGHOST PGHOSTADDR PGSERVICE PGDATABASE PGPORT PGUSER PGPASSWORD
+          export PATH="$(pg_config --bindir):$PATH"
+          report="$(mktemp "$RUNNER_TEMP/sc-local-quality.XXXXXX")"
+          trap 'rm -f "$report"' EXIT
+          .venv/bin/python -B -m pytest -q --junitxml="$report" \
+            backend/tests/test_d4_prereq_grade.py backend/tests/test_general_question_excerpt.py \
+            backend/tests/test_p0_prototype_followups.py \
+            backend/tests/test_auto_broad_deadline.py backend/tests/test_assistant_local_broad_deadline.py \
+            backend/tests/test_auto_final_exam_schedule.py \
+            backend/tests/test_s16_grade_safety.py \
+            backend/tests/test_p0_grade_role_regression.py \
+            backend/tests/test_neutral_assessment_scope.py \
+            backend/tests/test_bounded_grade_prefix.py backend/tests/test_kk_native_pdf_grade.py \
+            'backend/tests/test_auto_compose.py::test_native_compose_ambiguous_source_never_resolves_sender[foreign_appendix]' \
+            'backend/tests/test_auto_compose.py::test_native_positive_scope_foreign_heading_zero_child_and_no_foreign_claim[mixed-False]' \
+            'backend/tests/test_auto_compose.py::test_native_positive_scope_foreign_heading_zero_child_and_no_foreign_claim[mixed-True]' \
+            'backend/tests/test_auto_compose.py::test_native_positive_scope_foreign_heading_zero_child_and_no_foreign_claim[mixed_missing_deliverable-False]' \
+            'backend/tests/test_auto_compose.py::test_native_positive_scope_foreign_heading_zero_child_and_no_foreign_claim[mixed_missing_deliverable-True]' \
+            backend/tests/test_auto_local_course_objective.py
+          .venv/bin/python -B - "$report" <<'PYTHON'
+          import sys
+          from xml.etree import ElementTree
+          cases = ElementTree.parse(sys.argv[1]).findall(".//testcase")
+          required = {
+              "test_fictional_ingested_equivalence_returns_all_explicit_weights_and_course_overview": 6,
+              "test_isolated_native_auto_preserves_history_replay_and_zero_provider_attempts": 3,
+              "test_native_reported_f1_exact_english_question_completes_local": 3,
+              "test_native_final_grade_requires_course_level_scope": 40,
+              "test_native_incomplete_grade_is_honest_local_with_exact_rows_and_no_send": 3,
+              "test_native_two_verified_students_cannot_select_or_read_foreign_document": 1,
+              "test_reported_question_real_docx_extraction_and_literal_citation": 9,
+              "test_native_auto_local_zero_exact_source_history_and_replay": 3,
+              "test_native_accounted_invalid_origin_recovers_exact_local_once": 1,
+              "test_native_prototype_extended_fictional_standalone": 6,
+              "test_native_prototype_followup_after_grading_same_thread": 3,
+              "test_native_original_f1_without_prototype_facts_never_invents": 3,
+              "test_native_date_only_or_unzoned_clock_does_not_infer": 2,
+              "test_native_named_deadline_denies_wrong_unresolved_foreign_or_competing_targets": 16,
+              "test_native_qualitative_scope_does_not_reopen_foreign_prerequisite_or_invent_method": 7,
+              "test_native_reference_section_is_persistent": 48,
+              "test_native_reference_boundary_across_layouts": 26,
+              "test_native_current_reference_boundary_controls": 6,
+              "test_native_inline_reference_section": 2,
+              "test_native_reference_miss_never_admits_consented_cf": 6,
+              "test_native_long_split_reference_label": 1,
+              "test_native_past_semester_exact_consented_hold": 24,
+              "test_native_semantic_past_epoch_scope_across_layout": 90,
+              "test_native_epoch_ordinary_teaching_prose_not_a_boundary": 18,
+              "test_native_epoch_current_fact_before_later_prior_section": 2,
+              "test_native_stale_derived_scope_consented_hold": 24,
+              "test_native_current_deadline_before_for_reference": 3,
+              "test_native_broad_deadline_actual_extraction_no_egress": 9,
+              "test_native_broad_deadline_miss_cannot_egress_with_consent_or_recent_context": 5,
+              "test_native_exact_s04_date_not_weight": 6,
+              "test_native_final_exam_week_is_not_calendar_date": 3,
+              "test_native_exam_schedule_unproved_no_weight_no_wire": 12,
+              "test_native_final_exam_timing_preposition": 2,
+              "test_native_s04_natural_day_date_aliases": 5,
+              "test_native_exam_natural_day_date_aliases_unproved": 2,
+              "test_native_exam_natural_day_date_aliases_foreign_question": 1,
+              "test_native_exam_week_not_inferred_and_foreign_query_denied": 1,
+              "test_native_existing_final_exam_weight_control": 1,
+              "test_native_derived_source_semantic_scope": 28,
+              "test_native_derived_source_ordinary_teaching_controls": 16,
+              "test_native_forward_reference_does_not_waive_actual_ambiguity": 9,
+              "test_native_backward_source_status_never_certifies_prior_fact": 20,
+              "test_native_current_method_before_pure_reference": 3,
+              "test_native_s16_foreign_example_grade_alias_never_publishes_or_sends": 12,
+              "test_native_s16_current_own_grade_positive": 3,
+              "test_native_s16_current_own_exam_positive": 2,
+              "test_native_s16_compose_current_prefix_with_consent_preserved": 1,
+              "test_native_s16_existing_gemini_course_criteria_terminal_positive": 2,
+              "test_native_s16_closed_course_criteria_does_not_reopen_scope": 4,
+              "test_native_s16_subordinate_grade_never_claims_course_complete": 6,
+              "test_native_s16_exam_weight_suffix_veto": 4,
+              "test_native_legacy_pdf_incomplete_layout_no_broad_child": 4,
+              "test_native_legacy_pdf_no_new_historical_or_named_foreign_grant": 4,
+              "test_native_legacy_unclassified_percentage_question_no_wire": 2,
+              "test_native_p0_later_non_grade_sections_preserve_current_grade": 3,
+              "test_native_p0_distant_direct_table_role_still_denies_grade": 1,
+              "test_native_neutral_assessment_headerless_literal_grade": 5,
+              "test_native_neutral_assessment_bad_scope_or_structure_no_wire": 16,
+              "test_native_neutral_partial_with_consent_and_recent_is_local_only": 1,
+              "test_native_bounded_current_grade_before_benign_suffix": 3,
+              "test_native_bounded_current_grade_exact_complete_without_context": 1,
+              "test_native_bounded_grade_never_reopens_unknown_or_contradicted_scope": 11,
+              "test_grade_pdf_exact_binary_ingestion": 3,
+              "test_native_grade_pdf_upload_auto_history_and_no_wire": 3,
+              "test_native_compose_ambiguous_source_never_resolves_sender": 1,
+              "test_native_positive_scope_foreign_heading_zero_child_and_no_foreign_claim": 4,
+              "test_native_auto_objective_terminal_local_receipt_and_zero_egress": 37,
+              "test_native_closed_outline_objective_cannot_bypass_status": 2,
+              "test_native_objective_definite_descriptive_role_preserved": 2,
+          }
+          if any(sum(case.attrib.get("name","").split("[",1)[0] == name for case in cases) != count
+                 for name,count in required.items()) or any(
+                 case.find(result) is not None for case in cases for result in ("skipped","error","failure")):
+              raise SystemExit("All required local ingestion, locale and native ownership tests must execute without skips.")
+          # The three exact native PDF variants must execute in both lanes;
+          # counts alone cannot substitute an unexpected parameter/module.
+          module = "backend.tests.test_kk_native_pdf_grade"
+          names = {f"{test}[{variant}]" for test in (
+              "test_grade_pdf_exact_binary_ingestion", "test_native_grade_pdf_upload_auto_history_and_no_wire")
+              for variant in ("kk-current", "kk-stale", "en-laboratory")}
+          found = [case.attrib.get("name") for case in cases if case.attrib.get("classname") == module]
+          if len(found) != 6 or set(found) != names:
+              raise SystemExit("All six exact PDF ingestion and native grade test identities must pass.")
+          print(f"Verified {len(cases)} executed local-quality cases; all named native and ingestion cases present.")
+          PYTHON
+      - name: Verify Assistant release budgets in disposable PostgreSQL
+        if: github.ref == 'refs/heads/feature/full-syllabus-assistant' || github.ref == 'refs/heads/integration/smartcampus-course-ai-v2' || github.ref == 'refs/heads/main' || github.head_ref == 'integration/smartcampus-course-ai-v2' || github.ref == 'refs/heads/integration/smartcampus-assistant-multi-v1' || github.head_ref == 'integration/smartcampus-assistant-multi-v1' || github.ref == 'refs/heads/integration/smartcampus-assistant-phase2' || github.head_ref == 'integration/smartcampus-assistant-phase2' || github.ref == 'refs/heads/integration/smartcampus-assistant-reliability' || github.head_ref == 'integration/smartcampus-assistant-reliability'
+        run: |
+          export SMARTCAMPUS_LOCAL_POSTGRES_BIN="$(pg_config --bindir)"
+          .venv/bin/python -B tools/full_syllabus/check_ordinary_groq_postgres.py
+          .venv/bin/python -B tools/full_syllabus/check_ordinary_groq_postgres_race.py --repo "$PWD" --bin "$SMARTCAMPUS_LOCAL_POSTGRES_BIN"
+          .venv/bin/python -B tools/full_syllabus/check_routing_v2_postgres.py
+      - name: Verify Phase 2 native Groq and AxForge gates without provider traffic
+        if: github.ref == 'refs/heads/integration/smartcampus-assistant-phase2' || github.head_ref == 'integration/smartcampus-assistant-phase2' || github.ref == 'refs/heads/integration/smartcampus-assistant-reliability' || github.head_ref == 'integration/smartcampus-assistant-reliability'
+        run: |
+          export PATH="$(pg_config --bindir):$PATH"
+          SMARTCAMPUS_CHAT_TEST=1 .venv/bin/python -m pytest -q backend/tests/test_groq_phase2_signed_native.py
+          bash tools/full_syllabus/ci_phase2_preview.sh
+      - name: Verify reviewed Groq public help and minimum dispatch lease in disposable PostgreSQL
+        if: github.ref == 'refs/heads/main' || github.ref == 'refs/heads/integration/smartcampus-assistant-phase2' || github.head_ref == 'integration/smartcampus-assistant-phase2' || github.ref == 'refs/heads/integration/smartcampus-assistant-reliability' || github.head_ref == 'integration/smartcampus-assistant-reliability'
+        env:
+          PYTHON_DOTENV_DISABLED: '1'
+          OPENAI_API_KEY: ''
+          GROQ_API_KEY: ''
+        run: |
+          PG_BIN="$(pg_config --bindir)"
+          GROUPED_PG_DIR="$(mktemp -d /tmp/sc-groq-grouped-ci.XXXXXX)"
+          trap 'rm -rf "$GROUPED_PG_DIR"' EXIT
+          slot=0
+          for suite in check_groq_public_help_single check_personal_minimum_mark_lease_postgres; do
+            slot=$((slot + 1))
+            suite_dir="$GROUPED_PG_DIR/slot-$slot"
+            mkdir "$suite_dir"
+            "$PG_BIN/initdb" -D "$suite_dir/data" -U postgres --locale=C --encoding=UTF8 --auth-local=trust --auth-host=reject --no-sync
+            .venv/bin/python -B "tools/full_syllabus/$suite.py" "$PG_BIN/postgres" "$suite_dir/data"
+          done
+      - name: Verify public AxForge native controls and cited history without provider traffic
+        if: github.ref == 'refs/heads/main' || github.ref == 'refs/heads/integration/smartcampus-assistant-phase2' || github.head_ref == 'integration/smartcampus-assistant-phase2' || github.ref == 'refs/heads/integration/smartcampus-assistant-reliability' || github.head_ref == 'integration/smartcampus-assistant-reliability'
+        run: |
+          PG_BIN="$(pg_config --bindir)"
+          SMARTCAMPUS_LOCAL_POSTGRES_BIN="$PG_BIN" .venv/bin/python -B tools/full_syllabus/check_document_source_proof_postgres.py
+          AX_CI_DIR="$(mktemp -d /tmp/sc-ax-ci.XXXXXX)"
+          trap 'rm -rf "$AX_CI_DIR"' EXIT
+          for suite in native publication housekeeping_r5 singleuse_r5 bounded_r6 r5_under_r6; do
+            mkdir "$AX_CI_DIR/$suite"
+            "$PG_BIN/initdb" -D "$AX_CI_DIR/$suite/data" -U postgres --locale=C --encoding=UTF8 --auth-local=trust --auth-host=reject --no-sync
+            .venv/bin/python -B "tools/full_syllabus/check_axforge_public_${suite}_single.py" "$PG_BIN/postgres" "$AX_CI_DIR/$suite/data"
+          done
+          .venv/bin/python -B tools/full_syllabus/check_axforge_public_joint_single.py "$PG_BIN"
+          .venv/bin/python -B tools/full_syllabus/check_axforge_public_joint_single.py "$PG_BIN" --one-shot-under-overlay
+          .venv/bin/python -B tools/full_syllabus/check_axforge_public_joint_single.py "$PG_BIN" --bounded
+          .venv/bin/python -B tools/full_syllabus/check_axforge_public_joint_single.py "$PG_BIN" --local-invalid
+      - name: Verify AxForge Auto bridge and terminal local recovery (native, no provider)
+        env:
+          PYTHON_DOTENV_DISABLED: '1'
+          SMARTCAMPUS_RELEASE_MODE: fixture
+          OPENAI_API_KEY: ''
+          GROQ_API_KEY: ''
+          CLOUDFLARE_API_TOKEN: ''
+          AXFORGE_API_KEY: ''
+          GEMINI_API_KEY: ''
+        run: |
+          set -euo pipefail
+          unset SMARTCAMPUS_DATABASE_URL DATABASE_URL SUPABASE_DB_URL PGHOST PGHOSTADDR PGSERVICE PGDATABASE PGPORT PGUSER PGPASSWORD
+          export PYTHONPATH="$PWD:$PWD/backend"
+          PG_BIN="$(pg_config --bindir)"
+          .venv/bin/python -B -m tools.full_syllabus.check_auto_public_bridge_postgres "$PG_BIN"
+          .venv/bin/python -B -m tools.full_syllabus.check_axforge_public_standing_v3_single "$PG_BIN"
+          .venv/bin/python -B -m tools.full_syllabus.check_auto_public_local_recovery_postgres "$PG_BIN"
+      - name: Verify Auto turns and fair-share in disposable PostgreSQL
+        if: github.ref == 'refs/heads/main' || (github.event_name == 'pull_request' && github.base_ref == 'main') || github.ref == 'refs/heads/integration/smartcampus-assistant-phase2' || github.head_ref == 'integration/smartcampus-assistant-phase2' || github.ref == 'refs/heads/integration/smartcampus-assistant-reliability' || github.head_ref == 'integration/smartcampus-assistant-reliability'
+        env:
+          SMARTCAMPUS_CHAT_TEST: '1'
+          PYTHON_DOTENV_DISABLED: '1'
+          OPENAI_API_KEY: ''
+          GROQ_API_KEY: ''
+          CLOUDFLARE_API_TOKEN: ''
+          AXFORGE_API_KEY: ''
+          GEMINI_API_KEY: ''
+        run: |
+          PG_BIN="$(pg_config --bindir)"
+          export PATH="$PG_BIN:$PATH"
+          report="$(mktemp "$RUNNER_TEMP/sc-auto-turns.XXXXXX")"
+          trap 'rm -f "$report"' EXIT
+          .venv/bin/python -B -m pytest -q --junitxml="$report" backend/tests/test_auto_chat_turns.py backend/tests/test_general_question_excerpt.py
+          .venv/bin/python -B tools/full_syllabus/check_auto_turns_junit.py "$report"
+          .venv/bin/python -B tools/full_syllabus/check_cf_fair_share_postgres.py "$PG_BIN"
+      - name: Verify standing CF and composed fair-share native gates without provider traffic
+        env:
+          PYTHON_DOTENV_DISABLED: '1'
+          OPENAI_API_KEY: ''
+          GROQ_API_KEY: ''
+          CLOUDFLARE_API_TOKEN: ''
+          AXFORGE_API_KEY: ''
+          GEMINI_API_KEY: ''
+        run: |
+          PG_BIN="$(pg_config --bindir)"
+          # The fixture expects a successful launch with >=3s remaining in
+          # the real UTC minute. Allow time for cluster startup and seeding.
+          run_standing_check() {
+            local second=$((10#$(date -u +%S)))
+            if (( second >= 40 )); then sleep "$((60 - second))"; fi
+            .venv/bin/python -B tools/full_syllabus/check_standing_cf_runtime_v2_postgres.py "$PG_BIN" "$@"
+          }
+          run_standing_check
+          run_standing_check --with-fairshare
+      - name: Verify Gemini Main native standing, owner-static and terminal local recovery (no provider)
+        env:
+          PYTHON_DOTENV_DISABLED: '1'
+          SMARTCAMPUS_RELEASE_MODE: fixture
+          OPENAI_API_KEY: ''
+          GROQ_API_KEY: ''
+          CLOUDFLARE_API_TOKEN: ''
+          AXFORGE_API_KEY: ''
+          GEMINI_API_KEY: ''
+          SMARTCAMPUS_GEMINI_MAIN_PRODUCTION_KEY: ''
+          SMARTCAMPUS_GEMINI_REGION_SIGNING_KEY: ''
+        run: |
+          set -euo pipefail
+          unset SMARTCAMPUS_DATABASE_URL DATABASE_URL SUPABASE_DB_URL PGHOST PGHOSTADDR PGSERVICE PGDATABASE PGPORT PGUSER PGPASSWORD
+          export PYTHONPATH="$PWD:$PWD/backend"
+          PG_BIN="$(pg_config --bindir)"
+          .venv/bin/python -B tools/full_syllabus/check_gemini_production_postgres.py "$PG_BIN"
+          .venv/bin/python -B tools/closed_stage/gemini_main_auto.py --pg-bin "$PG_BIN"
+          .venv/bin/python -B tools/closed_stage/gemini_main_auto.py --pg-bin "$PG_BIN" --standing
+          .venv/bin/python -B tools/closed_stage/gemini_main_auto.py --pg-bin "$PG_BIN" --owner-static
+          .venv/bin/python -B tools/closed_stage/gemini_main_auto.py --pg-bin "$PG_BIN" --owner-static --terminal-recovery
       - working-directory: frontend
         run: |
           npm ci
           npx playwright install --with-deps chromium
       - run: sh tools/closed_stage/build.sh
-      - run: SC_COHORT=1 sh tools/closed_stage/rehearse.sh
+      - run: SC_COHORT=1 SC_LOCAL_SOURCE_LOAD=1 sh tools/closed_stage/rehearse.sh

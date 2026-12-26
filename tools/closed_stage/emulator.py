@@ -167,12 +167,7 @@ def install(app: FastAPI, session, auth, dist):
     app.mount("/", SPA(directory=dist, html=True))
 
 
-def serve(dsn, root, test=False):
-    home = Path.home() / ".smartcampus-closed-stage"
-    key = home / "local-signing-key"
-    if not key.exists():
-        key.write_bytes(secrets.token_bytes(32))
-
+def _stage_network_guard(root, home):
     def guard(event, args):
         if event == "socket.connect" and args[1] != str(home / ".s.PGSQL.55497"):
             raise PermissionError("Stage network disabled")
@@ -182,16 +177,28 @@ def serve(dsn, root, test=False):
             worker = str(root / "backend/app/services/pdf_worker.py")
             runtime = {"PYTHONPATH": os.pathsep.join(p for p in sys.path if os.path.isabs(p)),
                        "OMP_THREAD_LIMIT": "1", "OPENBLAS_NUM_THREADS": "1"}
-            if args == (sys.executable, [sys.executable, "-B", worker], None, runtime):
+            base = [sys.executable, "-B", worker]
+            # Ordinary PDF upload now has one bounded partial-OCR flag.
+            # Retain the exact command, environment and working-directory gate.
+            if args in ((sys.executable, base, None, runtime),
+                        (sys.executable, [*base, "--partial-ocr-v1"], None, runtime)):
                 return
         if event in ("subprocess.Popen", "os.system", "os.posix_spawn", "socket.getaddrinfo"):
             raise PermissionError("Stage external commands and DNS disabled")
+    return guard
+
+
+def serve(dsn, root, test=False):
+    home = Path.home() / ".smartcampus-closed-stage"
+    key = home / "local-signing-key"
+    if not key.exists():
+        key.write_bytes(secrets.token_bytes(32))
 
     with psycopg.connect(dsn) as db:
         run_id, = db.execute("SELECT DISTINCT run_id FROM smartcampus_private.launch_participants").fetchone()
         observed, = db.execute("SELECT min(created_at) FROM auth.users").fetchone()
     (home / "objects").mkdir(exist_ok=True, mode=0o700)
-    sys.addaudithook(guard)
+    sys.addaudithook(_stage_network_guard(root, home))
     os.environ.update(SMARTCAMPUS_WORKSPACE_SERVICE="1", SMARTCAMPUS_WORKSPACE_AUTH="1",
                       SMARTCAMPUS_RELEASE_MODE="workspace", SMARTCAMPUS_DATABASE_URL=psycopg.conninfo.make_conninfo(dsn, user="sc_preview_login"),
                       SMARTCAMPUS_SUPABASE_URL=REMOTE_LABEL, SMARTCAMPUS_SUPABASE_PUBLISHABLE_KEY=PUBLIC,

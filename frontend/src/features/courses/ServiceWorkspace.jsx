@@ -1,23 +1,28 @@
-import React, { useCallback, useEffect, useRef, useState } from 'react'
+import React, { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react'
+import campusImage from '../../assets/campus.webp'
 import { Glyph } from '../../app/Glyph.jsx'
 import { Action, Card, CourseTabs, Loading, MoreActions } from '../../app/components.jsx'
 import { formatDemoDate } from '../demo/syntheticReplay.js'
+import { isCalendarDate } from '../../lib/deadlines.js'
 import ServiceCourseDocuments from '../documents/ServiceCourseDocuments.jsx'
 import WorkspaceDialog from './WorkspaceDialog.jsx'
 import { workspaceTranslator } from './workspaceCopy.js'
+import {useUploadDraft} from '../documents/UploadDraft.jsx'
+import ServiceUpload, {documentTranslator} from '../documents/ServiceUpload.jsx'
+import NewCourse from './NewCourse.jsx'
 import './workspace.css'
 
 const uuid = /^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/i
 const deadlineGroups = { overdue: 'overdue', due_today: 'today', upcoming: 'upcoming', completed: 'completed' }
 
 function courseRow(row) {
-  if (!uuid.test(row?.id) || typeof row.name !== 'string') throw new Error('Invalid course')
+  if (typeof row?.id !== 'string' || !uuid.test(row.id) || typeof row.name !== 'string') throw new Error('Invalid course')
   return row
 }
 
 function deadlineRow(row) {
   if (!uuid.test(row?.id) || !uuid.test(row.course_id) || typeof row.title !== 'string' ||
-      !/^\d{4}-\d{2}-\d{2}$/.test(row.date) || typeof row.completed !== 'boolean' ||
+      !isCalendarDate(row.date) || typeof row.completed !== 'boolean' ||
       !Object.hasOwn(deadlineGroups, row.state) || !['manual', 'document'].includes(row.origin)) {
     throw new Error('Invalid deadline')
   }
@@ -54,8 +59,13 @@ export default function ServiceWorkspace(props) {
   return <ServiceWorkspaceView key={scope.version} {...props}/>
 }
 
-function ServiceWorkspaceView({ client, route, paneRef, locale, translate, inspectDocuments, documentProps, conversation, courseContent }) {
-  const t = workspaceTranslator(locale, translate)
+function ServiceWorkspaceView({ client, route, paneRef, locale, translate, inspectDocuments, documentProps, courseContent }) {
+  const t = documentTranslator(locale, workspaceTranslator(locale, translate))
+  const draft = useUploadDraft()
+  const trigger = useRef(null)
+  const [revision, refresh] = useState(0)
+  const [chatToolbar,setChatToolbar] = useState(null)
+  const [hasHistory, setHasHistory] = useState(false)
   const courseId = route.id === 'course' ? route.params.id.toLowerCase() : null
   const listCourses = route.id === 'courses'
   const [fullTitle,setFullTitle] = useState(false)
@@ -65,8 +75,13 @@ function ServiceWorkspaceView({ client, route, paneRef, locale, translate, inspe
   const [pane,selectPane] = useState(() => courseId && paneRef?.current?.courseId === courseId
     ? paneRef.current.pane : 'chat')
   function setPane(value) {
+    if (value!==pane) cancelToggleFocus()
     if (paneRef && courseId) paneRef.current = {courseId, pane:value}
+    if (courseId && value==='deadlines' && pane!=='deadlines') setDatesState('loading')
     selectPane(value)
+    if (value==='chat' && materials?.documents?.length===0 && !hasHistory) {
+      requestAnimationFrame(()=>document.querySelector('#work-chat [data-document-picker]')?.focus())
+    }
   }
   const [snapshot, setSnapshot] = useState(null)
   const [attempt, setAttempt] = useState(0)
@@ -82,12 +97,65 @@ function ServiceWorkspaceView({ client, route, paneRef, locale, translate, inspe
   const [changing, setChanging] = useState(null)
   const [failedToggle, setFailedToggle] = useState(null)
   const mutations = useRef(new Map())
+  const toggleFocus = useRef(null)
+  const [focusCommit, commitFocus] = useState(0)
+
+  function cancelToggleFocus(intent = toggleFocus.current) {
+    if (!intent) return
+    intent.cleanup()
+    if (toggleFocus.current===intent) toggleFocus.current=null
+  }
+
+  // During the mutation the native disabled button may lose focus, and its
+  // row may move to another React section. Restore only that exact control
+  // after the settled DOM commit, unless the user navigated elsewhere.
+  function rememberToggleFocus(row, origin) {
+    cancelToggleFocus()
+    const intent={id:row.id,pane,settled:false,cleanup:()=>{}}
+    function belongs(target) {
+      const toggle=document.getElementById('service-deadline-'+intent.id)
+      return target instanceof Node && ((origin!==document.body && origin?.contains(target)) || toggle?.contains(target))
+    }
+    function onFocus(event) {
+      if (event.target!==document.body && !belongs(event.target)) cancelToggleFocus(intent)
+    }
+    function onPointer(event) {if (!belongs(event.target)) cancelToggleFocus(intent)}
+    function onNavigation() {cancelToggleFocus(intent)}
+    function onVisibility() {if (document.hidden) cancelToggleFocus(intent)}
+    document.addEventListener('focusin',onFocus,true)
+    document.addEventListener('pointerdown',onPointer,true)
+    document.addEventListener('visibilitychange',onVisibility)
+    window.addEventListener('popstate',onNavigation)
+    window.addEventListener('blur',onNavigation)
+    window.addEventListener('pagehide',onNavigation)
+    intent.cleanup=()=>{
+      document.removeEventListener('focusin',onFocus,true)
+      document.removeEventListener('pointerdown',onPointer,true)
+      document.removeEventListener('visibilitychange',onVisibility)
+      window.removeEventListener('popstate',onNavigation)
+      window.removeEventListener('blur',onNavigation)
+      window.removeEventListener('pagehide',onNavigation)
+    }
+    toggleFocus.current=intent
+    return intent
+  }
+
+  useLayoutEffect(()=>()=>cancelToggleFocus(),[])
+  useLayoutEffect(()=>{
+    const intent=toggleFocus.current
+    if (!intent?.settled || pending || changing!==null) return
+    cancelToggleFocus(intent)
+    if (revoked.current || pane!==intent.pane || (courseId && pane!=='deadlines') || !document.hasFocus() || document.activeElement!==document.body) return
+    const target=document.getElementById('service-deadline-'+intent.id)
+    if (target?.isConnected && !target.disabled && target.closest('#work-deadlines')?.dataset.active==='true' && target.getClientRects().length) target.focus()
+  },[focusCommit,pending,changing,pane,courseId])
 
   const recheck = useRef()
   recheck.current = documentProps?.recheck
   const deny = useCallback(error => {
     if (![401, 403].includes(error.status)) return false
     revoked.current = true
+    cancelToggleFocus()
     controller.current?.abort()
     setSnapshot(null)
     setSpec(null)
@@ -108,13 +176,17 @@ function ServiceWorkspaceView({ client, route, paneRef, locale, translate, inspe
         const response = await client.listCourses({ signal })
         return pageData(response.data, courseRow)
       }
-      const courses = courseId
-        ? [courseRow((await client.getCourse(courseId, { signal })).data)]
-        : pageData((await client.listCourses({ limit: 50, signal })).data, courseRow).items
-      if (courseId && courses[0].id !== courseId) throw new Error('Course mismatch')
-      // A slow deadline index must not hold up a verified course or a thread deep link.
-      if (courseId) return {courses,items:[],next:null}
-      const deadlines = pageData((await client.listDeadlines({ signal })).data, deadlineRow)
+      if (courseId) {
+        const course = courseRow((await client.getCourse(courseId, { signal })).data)
+        if (course.id !== courseId) throw new Error('Course mismatch')
+        // A slow deadline index must not hold up a verified course or a thread deep link.
+        return {courses:[course],items:[],next:null}
+      }
+      const [courseResponse, deadlineResponse] = await Promise.all([
+        client.listCourses({ limit: 50, signal }), client.listDeadlines({ signal }),
+      ])
+      const courses = pageData(courseResponse.data, courseRow).items
+      const deadlines = pageData(deadlineResponse.data, deadlineRow)
       return { ...deadlines, courses }
     }
     initial().then(next => {
@@ -129,10 +201,12 @@ function ServiceWorkspaceView({ client, route, paneRef, locale, translate, inspe
   }, [client, courseId, listCourses, attempt, deny])
 
   const pendingDates = useRef(null)
+  const datesView = useRef(null)
   const loadedCourseId = courseId && snapshot?.courses?.[0]?.id
   useEffect(()=>{
-    if (!loadedCourseId) return
+    if (!loadedCourseId || pane!=='deadlines') return
     const scope = new AbortController()
+    datesView.current = scope
     const signal = AbortSignal.any([controller.current.signal,scope.signal])
     const changes = new Map()
     pendingDates.current = changes
@@ -152,9 +226,10 @@ function ServiceWorkspaceView({ client, route, paneRef, locale, translate, inspe
     })
     return ()=>{
       scope.abort()
+      if (datesView.current === scope) datesView.current = null
       if (pendingDates.current === changes) pendingDates.current = null
     }
-  },[client, loadedCourseId, datesAttempt, attempt, deny])
+  },[client, loadedCourseId, pane, datesAttempt, attempt, deny])
 
   async function perform(operation, onError) {
     if (running.current || revoked.current) return 'serviceSaveError'
@@ -177,14 +252,18 @@ function ServiceWorkspaceView({ client, route, paneRef, locale, translate, inspe
   }
 
   async function more() {
+    const dateScope = courseId ? datesView.current : null
+    if (courseId && (pane!=='deadlines' || datesState!=='ready' || !dateScope || dateScope.signal.aborted)) return
     await perform(async signal => {
-      const options = { cursor: snapshot.next, signal }
+      const viewSignal = dateScope ? AbortSignal.any([signal,dateScope.signal]) : signal
+      const options = { cursor: snapshot.next, signal:viewSignal }
       const response = listCourses ? await client.listCourses(options) : await client.listDeadlines(options)
       const next = pageData(response.data, listCourses ? courseRow : deadlineRow)
       if (next.next === snapshot.next) throw new Error('Unchanged cursor')
-      signal.throwIfAborted()
-      setSnapshot(previous => ({ ...previous, next: next.next, items: next.items.reduce(replaceRow, previous.items) }))
-    }, () => setProblem('serviceLoadError'))
+      viewSignal.throwIfAborted()
+      setSnapshot(previous => viewSignal.aborted ? previous :
+        ({ ...previous, next: next.next, items: next.items.reduce(replaceRow, previous.items) }))
+    }, () => { if (!dateScope?.signal.aborted) setProblem('serviceLoadError') })
   }
 
   function openMutation(event, scopeKey, modal, values, mutate, update, validationKey, message = 'saved') {
@@ -212,16 +291,15 @@ function ServiceWorkspaceView({ client, route, paneRef, locale, translate, inspe
   }
 
   function editCourse(event, row) {
-    openMutation(event, row ? 'rename-course:' + row.id : 'new-course', {
-      title: t(row ? 'rename' : 'newCourse'),
+    openMutation(event, 'rename-course:' + row.id, {
+      title: t('rename'),
       fields: [{ name: 'name', label: t('courseName'), value: row?.name }],
     }, form => ({ name: form.get('name').trim().normalize('NFC') }),
-    (fields, options) => row ? client.renameCourse(row.id, fields, options) : client.createCourse(fields, options),
+    (fields, options) => client.renameCourse(row.id, fields, options),
     data => {
       const course = courseRow(data)
-      setSnapshot(previous => listCourses
-        ? { ...previous, items: replaceRow(previous.items, course) }
-        : { ...previous, courses: [course] })
+      if (course.id !== row.id) throw new Error('Course mismatch')
+      setSnapshot(previous => ({ ...previous, courses: [course] }))
     }, 'invalidName')
   }
 
@@ -267,8 +345,9 @@ function ServiceWorkspaceView({ client, route, paneRef, locale, translate, inspe
       }, 'invalidDeadline', 'removed')
   }
 
-  async function toggleDeadline(row, completed = !row.completed) {
+  async function toggleDeadline(row, completed = !row.completed, origin = document.activeElement) {
     if (running.current || revoked.current) return
+    const focusIntent=rememberToggleFocus(row,origin)
     setFailedToggle(null)
     setChanging(row.id)
     const intent = row.id + ':' + completed
@@ -292,17 +371,27 @@ function ServiceWorkspaceView({ client, route, paneRef, locale, translate, inspe
       setNotice('saved')
     }, error => setFailedToggle({ id:row.id, completed, reason:saveProblem(error, 'invalidDeadline') }))
     setChanging(null)
-    requestAnimationFrame(() => {
-      if (document.activeElement === document.body) {
-        document.getElementById('service-deadline-' + row.id)?.focus()
-      }
-    })
+    if (toggleFocus.current===focusIntent) {
+      focusIntent.settled=true
+      commitFocus(value=>value+1)
+    }
   }
 
   const course = courseId && snapshot?.courses?.[0]
-  function addMaterials() {
+  const upload = course && <ServiceUpload {...documentProps} {...{client,courseId,t,perform,pending}}
+    refresh={()=>refresh(n=>n+1)}/>
+  const ready = materials?.documents?.filter(row=>row.status==='ready') ?? []
+  function ask() {
+    setPane('chat')
+    requestAnimationFrame(()=>document.getElementById('sc-chat-question')?.focus())
+  }
+  function openMaterials(focus=false) {
     setPane('documents')
-    requestAnimationFrame(()=>document.querySelector('#documents [data-document-picker]:not(:disabled)')?.focus())
+    if(focus===true) requestAnimationFrame(()=>{
+      const target=document.querySelector('#work-documents[data-active="true"] #documents h2[tabindex="-1"]') ??
+        document.querySelector('button[aria-controls="work-documents"][aria-pressed="true"]')
+      target?.focus()
+    })
   }
   useEffect(()=>{
     if (!notice) return
@@ -319,6 +408,8 @@ function ServiceWorkspaceView({ client, route, paneRef, locale, translate, inspe
 
   return <div className={'sc-workspace' + (courseId ? ' sc-study' : '')}>
     <div className="sc-heading">
+      {course && pane==='chat' && <Action className="sc-v3-course-back" href="/app/courses"
+        aria-label={t('backCourses')} title={t('backCourses')}><Glyph n="back"/></Action>}
       <h1 ref={heading} tabIndex="-1" dir="auto">
         {course && Array.from(title).length > 26 ?
           <button type="button" className="sc-long-title" aria-expanded={fullTitle}
@@ -326,9 +417,10 @@ function ServiceWorkspaceView({ client, route, paneRef, locale, translate, inspe
             <span>{title}</span><Glyph n="down"/>
           </button> : title}
       </h1>
-      {listCourses && snapshot && <Action primary disabled={pending} onClick={event => editCourse(event)}>
+      {listCourses && snapshot && <Action primary disabled={pending} onClick={event => {trigger.current=event.currentTarget; draft.setDialog(true)}}>
         <Glyph n="plus"/>{t('newCourse')}
       </Action>}
+      {course && <div ref={setChatToolbar} className="sc-v3-course-actions" hidden={pane!=='chat'} />}
       {course && <MoreActions label={t('courseActions')}>
         <Action disabled={pending} onClick={event=>editCourse(event,course)}><Glyph n="edit"/>{t('rename')}</Action>
         <Action className="sc-danger" disabled={pending} onClick={event=>deleteCourse(event,course)}><Glyph n="remove"/>{t('deleteCourse')}</Action>
@@ -342,7 +434,8 @@ function ServiceWorkspaceView({ client, route, paneRef, locale, translate, inspe
     {!snapshot && !problem && <Loading>{t('loading')}</Loading>}
     {!snapshot && problem==='serviceLoadError' && <Action onClick={()=>setAttempt(attempt+1)}>{t('retry')}</Action>}
     {snapshot && listCourses && <>
-      <img className="sc-echo" src="/campus.png" alt=""/>
+      {draft.dialog && <NewCourse {...{t,client,trigger}} validate={courseRow}/>}
+      <img className="sc-echo" src={campusImage} width="2172" height="724" loading="lazy" decoding="async" alt=""/>
       {!snapshot.items.length && <p className="sc-first">{t('emptyCourses')}</p>}
       <div className="sc-course-list">
         {snapshot.items.map(row => <h2 key={row.id}>
@@ -352,22 +445,29 @@ function ServiceWorkspaceView({ client, route, paneRef, locale, translate, inspe
     </>}
     {course && failedRow && pane !== 'deadlines' &&
       <p role="alert" className="sc-error"><bdi>{failedRow.title}</bdi> · {t(failedToggle.reason)}</p>}
+    {course && draft.status==='duplicate' && <p role="status" className="sc-muted">{t('duplicate')}</p>}
+    {course && pane==='deadlines' && draft.status && ready.length>0 && !hasHistory &&
+      <div className="sc-ready" role="status">{t('ready')}<Action onClick={ask}>{t('askNow')}</Action></div>}
     {course && <CourseTabs value={pane} change={setPane} prefix="work-" t={t}/>}
     <div className={course ? 'sc-course-grid' : undefined}>
     {course && <div id="work-documents" data-active={pane==='documents'}>
       {inspectDocuments && <ServiceCourseDocuments {...documentProps} key={course.id} client={client}
         courseId={course.id} locale={locale} t={t} denied={deny} perform={perform} pending={pending}
-        active={pane==='documents'} onCount={setMaterials}
+        active={pane==='documents'} onMaterials={setMaterials} revision={revision}
+        upload={pane==='documents' && upload} ask={ask} hasHistory={hasHistory}
         openSource={(trigger, source) => setSpec({ title:t('source'), trigger, source })}
         openMutation={openMutation} updateDeadline={updateDeadline}
+        documentDeclared={()=>refresh(n=>n+1)}
         documentRemoved={()=>{
+          draft.setStatus('')
           setMaterials(null)
           setSnapshot(null)
           setAttempt(value=>value+1)
         }}/>}
     </div>}
     {course && <div id="work-chat" data-active={pane==='chat'}>
-      {conversation || courseContent?.(course,{materials,addMaterials})}
+      {courseContent?.(course,{t,materials,ready,chatToolbar,upload:pane==='chat' && upload,
+        openMaterials, setHasHistory, retryMaterials:()=>refresh(n=>n+1)})}
     </div>}
     {snapshot && !listCourses && <div id="work-deadlines" data-active={!course || pane==='deadlines'}>
       {courseId && datesState!=='ready' ? (datesState==='loading'
@@ -377,6 +477,7 @@ function ServiceWorkspaceView({ client, route, paneRef, locale, translate, inspe
         {course && <Action primary disabled={pending} onClick={event=>editDeadline(event)}><Glyph n="plus"/>{t('newDeadline')}</Action>}
         {!snapshot.courses.length && <Action href="/app/courses">{t('newCourse')}</Action>}
         {!deadlines.length && !snapshot.next && <p className="sc-work-result sc-muted">{t(courseId ? 'emptyCourseDates' : 'emptyDeadlines')}</p>}
+        {!!deadlines.length && <p className="sc-muted">{t('calendarDateOnly')}</p>}
         {Object.entries(deadlineGroups).map(([state,label])=>{
           const rows = deadlines.filter(row=>row.state===state)
           return rows.length > 0 && <section key={state} className="sc-work-result" data-state={state}>
@@ -385,7 +486,7 @@ function ServiceWorkspaceView({ client, route, paneRef, locale, translate, inspe
               {rows.map(row=><li key={row.id}>
                 <Action className="sc-complete" id={'service-deadline-'+row.id} disabled={pending}
                   aria-label={t(row.completed?'reopen':'complete')+' — '+row.title}
-                  title={t(row.completed?'reopen':'complete')} aria-busy={changing === row.id} onClick={()=>toggleDeadline(row)}>
+                  title={t(row.completed?'reopen':'complete')} aria-busy={changing === row.id} onClick={event=>toggleDeadline(row,!row.completed,event.currentTarget)}>
                   <span data-checked={changing === row.id ? !row.completed : row.completed}
                     data-changing={changing === row.id}><Glyph n="check"/></span>
                 </Action>
@@ -393,7 +494,7 @@ function ServiceWorkspaceView({ client, route, paneRef, locale, translate, inspe
                   {changing === row.id && <span className="sc-sr" role="status">{t('savingDeadline')}</span>}
                   {failedRow === row && <div className="sc-toggle-error" role="alert">
                     {t(failedToggle.reason)}
-                    <Action disabled={pending} onClick={() => toggleDeadline(row, failedToggle.completed)}>{t('retry')}</Action>
+                    <Action disabled={pending} onClick={event => toggleDeadline(row, failedToggle.completed,event.currentTarget)}>{t('retry')}</Action>
                   </div>}
                   <div className="sc-details">
                     {!courseId && <a href={'/app/courses/'+row.course_id}>{coursesById.get(row.course_id) ?? t('courseDetails')}</a>}
@@ -410,7 +511,8 @@ function ServiceWorkspaceView({ client, route, paneRef, locale, translate, inspe
           </section>
         })}
       </Card>}
-      {snapshot.next && <Action disabled={pending} onClick={more}>{t('serviceLoadMore')}</Action>}
+      {snapshot.next && (!courseId || datesState==='ready') &&
+        <Action disabled={pending} onClick={more}>{t('serviceLoadMore')}</Action>}
     </div>}
     </div>
     {listCourses && snapshot?.next && <Action disabled={pending} onClick={more}>{t('serviceLoadMore')}</Action>}

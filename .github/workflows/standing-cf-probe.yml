@@ -1,0 +1,42 @@
+name: Standing Cloudflare read-only probe
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: smartcampus-standing-cf-operator-v2
+  cancel-in-progress: false
+
+jobs:
+  probe:
+    if: github.repository == 'yerassyl-clou/SmartCampus' && github.ref == 'refs/heads/main' && github.event.repository.visibility == 'public' && toJSON(github.event.repository.private) == 'false' && github.event_name == 'workflow_dispatch' && github.actor == github.repository_owner
+    runs-on: ubuntu-24.04
+    timeout-minutes: 4
+    environment: smartcampus-standing-cf-operator-v2
+    steps:
+      - name: Checkout immutable public main revision (no secret)
+        shell: bash
+        run: |
+          set -eu
+          git init .
+          git remote add origin https://github.com/yerassyl-clou/SmartCampus.git
+          git fetch --no-tags --depth=1 origin "$GITHUB_SHA"
+          git checkout --detach FETCH_HEAD
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+      - name: Install pinned minimal dependencies (no machine secret)
+        shell: bash
+        run: |
+          set -eu
+          python3.12 -m venv "$RUNNER_TEMP/sc-standing-venv"
+          "$RUNNER_TEMP/sc-standing-venv/bin/python" -m pip install --no-input --disable-pip-version-check -r backend/requirements-standing-operator.txt
+      - name: Check dedicated connections and read-only snapshots
+        shell: bash
+        env:
+          STANDING_CF_PROD_DSN: ${{ secrets.STANDING_CF_PROD_DSN }}
+          STANDING_CF_PREVIEW_DSN: ${{ secrets.STANDING_CF_PREVIEW_DSN }}
+        run: |
+          set -eu
+          "$RUNNER_TEMP/sc-standing-venv/bin/python" -B -m tools.full_syllabus.standing_cf_probe
