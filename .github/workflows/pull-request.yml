@@ -219,6 +219,7 @@ jobs:
             backend/tests/test_d4_prereq_grade.py backend/tests/test_general_question_excerpt.py \
             backend/tests/test_p0_prototype_followups.py \
             backend/tests/test_auto_broad_deadline.py backend/tests/test_assistant_local_broad_deadline.py \
+            backend/tests/test_auto_final_exam_schedule.py \
             backend/tests/test_s16_grade_safety.py \
             backend/tests/test_p0_grade_role_regression.py \
             backend/tests/test_neutral_assessment_scope.py \
@@ -263,6 +264,12 @@ jobs:
               "test_native_current_deadline_before_for_reference": 3,
               "test_native_broad_deadline_actual_extraction_no_egress": 9,
               "test_native_broad_deadline_miss_cannot_egress_with_consent_or_recent_context": 5,
+              "test_native_exact_s04_date_not_weight": 6,
+              "test_native_final_exam_week_is_not_calendar_date": 3,
+              "test_native_exam_schedule_unproved_no_weight_no_wire": 12,
+              "test_native_final_exam_timing_preposition": 2,
+              "test_native_exam_week_not_inferred_and_foreign_query_denied": 1,
+              "test_native_existing_final_exam_weight_control": 1,
               "test_native_derived_source_semantic_scope": 28,
               "test_native_derived_source_ordinary_teaching_controls": 16,
               "test_native_forward_reference_does_not_waive_actual_ambiguity": 9,
