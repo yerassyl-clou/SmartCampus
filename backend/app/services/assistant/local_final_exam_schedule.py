@@ -19,6 +19,9 @@ _WHEN = re.compile(rf"(?:when (?:is|will) (?:the )?{_EXAM}(?: be(?: held)?)?"
                    r"|когда (?:будет |состоится |пройдет )?(?:итоговый|финальный) экзамен"
                    r"|қорытынды емтихан қашан(?: (?:болады|өтеді))?)", re.I)
 _DATE = re.compile(r"(?:(?:on )?(?:what|which) (?:is the )?date (?:is |of )?(?:the )?final exam(?:ination)?"
+                   r"|what day is (?:the )?final exam(?:ination)?"
+                   r"|what(?:['’]s| is) the final exam(?:ination)? date"
+                   r"|какого числа (?:итоговый|финальный) экзамен"
                    r"|какая дата (?:итогового|финального) экзамена"
                    r"|(?:на )?какую дату назначен (?:итоговый|финальный) экзамен"
                    r"|қорытынды емтиханның күні қандай)", re.I)
@@ -26,6 +29,8 @@ _WEEK = re.compile(r"(?:(?:in )?(?:which|what) week (?:is|will) (?:the )?final e
                    r"|на какой неделе (?:будет |состоится |пройдет )?(?:итоговый|финальный) экзамен"
                    r"|қорытынды емтихан қай аптада(?: (?:болады|өтеді))?)", re.I)
 _TEMPORAL_START = re.compile(r"^(?:when\b|(?:(?:on|in) )?(?:what|which) (?:is the )?(?:date|week)\b"
+                             r"|what day\b|what(?:['’]s| is) the final exam(?:ination)? date\b"
+                             r"|какого числа\b"
                              r"|когда\b|какая дата\b|(?:на )?как[уюой]+ (?:дату|неделе)\b"
                              r"|қорытынды емтихан(?:ның)?\s+(?:қашан|қай аптада|күні)\b)", re.I)
 _TARGET = re.compile(r"\b(?:final exam(?:ination)?|(?:итогов\w*|финальн\w*) экзамен\w*|қорытынды емтихан\w*)\b", re.I)

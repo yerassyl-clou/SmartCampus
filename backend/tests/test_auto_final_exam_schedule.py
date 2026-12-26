@@ -167,3 +167,53 @@ def test_native_final_exam_timing_preposition(monkeypatch, stage, question, even
     _configure(monkeypatch)
     _cf_consent(stage)
     _assert_event(stage, _send(stage, "en", question, include_recent_context=True), data, question, "en", event, "paragraph:7")
+
+
+# Decisive follow-up on the unchanged owner-supplied exact s04. Only
+# these whole temporal frames are newly recognized; not an exam topic,
+# weight or a provider intent.
+NATURAL_DATE_ALIASES = (
+    ("en", "What day is the final exam?"),
+    ("en", "What’s the final exam date?"),
+    ("en", "What's the final exam date?"),
+    ("en", "What is the final exam date?"),
+    ("ru", "Какого числа итоговый экзамен?"),
+)
+
+
+@pytest.mark.parametrize("locale,question", NATURAL_DATE_ALIASES)
+def test_native_s04_natural_day_date_aliases(monkeypatch, stage, locale, question):
+    data = _persist(stage)
+    _configure(monkeypatch)
+    _cf_consent(stage)
+    # Preserve the precise original diagnostic flags for the reproduced
+    # curly-apostrophe case. Other forms exercise the consented broad gate.
+    local_diagnostic = question == NATURAL_DATE_ALIASES[1][1]
+    if local_diagnostic:
+        monkeypatch.delenv("SMARTCAMPUS_AUTO_BROAD_CF", raising=False)
+    receipt = _send(stage, locale, question, include_recent_context=not local_diagnostic)
+    _assert_event(stage, receipt, data, question, locale, DATE, "paragraph:7")
+
+
+@pytest.mark.parametrize("replacement,title", [("", COURSE), (DATE, "Foreign Course")])
+def test_native_exam_natural_day_date_aliases_unproved(monkeypatch, stage, replacement, title):
+    data = _persist(stage, replacement=replacement, title=title)
+    _configure(monkeypatch)
+    _cf_consent(stage)
+    for locale, question in NATURAL_DATE_ALIASES:
+        _no_response(stage, _send(stage, locale, question, include_recent_context=True), data, question)
+    assert not _history(stage)
+
+
+def test_native_exam_natural_day_date_aliases_foreign_question(monkeypatch, stage):
+    data = _persist(stage)
+    _configure(monkeypatch)
+    _cf_consent(stage)
+    for locale, question in (
+        ("en", "What day is the final exam in Physics?"),
+        ("en", "What’s the final exam date for another course?"),
+        ("en", "What's the final exam date and weight?"),
+        ("ru", "Какого числа итоговый экзамен другого курса?"),
+    ):
+        _no_response(stage, _send(stage, locale, question, include_recent_context=True), data, question)
+    assert not _history(stage)
