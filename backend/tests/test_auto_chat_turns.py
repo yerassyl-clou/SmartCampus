@@ -538,8 +538,8 @@ def test_native_compact_overflow_auto_child_persists_partial_and_meter_once(monk
     from backend.app.services.assistant.contracts import ProviderResult
     from backend.app.services.assistant.providers.cloudflare import MODEL
     from backend.tests.test_auto_compose import _replace_source,_history,ROWS,_source
-    from backend.tests.test_auto_natural import _cf_consent,ARBITRARY
-    from backend.tests.test_assistant_cf_compact_claim_overflow import LINES,reply,claim
+    from backend.tests.test_auto_natural import _cf_consent
+    from backend.tests.test_assistant_cf_compact_claim_overflow import LINES,reply,claim,QUESTION
 
     dsn,client,owner,_,_,ident,_,doc,_,_=stage
     rows=(*ROWS,*LINES[:13])
@@ -552,7 +552,7 @@ def test_native_compact_overflow_auto_child_persists_partial_and_meter_once(monk
     def sender(_request,*,actor,key,thread_id,payload):
         pin=auto_source_pin.get()
         assert pin and pin.broad_cf_only is True and pin.document==doc and pin.child==key
-        assert payload.question==ARBITRARY
+        assert payload.question==QUESTION
         invoked.append(key)
         prep=prepare_request(actor=actor,key=key,thread_id=thread_id,payload=payload,
                              approved_notices=notices,dispatch_ready=True)
@@ -583,7 +583,7 @@ def test_native_compact_overflow_auto_child_persists_partial_and_meter_once(monk
     monkeypatch.setattr(auto_broad_cf,"ask_auto_cf_only",sender)
     path=f"/threads/{ident}/turns"
     headers={"Idempotency-Key":str(uuid4())}
-    query=dict(question=ARBITRARY,locale="en",document_id=str(doc))
+    query=dict(question=QUESTION,locale="en",document_id=str(doc))
     first=client.post(path,json=query,headers=headers)
     assert first.status_code==200,first.text
     saved=first.json()["data"]
@@ -591,7 +591,7 @@ def test_native_compact_overflow_auto_child_persists_partial_and_meter_once(monk
     history=_history(stage)
     assert len(invoked)==1 and len(history)==2
     assert [m["id"] for m in history]==[saved["user_message_id"],saved["assistant_message_id"]]
-    assert history[0]["text"]==ARBITRARY and history[-1]["outcome"]=="partial"
+    assert history[0]["text"]==QUESTION and history[-1]["outcome"]=="partial"
     assert len(history[-1]["citations"])==12
     assert all(line in history[-1]["text"] for line in LINES[:12])
     assert LINES[12] not in history[-1]["text"]

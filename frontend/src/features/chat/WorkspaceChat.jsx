@@ -446,8 +446,8 @@ export function CourseChat({client, courseId, requested, t, locale, draftRef, ma
     setProblem('')
   }
 
-  function noteTurn(operation,key,assistant=false,{terminal=false,status=false}={}) {
-    operation.issue={key,assistant,status}
+  function noteTurn(operation,key,assistant=false,{terminal=false,status=false,sourceReview=null}={}) {
+    operation.issue={key,assistant,status,...(sourceReview?{sourceReview}:{})}
     operation.terminal=terminal
     redrawTurn()
   }
@@ -642,7 +642,14 @@ export function CourseChat({client, courseId, requested, t, locale, draftRef, ma
     const hasSource=!!(operation.autoInput?.document_id || row.documentId)
     const display=hasSource && hint==='autoChooseSource' ? 'autoSourceUnresolved' :
       hasSource && hint==='autoNoEvidence' ? 'autoSelectedNoEvidence' : hint
-    if (display) return noteTurn(operation,display,false,{terminal:true})
+    // Presentation only: the exact non-metered native refusal may offer
+    // navigation to existing materials, never another question or a route.
+    // Conflict deliberately keeps its original separate behavior.
+    const sourceReview=row.state==='needs_input' && row.route==='none' && row.budget==='none' &&
+      (row.errorCode==='auto_no_evidence' && row.nextAction==='new_question' ||
+        row.errorCode==='auto_source_ambiguous' && row.nextAction==='choose_source')
+      ? {code:row.errorCode,documentId:row.documentId} : null
+    if (display) return noteTurn(operation,display,false,{terminal:true,sourceReview})
     const typed=({upload_original:'unverifiedSource',grant_consent:'needConsent'})[row.nextAction] ??
       assistantFailure({status:409,code:row.errorCode}).key
     return noteTurn(operation,typed,true,{terminal:true})
@@ -1229,8 +1236,26 @@ export function CourseChat({client, courseId, requested, t, locale, draftRef, ma
   const sourceBadge=row=>row?.is_syllabus===true?v('sourceSyllabus'):row?.is_syllabus===false?v('sourceMaterial'):null
   const selectedSourceRow=ready.find(row=>row.id===assistant.selectedDoc?.id)
   const declarationIssue=issue=>undeclaredReady && ['autoChooseSource','autoSourceUnresolved','autoNoEvidence','autoSelectedNoEvidence'].includes(issue?.key)
+  function canReviewRefusal(operation) {
+    const review=operation?.issue?.sourceReview
+    if(!operation?.terminal || !review || !materials || materials.error) return false
+    const frozen=operation.autoInput?.document_id
+    if(frozen && review.documentId && frozen!==review.documentId) return false
+    const id=frozen??review.documentId
+    // A restored receipt has no frozen inventory. A sole file today may
+    // have been added after the refusal and cannot identify its source.
+    if(!id && operation.autoReadyVersion===undefined) return false
+    const source=id?ready.find(row=>row.id===id):ready.length===1?ready[0]:null
+    if(!source || source.is_syllabus!==true) return false
+    // A known selection must still identify the same Ready version. An
+    // unbound live operation must not acquire a new inventory after sending.
+    return frozen?source.version===operation.autoSourceVersion:
+      operation.autoReadyVersion===undefined || operation.autoReadyVersion===readyVersion
+  }
+  const reviewRefusal=canReviewRefusal(turn)
   const issueText=issue=>{
     if (declarationIssue(issue)) return v('autoDeclareSyllabus')
+    if(reviewRefusal && issue===turn.issue) return v(issue.sourceReview.code==='auto_no_evidence'?'autoReviewNoEvidence':'autoReviewAmbiguous')
     // A cold turn may arrive before the ready inventory. Update only its
     // presentation as that inventory loads; never change the saved receipt.
     const key=ready.length===1 && issue.key==='autoChooseSource' ? 'autoSourceUnresolved' :
@@ -1359,6 +1384,7 @@ export function CourseChat({client, courseId, requested, t, locale, draftRef, ma
                   <Action onClick={()=>void checkTurn({finishLocal:true})}>{v('finishLocal')}</Action>}
                 {turn.terminal && turn.issue?.key==='needConsent' && <Action onClick={event=>openSheet('settings',event)}>{v('aiPrivacy')}</Action>}
                 {turn.terminal && (declarationIssue(turn.issue) || turn.issue?.key==='unverifiedSource') && <Action onClick={openMaterials}>{t('viewFiles')}</Action>}
+                {reviewRefusal && <Action onClick={()=>openMaterials(true)}>{t('viewFiles')}</Action>}
                 {!turn.receipt && <Action onClick={()=>dismissTurn(slot.current,turn)}>{a('localDismiss')}</Action>}
               </div>}
             </div>

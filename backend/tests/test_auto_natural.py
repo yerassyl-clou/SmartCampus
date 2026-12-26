@@ -121,7 +121,7 @@ def _cf_consent(stage):
     return notices
 
 
-@pytest.mark.parametrize("scenario",["unknown","known_local","published"])
+@pytest.mark.parametrize("scenario",["unknown","known_local","published","irrelevant"])
 def test_native_broad_default_sole_child_preserves_native_accounting(monkeypatch,stage,scenario):
     import psycopg
     from backend.app.data.assistant_auto_pin import auto_source_pin
@@ -165,10 +165,11 @@ def test_native_broad_default_sole_child_preserves_native_accounting(monkeypatch
               ProviderResult("cloudflare",MODEL,error_class="uncertain",delivery_uncertain=True),latency_ms=50)
             runtime.terminal("uncertain")
             raise AssistantFailure("assistant_delivery_uncertain")
+        lines = ROWS[7:8] if scenario == "irrelevant" else ROWS[4:6]
         response=ProviderResult("cloudflare",MODEL,finish_reason="stop",usage_known=True,input_tokens=190,output_tokens=40,
-          content=json.dumps(dict(status="partial",note="",claims=[dict(text=line,quotes=[line]) for line in ROWS[4:6]])))
+          content=json.dumps(dict(status="partial",note="",claims=[dict(text=line,quotes=[line]) for line in lines])))
         checked=validate_delivery(prepared,payload,response)
-        assert checked.body.citations,checked.body
+        assert bool(checked.body.citations) == (scenario != "irrelevant"),checked.body
         return publish_external(actor=actor,key=key,operation=operation,thread=thread_id,payload=payload,
             prepared=prepared,checked=checked,approved_notices=notices,latency_ms=50,countdown_timeout_ms=3000)
     monkeypatch.setattr(auto_broad_cf,"ask_auto_cf_only",sender)
@@ -184,7 +185,9 @@ def test_native_broad_default_sole_child_preserves_native_accounting(monkeypatch
         assert not history
     else:
         assert (data["state"],data["route"],data["budget"])==("completed","external","external_metered"),data
-        assert history[0]["text"]==question and history[-1]["citations"]
+        assert history[0]["text"] == question
+        assert bool(history[-1]["citations"]) == (scenario != "irrelevant")
+        assert "18 May" not in history[-1]["text"]
     if scenario!="known_local":
         with psycopg.connect(stage[0]) as db:
             assert db.execute("SELECT count(*) FROM smartcampus_private.assistant_operations").fetchone()==(1,)

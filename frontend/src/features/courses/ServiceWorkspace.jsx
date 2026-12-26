@@ -385,6 +385,14 @@ function ServiceWorkspaceView({ client, route, paneRef, locale, translate, inspe
     setPane('chat')
     requestAnimationFrame(()=>document.getElementById('sc-chat-question')?.focus())
   }
+  function openMaterials(focus=false) {
+    setPane('documents')
+    if(focus===true) requestAnimationFrame(()=>{
+      const target=document.querySelector('#work-documents[data-active="true"] #documents h2[tabindex="-1"]') ??
+        document.querySelector('button[aria-controls="work-documents"][aria-pressed="true"]')
+      target?.focus()
+    })
+  }
   useEffect(()=>{
     if (!notice) return
     const timeout = setTimeout(()=>setNotice(''), 3200)
@@ -459,7 +467,7 @@ function ServiceWorkspaceView({ client, route, paneRef, locale, translate, inspe
     </div>}
     {course && <div id="work-chat" data-active={pane==='chat'}>
       {courseContent?.(course,{t,materials,ready,chatToolbar,upload:pane==='chat' && upload,
-        openMaterials:()=>setPane('documents'), setHasHistory, retryMaterials:()=>refresh(n=>n+1)})}
+        openMaterials, setHasHistory, retryMaterials:()=>refresh(n=>n+1)})}
     </div>}
     {snapshot && !listCourses && <div id="work-deadlines" data-active={!course || pane==='deadlines'}>
       {courseId && datesState!=='ready' ? (datesState==='loading'

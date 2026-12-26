@@ -30,10 +30,12 @@ const finished={...accepted,state:'completed',error_code:null,next_action:null,
   question:null,user_message_id:user,assistant_message_id:assistant}
 
 async function fixture(page,{outcome='success',off=false,unsupported=false,first=false,consent=true,gate,
-  allowFull=false,probeFailure=false,statusGate,fullOutcome,budgetFixture,documentTitle='One syllabus',multipleReady=false,groq=false,overviewDraft=null,optIn=true,ownerId=owner}={}) {
+  allowFull=false,probeFailure=false,statusGate,fullOutcome,budgetFixture,documentTitle='One syllabus',multipleReady=false,groq=false,overviewDraft=null,optIn=true,ownerId=owner,
+  locale=null,documents=null,refusalDocumentId=undefined,refusalBudget='none'}={}) {
   let created=!first, receipt, rows=[], currentConsent=consent, probeFailed=probeFailure, fullKey
-  let declared=outcome!=='undeclared'
-  const calls={auto:[],local:[],get:[],threads:[],external:[],consent:[],source:0,groq:[],groqReads:[],declarations:[]}
+  let declared=outcome!=='undeclared',inventory=documents
+  const calls={auto:[],local:[],get:[],threads:[],external:[],consent:[],source:0,groq:[],groqReads:[],declarations:[],writes:[],inventoryReads:0}
+  calls.setDocuments=next=>{inventory=next}
   calls.allowProbe=()=>{probeFailed=false}
   calls.settle=(route='external')=>{
     receipt={...finished,route,budget:route==='local'?'local_zero':'external_metered'}
@@ -56,15 +58,18 @@ async function fixture(page,{outcome='success',off=false,unsupported=false,first
     access_token:'auto-test',refresh_token:'auto-refresh',token_type:'bearer',
     expires_at:Math.floor(Date.now()/1000)+3600,user:{id:ownerId},
   })),ownerId)
+  if(locale) await page.addInitScript(value=>localStorage.setItem('sc-v2-locale',value),locale)
   if (overviewDraft) await page.addInitScript(locale=>{
     localStorage.setItem('sc-v2-locale',locale)
     Object.defineProperty(navigator,'clipboard',{value:{writeText:async text=>{window.fixtureClipboard=text}},configurable:true})
   },overviewDraft.locale)
+  await page.route('**/*',route=>new URL(route.request().url()).hostname==='127.0.0.1'?route.continue():route.abort('blockedbyclient'))
   await page.route('**/api/v2/**',async route=>{
     const req=route.request()
     const url=new URL(req.url())
     const key=req.headers()['idempotency-key']
     const get=req.method()==='GET'
+    if(!get)calls.writes.push({path:url.pathname,method:req.method()})
     const reply=(data,status=200)=>route.fulfill({status,json:{request_id:'local-fixture',data}})
     const error=(status,code)=>route.fulfill({status,json:{request_id:'local-fixture',error:{code}}})
     if (url.pathname.endsWith('/session')) return reply({verified:true,allowed_mode:'workspace',role:'student',
@@ -159,13 +164,16 @@ async function fixture(page,{outcome='success',off=false,unsupported=false,first
         return reply(receipt)
       }
       if (outcome==='no-evidence') {
-        receipt={...accepted,question:req.postDataJSON().question,state:'needs_input',route:'none',
-          error_code:'auto_no_evidence',next_action:'new_question',budget:'none'}
+        receipt={...accepted,question:req.postDataJSON().question,locale:req.postDataJSON().locale,state:'needs_input',route:'none',
+          document_id:refusalDocumentId===undefined?(req.postDataJSON().document_id??null):refusalDocumentId,
+          error_code:'auto_no_evidence',next_action:'new_question',budget:refusalBudget}
         return reply(receipt)
       }
-      if (outcome==='choose-source' || outcome==='undeclared') {
-        receipt={...accepted,question:req.postDataJSON().question,state:'needs_input',route:'none',document_id:outcome==='undeclared'?doc:null,
-          error_code:outcome==='undeclared'?'text_incomplete':'auto_source_ambiguous',next_action:'choose_source',budget:'none'}
+      if (outcome==='choose-source' || outcome==='undeclared' || outcome==='source-conflict') {
+        receipt={...accepted,question:req.postDataJSON().question,locale:req.postDataJSON().locale,state:'needs_input',route:'none',
+          document_id:refusalDocumentId===undefined?(outcome==='undeclared'?doc:null):refusalDocumentId,
+          error_code:outcome==='undeclared'?'text_incomplete':outcome==='source-conflict'?'auto_source_conflict':'auto_source_ambiguous',
+          next_action:'choose_source',budget:refusalBudget}
         return reply(receipt)
       }
       if (outcome==='needs-consent') {
@@ -199,9 +207,11 @@ async function fixture(page,{outcome='success',off=false,unsupported=false,first
       declared=true
       return reply({id:doc,version:1,status:'ready',is_syllabus:true})
     }
-    if (url.pathname.endsWith('/documents')) return reply({items:[{id:doc,title:documentTitle,
-      status:'ready',version:1,is_syllabus:declared},...(multipleReady?[{id:'99999999-9999-4999-8999-999999999999',title:'Another syllabus',
-        status:'ready',version:1,is_syllabus:true}]:[])],next_cursor:null})
+    if (url.pathname.endsWith('/documents')) {
+      calls.inventoryReads++
+      return reply({items:inventory??[{id:doc,title:documentTitle,status:'ready',version:1,is_syllabus:declared},
+        ...(multipleReady?[{id:'99999999-9999-4999-8999-999999999999',title:'Another syllabus',status:'ready',version:1,is_syllabus:true}]:[])],next_cursor:null})
+    }
     if (url.pathname.endsWith('/source')) { calls.source++; return reply(citation) }
     if (url.pathname.endsWith('/usage')) return reply({used:0,daily_limit:15,
       resets_at:'2026-12-23T00:00:00+05:00',server_time:'2026-12-22T19:00:00+05:00'})
@@ -320,6 +330,7 @@ test('lost Auto response uses exact-key GET and restores the durable turn on har
   const calls=await fixture(page,{outcome:'lost'})
   await ask(page)
   await expect(bubble(page).getByRole('alert')).toContainText('may still be processing')
+  await expect(refusalCta(page)).toHaveCount(0)
   await expect(answerMode(page)).toBeDisabled()
   await expect(editor(page)).toHaveValue('')
   await editor(page).fill('A separate draft')
@@ -548,7 +559,7 @@ test('Server Auto no evidence never tries full AI until a separate explicit new 
   const calls=await fixture(page,{outcome:'no-evidence',allowFull:true})
   const broad='Explain something in plain language.'
   await ask(page,broad)
-  await expect(bubble(page).getByRole('alert')).toContainText('not enough evidence')
+  await expect(bubble(page).getByRole('alert')).toHaveText(refusalLabels.en.noEvidence)
   expect(calls.auto).toHaveLength(1)
   expect(calls.external).toHaveLength(0)
   expect(calls.local).toHaveLength(0)
@@ -739,26 +750,110 @@ test('a known unverified Full AI answer and missing local fallback show one trut
   expect(calls.local).toHaveLength(0)
 })
 
-for (const outcome of ['choose-source','no-evidence']) {
-  test(`one ready source · ${outcome} is truthful and never retries after reload`,async({page})=>{
-    const calls=await fixture(page,{outcome,consent:false,allowFull:true})
-    await ask(page)
-    const alert=bubble(page).getByRole('alert')
-    await expect(alert).toContainText(outcome==='choose-source'?'The material could not be matched':'selected material')
-    await expect(alert).toContainText('The question was not resent.')
-    await expect(alert).not.toContainText('Choose the exact syllabus')
-    await expect(alert).not.toContainText('choosing a course material')
+// Only exact settled, no-charge Auto refusals can navigate to existing
+// materials. No retry/source guess/action key is created by this CTA.
+const refusalLabels={
+  en:{send:'Send',materials:'Course materials',noEvidence:'Could not verify an answer. The information may still be in your material. Check the relevant section. The question was not resent.',
+    ambiguous:'The material could not be matched to this question. The information may still be in your material. Check the relevant section. The question was not resent.'},
+  ru:{send:'Отправить',materials:'Материалы курса',noEvidence:'Не удалось подтвердить ответ. Это не значит, что его нет в материале. Проверьте нужный раздел. Повторной отправки не было.',
+    ambiguous:'Не удалось сопоставить материал с вопросом. Это не значит, что нужной информации нет в материале. Проверьте нужный раздел. Повторной отправки не было.'},
+  kk:{send:'Жіберу',materials:'Курс материалдары',noEvidence:'Жауапты растау мүмкін болмады. Ақпарат материалда болуы мүмкін. Қажетті бөлімді тексеріңіз. Сұрақ қайта жіберілген жоқ.',
+    ambiguous:'Материалды сұрақпен сәйкестендіру мүмкін болмады. Ақпарат материалда болуы мүмкін. Қажетті бөлімді тексеріңіз. Сұрақ қайта жіберілген жоқ.'},
+}
+const refusalCta=(page,locale='en')=>bubble(page).getByRole('button',{name:refusalLabels[locale].materials,exact:true})
+for(const [locale,width] of [['en',1440],['ru',375],['kk',320]])for(const outcome of ['choose-source','no-evidence']){
+  test('P2 review refusal '+locale+' '+outcome+' opens materials without new write and survives return/reload',async({page})=>{
+    await page.setViewportSize({width,height:900})
+    const labels=refusalLabels[locale],calls=await fixture(page,{outcome,consent:false,optIn:false,locale,refusalDocumentId:doc})
+    const field=page.locator('#sc-chat-question')
+    await field.fill(question)
+    await page.getByRole('button',{name:labels.send,exact:true}).click()
+    const alert=bubble(page).getByRole('alert'),copy=outcome==='no-evidence'?labels.noEvidence:labels.ambiguous
+    await expect(alert).toHaveText(copy)
+    const cta=refusalCta(page,locale)
+    await expect(cta).toBeVisible()
     expect(calls.auto).toHaveLength(1)
     expect(calls.auto[0].body.document_id).toBe(doc)
-    expect(calls.external).toHaveLength(0)
-    expect(calls.local).toHaveLength(0)
+    expect(calls.auto[0].body.locale).toBe(locale)
+    expect(calls.external).toHaveLength(0);expect(calls.local).toHaveLength(0)
+    const writes=structuredClone(calls.writes),sourceReads=calls.source,url=page.url()
+    await field.fill('Separate unsent draft')
+    const status=await page.locator('.sc-v3-status').innerText()
+    await cta.focus()
+    const shots=process.env.SMARTCAMPUS_REFUSAL_CAPTURE_DIR
+    if(shots)await page.screenshot({path:shots+'/'+locale+'-'+outcome+'.png',animations:'disabled'})
+    await page.keyboard.press('Enter')
+    const materials=page.locator('#work-documents'),heading=materials.locator('#documents h2')
+    await expect(materials).toBeVisible()
+    await expect(heading).toBeFocused()
+    await expect(page.locator('[aria-controls="work-documents"]')).toHaveAttribute('aria-pressed','true')
+    await expect(materials.getByText('One syllabus',{exact:true})).toBeVisible()
+    expect(page.url()).toBe(url)
+    expect(calls.source).toBe(sourceReads)
+    expect(calls.writes).toEqual(writes)
+    await page.locator('[aria-controls="work-chat"]').focus()
+    await page.keyboard.press('Enter')
+    await expect(page.locator('#work-chat')).toBeVisible()
+    await expect(page.locator('[aria-controls="work-chat"]')).toBeFocused()
+    await expect(alert).toHaveText(copy)
+    await expect(field).toHaveValue('Separate unsent draft')
+    await expect(page.locator('.sc-v3-status')).toHaveText(status)
+    expect(calls.writes).toEqual(writes)
+    expect(await page.evaluate(()=>document.documentElement.scrollWidth)).toBeLessThanOrEqual(width)
+    // The latest authorised server receipt, not a guessed source, is
+    // restored across reload. No repeat or legacy request.
     await page.reload()
-    await expect(alert).toContainText(outcome==='choose-source'?'The material could not be matched':'selected material')
-    expect(calls.auto).toHaveLength(1)
-    expect(calls.external).toHaveLength(0)
-    expect(calls.local).toHaveLength(0)
+    await expect(alert).toHaveText(copy)
+    await expect(cta).toBeVisible()
+    expect(calls.writes).toEqual(writes)
+    expect(calls.auto).toHaveLength(1);expect(calls.external).toHaveLength(0);expect(calls.local).toHaveLength(0)
   })
 }
+
+test('P2 review refusal explicitly bound multi-source stays selected and no new write',async({page})=>{
+  const calls=await fixture(page,{outcome:'choose-source',multipleReady:true,consent:false,optIn:false})
+  await page.locator('.sc-v3-source-choice select').selectOption(doc)
+  await ask(page)
+  await expect(bubble(page).getByRole('alert')).toHaveText(refusalLabels.en.ambiguous)
+  await expect(refusalCta(page)).toBeVisible()
+  expect(calls.auto[0].body.document_id).toBe(doc)
+  const writes=structuredClone(calls.writes)
+  await refusalCta(page).click()
+  await expect(page.locator('#work-documents #documents h2')).toBeFocused()
+  await page.locator('[aria-controls="work-chat"]').click()
+  await expect(page.locator('.sc-v3-source-choice select')).toHaveValue(doc)
+  await expect(refusalCta(page)).toBeVisible()
+  expect(calls.writes).toEqual(writes)
+})
+
+for(const control of [
+  {name:'conflict is not ambiguous',options:{outcome:'source-conflict'}},
+  {name:'metered terminal cannot get the no-charge refusal CTA',options:{outcome:'no-evidence',refusalBudget:'external_metered'}},
+  {name:'mismatched receipt source',options:{outcome:'no-evidence',refusalDocumentId:'99999999-9999-4999-8999-999999999999'}},
+])test('P2 review refusal negative · '+control.name,async({page})=>{
+  const calls=await fixture(page,{...control.options,consent:false,optIn:false})
+  await ask(page)
+  await expect(bubble(page).getByRole('alert')).toBeVisible()
+  await expect(refusalCta(page)).toHaveCount(0)
+  await expect(bubble(page)).not.toContainText('The information may still be in your material.')
+  expect(calls.auto).toHaveLength(1);expect(calls.external).toHaveLength(0);expect(calls.local).toHaveLength(0)
+})
+
+test('P2 review refusal hides when frozen Ready version changes or source is removed',async({page})=>{
+  const initial={id:doc,title:'One syllabus',status:'ready',version:1,is_syllabus:true}
+  const polling={id:'99999999-9999-4999-8999-999999999999',title:'Processing fixture',status:'processing',version:1,is_syllabus:false}
+  const calls=await fixture(page,{outcome:'no-evidence',consent:false,optIn:false,documents:[initial,polling]})
+  await ask(page)
+  await expect(refusalCta(page)).toBeVisible()
+  const writes=structuredClone(calls.writes)
+  calls.setDocuments([{...initial,version:2},polling])
+  await expect(refusalCta(page)).toHaveCount(0)
+  await expect(bubble(page).getByRole('alert')).not.toContainText('The information may still be in your material.')
+  calls.setDocuments([polling])
+  await expect(page.locator('.sc-v3-document')).toHaveCount(0)
+  await expect(refusalCta(page)).toHaveCount(0)
+  expect(calls.writes).toEqual(writes)
+})
 
 const cfBudget=(overrides={})=>({version:1,provider:'cloudflare',resource:'neurons',state:'available',
   remaining_percent:73,entitlement_units:100,accounted_units:12,held_units:15,
@@ -830,6 +925,7 @@ test('two ready sources with no binding still request an actual source selection
   const calls=await fixture(page,{outcome:'choose-source',multipleReady:true})
   await ask(page)
   await expect(bubble(page).getByRole('alert')).toContainText('Choose the exact syllabus')
+  await expect(refusalCta(page)).toHaveCount(0)
   expect(calls.auto).toHaveLength(1)
   expect(calls.auto[0].body.document_id).toBeUndefined()
   expect(calls.external).toHaveLength(0)
@@ -1270,4 +1366,18 @@ test('D4-SAFE external unknown ACK stays exact-key readback after peer local vet
  await bubble(page).getByRole('button',{name:'Check status'}).click()
  await expect(bubble(page)).toHaveCount(0)
  expect(calls.auto).toHaveLength(1);expect(calls.external).toHaveLength(0);expect(calls.consent).toHaveLength(0)
+})
+
+test('reloaded unbound refusal cannot acquire a different sole syllabus',async({page})=>{
+  const calls=await fixture(page,{outcome:'choose-source',multipleReady:true,consent:false,optIn:false})
+  await ask(page)
+  await expect(bubble(page).getByRole('alert')).toContainText('Choose the exact syllabus')
+  expect(calls.auto[0].body.document_id).toBeUndefined()
+  const writes=structuredClone(calls.writes)
+  calls.setDocuments([{id:'88888888-8888-4888-8888-888888888888',title:'New syllabus',status:'ready',version:1,is_syllabus:true}])
+  await page.reload()
+  await expect(page.locator('.sc-v3-document')).toContainText('New syllabus')
+  await expect(bubble(page).getByRole('alert')).toBeVisible()
+  await expect(refusalCta(page)).toHaveCount(0)
+  expect(calls.writes).toEqual(writes)
 })

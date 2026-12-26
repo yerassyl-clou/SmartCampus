@@ -219,10 +219,11 @@ jobs:
             backend/tests/test_d4_prereq_grade.py backend/tests/test_general_question_excerpt.py \
             backend/tests/test_p0_prototype_followups.py \
             backend/tests/test_auto_broad_deadline.py backend/tests/test_assistant_local_broad_deadline.py \
+            backend/tests/test_auto_final_exam_schedule.py \
             backend/tests/test_s16_grade_safety.py \
             backend/tests/test_p0_grade_role_regression.py \
             backend/tests/test_neutral_assessment_scope.py \
-            backend/tests/test_bounded_grade_prefix.py \
+            backend/tests/test_bounded_grade_prefix.py backend/tests/test_kk_native_pdf_grade.py \
             'backend/tests/test_auto_compose.py::test_native_compose_ambiguous_source_never_resolves_sender[foreign_appendix]' \
             'backend/tests/test_auto_compose.py::test_native_positive_scope_foreign_heading_zero_child_and_no_foreign_claim[mixed-False]' \
             'backend/tests/test_auto_compose.py::test_native_positive_scope_foreign_heading_zero_child_and_no_foreign_claim[mixed-True]' \
@@ -263,6 +264,15 @@ jobs:
               "test_native_current_deadline_before_for_reference": 3,
               "test_native_broad_deadline_actual_extraction_no_egress": 9,
               "test_native_broad_deadline_miss_cannot_egress_with_consent_or_recent_context": 5,
+              "test_native_exact_s04_date_not_weight": 6,
+              "test_native_final_exam_week_is_not_calendar_date": 3,
+              "test_native_exam_schedule_unproved_no_weight_no_wire": 12,
+              "test_native_final_exam_timing_preposition": 2,
+              "test_native_s04_natural_day_date_aliases": 5,
+              "test_native_exam_natural_day_date_aliases_unproved": 2,
+              "test_native_exam_natural_day_date_aliases_foreign_question": 1,
+              "test_native_exam_week_not_inferred_and_foreign_query_denied": 1,
+              "test_native_existing_final_exam_weight_control": 1,
               "test_native_derived_source_semantic_scope": 28,
               "test_native_derived_source_ordinary_teaching_controls": 16,
               "test_native_forward_reference_does_not_waive_actual_ambiguity": 9,
@@ -287,6 +297,8 @@ jobs:
               "test_native_bounded_current_grade_before_benign_suffix": 3,
               "test_native_bounded_current_grade_exact_complete_without_context": 1,
               "test_native_bounded_grade_never_reopens_unknown_or_contradicted_scope": 11,
+              "test_grade_pdf_exact_binary_ingestion": 3,
+              "test_native_grade_pdf_upload_auto_history_and_no_wire": 3,
               "test_native_compose_ambiguous_source_never_resolves_sender": 1,
               "test_native_positive_scope_foreign_heading_zero_child_and_no_foreign_claim": 4,
               "test_native_auto_objective_terminal_local_receipt_and_zero_egress": 37,
@@ -297,6 +309,15 @@ jobs:
                  for name,count in required.items()) or any(
                  case.find(result) is not None for case in cases for result in ("skipped","error","failure")):
               raise SystemExit("All required local ingestion, locale and native ownership tests must execute without skips.")
+          # The three exact native PDF variants must execute in both lanes;
+          # counts alone cannot substitute an unexpected parameter/module.
+          module = "backend.tests.test_kk_native_pdf_grade"
+          names = {f"{test}[{variant}]" for test in (
+              "test_grade_pdf_exact_binary_ingestion", "test_native_grade_pdf_upload_auto_history_and_no_wire")
+              for variant in ("kk-current", "kk-stale", "en-laboratory")}
+          found = [case.attrib.get("name") for case in cases if case.attrib.get("classname") == module]
+          if len(found) != 6 or set(found) != names:
+              raise SystemExit("All six exact PDF ingestion and native grade test identities must pass.")
           print(f"Verified {len(cases)} executed local-quality cases; all named native and ingestion cases present.")
           PYTHON
       - name: Verify Assistant release budgets in disposable PostgreSQL
@@ -391,8 +412,15 @@ jobs:
           GEMINI_API_KEY: ''
         run: |
           PG_BIN="$(pg_config --bindir)"
-          .venv/bin/python -B tools/full_syllabus/check_standing_cf_runtime_v2_postgres.py "$PG_BIN"
-          .venv/bin/python -B tools/full_syllabus/check_standing_cf_runtime_v2_postgres.py "$PG_BIN" --with-fairshare
+          # The fixture expects a successful launch with >=3s remaining in
+          # the real UTC minute. Allow time for cluster startup and seeding.
+          run_standing_check() {
+            local second=$((10#$(date -u +%S)))
+            if (( second >= 40 )); then sleep "$((60 - second))"; fi
+            .venv/bin/python -B tools/full_syllabus/check_standing_cf_runtime_v2_postgres.py "$PG_BIN" "$@"
+          }
+          run_standing_check
+          run_standing_check --with-fairshare
       - name: Verify Gemini Main native standing, owner-static and terminal local recovery (no provider)
         env:
           PYTHON_DOTENV_DISABLED: '1'
