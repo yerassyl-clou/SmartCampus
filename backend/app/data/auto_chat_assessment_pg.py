@@ -779,6 +779,19 @@ def evaluate_local(db, actor, active, body):
     from ..services.assistant.local_course_root import catalogue_identity_conflict
     if catalogue_identity_conflict(source):
         return LocalAssessment("conflict",document)
+    if selected["is_syllabus"] and clean == body.question:
+        from ..services.assistant.local_compact_syllabus import compact_excerpts
+        compact = compact_excerpts(source, active["course_title"], clean)
+        if compact:
+            language, fields, quotes = compact
+            citations = [dict(row, quote=q) for q in quotes for row in rows if q in row["quote"]]
+            text = [_COMPOSE_INTRO[language], *(f"«{q}» [{i}]" for i, q in enumerate(quotes, 1))]
+            result = dict(kind="grounded", locale=language, text="\n".join(text), citations=citations)
+            if (len(citations) == len(quotes)
+                    and _verified_local(result, rows, source=source, scope_end=len(source.full_text))
+                    and (not {"weight", "grading"}.intersection(fields) or not _grade_role_conflict(source, result))):
+                return LocalAssessment("complete", document, requested=tuple(fields), covered=tuple(fields),
+                                       result=result, rows=rows, overview_scoped=True)
     locale = resolve_effective_locale(clean, body.locale)
     from ..services.assistant.local_final_exam_schedule import (
         final_exam_schedule_intent, selected_final_exam_schedule,
