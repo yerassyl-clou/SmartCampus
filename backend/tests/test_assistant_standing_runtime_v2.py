@@ -20,7 +20,10 @@ def digest(x):return sha256(x.encode()).hexdigest()
 
 @pytest.fixture
 def lab(monkeypatch):
-    now=int(time.time())
+    return _build_lab(monkeypatch,int(time.time()))
+
+
+def _build_lab(monkeypatch,now):
     ident=DeploymentIdentity("team_fixture123","prj_fixture123","dpl_fixture123",
         "smartcampus-backend-abcde1234-yerassyl-clous-projects.vercel.app","123456","main",
         "a"*40,"xfixvobhhzdvxajjwjlj","tuzspnktaesibhpecrzo",str(UUID(int=1)),"metrics-fixture")
@@ -143,9 +146,23 @@ def test_latest_withdrawal_key_revoked_blocks_boot(lab):
     assert lab.resolve() is None
 
 
-def test_private_operator_cycle_one_read_and_unknown_ack_readback(lab,monkeypatch):
+@pytest.fixture
+def operator_lab(monkeypatch,request):
+    from tools.full_syllabus import standing_cf_operator_v2 as op
+    # The positive ACK test needs enough same-day lease headroom. Pin only
+    # this operator's synthetic clock, not the process/OS wall clock; build
+    # the signed scope, ledger cut and observation from that same instant.
+    now=getattr(request,"param",1798200000)  # 2026-12-25 12:00:00 UTC
+    monkeypatch.setattr(op,"time",SimpleNamespace(time=lambda:now,
+                        strftime=time.strftime,gmtime=time.gmtime))
+    return _build_lab(monkeypatch,now)
+
+
+@pytest.fixture
+def operator_cycle(operator_lab,monkeypatch):
     from tools.full_syllabus import standing_cf_operator_v2 as op
     from backend.app.services.assistant.release_daily_guard_v2 import SubscriptionObservation
+    lab=operator_lab
     class Conn:
         autocommit=True
         def __init__(self):self.sql=[]
@@ -168,7 +185,7 @@ def test_private_operator_cycle_one_read_and_unknown_ack_readback(lab,monkeypatc
     def observe(route,witness,key):
         assert route.account_id==lab.s["account_id"] and witness.billing_token_fingerprint==fingerprint
         observations.append(1)
-        return SubscriptionObservation(route.account_id,fingerprint,int(time.time()),200,
+        return SubscriptionObservation(route.account_id,fingerprint,lab.now,200,
             {"success":True,"result":[],"result_info":{"page":1,"per_page":25,"next_page":False}},True)
     monkeypatch.setattr(op,"read_subscriptions_observation",observe)
     def apply(db,fields):
@@ -182,6 +199,15 @@ def test_private_operator_cycle_one_read_and_unknown_ack_readback(lab,monkeypatc
     monkeypatch.setattr(op,"_apply",apply)
     def run():return op.run_cycle(prod,preview,billing_key="fixture-only-billing-key",
                               billing_key_fingerprint=fingerprint,public_keys=lab.keys)
+    return SimpleNamespace(lab=lab,op=op,prod=prod,preview=preview,p=p,q=q,calls=calls,
+                           observations=observations,invalid=invalid,ack_fault=ack_fault,
+                           fingerprint=fingerprint,run=run)
+
+
+def test_private_operator_cycle_one_read_and_unknown_ack_readback(operator_cycle):
+    c=operator_cycle
+    lab,op,prod,p,q=c.lab,c.op,c.prod,c.p,c.q
+    calls,observations,invalid,ack_fault,run=c.calls,c.observations,c.invalid,c.ack_fault,c.run
     r=run()
     assert r.state=="confirmed" and r.generation==5
     assert len(calls)==len(observations)==1 and not invalid
@@ -206,7 +232,29 @@ def test_private_operator_cycle_one_read_and_unknown_ack_readback(lab,monkeypatc
     assert run().state=="hold" and invalid[-1]=="fence_lost" and len(observations)==prior
     q["preview_off"]=True;lab.s["issue_key_state"]="revoked"
     assert run().state=="hold" and invalid[-1]=="evidence_unavailable" and len(observations)==prior
-    assert op.run_cycle(prod,prod,billing_key="x",billing_key_fingerprint=fingerprint,public_keys=lab.keys).state=="unavailable"
+    assert op.run_cycle(prod,prod,billing_key="x",billing_key_fingerprint=c.fingerprint,public_keys=lab.keys).state=="unavailable"
+
+
+@pytest.mark.parametrize("operator_lab,expected",[
+    pytest.param(1798242719,"confirmed",id="301-seconds-before-expiry"),
+    pytest.param(1798242720,"hold",id="300-seconds-before-expiry"),
+    pytest.param(1798242986,"hold",id="ci-incident-34-seconds-before-expiry"),
+],indirect=["operator_lab"])
+def test_private_operator_cycle_daily_expiry_boundary(operator_cycle,expected):
+    c=operator_cycle
+    r=c.run()
+    assert r.state==expected
+    # The operator currently observes once before deriving the expiry. The
+    # near-boundary HOLD may invalidate, but must never attempt an apply.
+    assert c.observations==[1]
+    assert c.prod.sql==[c.op._LOCK_SQL,c.op._UNLOCK_SQL] and not c.preview.sql
+    if expected=="confirmed":
+        assert r.generation==5 and c.p["generation"]==5
+        assert len(c.calls)==1 and not c.invalid
+        assert c.calls[0]["expires_at"]==c.lab.now+301
+    else:
+        assert r.generation is None and c.p["generation"]==4
+        assert not c.calls and c.invalid==["evidence_unavailable"]
 
 
 def test_private_operator_session_guard_busy_has_no_reads(lab,monkeypatch):
