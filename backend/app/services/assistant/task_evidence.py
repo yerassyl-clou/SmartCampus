@@ -264,11 +264,15 @@ def check_delivery(body, source, question, locale):
     quotes = [by_id[c.chunk_id][c.quote_start:c.quote_end] for c in body.citations]
     # A true quotation from one row cannot settle a disputed date.
     # Repeat this check after all provider and excerpt recovery paths.
-    from .source_veto import source_veto
-    if body.status != "conflict" and source_veto(source, question):
+    from .source_veto import assess_source
+    facts, veto = assess_source(source, question, for_answer=True)
+    if body.status != "conflict" and veto:
         coverage = False
     else:
+        from .assessment_sections import supported
         coverage = _coverage(question, source, locale, body.text, quotes)
+        if facts and not supported(facts, body.text, quotes):
+            coverage = False
     if coverage == "partial" and body.status == "grounded":
         return replace(body, status="partial", text=body.text + "\n" + v._NOTES[locale]["partial"])
     if coverage:

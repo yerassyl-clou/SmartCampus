@@ -799,10 +799,18 @@ def evaluate_local(db, actor, active, body):
     rows = tuple(dict(document_id=selected["document_id"], chunk_id=str(span.chunk_id),
                       page_or_section=span.locator, quote=span.excerpt) for span in source.spans)
     from ..services.assistant.local_course_root import catalogue_identity_conflict
-    from ..services.assistant.source_veto import source_veto
+    from ..services.assistant.source_veto import assess_source
     if catalogue_identity_conflict(source):
         return LocalAssessment("conflict",document)
-    if not body.local_only and source_veto(source, clean):
+    from ..services.assistant.assessment_sections import local_identity, render
+    from ..services.assistant.local_natural_intents import natural_intent
+    from ..services.assistant.local_focus import _current_scope
+    facts, veto = assess_source(source, clean)
+    if facts == ():
+        return LocalAssessment("not_found", document)
+    if facts and veto and assess_source(source, clean, for_answer=True)[1]:
+        return LocalAssessment("conflict", document)
+    if not body.local_only and veto:
         # Continue independently scoped local proofs, never create a child.
         body = body.model_copy(update={"local_only": True})
     if selected["is_syllabus"] and clean == body.question:
@@ -813,6 +821,19 @@ def evaluate_local(db, actor, active, body):
             return LocalAssessment("clarify", document, requested=("grading",))
         except ConflictingExamDates:
             return LocalAssessment("conflict", document, requested=("final_exam_schedule",))
+        if facts and not body.include_recent_context and not (body.local_only and compact):
+            title = active["course_title"]
+            if (not _safe_quote_for_text(clean)
+                    or natural_intent(clean, title).blocked or _current_scope(source) != len(source.full_text)
+                    or not (_broad_source_clear(source, title) or local_identity(source, title, facts))):
+                return LocalAssessment("conflict", document)
+            result = render(facts, rows, resolve_effective_locale(clean, body.locale))
+            if (_verified_local(result, rows, source=source, scope_end=len(source.full_text))
+                    and (facts[0].property != "percent" or not _grade_role_conflict(source, result))):
+                fields = tuple(dict.fromkeys(item.property for item in facts))
+                return LocalAssessment("complete", document, requested=fields, covered=fields,
+                                       result=result, rows=rows, overview_scoped=True)
+            return LocalAssessment("not_found", document)
         if not compact and body.document_id and not body.include_recent_context:
             from ..services.assistant.local_compact_syllabus import section_excerpts
             compact = section_excerpts(source, active["course_title"], clean, resolve_effective_locale(clean, body.locale))

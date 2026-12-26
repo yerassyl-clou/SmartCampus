@@ -28,46 +28,11 @@ _CONTENT = re.compile(
     r"|(?P<learn>students (?:will )?learn to )|(?P<cover>(?:the |this )?course covers )", re.I)
 
 
-def _weight_rows(lines):
-    """Index standalone measurements, independent of table order or title.
-
-    Require a complete 100% partition with distinct subjects and a grading
-    context. Do not infer grade weights from an arbitrary percentage list.
-    """
-    from .task_evidence import _subjects
-    entries = {}
-    total = 0
-    closed = False
-    for row in lines:
-        if "%" not in row:
-            continue
-        if _TOTAL.fullmatch(row):
-            if closed:
-                return {}
-            closed = True
-            continue
-        measured = re.fullmatch(r"([^|:—–%]{2,60}?)\s*[|:—–]\s*([1-9]\d?)\s*%[.]?", row)
-        if not measured or v._flags(row) or not v.local_course_overview_scope_quote_safe(row):
-            return {}
-        label = _norm(measured[1])
-        if (label in entries or "total" in v._labels(label) or len(entries) >= 32
-                or not re.fullmatch(r"[\w -]+", label) or v._weeks(label)):
-            return {}
-        entries[label] = Fact(row, label, "percent")
-        total += int(measured[2])
-    if total != 100 or len(entries) < 2:
-        return {}
-    if not (any(_GRADE_HEADING.search(row) for row in lines if "%" not in row)
-            or (closed and any(_subjects(label) for label in entries))):
-        return {}
-    return {fact.row: fact for fact in entries.values()}
-
-
 def _sections(lines):
     """Additional prose is never evidence for a measured predicate."""
     from .local_compact_syllabus import _EXAM
     from .source_veto import calendar_veto, _event_key
-    rows = _weight_rows(lines)
+    rows = {}
     calendar = False
     unsafe_dates = calendar_veto("\n".join(lines))
     for row in lines:
@@ -126,11 +91,13 @@ def inventory(source):
             result[row] = Fact(row, "final exam" if kind == "date" else "", kind)
     for name, row in names.items():
         result[row] = Fact(row, name, "due")
-    for row in facts.get("grading", ()):
-        label = re.split(r"[|:—–]", row, maxsplit=1)[0].strip()
-        result[row] = Fact(row, label, "percent")
+    from .assessment_sections import grading
+    for item in grading(source):
+        row = item.row.text
+        result[row] = Fact(row, item.subject, "percent")
     from .source_veto import relation_veto
-    if relation_veto(source.full_text, {"percent"}):
+    pair = {f.subject for f in result.values() if f.kind == "percent"} >= {"project", "final exam"}
+    if relation_veto(source.full_text, {"percent"}, scoped_weights=pair):
         result = {row: fact for row, fact in result.items() if fact.kind != "percent"}
     return {row: fact for row, fact in result.items()
             if source.full_text.count(row) == 1 and not v._weeks(row)
