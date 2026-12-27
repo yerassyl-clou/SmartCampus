@@ -419,18 +419,21 @@ def student_answer(source, title, fields, locale, *, excerpt=None):
     # Another field may not replace a non-adjacent quote in the same chunk.
     if excerpt:
         grade = _quote((excerpt["text"], excerpt["citations"]), source, items)
-        if not grade:
-            return None
-        if "grading" in fields:
+        if grade and "grading" in fields:
             covered.append("grading")
-        if "exam_weight" in fields and re.search(
-            r"(?im)^«?(?:final exam(?:ination)?|итоговый экзамен|қорытынды емтихан) *(?:[|—:-]) *"
-            r"\d+(?:[,.]\d+)? *(?:%|балл|points?|ұпай)",
-            excerpt["text"],
+        if (
+            grade
+            and "exam_weight" in fields
+            and re.search(
+                r"(?im)^«?(?:final exam(?:ination)?|итоговый экзамен|қорытынды емтихан) *(?:[|—:-] *)?"
+                r"\d+(?:[,.]\d+)? *(?:%|балл|points?|ұпай)",
+                excerpt["text"],
+            )
         ):
             covered.append("exam_weight")
         if not covered:
-            return None
+            items.clear()
+            excerpt = None
     used = set()
     for field in fields:
         if field in {"grading", "exam_weight"}:

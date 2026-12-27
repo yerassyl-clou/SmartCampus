@@ -28,7 +28,7 @@ _RULES = {
     "assignments": (
         r"(?:какие (?:будут |есть )?)?задания(?: на семестр| (?:надо|необходимо|нужно) выполнить)?",
         r"что (?:мне )?(?:надо|нужно) (?:сдать|сдавать)(?: по этому предмету)?|что нужно сделать за семестр",
-        r"(?:(?:what|which) )?assignments(?: are required| do i need to complete)?",
+        r"(?:(?:what|which) (?:are the )?)?assignments(?: are required| do i need to complete)?",
         r"(?:what are the )?deliverables|what coursework is required|required coursework",
         r"қандай тапсырмалар(?:ды орындау керек| бар)",
     ),

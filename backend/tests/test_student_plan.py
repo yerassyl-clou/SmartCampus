@@ -132,3 +132,19 @@ def test_lab_scope_and_minimum_attendance(monkeypatch):
     assert not ask(monkeypatch, "Какая цель дисциплины?", "ru", rows).result
     assert "76%" in ask(monkeypatch, "Attendance policy?", rows=rows).result["text"]
     assert not ask(monkeypatch, "How is it graded?", rows=rows).result
+
+
+def test_assignment_and_deadline_are_distinct(monkeypatch):
+    from backend.tests.test_local_compound import ask
+
+    rows = (
+        ("paragraph:1", "SYLLABUS"),
+        ("paragraph:2", "Discipline: Coastal Physics"),
+        ("paragraph:3", "Required assignments: Wave report."),
+    )
+    result = ask(
+        monkeypatch, "What are the assignments and their deadlines?", rows=rows
+    )
+    assert result.covered == ("assignments",)
+    assert result.missing == ("deadlines",)
+    assert "Wave report" in result.result["text"]
