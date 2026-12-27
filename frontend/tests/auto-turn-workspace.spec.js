@@ -1019,6 +1019,8 @@ test.describe('touch privacy shortcut',()=>{
     test('localized affordance stays in the existing toolbar · '+locale,async({page})=>{
       await page.addInitScript(lang=>localStorage.setItem('sc-v2-locale',lang),locale)
       const calls=await fixture(page,{consent:false,documentTitle:'Long course material syllabus document for browser fixture.docx'})
+      // Exercise wider platform fonts even when the host default is narrow.
+      await page.addStyleTag({content:'.sc-v3-context {letter-spacing: .5px}'})
       const open=await expectPrivacyShortcut(page,name,320)
       const source=page.locator('.sc-v3-document')
       const mode=page.locator('.sc-v3-mode select')
@@ -1026,6 +1028,10 @@ test.describe('touch privacy shortcut',()=>{
       expect(modeBox.x+modeBox.width).toBeLessThanOrEqual(privacyBox.x)
       expect(privacyBox.x+privacyBox.width).toBeLessThanOrEqual(sourceBox.x)
       expect(sourceBox.x+sourceBox.width).toBeLessThanOrEqual(320)
+      expect(await open.evaluate(el=>{
+        const rect=el.getBoundingClientRect()
+        return el.contains(document.elementFromPoint(rect.right-3,rect.top+rect.height/2))
+      })).toBe(true)
       await open.tap()
       await expect(page.getByRole('dialog').getByRole('heading',{name:title,exact:true})).toBeVisible()
       expect(calls.auto).toHaveLength(0)
