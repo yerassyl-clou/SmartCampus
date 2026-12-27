@@ -147,7 +147,7 @@ def _rows(source):
     return [dict(document_id=str(source.document_id),chunk_id=str(s.chunk_id),page_or_section=s.locator,quote=s.excerpt)
             for s in source.spans]
 
-def _current_scope(source):
+def _current_scope(source,*,contact_column=False):
     if not isinstance(source,FullSyllabusContext) or source.coverage!="manifest_verified" or _focused_stale_section(source.full_text):
         return None
     previous=""; previous_start=0; titles=set(); codes=set(); pending=False
@@ -169,6 +169,14 @@ def _current_scope(source):
         # original chunks; recognize the joined structural identifier while
         # retaining the first line's actual boundary offset.
         standalone=_code_header(line)
+        # An instructor handle in the contact column can resemble a second
+        # course code. Only the explicit PDF grade proof uses this distinction.
+        if (contact_column and standalone and not standalone[1] and start<1200
+                and line.islower() and re.fullmatch(r"[a-z]{4,10}\d{2,4}",raw.strip())
+                and "contact information" in source.full_text[:start].casefold()
+                and re.match(r"contact me\s+here 24/7\s+[\w.+-]+@[\w.-]+\.[a-z]{2,}\s+course duration:",
+                             source.full_text[offset:],re.I)):
+            standalone=None
         split=(_code_header(joined) if not standalone and previous and
                re.fullmatch(r"[a-z]{2,10}",previous) and re.match(r"^\d{2,4}",line) else None)
         h=standalone or split; code_start=start if standalone else previous_start

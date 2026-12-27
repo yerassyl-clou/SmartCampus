@@ -550,12 +550,18 @@ def compound_answer(source, question, locale, title):
     target = (due["ru"] or due["kk"]) if due else None
     if target and not _closed_deadline_context(lines):
         return None
+    return compose_fields(source, fields, locale, title, lines, prose, target)
+
+
+def compose_fields(source, fields, locale, title, lines, prose, target=None, excerpt=None):
     lang = ("en", "ru", "kk").index(locale)
     items, blocks, covered = [], [], []
     for field in fields:
         proof = _literal(field, lines, prose, title, target)
         block = None
-        if proof:
+        if field == "grading" and excerpt:
+            block = _quote((excerpt["text"], excerpt["citations"]), source, items)
+        elif proof:
             cites = [
                 {
                     "document_id": str(source.document_id),

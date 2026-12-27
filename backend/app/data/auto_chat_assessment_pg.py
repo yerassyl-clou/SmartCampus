@@ -732,7 +732,28 @@ def _compound_local(source, rows, body, clean, title):
         return LocalAssessment("clarify", source.document_id)
     if clean != body.question or body.include_recent_context:
         return None
-    proof = compound_answer(source, clean, resolve_effective_locale(clean, body.locale), title)
+    from ..services.assistant.local_compound import _front, compose_fields, requested_fields
+    from ..services.assistant.local_assessment_excerpt import assessment_excerpt
+    from ..services.assistant.local_focus import _current_scope
+    locale = resolve_effective_locale(clean, body.locale)
+    fields = requested_fields(clean, title)
+    proof = None
+    if (body.document_id and str(body.document_id) == str(source.document_id) and "grading" in fields
+            and set(fields) <= {"grading", "objective", "overview", "midterm", "exam_date"}
+            and (len(fields)>1 or _exact_requirements(clean)==("grading",)
+                 or _WEIGHT_CALCULATION.fullmatch(clean.strip(" ?.!"))
+                 or clean.strip(" ?.!").casefold() in {"пән қалай бағаланады", "how is this course graded",
+                     "как оценивается курс", "разбалловка по предмету"})):
+        current = assessment_excerpt(source, title, locale)
+        if current:
+            name, excerpt = current
+            if (_verified_local(excerpt, rows, source=source, scope_end=_current_scope(source,contact_column=True))
+                    and not _grade_role_conflict(source, excerpt)):
+                lines = _front(source, name) or []
+                proof = compose_fields(source, fields, locale, name, lines, " ".join(source.full_text.split()),
+                                       excerpt=excerpt)
+    if not proof:
+        proof = compound_answer(source, clean, locale, title)
     if not proof:
         return None
     fields, covered, missing, result = proof
