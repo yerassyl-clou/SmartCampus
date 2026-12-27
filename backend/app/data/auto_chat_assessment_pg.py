@@ -742,7 +742,7 @@ def _compound_local(source, rows, body, clean, title):
     student_fields = student_plan(clean, title)
     if restricted_student_source(source, title, student_fields):
         return LocalAssessment("clarify", source.document_id, requested=student_fields, missing=student_fields)
-    proof = student_answer(source, title, student_fields, locale)
+    proof = verified_grade = None
     if not proof and (body.document_id and str(body.document_id) == str(source.document_id) and "grading" in fields
             and set(fields) <= {"grading", "objective", "overview", "midterm", "exam_date"}
             and (len(fields)>1 or _exact_requirements(clean)==("grading",)
@@ -754,11 +754,23 @@ def _compound_local(source, rows, body, clean, title):
             name, excerpt = current
             if (_verified_local(excerpt, rows, source=source, scope_end=_current_scope(source,contact_column=True))
                     and not _grade_role_conflict(source, excerpt)):
+                verified_grade = excerpt
                 lines = _front(source, name) or []
                 proof = compose_fields(source, fields, locale, name, lines, " ".join(source.full_text.split()),
                                        excerpt=excerpt)
     if not proof:
         proof = compound_answer(source, clean, locale, title)
+    if student_fields and (not proof or proof[2]):
+        if not proof and len(student_fields)>1 and "grading" in student_fields and body.document_id:
+            from ..services.assistant.local_natural_answer import local_natural_answer
+            from ..services.assistant.local_natural_intents import NaturalIntent
+            grade, _ = local_natural_answer(source, NaturalIntent(("grading",)), locale, course_title=title)
+            if (grade and _verified_local(grade, rows, source=source, scope_end=_current_scope(source))
+                    and not _grade_role_conflict(source, grade) and not contradicted_grades(source, title)):
+                verified_grade = grade
+        candidate = student_answer(source, title, student_fields, locale, excerpt=verified_grade)
+        if candidate and (not proof or set(proof[1]) < set(candidate[1])) and _verified_local(candidate[3], rows):
+            proof = candidate
     if not proof:
         return None
     fields, covered, missing, result = proof
