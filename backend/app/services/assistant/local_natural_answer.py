@@ -263,7 +263,13 @@ def broad_identity_clear(source,course_title):
                 return False
         if (_SUBORDINATE_HEAD.fullmatch(line) or previous and _SUBORDINATE_HEAD.fullmatch(joined)) and not (actual_root or content_seen):
             return False
-        direct=_code_header(line)
+        # A signed cover sheet can precede the syllabus title. A date such
+        # as "On 12.06.2031, protocol №2" is not a competing course ON12.
+        protocol = (i < 12 and not (content_seen or actual_root or codes)
+                    and pending_label is None and re.fullmatch(
+                        r"on (?:0?[1-9]|[12]\d|3[01]) *\. *(?:0?[1-9]|1[0-2]) *\. *20\d{2}, "
+                        r"protocol (?:no\.?|#) *\d{1,5}\.?", line))
+        direct=None if protocol else _code_header(line)
         split=(_code_header(previous+" "+line) if not direct and previous and
                re.fullmatch(r"[a-z]{2,10}",previous) and re.match(r"^\d{2,4}",line) else None)
         header=direct or split; start=i if direct else i-1

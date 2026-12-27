@@ -534,6 +534,8 @@
   gap: 5px;
   min-width: 44px;
   max-width: min(48%,24rem);
+  /* Keep the source icon inside its hit area on narrow localized toolbars. */
+  overflow: hidden;
   margin-inline-start: auto;
   min-height: 44px;
   padding: 4px 8px;
@@ -547,7 +549,7 @@
   font-size: .8125rem;
   cursor: pointer;
 }
-.sc-chat-v3 .sc-v3-doc-kind { flex: none; font-size: .6875rem; font-weight: 620; white-space: nowrap; }
+.sc-chat-v3 .sc-v3-doc-kind { min-width: 0; overflow: hidden; text-overflow: ellipsis; font-size: .6875rem; font-weight: 620; white-space: nowrap; }
 .sc-chat-v3 .sc-v3-document bdi { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .sc-chat-v3 .sc-v3-document:hover { color: var(--sc-accent); background: var(--sc-bg); }
 .sc-chat-v3 .sc-v3-source-choice {
@@ -582,7 +584,21 @@
   font-weight: 590;
   white-space: nowrap;
 }
+@media (max-width: 400px) {
+  .sc-chat-v3 .sc-v3-mode-face {
+    box-sizing: border-box;
+    max-width: 104px;
+    padding: 2px 4px;
+    white-space: normal;
+    word-break: normal;
+    overflow-wrap: normal;
+    hyphens: none;
+    text-align: center;
+    line-height: 1.1;
+  }
+}
 .sc-chat-v3 .sc-v3-mode-face::after {
+  flex: none;
   content: '';
   width: 5px;
   height: 5px;

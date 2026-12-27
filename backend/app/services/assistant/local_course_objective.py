@@ -137,6 +137,15 @@ def objective_status_conflict(source):
             if objective_role and _DEFINITE_ROLE.search(objective_role[0]):
                 return True
             continue
+        # In "This course aims to teach ...", aims is a verb. Keep status
+        # and foreign qualifiers blocked; "This course objective ..." is
+        # still a reference to an earlier declaration.
+        if (objective_role and objective_role[0] == "this course aims"
+                and re.match(r"to [a-z]+\b", predicate)
+                and not (_STATUS.search(predicate) or _INVALID.search(predicate)
+                         or _FOREIGN_ROLE.search(predicate)
+                         or any(_DIRECT_STALE_MODIFIER.fullmatch(w) for w in _WORD.findall(predicate)))):
+            continue
         # Explicit backward references are authority assertions, not a
         # field-heading parser. Unknown wording cannot certify current
         # status even if no negative status keyword has been enumerated.

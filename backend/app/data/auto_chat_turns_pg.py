@@ -181,7 +181,8 @@ def open_turn(actor, ident, key, body):
             record(db, actor, turn, "assistant_messages")
             record(db, actor, message_id, "grounded_chat")
             state, route, budget = "completed", "local", "local_zero"
-        elif assessment.external_eligible and not body.local_only:
+        elif (assessment.outcome in {"partial", "not_found"} and assessment.external_eligible
+              and not body.local_only):
             child = _child_payload(body, assessment.document_id)
             source_pin = assessment.source_fingerprint
             if not source_pin:

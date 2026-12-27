@@ -215,12 +215,14 @@ test('logout refuses to revoke a different login returned during refresh',async(
   } finally { await authClient(config).auth.dispose() }
 })
 
-test('provider logout error after workspace 204 still confirms local SDK removal, but not full server revocation',async()=>{
+test('confirmed server logout does not revoke twice and clears the scoped verifier',async()=>{
   globalThis.localStorage=storage();globalThis.sessionStorage=storage()
   globalThis.location={origin:'http://127.0.0.1:5003'}
   const key='sb-127-auth-token',old=fixture()
   localStorage.setItem(key,JSON.stringify(old))
+  const calls=[]
   globalThis.fetch=async(url,options)=>{
+    calls.push([String(url),options.method])
     if(String(url).endsWith('/api/v2/session'))return new Response(null,{status:204})
     if(String(url).includes('/auth/v1/logout'))return Response.json({message:'unavailable'},{status:503})
     throw new Error('Unexpected network request in stub')
@@ -228,7 +230,38 @@ test('provider logout error after workspace 204 still confirms local SDK removal
   const {revokeSession,authClient}=await import('../src/features/auth/client.js?logout-sdk-error-test')
   const config={authOrigin:location.origin,apiOrigin:'',key:'sb_publishable_test'}
   try {
-    assert.equal((await revokeSession(config,sessionScope(old))).remoteConfirmed,false)
+    sessionStorage.setItem(key+'-code-verifier','pending')
+    assert.equal((await revokeSession(config,sessionScope(old))).remoteConfirmed,true)
+    assert.deepEqual(calls,[[location.origin+'/api/v2/session','DELETE']])
+    assert.equal(sessionStorage.getItem(key+'-code-verifier'),null)
     assert.equal(localStorage.getItem(key),null)
+  } finally { await authClient(config).auth.dispose() }
+})
+
+test('confirmed logout never sends or clears a replacement session during local cleanup',async()=>{
+  const key='sb-127-auth-token',old=fixture()
+  const replacement=JSON.stringify({...old,user:{id:crypto.randomUUID()},access_token:'replacement'})
+  const backing=storage()
+  backing.setItem(key,JSON.stringify(old))
+  globalThis.sessionStorage=storage()
+  globalThis.localStorage={
+    getItem:backing.getItem,setItem:backing.setItem,
+    removeItem(name){
+      backing.removeItem(name)
+      if (name===key) backing.setItem(key,replacement)
+    },
+  }
+  globalThis.location={origin:'http://127.0.0.1:5003'}
+  const calls=[]
+  globalThis.fetch=async(url,options)=>{
+    calls.push([String(url),options.method])
+    return new Response(null,{status:204})
+  }
+  const {revokeSession,authClient}=await import('../src/features/auth/client.js?logout-owner-race')
+  const config={authOrigin:location.origin,apiOrigin:'',key:'sb_publishable_test'}
+  try {
+    await assert.rejects(revokeSession(config,sessionScope(old)),/removal not confirmed/)
+    assert.deepEqual(calls,[[location.origin+'/api/v2/session','DELETE']])
+    assert.equal(localStorage.getItem(key),replacement)
   } finally { await authClient(config).auth.dispose() }
 })

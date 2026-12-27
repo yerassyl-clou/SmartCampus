@@ -147,11 +147,7 @@ for (const [name,status,expectedCount,role] of [
   test(`unknown fair share is never called provider percent: ${name}`,async({page},testInfo)=>{
     await page.setViewportSize({width:375,height:844})
     const calls=await fixture(page,{status,role})
-    await expect(strip(page)).toContainText('Balance not reported')
-    await expect(strip(page).getByRole('meter',{name:providerName.en,exact:true})).toHaveCount(0)
-    await exactMeter(strip(page),requestName.en,expectedCount)
-    await expect(strip(page).locator('[data-balance="provider"]')).not.toContainText('%')
-    await expect(strip(page).locator('[data-balance="requests"]')).toContainText(`${expectedCount}%`)
+    await expect(strip(page)).toHaveCount(0)
     await expect(page.locator('.sc-v3-status')).not.toContainText(/\d+\/15/)
     if(name==='provider unavailable exact count') await page.screenshot({path:testInfo.outputPath('unknown-fallback-mobile.png')})
     const budget=await menu(page)
@@ -174,8 +170,7 @@ for (const [name,status] of [
 ]) {
   test(`no false percentage for ${name}`,async({page})=>{
     const calls=await fixture(page,{status})
-    await expect(strip(page)).toContainText('Balance not reported')
-    await expect(strip(page).getByRole('meter')).toHaveCount(0)
+    await expect(strip(page)).toHaveCount(0)
     const budget=await menu(page)
     await expect(budget).toContainText('Personal request count unavailable')
     await expect(budget.getByRole('meter')).toHaveCount(0)
@@ -214,10 +209,7 @@ test('nonstudent and nonadmin workspace session cannot read or show a budget',as
 
 test('a non-Cloudflare recipient never gets a mislabeled Cloudflare balance',async({page})=>{
   const calls=await fixture(page,{status:liveStatus({recipients:[{provider:'gemini',operator:'Google',model:'gemini-3.1-flash-lite',privacy_summary:'Synthetic fixture.'}]})})
-  await expect(strip(page)).toContainText('Provider AI budget')
-  await expect(strip(page)).toContainText('Balance not reported')
-  await expect(strip(page)).not.toContainText('Cloudflare')
-  await exactMeter(strip(page),requestName.en,80)
+  await expect(strip(page)).toHaveCount(0)
   const budget=await menu(page)
   await expect(budget).not.toContainText('Cloudflare')
   expect(calls.writes).toHaveLength(0)
@@ -280,8 +272,7 @@ test('pending refresh and failed refresh never leave a stale numeric balance vis
 for(const [name,status] of [['provider',liveStatus()],['personal',liveStatus({budget:undefined})]]) {
   test(`stale past receipt ${name} is unknown, not an old percentage`,async({page})=>{
     const calls=await fixture(page,{status,clockTime:'2026-12-25T20:00:00Z'})
-    await expect(strip(page)).toContainText('Balance not reported')
-    await expect(strip(page).getByRole('meter')).toHaveCount(0)
+    await expect(strip(page)).toHaveCount(0)
     const budget=await menu(page)
     await expect(budget).not.toContainText(/\d+%|\d+\/15/)
     expect(calls.writes).toHaveLength(0)
@@ -296,8 +287,7 @@ for (const [name,status,clockTime] of [
 ]) {
   test(`untrusted clock receipt: ${name}`,async({page})=>{
     const calls=await fixture(page,{status,clockTime})
-    await expect(strip(page)).toContainText('Balance not reported')
-    await expect(strip(page).getByRole('meter')).toHaveCount(0)
+    await expect(strip(page)).toHaveCount(0)
     const budget=await menu(page)
     await expect(budget).not.toContainText(/\d+%|\d+\/15/)
     await page.clock.runFor(2000)
@@ -317,9 +307,8 @@ test('personal midnight in Almaty expires only its request count while CF share 
 
 test('UTC CF midnight expires provider reading while exact personal fence is still valid',async({page})=>{
   const calls=await fixture(page,{clockTime:'2026-12-23T00:00:00Z',status:liveStatus({server_time:'2026-12-22T23:59:55Z',resets_at:'2026-12-24T00:00:00+05:00'})})
-  await expect(strip(page)).toContainText('Balance not reported')
-  await expect(strip(page).getByRole('meter',{name:providerName.en})).toHaveCount(0)
-  await exactMeter(strip(page),requestName.en,80)
+  await expect(strip(page)).toHaveCount(0)
+  await exactMeter(await menu(page),requestName.en,80)
   expect(calls.writes).toHaveLength(0)
 })
 
@@ -353,9 +342,8 @@ test('independent Almaty and Cloudflare reset timers hide expired windows and fe
   const release=calls.holdStatus()
   try {
     await advanceTo(page,cfMidnight)
-    await expect(strip(page)).toContainText('Balance not reported')
-    await expect(strip(page).getByRole('meter',{name:providerName.en})).toHaveCount(0)
-    await exactMeter(strip(page),requestName.en,93)
+    await expect(strip(page)).toHaveCount(0)
+    await exactMeter(budget,requestName.en,93)
     await page.clock.runFor(15000)
     await expect.poll(()=>calls.reads).toBe(3)
     await expect(budget).toContainText('Checking balance…')
@@ -461,6 +449,7 @@ async function legacyUsage(page) {
 
 test('stale legacy request count is explicitly unavailable, not old 15/15 or exhaustion',async({page})=>{
   const calls=await fixture(page,{clockTime:'2026-12-25T20:00:00Z',status:liveStatus({used:15,budget:undefined})})
+  expect(calls.usageReads).toBe(0)
   const usage=await legacyUsage(page)
   await expect(usage).toContainText('AI usage unavailable')
   await expect(usage).not.toContainText(/\d+\/15|AI limit reached/)

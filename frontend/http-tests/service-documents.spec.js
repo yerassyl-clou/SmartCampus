@@ -358,3 +358,51 @@ test('mobile/desktop logout fences a second tab and a late protected response be
     await second.close()
   }
 })
+
+for (const denied of [false,true]) {
+  test('workspace PKCE verifies once before '+(denied?'clearing a denied session':'courses and again on reload'),async({page})=>{
+    const session=authFixture()
+    const calls=[]
+    await page.route('**/auth/v1/authorize?**',route=>route.fulfill({
+      status:302,headers:{location:accountOrigin+'/auth/callback?code=login-fixture'},
+    }))
+    await page.route('**/auth/v1/token?**',route=>{
+      expect(route.request().postDataJSON().code_verifier).toBeTruthy()
+      calls.push('exchange')
+      return route.fulfill({json:session})
+    })
+    await page.route('**/auth/v1/logout?**',route=>{
+      calls.push('logout')
+      return route.fulfill({status:204})
+    })
+    await page.route('**/api/v2/**',async route=>{
+      const request=route.request()
+      expect(request.headers().authorization).toBe('Bearer '+session.access_token)
+      const path=new URL(request.url()).pathname
+      if(path==='/api/v2/session'){
+        calls.push('session')
+        if(denied) return route.fulfill({status:403,json:{error:{code:'denied'}}})
+        return route.fulfill({json:{request_id:'test',data:{verified:true,allowed_mode:'workspace',
+          role:'student',current_notice_version:'v1',notice_version:'v1',consent_state:'accepted'}}})
+      }
+      expect(path).toBe('/api/v2/courses')
+      calls.push('courses')
+      return route.fulfill({json:{request_id:'test',data:{items:[{id:actor,name:'Studio'}],next_cursor:null}}})
+    })
+    await page.goto('/signin')
+    await page.getByRole('button',{name:/Google/}).click()
+    await expect(page).toHaveURL(accountOrigin+'/app/courses')
+    if(denied){
+      await expect(page.getByRole('status')).toContainText('Access denied')
+      await expect.poll(()=>calls).toEqual(['exchange','session','logout'])
+      expect(await page.evaluate(key=>localStorage.getItem(key),storageKey)).toBeNull()
+      return
+    }
+    const item=page.getByRole('link',{name:'Studio'})
+    await expect(item).toBeVisible()
+    expect(calls).toEqual(['exchange','session','courses'])
+    await page.reload()
+    await expect(item).toBeVisible()
+    expect(calls).toEqual(['exchange','session','courses','session','courses'])
+  })
+}

@@ -143,6 +143,11 @@ async function fixture(page,{outcome='success',off=false,unsupported=false,first
         return reply(receipt)
       }
       if (outcome==='success') {calls.settle('local'); return reply(receipt)}
+      if (outcome==='local-header') {
+        calls.settle('local')
+        rows[1]={...localReply,text:'From the course materials (local search, no external AI).\n'+localReply.text}
+        return reply(receipt)
+      }
       if (outcome==='partial-local') {
         calls.settle('local')
         rows[1]={...localReply,text:'Partial local answer. The remaining parts could not be verified.\n'+localReply.text}
@@ -159,9 +164,20 @@ async function fixture(page,{outcome='success',off=false,unsupported=false,first
         rows[1]={...localReply,text:localReply.text+'\n\nUpload the original again for AI answers.'}
         return reply(receipt)
       }
+      if (outcome==='chat_rate_limit') return error(429,outcome)
+      if (outcome.startsWith('assistant_')) {
+        receipt={...accepted,question:req.postDataJSON().question,state:'needs_input',route:'none',
+          error_code:outcome,next_action:'local_only',budget:'none'}
+        return reply(receipt)
+      }
       if (outcome==='invalid-output') {
         receipt={...accepted,question:req.postDataJSON().question,state:'rejected',
           error_code:'assistant_invalid_output',next_action:'local_only',budget:'external_metered'}
+        return reply(receipt)
+      }
+      if (outcome==='conflicting-source') {
+        receipt={...accepted,question:req.postDataJSON().question,state:'needs_input',route:'none',
+          error_code:'auto_source_conflict',next_action:'choose_source',budget:'none'}
         return reply(receipt)
       }
       if (outcome==='no-evidence') {
@@ -291,7 +307,7 @@ for (const fixtureCase of [
 test('known invalid Auto answer has an accurate terminal notice without a replacement request',async({page})=>{
   const calls=await fixture(page,{outcome:'invalid-output'})
   await ask(page)
-  const notice='The AI answer could not be verified against the syllabus, and no local answer is available. Review the syllabus or ask a more specific question. This question was not resent.'
+  const notice='The AI answer could not be verified against the syllabus, and no local answer is available. This question was not resent.'
   const rejected=bubble(page)
   await expect(rejected).toHaveAttribute('data-turn-state','rejected')
   await expect(rejected.getByRole('alert')).toHaveText(notice)
@@ -808,9 +824,12 @@ for(const reason of ['dormant','malformed','no-consent','limited']){
       await expect(strip.locator('small')).toBeVisible()
       return
     }
-    await expect(strip).toContainText('Balance not reported')
-    await expect(strip.getByRole('meter',{name:'Cloudflare personal budget'})).toHaveCount(0)
-    await expect(strip.getByRole('meter',{name:'Personal request slots left'})).toHaveAttribute('value','100')
+    await expect(strip).toHaveCount(0)
+    await page.locator('.sc-v3-status').click()
+    const details=page.locator('.sc-ai-budget-details')
+    await expect(details).toContainText('Balance not reported')
+    await expect(details.getByRole('meter',{name:'Cloudflare personal budget'})).toHaveCount(0)
+    await expect(details.getByRole('meter',{name:'Personal request slots left'})).toHaveAttribute('value','100')
   })
 }
 
@@ -1000,6 +1019,8 @@ test.describe('touch privacy shortcut',()=>{
     test('localized affordance stays in the existing toolbar · '+locale,async({page})=>{
       await page.addInitScript(lang=>localStorage.setItem('sc-v2-locale',lang),locale)
       const calls=await fixture(page,{consent:false,documentTitle:'Long course material syllabus document for browser fixture.docx'})
+      // Exercise wider platform fonts even when the host default is narrow.
+      await page.addStyleTag({content:'.sc-v3-context {letter-spacing: .5px}'})
       const open=await expectPrivacyShortcut(page,name,320)
       const source=page.locator('.sc-v3-document')
       const mode=page.locator('.sc-v3-mode select')
@@ -1007,6 +1028,10 @@ test.describe('touch privacy shortcut',()=>{
       expect(modeBox.x+modeBox.width).toBeLessThanOrEqual(privacyBox.x)
       expect(privacyBox.x+privacyBox.width).toBeLessThanOrEqual(sourceBox.x)
       expect(sourceBox.x+sourceBox.width).toBeLessThanOrEqual(320)
+      expect(await open.evaluate(el=>{
+        const rect=el.getBoundingClientRect()
+        return el.contains(document.elementFromPoint(rect.right-3,rect.top+rect.height/2))
+      })).toBe(true)
       await open.tap()
       await expect(page.getByRole('dialog').getByRole('heading',{name:title,exact:true})).toBeVisible()
       expect(calls.auto).toHaveLength(0)
@@ -1448,4 +1473,64 @@ test.describe('Auto source continuity',()=>{
     expect(calls.auto).toHaveLength(1)
     expect(calls.auto[0].body.document_id).toBe(b.id)
   })
+})
+
+test('restored chat requires visible explicit opt-in and preserves provenance without the RC2 preamble',async({page})=>{
+  const calls=await fixture(page,{optIn:false,outcome:'local-header'})
+  const mode=answerMode(page)
+  await expect(mode).toHaveValue('local')
+  await expect(mode.locator('option[value=auto]')).toContainText('allow external AI')
+  await mode.selectOption('auto')
+  await expect(page.locator('.sc-v3-status')).toContainText('AI if needed')
+  expect(calls.auto).toHaveLength(0)
+  await ask(page)
+  const answer=page.locator('.sc-chat-transcript > li[data-role=assistant]')
+  await expect(answer).toContainText(localReply.text)
+  await expect(answer).not.toContainText('From the course materials')
+  await expect(answer.locator('.sc-v3-meta')).toContainText('Local search')
+  await expect(answer.locator('.sc-chat-sources button')).toHaveCount(1)
+  expect(calls.auto[0].body.local_only).toBe(false)
+  expect(calls.consent).toHaveLength(0)
+  await page.reload()
+  await expect(mode).toHaveValue('local')
+  await expect(answer).not.toContainText('From the course materials')
+})
+
+test('temporary lack of consent leaves an explicit local veto selectable',async({page})=>{
+  const calls=await fixture(page,{consent:false})
+  await expect(page.locator('.sc-v3-mode-face')).toHaveText('Local now')
+  await answerMode(page).selectOption('local')
+  await expect(answerMode(page)).toHaveValue('local')
+  await ask(page)
+  await expect.poll(()=>calls.auto.length).toBe(1)
+  expect(calls.auto[0].body.local_only).toBe(true)
+  expect(calls.consent).toHaveLength(0)
+})
+
+for(const [outcome,notice] of [
+  ['conflicting-source','The source contains conflicting information'],
+  ['assistant_daily_limit','You have reached your AI limit for today.'],
+  ['assistant_provider_daily_limit','The AI service reached its daily limit.'],
+  ['assistant_personal_budget_limit','Your daily AI budget is used up.'],
+  ['assistant_disabled','AI mode is temporarily unavailable.'],
+]) {
+  test('Auto preserves the pre-dispatch denial through reload · '+outcome,async({page})=>{
+    const calls=await fixture(page,{outcome})
+    await ask(page)
+    await expect(bubble(page).getByRole('alert')).toContainText(notice)
+    await page.reload()
+    await expect(bubble(page).getByRole('alert')).toContainText(notice)
+    expect(calls.auto).toHaveLength(1)
+    expect(calls.external).toHaveLength(0)
+    expect(calls.local).toHaveLength(0)
+  })
+}
+
+test('local chat throttle is terminal, distinct from uncertain delivery and AI budget',async({page})=>{
+  const calls=await fixture(page,{outcome:'chat_rate_limit',optIn:false})
+  await ask(page)
+  await expect(bubble(page).getByRole('alert')).toContainText('Too many questions.')
+  await expect(page.getByRole('button',{name:'Check status'})).toHaveCount(0)
+  expect(calls.auto).toHaveLength(1)
+  expect(calls.local).toHaveLength(0)
 })

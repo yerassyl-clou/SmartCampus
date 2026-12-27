@@ -34,9 +34,9 @@ def deliver(content, lines=(FACT,), question=QUESTION, locale="en", **wire):
 
 def test_compact_request_budget():
     system = prompt.CLOUDFLARE_COMPACT_SYSTEM
-    assert len(system.encode()) < 3200
+    assert len(system.encode()) < 2000
     assert "workload" in system and "rubric" in system
-    assert prompt.CLOUDFLARE_COMPACT_SYSTEM_VERSION.endswith("-v2")
+    assert prompt.CLOUDFLARE_COMPACT_SYSTEM_VERSION.endswith("-v3")
 
 
 @pytest.mark.parametrize("fact,question,locale", [

@@ -14,19 +14,19 @@ _RULES = {
         r"(?:курстың|пәннің) мақсаты(?: қандай)?",
     ),
     "outcomes": (
-        r"чему меня научит (?:этот )?курс|что я должен знать после прохождения курса",
+        r"чему меня научит (?:этот )?курс|что я должен знать после прохождения курса|какие (?:практические )?навыки (?:я|мы) (?:получу|получим|приобрету|приобретем|освою|освоим)",
         r"what will i learn|what are the learning outcomes",
         r"бұл пәннен не үйренемін|оқыту нәтижелері қандай",
     ),
     "attendance": (
         r"(?:(?:какие|каковы) )?(?:(?:правила|требования)(?: к| по)? посещаемости|правила посещения|(?:какая |минимальная |какая минимальная )?посещаемость(?: нужна)?)",
-        r"сколько занятий можно пропустить|что будет(?: за пропуски| если пропускать пары)|нужно ли (?:посещать лекции|ходить на пары)",
+        r"сколько занятий можно пропустить|что будет(?: за пропуски| если (?:пропускать|пропустить) (?:пары|занятие|занятия|пару|лекцию))|нужно ли (?:посещать лекции|ходить на пары)",
         r"(?:(?:what is|what are) (?:the )?)?attend[ae]nce(?: policy| requirements)?",
         r"how many classes can i miss|is attendance mandatory|what happens if i miss classes",
         r"сабаққа қатысу талаптары(?: қандай)?",
     ),
     "assignments": (
-        r"(?:какие (?:будут |есть )?)?задания(?: на семестр| (?:надо|необходимо|нужно) выполнить)?",
+        r"(?:какие (?:будут |есть )?)?задания(?: на семестр| (?:(?:мне|нам) )?(?:надо|необходимо|нужно) (?:выполнить|сдать))?",
         r"что (?:мне )?(?:надо|нужно) (?:сдать|сдавать)(?: по этому предмету)?|что нужно сделать за семестр",
         r"(?:(?:what|which) (?:are the )?)?assignments(?: are required| do i need to complete)?",
         r"(?:what are the )?deliverables|what coursework is required|required coursework",
@@ -72,6 +72,21 @@ def student_plan(question, title):
         r"^(?:подскажите|подскажи|привет|please(?: tell me)?|сәлем)[, ]+", "", text
     )
     text = re.sub(r"[, ]+пожалуйста[?!.]*$", "", text).replace(", если", " если")
+    # These requests need interpretation. Retain relevant evidence for
+    # local-only/recovery, without inventing advice or ranking priorities.
+    clause = text.strip(" .?!")
+    if re.fullmatch(
+        r"(?:(?:что (?:мне |нам )?(?:нужно|надо|стоит) (?:делать|сделать),? чтобы|как (?:мне |нам )?)"
+        r" *получить (?:хорошую|высокую|отличную) оценку"
+        r"|how (?:can|do) i (?:get|earn) a (?:good|high|great) grade)"
+        r"(?: по (?:этому )?(?:курсу|предмету)| in this course)?", clause
+    ):
+        return ("assignments", "scale", "guidance")
+    if re.fullmatch(
+        r"(?:что (?:самое важное|важнее всего|главное) в (?:этом )?(?:силлабусе|курсе|предмете)"
+        r"|what(?:'s| is) (?:the )?most important (?:thing )?in (?:this|the) (?:syllabus|course))", clause
+    ):
+        return ("overview", "assignments", "priorities")
     fields = []
     for part in re.split(r"[?!;,]+|\s+(?:and|и|және|мен)\s+", text.strip(" .?!")):
         part = part.strip(" .")

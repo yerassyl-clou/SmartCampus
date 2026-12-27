@@ -1,5 +1,5 @@
 import React, { useEffect, useRef, useState } from 'react'
-import { allowedReturn, phase2AxForgePreview, phase2GroqPreview, v2Routes } from '../../app/v2Routes.js'
+import { allowedReturn, matchRoute, phase2AxForgePreview, phase2GroqPreview, v2Routes } from '../../app/v2Routes.js'
 import { Glyph } from '../../app/Glyph.jsx'
 import { Action, Card } from '../../app/components.jsx'
 import { authState, readAuthConfig } from './config.js'
@@ -82,7 +82,7 @@ function callbackState(callback) {
   return callback.state || authState.loading
 }
 
-export function AuthCallback({ t, callback }) {
+export function AuthCallback({ t, callback, signingIn }) {
   const initial = callbackState(callback)
   const [result, setResult] = useState(initial)
   const exchange = useRef(null)
@@ -99,11 +99,22 @@ export function AuthCallback({ t, callback }) {
           return
         }
         const {auth} = authClient(authConfig)
+        if (useService && !callback.deletionFlow) warmServicePage(matchRoute(next).id)
         exchange.current ??= auth.exchangeCodeForSession(code, {flowId})
         const {data, error} = await exchange.current
         if (controller.signal.aborted) return
         if (error) {
           setResult(callbackError(error.code))
+          return
+        }
+        if (useService && !callback.deletionFlow) {
+          // Enter the protected shell without reloading the SDK. Only its
+          // fresh /session check can unlock private UI or start data reads.
+          const identity = sessionScope(data.session)
+          if (!identity || logoutPending(authConfig)) throw new Error('Session unavailable')
+          signingIn.current = identity
+          history.replaceState(null, '', allowedReturn(next))
+          window.dispatchEvent(new PopStateEvent('popstate'))
           return
         }
         const verified = await verifySession(authConfig, data.session, controller.signal)
@@ -138,7 +149,7 @@ export function AuthCallback({ t, callback }) {
     }
     finish()
     return () => controller.abort()
-  }, [callback, initial])
+  }, [callback, initial, signingIn])
   const retry = callback.deletionFlow ? '/signin?next='+encodeURIComponent(settingsPath) :
     result === authState.unavailable ? callback.next :
       '/signin?next=' + encodeURIComponent(allowedReturn(callback.next))
@@ -158,7 +169,7 @@ const headings = {
   profile:'profile', settings:'settings', admin:'admin', missing:'routeMissing',
 }
 
-function useEligibility(attempt, routeId, enabled) {
+function useEligibility(attempt, routeId, enabled, signingIn) {
   const currentRoute = useRef(routeId)
   currentRoute.current = routeId
   const [result,setResult] = useState({state:authConfig ? authState.loading : authState.held})
@@ -167,6 +178,7 @@ function useEligibility(attempt, routeId, enabled) {
   useEffect(() => {
     if (!authConfig || !enabled) return
     let current
+    let checking
     let verified
     let subscription
     let active = true
@@ -185,8 +197,14 @@ function useEligibility(attempt, routeId, enabled) {
     stop.current=closeAccess
     const verify = async (session,verifySession) => {
       if (!active || logoutPending(authConfig)) return
-      current?.abort()
       const identity = sessionScope(session)
+      // INITIAL_SESSION and SIGNED_IN can describe the same in-flight
+      // restore. A new token, account, explicit retry or settled check
+      // always requires fresh verification.
+      if (identity && checking?.token === identity.token && checking.user === identity.user &&
+          !current.signal.aborted) return
+      current?.abort()
+      checking = identity
       const old = verified?.identity
       if (!sameSessionScope(identity,old)) discardVerified()
       const controller = new AbortController()
@@ -211,6 +229,20 @@ function useEligibility(attempt, routeId, enabled) {
         })).catch(() => ({state:authState.unavailable,hasSession:!!session}))
         : await verifySession(authConfig,session,controller.signal)
       if (!active || controller.signal.aborted || logoutPending(authConfig)) return
+      checking = undefined
+      const login = signingIn.current
+      signingIn.current = null
+      if (next.state === authState.denied && sameSessionScope(identity, login)) {
+        closeAccess()
+        setResult({state:authState.denied})
+        try {
+          const {clearLocalSession} = await import('./client.js')
+          await clearLocalSession(authConfig, identity)
+        } catch {
+          setResult({state:authState.denied,hasSession:true,identity})
+        }
+        return
+      }
       next.identity=identity
       // Private UI is removed while checking. Only a matching verified scope
       // may recover unsent drafts; stale checks cannot restore a previous user.
@@ -242,7 +274,7 @@ function useEligibility(attempt, routeId, enabled) {
       if (active) setResult({state:authState.unavailable})
     })
     return closeAccess
-  }, [attempt,enabled])
+  }, [attempt,enabled,signingIn])
   function updateName({display_name, name_source}) {
     setResult(current => current.call === result.call
       ? {...current, displayName:display_name, nameSource:name_source} : current)
@@ -304,14 +336,14 @@ function AdultAttestation({ session, t, signOut, recheck }) {
   </Card>
 }
 
-export function ProtectedPage({ route, t, locale }) {
+export function ProtectedPage({ route, t, locale, signingIn }) {
   const [attempt,setAttempt] = useState(0)
   const [logout,setLogout] = useState(()=>authConfig && logoutPending(authConfig) ? 'logoutError' : '')
   const [reauth,setReauth] = useState('')
   const [deletionReceipt,setDeletionReceipt] = useState('')
   const cleanupIdentity = useRef(null)
   const actionBusy = useRef(false)
-  const session = useEligibility(attempt, route.id, !logout && !reauth && !deletionReceipt)
+  const session = useEligibility(attempt, route.id, !logout && !reauth && !deletionReceipt, signingIn)
   const {state, role, displayName, email, hasSession} = session
   const privateContent = useRef(null)
   const signIn = '/signin?next=' + encodeURIComponent(allowedReturn(location.pathname))

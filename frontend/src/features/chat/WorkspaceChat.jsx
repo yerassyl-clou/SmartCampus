@@ -21,6 +21,18 @@ import {useUploadDraft} from '../documents/UploadDraft.jsx'
 import './workspace-chat.css'
 import './chat-v3.css'
 
+// RC2 also persisted this provenance line. Preserve partial and safety warnings.
+const localHeaders = [
+  'From the course materials (local search, no external AI).',
+  'По материалам курса (локальный поиск, без внешнего ИИ).',
+  'Курс материалдарынан (жергілікті іздеу, сыртқы ЖИ қолданылмады).',
+]
+function displayAnswer(message) {
+  if (message.role!=='assistant' || message.assistant || !message.citations?.length) return message.text
+  const header=localHeaders.find(line=>message.text.startsWith(line+'\n'))
+  return header ? message.text.slice(header.length+1) : message.text
+}
+
 const courseHref = id => v2Routes.course.path.replace(':id', id)
 const threadHref = (courseId, threadId) => v2Routes.thread.path
   .replace(':courseId', courseId).replace(':threadId', threadId)
@@ -637,11 +649,12 @@ export function CourseChat({client, courseId, requested, t, locale, draftRef, ma
       return noteTurn(operation,row.route==='external'?'autoGenerating':'autoSearching',false,{status:true})
     }
     if (row.state==='uncertain') return noteTurn(operation,'sendPending')
-    const hints={auto_source_ambiguous:'autoChooseSource',auto_source_conflict:'autoChooseSource',
+    const hints={auto_source_ambiguous:'autoChooseSource',auto_source_conflict:'autoConflict',
       auto_source_missing:'autoSourceMissing',auto_no_evidence:'autoNoEvidence',auto_busy:'autoBusy',
       assistant_invalid_output:'autoInvalidOutput',auto_turns_disabled:'autoUnavailable'}
-    const hint=hints[row.errorCode]??({choose_source:'autoChooseSource',wait_source:'autoWaitSource',
-      local_only:'autoUnavailable'})[row.nextAction]
+    // local_only is a next action. Preserve the server's reason (quota,
+    // consent, busy, etc.) instead of collapsing it to a generic outage.
+    const hint=hints[row.errorCode]??({choose_source:'autoChooseSource',wait_source:'autoWaitSource'})[row.nextAction]
     // A frozen/receipted source or a sole ready material cannot be solved
     // by telling the student to choose between unavailable alternatives.
     // Do not rebind the accepted turn or repeat the request.
@@ -906,11 +919,17 @@ export function CourseChat({client, courseId, requested, t, locale, draftRef, ma
   function chooseAnswerMode(value) {
     const entry=slot.current
     if (!entry || entry.reading || !autoBuild || assistant.checking || assistant.write.pending ||
-        composerLocked || pending || autoHydrating || !['auto','full'].includes(value)) return
+        composerLocked || pending || autoHydrating || !['auto','full','local'].includes(value)) return
+    if (value==='local') {
+      chooseLocalAnswerMode()
+      assistant.choose({active:false,includeRecent:false})
+      return
+    }
+    if (assistant.scopeLocal && !externalModeAvailable) return
     if (value==='full' && (!assistant.status?.available || assistant.write.revokedRequested)) return
     entry.groqHelpDraft=false
     entry.answerMode=value
-    assistant.choose(value==='full' ? {active:true,includeRecent:false} : {includeRecent:false})
+    assistant.choose(value==='full' || assistant.scopeLocal ? {active:true,includeRecent:false} : {includeRecent:false})
     redrawTurn()
   }
 
@@ -970,6 +989,9 @@ export function CourseChat({client, courseId, requested, t, locale, draftRef, ma
       threadKey:crypto.randomUUID(),key:drillKey??crypto.randomUUID(),fullSyllabus,autoCandidate:sendAuto,ordinaryGroqHelp:groqHelp,
       modeGrant:mayShare?entry.chatMode.grant:null,
       autoMayShare:sendAuto && !autoLocal,
+      localReason:sendAuto && autoLocal ? (!mayShare ? 'scopeLocalModeHelp' :
+        !assistant.status ? 'unknown' : !assistant.status.available ? 'offlineLocalMode' :
+        !assistant.status.consent.current ? 'consent' : null) : null,
       geminiRequired:sendAuto && !autoLocal && !cfAutoMayShare && geminiAutoMayShare,
       sourcePin:sendAuto?sourcePin:undefined,
       autoSourceVersion:sendAuto&&autoSource?ready.find(row=>row.id===autoSource)?.version:undefined,
@@ -1124,8 +1146,12 @@ export function CourseChat({client, courseId, requested, t, locale, draftRef, ma
       if (operation.auto) {
         if ([401,403].includes(error.status)) return deny('denied')
         if (error.code==='auto_turns_disabled') return noteTurn(operation,'autoUnavailable',false,{terminal:true})
+        if (error.status===429 && error.code==='chat_rate_limit')
+          return noteTurn(operation,'chatSlow',false,{terminal:true})
+        if (error.status===429 && error.code==='auto_busy')
+          return noteTurn(operation,'autoBusy',false,{terminal:true})
         if ([400,409,422,429].includes(error.status) && ['invalid_input','invalid-input','invalid_request',
-          'idempotency_conflict','operation_conflict','auto_busy','assistant_personal_budget_limit',
+          'idempotency_conflict','operation_conflict','assistant_personal_budget_limit',
           'assistant_consent_required','text_incomplete'].includes(error.code)) {
           return noteTurn(operation,error.code==='idempotency_conflict'?'changed':assistantFailure(error).key,
             true,{terminal:true})
@@ -1254,6 +1280,10 @@ export function CourseChat({client, courseId, requested, t, locale, draftRef, ma
     if (declarationIssue(issue)) return v('autoDeclareSyllabus')
     // A cold turn may arrive before the ready inventory. Update only its
     // presentation as that inventory loads; never change the saved receipt.
+    if (['autoNoEvidence','autoSelectedNoEvidence'].includes(issue.key) && turn?.autoInput?.local_only && turn.localReason) {
+      const reason=turn.localReason
+      return v(issue.key)+' '+(['unknown','consent'].includes(reason) ? v(reason) : a(reason))
+    }
     const key=ready.length===1 && issue.key==='autoChooseSource' ? 'autoSourceUnresolved' :
       ready.length===1 && issue.key==='autoNoEvidence' ? 'autoSelectedNoEvidence' : issue.key
     return issue.assistant ? a(key) :
@@ -1264,10 +1294,12 @@ export function CourseChat({client, courseId, requested, t, locale, draftRef, ma
     ['local','ordinary','consent','unknown'].includes(cfStatusKey)?'active':cfStatusKey
   const statusLabel=statusKey==='needReady' && !ready.length && hasFailed ? (hasPartial?'needPartial':'needReadable') :
     statusKey==='needReady' && undeclaredReady ? 'needDeclaration' : autoBuild && !explicitFull ?
-    ['ordinary','local','consent'].includes(statusKey) ? 'local' :
+    ['ordinary','local'].includes(statusKey) ? 'local' :
       statusKey==='active' ? (autoReadbackFailed ? 'retry' : autoReadbackSettled && autoProbe.enabled===false ? 'local' :
         autoReadbackSettled && autoProbe.enabled===true ? 'autoEligible' : 'autoMode') : statusKey : statusKey
-  const autoModeHelp=assistant.scopeLocal ? 'scopeLocalModeHelp' : autoReadbackSettled && autoProbe.enabled===false ? 'autoAnswerModeOffHelp' : 'autoAnswerModeHelp'
+  const autoModeHelp=assistant.scopeLocal ? 'scopeLocalModeHelp' :
+    autoReadbackSettled && autoProbe.enabled===false ? 'autoAnswerModeOffHelp' :
+    !cfAutoMayShare && !geminiAutoMayShare && !assistant.checking ? 'localNowHelp' : 'autoAnswerModeHelp'
   const modeHelp=explicitFull ? 'fullAnswerModeHelp' : autoModeHelp
   const sendWaiting=!composerLocked && !pending && !autoReadbackFailed && !!question.trim() && (
     autoHydrating || (autoBuild && assistant.checking) || assistant.resolvingDefault)
@@ -1280,6 +1312,7 @@ export function CourseChat({client, courseId, requested, t, locale, draftRef, ma
   const independentAutoAvailable=geminiCanCheck&&gemini.ready
   const externalModeAvailable=(!!assistant.status?.available || independentAutoAvailable) && !assistant.checking &&
     !assistant.write.pending && !assistant.write.revokedRequested
+  const localSelection=['autoAnswerModeOffHelp','localNowHelp'].includes(autoModeHelp)
   const modeSelection=assistant.resolvingDefault ? null : !assistant.scopeLocal
   const syllabusAvailable=assistant.checking ? p('checking') : !assistant.status ? p('unknown') :
     p(assistant.status.available?'available':'unavailable')+' · '+p(assistant.status.consent.current?'accepted':
@@ -1328,7 +1361,7 @@ export function CourseChat({client, courseId, requested, t, locale, draftRef, ma
             <strong>{t(message.role === 'user' ? 'chatYou' : 'chatAssistant')}</strong>
             {/* The API supplies citations but no answer offsets. Preserve
                 literal brackets and number only verified source controls. */}
-            {message.role==='assistant' ? <AnswerText text={message.text} lang={message.locale}
+            {message.role==='assistant' ? <AnswerText text={displayAnswer(message)} lang={message.locale}
               unverified={message.assistant?.outcome==='unverified'}/> : <p dir="auto">{message.text}</p>}
             {message.assistant && <div className="sc-answer-status">
               <span>{a('explanation')}</span> · <span>{a(`outcome_${message.assistant.outcome}`)}</span>
@@ -1339,7 +1372,8 @@ export function CourseChat({client, courseId, requested, t, locale, draftRef, ma
                 documentTitle={titles.get(citation.document_id)}
                 onDenied={() => deny('denied')} />)}
             </div>}
-            {message.role==='assistant' && <div className="sc-v3-meta"><CopyAnswer text={message.text} locale={locale}/>
+            {message.role==='assistant' && <div className="sc-v3-meta"><CopyAnswer text={displayAnswer(message)} locale={locale}/>
+              {displayAnswer(message)!==message.text && <small>{v('local')}</small>}
               {message.assistant && <details className="sc-assistant-receipt"><summary>{a('details')}</summary>
                 <span>{providerLabel[message.assistant.provider]} · </span><code>{message.assistant.model}</code>
               </details>}</div>}
@@ -1408,15 +1442,21 @@ export function CourseChat({client, courseId, requested, t, locale, draftRef, ma
         <div className="sc-v3-context">
           <Action className="sc-v3-status" aria-haspopup="dialog" data-state={statusKey}
             title={v('settings')} onClick={openSyllabusSettings}>
-            <Glyph n="settings"/><span>{v(statusLabel)}</span>
+            <Glyph n="settings"/><span>{statusLabel==='local' && !assistant.scopeLocal && assistant.status?.available===false ? a('unavailableShort') : v(statusLabel)}</span>
           </Action>
           {showEditor && autoBuild && <span className="sc-v3-mode">
-            <span className="sc-v3-mode-face" aria-hidden="true">{a(explicitFull?'fullAnswerModeShort':'autoAnswerModeShort')}</span>
+            <span className="sc-v3-mode-face" aria-hidden="true">{a(explicitFull?'fullAnswerModeShort':assistant.scopeLocal?'localShort':localSelection?'localNow':'autoAnswerModeShort')}</span>
             <select aria-label={a('answerMode')} aria-describedby="sc-v3-answer-mode-detail"
-              title={a(modeHelp)} value={explicitFull?'full':'auto'}
+              title={a(modeHelp)} value={explicitFull?'full':assistant.scopeLocal?'local':'auto'}
               disabled={composerLocked || !!pending || autoHydrating || assistant.checking || assistant.write.pending}
-              onChange={event=>chooseAnswerMode(event.target.value)}>
-              <option value="auto">{a('autoAnswerMode')}</option>
+              onChange={event=>{
+                chooseAnswerMode(event.target.value)
+                if(event.target.value==='auto' && !assistant.status?.consent.current && !independentAutoAvailable)
+                  openSyllabusSettings(event)
+              }}>
+              <option value="local">{a('localChoice')}</option>
+              <option value="auto" disabled={!externalModeAvailable || autoReadbackSettled && autoProbe.enabled===false}>
+                {a(assistant.scopeLocal?'allowAuto':localSelection?'localNowHelp':'autoAnswerMode')}</option>
               <option value="full" disabled={!assistant.status?.available || assistant.write.revokedRequested}>{a('fullAnswerMode')}</option>
             </select>
             <span id="sc-v3-answer-mode-detail" className="sc-sr">{a(modeHelp)}</span>
@@ -1578,7 +1618,7 @@ export function CourseChat({client, courseId, requested, t, locale, draftRef, ma
           }} />}
         </details>}
         {showEditor && <>
-            {!assistant.active && upload && <details><summary>{p('legacyBudget')}</summary>
+            {!assistant.active && upload && (!autoBuild || sheet==='settings') && <details><summary>{p('legacyBudget')}</summary>
               <Usage client={client} t={t} sending={sending}/></details>}
             <GroqPrivacy client={client} locale={locale} courseId={courseId} readyVersion={readyVersion} localOnly={assistant.status?.qaOnly===true} visible={sheet==='settings'}
               draftLocked={assistant.scopeLocal || composerLocked || retrying || !!pending || !!question.trim() || explicitFull || autoHydrating || autoReadbackFailed || assistant.checking}

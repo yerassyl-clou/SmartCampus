@@ -34,11 +34,13 @@ function Landing({ t, locale }) {
 }
 
 function Page({ route, locale, t, callback }) {
-  if (route.access.startsWith('verified')) return <ProtectedPage locale={locale} route={route} t={t} />
+  // Ephemeral owner binding for cleanup if this tab's new OAuth login is denied.
+  const signingIn = useRef(null)
+  if (route.access.startsWith('verified')) return <ProtectedPage signingIn={signingIn} locale={locale} route={route} t={t} />
   switch (route.id) {
     case 'landing': return <Landing locale={locale} t={t} />
     case 'signIn': return <SignIn t={t} />
-    case 'callback': return <AuthCallback t={t} callback={callback} />
+    case 'callback': return <AuthCallback signingIn={signingIn} t={t} callback={callback} />
     case 'demo': return <DemoHome locale={locale} t={t} />
     case 'demoCourse': return <DemoCourse slug={route.params.slug} locale={locale} t={t} />
     case 'privacy': return <Card narrow className="sc-privacy">
