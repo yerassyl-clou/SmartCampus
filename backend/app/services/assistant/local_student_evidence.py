@@ -161,7 +161,7 @@ def student_answer(source, title, fields, locale, *, excerpt=None):
     if not fields or (len(fields)==1 and fields[0] not in
                       {"objective","outcomes","attendance","assignments","overview"}):
         return None
-    if "grading" in fields and not excerpt:
+    if fields == ("grading",):
         return None
     end = _scope(source,title)
     if not end:
@@ -178,7 +178,8 @@ def student_answer(source, title, fields, locale, *, excerpt=None):
     used = set()
     for field in fields:
         if field=="grading":
-            blocks.append(grade)
+            if excerpt:
+                blocks.append(grade)
             continue
         facts = []
         for m in _evidence(field,source.full_text,end,title):
