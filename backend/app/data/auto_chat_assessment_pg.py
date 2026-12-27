@@ -737,8 +737,13 @@ def _compound_local(source, rows, body, clean, title):
     from ..services.assistant.local_focus import _current_scope
     locale = resolve_effective_locale(clean, body.locale)
     fields = requested_fields(clean, title)
-    proof = None
-    if (body.document_id and str(body.document_id) == str(source.document_id) and "grading" in fields
+    from ..services.assistant.local_student_plan import student_plan
+    from ..services.assistant.local_student_evidence import student_answer, restricted_student_source
+    student_fields = student_plan(clean, title)
+    if restricted_student_source(source, title, student_fields):
+        return LocalAssessment("clarify", source.document_id, requested=student_fields, missing=student_fields)
+    proof = student_answer(source, title, student_fields, locale)
+    if not proof and (body.document_id and str(body.document_id) == str(source.document_id) and "grading" in fields
             and set(fields) <= {"grading", "objective", "overview", "midterm", "exam_date"}
             and (len(fields)>1 or _exact_requirements(clean)==("grading",)
                  or _WEIGHT_CALCULATION.fullmatch(clean.strip(" ?.!"))
