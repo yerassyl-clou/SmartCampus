@@ -726,6 +726,22 @@ def _natural_assessment(db,actor,active,selected,source,rows,body,clean,locale,r
               overview_scoped=True,broad_cf_only=eligible)
 
 
+def _compound_local(source, rows, body, clean, title):
+    from ..services.assistant.local_compound import compound_answer, disputed_document
+    if disputed_document(source):
+        return LocalAssessment("clarify", source.document_id)
+    if clean != body.question or body.include_recent_context:
+        return None
+    proof = compound_answer(source, clean, resolve_effective_locale(clean, body.locale), title)
+    if not proof:
+        return None
+    fields, covered, missing, result = proof
+    if _verified_local(result, rows):
+        return LocalAssessment("partial", source.document_id, requested=fields, covered=covered,
+                               missing=missing, result=result, rows=rows)
+    return None
+
+
 def evaluate_local(db, actor, active, body):
     """Bounded read-only assessment; caller controls any later write or send."""
     selected, clean, source_error = _resolve_document(db, actor, active["course_id"], body)
@@ -749,6 +765,10 @@ def evaluate_local(db, actor, active, body):
     from ..services.assistant.local_course_root import catalogue_identity_conflict
     if catalogue_identity_conflict(source):
         return LocalAssessment("conflict",document)
+    if selected["is_syllabus"]:
+        compound = _compound_local(source, rows, body, clean, active["course_title"])
+        if compound:
+            return compound
     locale = resolve_effective_locale(clean, body.locale)
     from ..services.assistant.local_named_deadline import named_prototype_deadline_question, selected_prototype_deadline
     if named_prototype_deadline_question(clean):
