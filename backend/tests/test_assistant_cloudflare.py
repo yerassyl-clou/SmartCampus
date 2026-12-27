@@ -121,7 +121,10 @@ def test_unknown_usage_preserves_result_and_cannot_settle_as_zero():
     (429, [], "uncertain", True),
     (403, [9999], "uncertain", True),
     (408, [3007], "uncertain", True),
+    (500, [], "uncertain", True),
     (502, [], "uncertain", True),
+    (503, [], "uncertain", True),
+    (504, [], "uncertain", True),
 ])
 def test_only_documented_technical_rejections_are_fallback_candidates(status, codes, klass, uncertain):
     body = {"success": False, "errors": [{"code": c, "message": "do not expose"} for c in codes]}

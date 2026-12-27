@@ -326,7 +326,12 @@ def test_native_partial_no_consent_timeout_and_no_replay(monkeypatch, stage):
         assert db.execute("SELECT count(*) FROM smartcampus_private.assistant_attempts").fetchone() == (0,)
 
 
-def test_native_auto_pre_wire_local_recovery_preserves_single_parent(monkeypatch, stage):
+@pytest.mark.parametrize("denial", [
+    "assistant_provider_limit", "assistant_provider_minute_limit", "assistant_provider_daily_limit",
+    "assistant_personal_budget_limit", "assistant_unavailable", "assistant_timeout",
+    "assistant_disabled", "context_too_large",
+])
+def test_native_auto_pre_wire_local_recovery_preserves_single_parent(monkeypatch, stage, denial):
     import psycopg
     dsn, client, owner, _, _, ident, _, _, _, _ = stage
     called = []
@@ -334,7 +339,7 @@ def test_native_auto_pre_wire_local_recovery_preserves_single_parent(monkeypatch
     class Sender:
         def ask(self, *, actor, key, thread_id, payload):
             called.append(key)
-            raise AssistantFailure("assistant_provider_limit")
+            raise AssistantFailure(denial)
 
     monkeypatch.setattr(auto_turns, "get_assistant_service", lambda *_: Sender())
     endpoint, headers = f"/threads/{ident}/turns", {"Idempotency-Key":str(uuid4())}
@@ -371,7 +376,7 @@ def test_native_auto_pre_wire_local_recovery_preserves_single_parent(monkeypatch
 
 
 @pytest.mark.parametrize("scenario", ["succeeded", "uncertain", "source_changed", "failed_metered",
-                                     "failed_unknown_usage", "blocked", "prewire_claimed", "failed_metered_source_changed"])
+                                     "failed_unknown_usage", "blocked", "prewire_claimed", "prewire_context", "failed_metered_source_changed"])
 def test_native_external_child_has_one_durable_dispatch_and_atomic_pair(monkeypatch, stage, scenario):
     """Use actual claim/reserve/mark/settle; provider sends are synthetic."""
     from concurrent.futures import ThreadPoolExecutor
@@ -428,6 +433,9 @@ def test_native_external_child_has_one_durable_dispatch_and_atomic_pair(monkeypa
             assert state == "pending" and created
             runtime = ExternalRuntime(actor=actor,key=key,operation=operation,thread=thread_id,
                 payload=payload,prepared=prepared,approved_notices=notices)
+            if scenario == "prewire_context":
+                runtime.terminal("provider_context_limit")
+                raise AssistantFailure("context_too_large")
             if scenario == "prewire_claimed":
                 runtime.terminal("provider_limit")
                 raise AssistantFailure("assistant_provider_limit")
@@ -500,13 +508,13 @@ def test_native_external_child_has_one_durable_dispatch_and_atomic_pair(monkeypa
     elif scenario == "uncertain":
         assert result["state"] == "uncertain" and result["budget"] == "unknown", result
         assert not history and attempts == [("uncertain",)]
-    elif scenario in {"failed_metered", "prewire_claimed"}:
+    elif scenario in {"failed_metered", "prewire_claimed", "prewire_context"}:
         assert result["state"] == "completed" and result["route"] == "local", result
-        assert result["budget"] == ("local_zero" if scenario=="prewire_claimed" else "external_metered")
+        assert result["budget"] == ("local_zero" if scenario.startswith("prewire_") else "external_metered")
         assert result["question"] is None and result["error_code"] is None and result["next_action"] is None
         assert [r["id"] for r in history] == [result["user_message_id"],result["assistant_message_id"]]
         assert "no new AI request" in history[-1]["text"] and history[-1]["citations"]
-        assert attempts == ([] if scenario=="prewire_claimed" else [("invalid",)])
+        assert attempts == ([] if scenario.startswith("prewire_") else [("invalid",)])
         with psycopg.connect(dsn) as db:
             assert db.execute("SELECT count(*) FROM smartcampus_private.assistant_operations").fetchone() == (1,)
             assert db.execute("SELECT state FROM smartcampus_private.assistant_operations").fetchone() == ("failed",)
@@ -517,7 +525,7 @@ def test_native_external_child_has_one_durable_dispatch_and_atomic_pair(monkeypa
     else:
         assert result["state"] == "needs_input" and result["error_code"] == "text_incomplete", result
         assert not history and not attempts
-    assert len(synthetic_wires) == (0 if scenario in {"source_changed","prewire_claimed"} else 1)
+    assert len(synthetic_wires) == (0 if scenario in {"source_changed","prewire_claimed", "prewire_context"} else 1)
 
 
 def test_native_compact_overflow_auto_child_persists_partial_and_meter_once(monkeypatch,stage):

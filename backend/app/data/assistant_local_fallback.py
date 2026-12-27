@@ -199,7 +199,9 @@ def _local_key(actor, key):
     return uuid5(NAMESPACE_URL, f"smartcampus/assistant/local-answer-v1/{actor}/{key}")
 
 
-_AUTO_PRE_SEND = _PRE_SEND | {"assistant_personal_budget_limit"}
+# Auto may still publish verified local evidence when no sender is
+# configured or the full prompt cannot fit. Never forward to another API.
+_AUTO_PRE_SEND = _PRE_SEND | {"assistant_disabled", "context_too_large"}
 _AUTO_FAILURES = _AUTO_PRE_SEND | {"assistant_invalid_output"}
 
 
@@ -275,7 +277,7 @@ def _origin(db, actor, key):
         """, (actor, key)).fetchone()
 
 
-def _authorization(row, thread_id):
+def _authorization(row, thread_id, *, auto=False):
     if row is None:
         return None
     receipt = row["result"]
@@ -284,13 +286,26 @@ def _authorization(row, thread_id):
                 and receipt["kind"] == _PRE_SEND_MARKER and receipt["thread"] == str(thread_id)):
             return receipt["document"], receipt["source"]
         return None
+    # A claimed Auto child can fail sizing before any external attempt.
+    # Keep this exception out of manual recovery and all marked requests.
+    context_skip = (auto and row["state"] == "failed" and row["error_class"] == "provider_context_limit"
+                    and not row["marked"] and not row["attempted"])
     if (row["thread_id"] != str(thread_id) or row["message_id"] is not None
             or row["fingerprint"] != row["request_fingerprint"] or row["disallowed_attempt"]
-            or row["error_class"] not in _TERMINAL.get(row["state"], ())
+            or (not context_skip and row["error_class"] not in _TERMINAL.get(row["state"], ()))
             or receipt != {"assistant": True, "pending": False,
                            "state": row["state"], "error": row["error_class"]}):
         return None
     return row["document_id"], row["source_fingerprint"]
+
+
+def auto_pre_send_retired(db, actor, parent):
+    """A timeout alone cannot certify zero spend. Require the exact retired child."""
+    origin = _origin(db, actor, parent["child_key"])
+    return bool(origin and origin["operation"] is None
+                and origin["fingerprint"] == parent["child_fingerprint"]
+                and _authorization(origin, parent["thread_id"]) ==
+                (str(parent["document_id"]), parent["source_fingerprint"]))
 
 
 def recovery_status(actor, thread_id, key, *, qa_guard=None):
@@ -389,7 +404,7 @@ def local_after_terminal(request, actor, thread_id, key, payload, *, qa_guard=No
         if auto_pin is not None:
             db.execute("SELECT pg_advisory_xact_lock(11706031,1)")
         origin = _origin(db, actor, key)
-        authorization = _authorization(origin, thread_id)
+        authorization = _authorization(origin, thread_id, auto=auto_pin is not None)
         if (not authorization or origin["fingerprint"] != fingerprint
                 or authorization[0] != str(payload.document_id)):
             raise AssistantFailure("assistant_operation_closed")

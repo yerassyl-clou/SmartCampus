@@ -257,7 +257,12 @@ def close_child(actor, ident, turn, error):
               AND o.request_fingerprint=%s AND o.source_fingerprint=%s
             """, (actor, ident, row["child_key"], row["document_id"], row["child_fingerprint"],
                   row["source_fingerprint"])).fetchone()
-        if op is None and error in _BEFORE_SEND:
+        from .assistant_local_fallback import auto_pre_send_retired
+        if (op is None and error in {"assistant_timeout", "assistant_unavailable"}
+                and auto_pre_send_retired(db, actor, row)):
+            # Recovery found no publishable evidence after retiring the key.
+            state, code, action, budget = "needs_input", error, "local_only", "none"
+        elif op is None and error in _BEFORE_SEND:
             state, code, action, budget = "needs_input", error, _BEFORE_SEND[error], "none"
         elif ((op is not None and (op["state"] == "uncertain" or op["delivery_uncertain"]))
               or error == "assistant_delivery_uncertain"):
