@@ -528,7 +528,8 @@ def test_native_external_child_has_one_durable_dispatch_and_atomic_pair(monkeypa
     assert len(synthetic_wires) == (0 if scenario in {"source_changed","prewire_claimed", "prewire_context"} else 1)
 
 
-def test_native_compact_overflow_auto_child_persists_partial_and_meter_once(monkeypatch,stage):
+@pytest.mark.parametrize("encoded", [False, True])
+def test_native_compact_overflow_auto_child_persists_partial_and_meter_once(monkeypatch,stage,encoded):
     """Synthetic compact validation admission + actual local PG receipt/history.
 
     The native lab is not the production release. Mock the signed admission
@@ -578,13 +579,16 @@ def test_native_compact_overflow_auto_child_persists_partial_and_meter_once(monk
             assert mark["how"]=="ok",mark
         result=ProviderResult("cloudflare",MODEL,finish_reason="stop",usage_known=True,
             input_tokens=190,output_tokens=40,content=reply(list(map(claim,LINES[:13]))))
+        if encoded:
+            content = json.dumps(reply([claim(LINES[0])], status="partial"))
+            result = replace(result, content=content)
         # Native fixture simulates a metered authorized compact CF result.
         # Use the exact gate shape for validation only, never install or
         # impersonate a live release in the native workspace.
         admitted=replace(prep,production_scope=True,
                           release_pin=ReleaseSequencePin("dpl_UnitOnly123",1,1,int(time())+600))
         checked=validate_delivery(admitted,payload,result,allow_compact_quote_overflow=True)
-        assert checked.body.status=="partial" and len(checked.body.citations)==12
+        assert checked.body.status=="partial" and len(checked.body.citations)==(1 if encoded else 12)
         return publish_external(actor=actor,key=key,operation=op,thread=thread_id,payload=payload,
             prepared=prep,checked=checked,approved_notices=notices,latency_ms=50,countdown_timeout_ms=3000)
 
@@ -600,8 +604,11 @@ def test_native_compact_overflow_auto_child_persists_partial_and_meter_once(monk
     assert len(invoked)==1 and len(history)==2
     assert [m["id"] for m in history]==[saved["user_message_id"],saved["assistant_message_id"]]
     assert history[0]["text"]==ARBITRARY and history[-1]["outcome"]=="partial"
-    assert len(history[-1]["citations"])==12
-    assert all(line in history[-1]["text"] for line in LINES[:12])
+    count = 1 if encoded else 12
+    assert len(history[-1]["citations"]) == count
+    assert all(line in history[-1]["text"] for line in LINES[:count])
+    if encoded:
+        assert history[-1]["citations"][0]["quote"] == LINES[0]
     assert LINES[12] not in history[-1]["text"]
     assert all(c["document_id"]==str(doc) for c in history[-1]["citations"])
     with psycopg.connect(dsn) as db:
