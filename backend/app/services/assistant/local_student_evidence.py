@@ -37,7 +37,9 @@ def _scope(source, title):
     if not front:
         return None
     if labels:
-        if labels[0][0] != front[0]:
+        if (labels[0][0] != front[0] and not (len(front) >= 3 and labels[0][0] == front[2]
+                and re.fullmatch(r"Academic year: \d{4}/\d{4}", front[0])
+                and re.fullmatch(r"Semester: (Fall|Spring|Summer|Winter) \d{4}", front[1]))):
             return None
         name = labels[0][1]
     else:
@@ -126,3 +128,11 @@ def student_answer(source, title, fields, locale):
     heading = intro + _LABELS[fields[0]][lang]+" · "+_PARTIAL[lang]
     result = dict(kind="grounded",locale=locale,text="\n".join([heading,*blocks]),citations=items)
     return fields,fields,(),result
+
+
+def restricted_student_source(source, title, fields):
+    # Do not let lexical fallback revive an unverified named syllabus.
+    return (bool(set(fields) & {"attendance", "scale", "assignments", "objective"})
+            and re.search(r"^(?:syllabus|силлабус практики)\s*$",source.full_text,_FLAGS)
+            and re.search(r"^(?:discipline|наименование практики) *[:|—]",source.full_text,_FLAGS)
+            and not _scope(source,title))
