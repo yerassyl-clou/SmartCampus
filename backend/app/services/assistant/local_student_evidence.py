@@ -18,6 +18,8 @@ _LABELS = {
         "Емтихан кестесі, нақты күні расталмады",
     ),
     "midterm": ("Midterm schedule", "Неделя мидтерма", "Межелік бақылау аптасы"),
+    "guidance": ("advice for earning a high grade", "рекомендации для высокой оценки", "жоғары баға алу кеңестері"),
+    "priorities": ("course priorities", "приоритеты курса", "курс басымдықтары"),
     "outcomes": ("Learning outcomes", "Результаты обучения", "Оқу нәтижелері"),
     "scale": (
         "Grade ranges only, other conditions may apply",
@@ -38,6 +40,42 @@ _PARTIAL = (
     "Түпнұсқадағы үзінділер",
 )
 _DRAFT = ("Draft syllabus", "Проект силлабуса", "Силлабус жобасы")
+
+
+def _cover_alias(source, title, name, front):
+    """Local excerpts only. Verify a generated file label against the cover.
+
+    Never do a substring match on a user folder. Require the exact printed
+    subject and term, or a printed acronym repeated on the same cover.
+    """
+    from .local_assessment_excerpt import _identity
+    from .local_natural_answer import broad_identity_clear
+
+    identity = _identity(source, title)
+    if identity and identity[2] and identity[0] == name:
+        return True
+    if not broad_identity_clear(source, title):
+        return False
+    label = re.sub(r"[ _]+", " ", title.casefold())
+    if re.fullmatch(r"(?:fall|spring|summer|winter) semester, \d{4}[-–]\d{4}", front[1].casefold()):
+        term = front[1].split()[-1]
+        prefix = f"syllabus {name.casefold()} {term}"
+        # Optional filename suffix is a printed instructor surname + initial.
+        teacher = _unique(r"^Instructor: ([A-Za-z -]{3,90})(?:, [a-z ]+)?$", "\n".join(front[:12]))
+        if teacher:
+            parts = teacher[1].casefold().split()
+            return len(parts) >= 2 and label in (prefix, f"{prefix} {parts[-1]}{parts[0][0]}")
+        return label == prefix
+    acronym = re.fullmatch(r"([A-Z]{2,5})/([A-Z]{2,5}) [A-Za-z]{3,30}", name)
+    term = re.fullmatch(r"Term: (?:Autumn|Fall|Spring|Summer|Winter) (20\d{2})", front[1], re.I)
+    if not (acronym and term):
+        return False
+    short = "/".join(acronym.groups())
+    if not any(re.fullmatch(rf"General \| {short} (?:Autumn|Fall|Spring|Summer|Winter) {term[1]}", t)
+               for t in front[:12]):
+        return False
+    return bool(re.fullmatch(
+        rf"(?:syllabus )?{acronym[1]}[ /-]?{acronym[2]}(?: (?:20)?{term[1][-2:]})?", label, re.I))
 
 
 def _scope(source, title):
@@ -91,9 +129,12 @@ def _scope(source, title):
         ):
             return None
         name = front[0]
-    if title.casefold() != re.sub(r"^[A-Z]{2,8}\d{3,5} +", "", name).casefold():
+    name = re.sub(r"^[A-Z]{2,8}\d{3,5} +", "", name)
+    if title.casefold() != name.casefold() and not (
+        len(front) > 1 and _cover_alias(source, title, name, front)
+    ):
         return None
-    return end
+    return end, name
 
 
 def _interval(source, match):
@@ -140,6 +181,12 @@ def _goal(front, title):
     )
 
 
+def attendance_conflict(source):
+    """Use the same scope and policy declarations as the local renderer."""
+    end = _current_scope(source, contact_column=True)
+    return end is None or _attendance(source.full_text, end) is None
+
+
 def _attendance(text, end):
     prefix = text[:end]
     # A timetable's lab rows close the overview. A separate grading policy
@@ -159,17 +206,21 @@ def _attendance(text, end):
         ):
             # Keep original offsets and exclude lab-local rules in the gap.
             prefix = text[:end] + " " * (policy.start() - end) + text[policy.start() :]
-    policy = _unique(
-        r"^Attention!\n(?:1[.)] )?If ?(?:the )?student miss(?:ed|es) "
-        r"(?:without plausible reason )?more than \d{1,2}% of lessons"
+    policies = list(re.finditer(
+        r"^(?:Attention!\n)?(?:1[.)] )?If ?(?:the )?student miss(?:ed|es) "
+        r"(?:without plausible reason )?more than (\d{1,2})% of lessons"
         r"(?: without a plausible reason, then the)?\s+student\s+receives (?:an )?«F\s*\(Fail\)» grade[.;]",
-        prefix,
-    )
-    rule = _unique(
-        r"^(?:\d+\. \| )?(?:Attendance must be (?:more than|at least) |Minimum attendance: |"
-        r"Минимальная посещаемость: |Қатысу талабы: )(?:100|[1-9]\d?) *%\.?$",
-        prefix,
-    )
+        prefix, _FLAGS,
+    ))
+    rules = list(re.finditer(
+        r"^(?:\d+\. \| )?(?:Attendance must be (more than|at least) |Minimum attendance: |"
+        r"Минимальная посещаемость: |Қатысу талабы: )(100|[1-9]\d?) *%\.?$",
+        prefix, _FLAGS,
+    ))
+    absences = list(re.finditer(
+        r"^When students are absent for (\d{1,2})% of *the lessons or more"
+        r"(?: \(without [A-Za-z ]{2,24}\))?, then their grade is F\.", prefix, _FLAGS,
+    ))
     mandatory = _unique(r"^(?:- )?Attendance is mandatory\.", prefix)
     practice = _unique(
         r"^Посещаемость: Посещаемость [^.]{8,120} обязательна\. При\s+систематических пропусках [^.]{15,200}\.",
@@ -179,7 +230,16 @@ def _attendance(text, end):
         r"^Attendance of [^.\n]{8,130} is strongly encouraged\. No attendance record will be kept\.",
         prefix,
     )
-    return [m for m in (rule, mandatory, encouraged, policy, practice) if m]
+    # Compare equivalent thresholds in terms of permitted absences,
+    # preserving the distinction between strict and inclusive limits.
+    limits = {(100 - int(m[2]), (m[1] or "").casefold() != "more than") for m in rules}
+    limits.update((int(m[1]), True) for m in policies)
+    limits.update((int(m[1]), False) for m in absences)
+    if len(limits) > 1 or ((limits or mandatory or practice)
+                          and re.search(r"\bno attendance record will be kept\b", prefix, re.I)):
+        return None
+    matches = (rules[:1] + [mandatory, encouraged] + policies[:1] + [practice] + absences[:1])
+    return [m for m in matches if m]
 
 
 def source_conflict_for_policy(suffix):
@@ -237,7 +297,13 @@ def _overview(front, title):
 
 
 def _outcomes(front):
-    return _unique(
+    # A colon followed by a separate paragraph is an introduction,
+    # not an outcome. Include the following complete skill statements.
+    listed = _unique(
+        r"^COURSE OUTCOMES:?\n(?:Upon successful completion of this course, )?"
+        r"students will be able to:(?:\n[A-Z][^.\n|]{12,135}\.){1,4}", front
+    )
+    return listed or _unique(
         r"^COURSE OUTCOMES:?\s+(?:(?:By the end of this course|After completing the course), )?"
         r"students will (?:be able to:?\s*(?:1\. )?|be exposed to )[^.;]{15,420}(?:\.\)\.|[.;])",
         front,
@@ -389,7 +455,10 @@ def _evidence(field, text, end, title):
             ),
         ]
     if field == "outcomes":
-        return [_outcomes(front)]
+        return [_outcomes(front) or _unique(
+            r"^At the end o *f this course a student must (?:to )?know:\n"
+            r"- [^.;\n]{12,125};\n- [^.;\n]{12,140}\. be able:\n- to [^.;\n]{12,140};", front
+        )]
     if field == "overview":
         return [_overview(front, title), _outcomes(front)]
     if field == "attendance":
@@ -400,6 +469,8 @@ def _evidence(field, text, end, title):
 
 
 def student_answer(source, title, fields, locale, *, excerpt=None):
+    if "attendance" in fields and attendance_conflict(source):
+        return None
     if excerpt and not set(fields).intersection({"exam_weight", "grading"}):
         return None
     if not fields or (
@@ -419,9 +490,10 @@ def student_answer(source, title, fields, locale, *, excerpt=None):
         }
     ):
         return None
-    end = _scope(source, title)
-    if not end:
+    scope = _scope(source, title)
+    if not scope:
         return None
+    end, subject = scope
     lang = ("en", "ru", "kk").index(locale)
     items, blocks, covered = [], [], []
     # Preserve the validated table atomically, including its identity quote.
@@ -450,7 +522,7 @@ def student_answer(source, title, fields, locale, *, excerpt=None):
                 blocks.append(grade)
             continue
         facts = []
-        evidence = _evidence(field, source.full_text, end, title)
+        evidence = _evidence(field, source.full_text, end, subject)
         previous = list(items)
         for m in evidence:
             if not m or m.span() in used:

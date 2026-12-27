@@ -18,8 +18,8 @@ from ..services.assistant.grade_context import contradicted_grades
 from ..services.syllabus_answers import plan, structured_assessment
 from ..services.syllabus_evidence import Fact, Passage, References
 
-# New automatic course intents, not an ML classifier. Unrecognized text is
-# never sent automatically and a mere lexical hit never means complete.
+# Whole-clause forms prove local coverage. Unknown questions can only
+# use the separately consented, source-pinned broad route.
 _COURSE_OVERVIEW = re.compile(
     r"(?:"
     r"(?:please\s+)?(?:summari[sz]e|describe|explain|outline)\s+(?:(?:this|the)\s+)?"
@@ -241,6 +241,54 @@ def _broad_miss(db,actor,active,selected,source,body,requested):
 
 
 _GRADE_FIELDS=frozenset(("grading","exam_weight","midterm_exam_weight"))
+
+
+def _grade_detail(question, intent):
+    if intent.fields != ("grading",) or intent.unknown:
+        return None
+    if re.search(r"\b(?:criteria|rubric|критери\w*)\b", question, re.I):
+        return "criteria"
+    if re.search(r"(?:процентов|%).*\bэкзамен\b", question, re.I):
+        return "exam_weight"
+    return None
+
+
+def _exam_percent(source, result, rows):
+    # A list of points or a total of 100 does not establish an exam share.
+    if not result or not re.search(
+        r"^«?(?:final exam(?:ination)?|итоговый экзамен|қорытынды емтихан) *(?:[|—:-] *)?"
+        r"\d+(?:[,.]\d+)? *%", result["text"], re.M | re.I
+    ):
+        return LocalAssessment("not_found", source.document_id, requested=("exam_weight",),
+                               missing=("exam_weight",))
+    return LocalAssessment("partial", source.document_id, requested=("exam_weight",),
+                           covered=("exam_weight",), result=result, rows=rows, overview_scoped=True)
+
+
+def _supplement(assessment, db, actor, active, selected, source, body):
+    """A missing field is not a negative answer from the full syllabus.
+
+    Keep the verified excerpt for terminal recovery. Never convert a source
+    hold, a named target, or a changed/contradictory field into permission.
+    """
+    if (assessment.outcome not in {"partial", "not_found"} or not assessment.missing or body.local_only
+            or body.include_recent_context or body.document_id != source.document_id
+            or os.getenv("SMARTCAMPUS_AUTO_BROAD_CF") != "1"):
+        return assessment
+    from ..services.assistant.local_compound import _CHANGE, _GRADE_HOLD
+    from ..services.assistant.local_course_objective import objective_status_conflict
+    from ..services.assistant.local_natural_intents import natural_intent
+
+    title = active["course_title"]
+    prose = " ".join(source.full_text.split())
+    if (natural_intent(body.question, title).blocked or plan(body.question, body.locale).target
+            or _CHANGE.search(prose) or _GRADE_HOLD.search(prose)
+            or _grade_role_conflict(source) or contradicted_grades(source, title)
+            or objective_status_conflict(source)
+            or not _broad_allowed(db, actor, active, selected, source, body)):
+        return assessment
+    return replace(assessment, source_fingerprint=source.fingerprint,
+                   external_eligible=True, broad_cf_only=True)
 
 
 def _grade_role_conflict(source,result=None):
@@ -601,6 +649,7 @@ def _natural_assessment(db,actor,active,selected,source,rows,body,clean,locale,r
 
     broad=os.getenv("SMARTCAMPUS_AUTO_BROAD_CF")=="1" and not body.local_only
     intent=natural_intent(clean,active["course_title"])
+    detail = _grade_detail(clean, intent)
     # First-party literal related-topic search, not broader egress authority.
     # For an otherwise unknown single question, a strong current-source hit
     # is useful as a partial answer even without consent/capacity. The same
@@ -652,6 +701,17 @@ def _natural_assessment(db,actor,active,selected,source,rows,body,clean,locale,r
                                         incomplete_fields=incomplete,complete_percent_fields=complete_percent)
     if not _verified_local(result,rows,source=source,scope_end=scope):
         result,covered=None,()
+    if detail == "exam_weight":
+        assessment = _exam_percent(source, result, rows)
+        return _supplement(assessment, db, actor, active, selected, source, body)
+    if result and detail == "criteria":
+        # Published point values alone do not establish qualitative criteria.
+        # Retain them as evidence, including when the provider is unavailable.
+        partial = LocalAssessment("partial", document, requested=("grading", "criteria"),
+                                  covered=() if incomplete else covered,
+                                  missing=("grading", "criteria") if incomplete else ("criteria",),
+                                  result=result, rows=rows, overview_scoped=True)
+        return _supplement(partial, db, actor, active, selected, source, body)
     if result and incomplete:
         # Only the new independently verified incomplete percentage/table
         # evidence takes this local-only branch. Never turn its field into
@@ -669,21 +729,31 @@ def _natural_assessment(db,actor,active,selected,source,rows,body,clean,locale,r
     # Prior closed/exact grading routes remain unchanged.
     planned_fields=tuple(f for f in request.fields if f!="other")
     typed_fields=tuple(f for f in planned_fields if f!="grading")
+    # A verified instructor contact in front matter does not require
+    # permission to send the whole file (which can include a later example).
+    from ..services.assistant.local_student_evidence import _scope as student_scope
+    contact = (typed_fields == ("contact",) and not intent.fields and clean == body.question
+               and re.fullmatch(r"как (?:мне )?связаться с преподавателем[.?!]*", clean, re.I)
+               and student_scope(source, active["course_title"]))
     if (not result and typed_fields and not request.target
-            and _broad_source_clear(source,active["course_title"])):
+            and (contact or _broad_source_clear(source,active["course_title"]))):
         typed,coverage=structured_assessment(replace(request,fields=typed_fields),rows,{"ready"},course_title=active["course_title"],
                                               syllabus_ids={str(document)})
         if (coverage.covered and not coverage.conflicts and
                 _verified_local(typed,rows,source=source,scope_end=scope)):
             result,covered=typed,coverage.covered
             requested=tuple(dict.fromkeys((*intent.fields,*planned_fields)))
-            if intent.unknown and not typed_fields:
-                requested+=("other",)
-            # A verified typed field with current source can be useful even
-            # when the model has no capacity. Keep it local, honestly partial.
-            return LocalAssessment("partial",document,requested=requested,covered=covered,
-                                   missing=tuple(f for f in requested if f not in covered),
-                                   result=result,rows=rows,overview_scoped=True)
+            # The typed parser knows e.g. credits, but may silently drop
+            # another free-form clause. Keep its evidence for local recovery.
+            extra = intent.unknown and len([p for p in _CLAUSES.split(clean) if p.strip(" .,:")]) > 1
+            if extra:
+                requested += ("other",)
+            partial = LocalAssessment("partial",document,requested=requested,covered=covered,
+                                      missing=tuple(f for f in requested if f not in covered),
+                                      result=result,rows=rows,overview_scoped=True)
+            if extra and partial.missing == ("other",):
+                return _supplement(partial, db, actor, active, selected, source, body)
+            return partial
     # A single positively proved grade, topic or assignment quick action
     # is useful without sending the full private syllabus externally. The
     # renderer explicitly labels schedule examples/assessment components
@@ -730,7 +800,7 @@ def _compound_local(source, rows, body, clean, title):
     from ..services.assistant.local_compound import compound_answer, disputed_document
     if disputed_document(source):
         return LocalAssessment("clarify", source.document_id)
-    if clean != body.question or body.include_recent_context:
+    if clean != body.question:
         return None
     from ..services.assistant.local_compound import _front, compose_fields, requested_fields
     from ..services.assistant.local_assessment_excerpt import assessment_excerpt
@@ -740,12 +810,28 @@ def _compound_local(source, rows, body, clean, title):
     from ..services.assistant.local_student_plan import student_plan
     from ..services.assistant.local_student_evidence import student_answer, restricted_student_source
     student_fields = student_plan(clean, title)
+    if "attendance" in fields or "attendance" in student_fields:
+        from ..services.assistant.local_student_evidence import attendance_conflict
+        if attendance_conflict(source):
+            return LocalAssessment("conflict", source.document_id, requested=fields, missing=fields)
+    if body.include_recent_context:
+        return None
+    if fields == ("objective",):
+        from ..services.assistant.local_course_objective import objective_status_conflict
+        if objective_status_conflict(source):
+            return LocalAssessment("conflict", source.document_id, requested=fields, missing=fields)
     if restricted_student_source(source, title, student_fields):
         return LocalAssessment("clarify", source.document_id, requested=student_fields, missing=student_fields)
     proof = verified_grade = None
+    from ..services.assistant.local_natural_intents import natural_intent
+    intent = natural_intent(clean, title)
+    detail = _grade_detail(clean, intent)
+    if detail == "criteria":
+        fields = ("grading", "criteria")
     if (body.document_id and str(body.document_id) == str(source.document_id) and "grading" in fields
-            and set(fields) <= {"grading", "objective", "overview", "midterm", "exam_date"}
+            and set(fields) <= {"grading", "objective", "overview", "midterm", "exam_date", "criteria"}
             and (len(fields)>1 or _exact_requirements(clean)==("grading",)
+                 or intent.fields == ("grading",) and not intent.unknown
                  or _WEIGHT_CALCULATION.fullmatch(clean.strip(" ?.!"))
                  or clean.strip(" ?.!").casefold() in {"пән қалай бағаланады", "how is this course graded",
                      "как оценивается курс", "разбалловка по предмету"})):
@@ -754,6 +840,8 @@ def _compound_local(source, rows, body, clean, title):
             name, excerpt = current
             if (_verified_local(excerpt, rows, source=source, scope_end=_current_scope(source,contact_column=True))
                     and not _grade_role_conflict(source, excerpt)):
+                if detail == "exam_weight":
+                    return _exam_percent(source, excerpt, rows)
                 verified_grade = excerpt
                 lines = _front(source, name) or []
                 proof = compose_fields(source, fields, locale, name, lines, " ".join(source.full_text.split()),
@@ -809,6 +897,13 @@ def evaluate_local(db, actor, active, body):
     if selected["is_syllabus"]:
         compound = _compound_local(source, rows, body, clean, active["course_title"])
         if compound:
+            # A missing qualitative field may need the full document.
+            # Never lift an unproved date, grade or identity hold.
+            if compound.missing and set(compound.missing) <= {
+                "topics", "overview", "objective", "outcomes", "assignments", "criteria",
+                "guidance", "priorities"
+            }:
+                return _supplement(compound, db, actor, active, selected, source, body)
             return compound
     locale = resolve_effective_locale(clean, body.locale)
     from ..services.assistant.local_named_deadline import named_prototype_deadline_question, selected_prototype_deadline
@@ -969,7 +1064,15 @@ def evaluate_local(db, actor, active, body):
                                    covered=proved,missing=missing,result=result,rows=rows,overview_scoped=True)
         if local:=_non_grade_partial(selected,source,rows,request,tuple(required),grade_scope,active["course_title"]):
             return local
-        return LocalAssessment("not_found",document,requested=required,missing=required)
+        miss = LocalAssessment("not_found",document,requested=required,missing=required)
+        # No parseable grade evidence at all: consult the same CF-only
+        # route as a natural grade question. Never reinterpret a rejected
+        # numeric table as permission to infer units or override totals.
+        if (required == ("grading",) and clean == body.question
+                and not re.search(r"\d\s*%|\|\s*\d|\b\d+\s*(?:points?|marks?|балл\w*|ұпай)\b",
+                                  source.full_text, re.I)):
+            return _supplement(miss, db, actor, active, selected, source, body)
+        return miss
     typed, coverage = structured_assessment(request, rows, {"ready"}, course_title=active["course_title"],
                                             syllabus_ids={selected["document_id"]} if selected["is_syllabus"] else set())
     safe = _verified_local(typed, rows, source=source if is_overview or grade_scope is not None else None,

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import base64
 from contextvars import ContextVar
+from functools import cache
 from starlette.concurrency import run_in_threadpool
 import json
 import os
@@ -113,10 +114,18 @@ def session_credentials(authorization: str | None, issuer: str) -> tuple[str, st
     return token, subject
 
 
+@cache
+def _supabase_tls():
+    # Share only the default trusted CA configuration. Cookies, headers,
+    # connections and authorization results remain request-local.
+    return httpx.create_ssl_context(trust_env=False)
+
+
 def supabase_client(origin: str, publishable_key: str, token: str) -> httpx.AsyncClient:
     return httpx.AsyncClient(
         base_url=origin,
         headers={"apikey": publishable_key, "Authorization": f"Bearer {token}"},
+        verify=_supabase_tls(),
         timeout=3.0,
         follow_redirects=False,
         trust_env=False,

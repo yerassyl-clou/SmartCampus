@@ -77,15 +77,25 @@ function persistedScope(config) {
 // theme and unrelated site storage untouched. Verify that the SDK's local
 // removal completed even when provider logout could not be confirmed.
 export async function clearLocalSession(config, expected) {
+  return removeSession(config, expected, false)
+}
+
+async function removeSession(config, expected, alreadyRevoked) {
   const key = sessionKey(config)
   const stored = persistedScope(config)
   if (expected && stored && !sameSessionScope(expected,stored)) throw new Error('Session changed')
-  const {auth} = authClient(config)
-  let authRevoked = false
-  try {
-    const result = await auth.signOut({scope:'local'})
-    authRevoked = !result.error
-  } catch { /* The SDK may already have removed the local session. */ }
+  let authRevoked = alreadyRevoked
+  if (alreadyRevoked) {
+    // The backend revoked this exact session. The logout fence already
+    // closed private views across tabs. SDK signOut would asynchronously
+    // reload storage and could revoke a newer login from another tab.
+    if (sameSessionScope(expected,stored)) localStorage.removeItem(key)
+  } else {
+    try {
+      const result = await authClient(config).auth.signOut({scope:'local'})
+      authRevoked = !result.error
+    } catch { /* Local removal is checked below, even on SDK failure. */ }
+  }
   for (const name of Object.keys(sessionStorage)) {
     if (name.startsWith(key+'-') && name.endsWith('-code-verifier')) sessionStorage.removeItem(name)
   }
@@ -118,6 +128,6 @@ export async function revokeSession(config, expected) {
       remoteConfirmed = response.status === 204
     }
   } catch { /* Still remove local credentials. A network error is not a confirmed revocation. */ }
-  const {authRevoked} = await clearLocalSession(config,identity)
+  const {authRevoked} = await removeSession(config,identity,remoteConfirmed)
   return {remoteConfirmed:remoteConfirmed && authRevoked}
 }

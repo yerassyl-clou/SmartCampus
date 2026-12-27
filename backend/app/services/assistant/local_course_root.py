@@ -129,8 +129,18 @@ _CREDIT_METADATA = re.compile(
     r"\s*[:|–—-]\s*\d{1,3}(?:[.,]\d+)?(?:\s*(?:ects|credits?|кредит\w*))?\s*[.]?$",re.I)
 
 
+# A sentence applying institutional policy to the entire course is not an
+# exam rubric. Keep this narrow and anchored: a table qualification, a task
+# name, an exception or a second sentence must still go through the veto.
+_COURSE_POLICY = re.compile(
+    r"grading, attendance and examination policies(?: and procedures)? "
+    r"(?:will be|are) applied to (?:the|this) course in accordance with "
+    r"(?:stated )?(?:[A-Z]{2,10} )?rules of conduct(?: and discipline)?\.", re.I)
+
+
 def _task_scoped_heading(text):
     return (2<=len(text)<=160 and not any(ch.isdigit() or ch in "%|" for ch in text)
+            and not _COURSE_POLICY.fullmatch(text)
             and not _DESCRIPTION.fullmatch(text) and not _TITLE.fullmatch(text)
             and _GRADE_TASK_WORD.search(text) and _GRADE_TASK_ROLE.search(text))
 

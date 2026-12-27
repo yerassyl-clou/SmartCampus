@@ -89,8 +89,8 @@ function BalanceRows({view,locale,details=false}) {
 
 export function CompactAiBudget({value,locale}) {
   const view=budgetView(value)
-  if (!view.showCompact) return null
-  return <div className="sc-v3-quota-strip sc-ai-budget-strip" data-state={view.provider?.state??'unknown'}>
+  if (!view.showCompact || !view.provider) return null
+  return <div className="sc-v3-quota-strip sc-ai-budget-strip" data-state={view.provider.state}>
     <BalanceRows view={view} locale={locale}/>
   </div>
 }
