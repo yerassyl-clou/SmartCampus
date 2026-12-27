@@ -165,7 +165,6 @@ def open_turn(actor, ident, key, body):
         turn = uuid4()
         state, route, code, action, budget = "needs_input", "none", None, None, "none"
         question = body.question
-        turn_locale = resolve_effective_locale(question, body.locale)
         user_id, message_id, child, source_pin = None, None, None, None
         if assessment.result and (assessment.outcome == "complete" or
                                   not assessment.external_eligible
@@ -176,9 +175,7 @@ def open_turn(actor, ident, key, body):
             if assessment.outcome == "legacy_source":
                 code, action = _ERRORS["legacy_source"]
                 result["text"] += "\n" + _INCOMPLETE_SOURCE[result["locale"]]
-            turn_locale = result["locale"]
-            effective = body.model_copy(update={"locale": turn_locale})
-            saved = save_turn(db, actor, ident, effective, result, assessment.rows, include_user_id=True)
+            saved = save_turn(db, actor, ident, body, result, assessment.rows, include_user_id=True)
             user_id, message_id, question = saved["user_id"], saved["id"], None
             record(db, actor, turn, "user_messages")
             record(db, actor, turn, "assistant_messages")
@@ -186,7 +183,6 @@ def open_turn(actor, ident, key, body):
             state, route, budget = "completed", "local", "local_zero"
         elif assessment.external_eligible and not body.local_only:
             child = _child_payload(body, assessment.document_id)
-            turn_locale = child.locale
             source_pin = assessment.source_fingerprint
             if not source_pin:
                 raise HTTPException(503, "assistant_unavailable")
@@ -200,10 +196,9 @@ def open_turn(actor, ident, key, body):
             VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s)
             RETURNING *,true AS live
             """, (turn, actor, ident, key, fingerprint, _child_fp(ident, child) if child else None,
-                   assessment.document_id, source_pin, question, turn_locale, state, route, code,
+                   assessment.document_id, source_pin, question, body.locale, state, route, code,
                    action, budget, user_id, message_id)).fetchone()
-        return _outward(row), ((row["child_key"], child, source_pin, row["child_fingerprint"],
-                                assessment.broad_cf_only, assessment.compact_rows) if child else None)
+        return _outward(row), ((row["child_key"], child, source_pin, row["child_fingerprint"], assessment.broad_cf_only) if child else None)
 
 
 _BEFORE_SEND = {
@@ -262,7 +257,12 @@ def close_child(actor, ident, turn, error):
               AND o.request_fingerprint=%s AND o.source_fingerprint=%s
             """, (actor, ident, row["child_key"], row["document_id"], row["child_fingerprint"],
                   row["source_fingerprint"])).fetchone()
-        if op is None and error in _BEFORE_SEND:
+        from .assistant_local_fallback import auto_pre_send_retired
+        if (op is None and error in {"assistant_timeout", "assistant_unavailable"}
+                and auto_pre_send_retired(db, actor, row)):
+            # Recovery found no publishable evidence after retiring the key.
+            state, code, action, budget = "needs_input", error, "local_only", "none"
+        elif op is None and error in _BEFORE_SEND:
             state, code, action, budget = "needs_input", error, _BEFORE_SEND[error], "none"
         elif ((op is not None and (op["state"] == "uncertain" or op["delivery_uncertain"]))
               or error == "assistant_delivery_uncertain"):

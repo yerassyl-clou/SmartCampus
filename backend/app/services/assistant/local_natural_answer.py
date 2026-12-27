@@ -149,10 +149,6 @@ def broad_identity_clear(source,course_title):
     scope and unproved subordinate roots still deny external broad routing.
     This is a negative precheck; native consent/release/admission remain.
     """
-    return text_identity_clear(source.full_text, course_title)
-
-
-def text_identity_clear(full_text, course_title):
     from .local_focus import (
         _code_header,_COURSE_CODE_LABEL,_TITLE_CELL,_FOCUSED_HEADING_FORMAT,
         _COURSE_HEADER,_SUBORDINATE_HEAD,_NOT_COURSE_CODE,
@@ -163,7 +159,7 @@ def text_identity_clear(full_text, course_title):
     def root_key(text):
         return " ".join(_FOCUSED_HEADING_FORMAT.sub("",normalize("NFKC",text)).casefold().split())
 
-    raw_lines=[raw for raw in full_text.splitlines() if root_key(raw)]
+    raw_lines=[raw for raw in source.full_text.splitlines() if root_key(raw)]
     lines=[root_key(raw) for raw in raw_lines]
     active=root_key(course_title)
     names={active} if active else set()
@@ -537,12 +533,14 @@ def _week_block(source,field,locale):
 
 
 def _grading_block(source,locale,course_title,*,allow_partial=False,incomplete_fields=None,complete_percent_fields=None):
+    from .grade_context import contradicted_grades
     answer=_outline_block(source,"grading",locale)
     if answer is None:
         answer=_scoped_weight_block(source,locale)
     if answer is None:
         from .local_explicit_paragraph_grade import explicit_paragraph_grade_answer
         answer=explicit_paragraph_grade_answer(source,locale)
+    if answer is not None and contradicted_grades(source,course_title,answer):return None
     if answer is None and course_title:
         from .local_course_root import local_table_grade_answer
         answer=local_table_grade_answer(source,locale,course_title,incomplete_fields=incomplete_fields,

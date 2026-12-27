@@ -1,0 +1,86 @@
+.sc-grade { --grade-space:clamp(14px,2vw,24px); width:100%; min-width:0; color:var(--sc-ink); margin:0 auto 2rem }
+.sc-grade * { box-sizing:border-box }
+.sc-grade-head h2 { font-size:clamp(1.5rem,3vw,2.35rem); line-height:1.12; letter-spacing:-.037em; margin:0 0 .45rem }
+.sc-grade-head p,.sc-grade-small,.sc-grade-example,.sc-grade-group-meta,.sc-grade-field small { color:var(--sc-muted) }
+.sc-grade-head p { margin:0 0 1.15rem; line-height:1.45 }
+.sc-grade-frame { margin:0; border:none; min-width:0; padding:0 }
+.sc-grade-modes { display:inline-flex; gap:3px; border:1px solid var(--sc-line); background:var(--sc-bg); border-radius:12px; padding:3px; max-width:100%; margin-bottom:1rem }
+.sc-grade-modes .sc-action { border:0; box-shadow:none; border-radius:9px; padding-inline:14px; background:transparent; color:var(--sc-muted) }
+.sc-grade-modes .sc-action[aria-pressed=true] { background:var(--sc-surface); box-shadow:0 1px 4px #001e1919; color:var(--sc-accent) }
+.sc-grade-layout { display:grid; grid-template-columns:minmax(0,1.55fr) minmax(210px,.75fr); align-items:start; gap:var(--grade-space) }
+.sc-grade-main,.sc-grade-groups { display:grid; min-width:0; gap:14px }
+.sc-grade-card,.sc-grade-disclosure,.sc-grade-summary { min-width:0; padding:var(--grade-space); background:var(--sc-surface); border:1px solid var(--sc-line); border-radius:18px }
+.sc-grade-summary { background:var(--sc-tint); border-color:transparent; overflow-wrap:anywhere }
+.sc-grade-subhead { display:flex; gap:8px; flex-wrap:wrap; align-items:center; justify-content:space-between }
+.sc-grade h3,.sc-grade h4 { font-size:1.06rem; margin:0 0 .25rem; line-height:1.4; letter-spacing:-.018em }
+.sc-grade-subhead h3 { margin:0 }
+.sc-grade-small,.sc-grade-example,.sc-grade-group-meta,.sc-grade-switch p,.sc-grade-field small { font-size:.875rem; line-height:1.4 }
+.sc-grade-example,.sc-grade-banner { background:var(--sc-bg); border-radius:11px; padding:10px 12px }
+.sc-grade-banner { margin:0 0 14px; display:flex; align-items:center; justify-content:space-between; gap:10px; flex-wrap:wrap }
+.sc-grade-banner p { margin:0; flex:1 1 250px }
+.sc-grade-group { border:1px solid var(--sc-line); border-radius:13px; padding:12px; margin:0; min-width:0 }
+.sc-grade-group legend { font-weight:650; padding-inline:5px; max-width:100%; overflow-wrap:anywhere }
+.sc-grade-index { font-variant-numeric:tabular-nums; font-size:.78em; color:var(--sc-accent) }
+.sc-grade-group-meta { margin-bottom:8px }
+.sc-grade-fields { display:grid; grid-template-columns:repeat(auto-fit,minmax(min(139px,100%),1fr)); gap:10px; align-items:start; margin-block:8px }
+.sc-grade-fields>.sc-action { align-self:end }
+.sc-grade-field { display:grid; gap:4px; min-width:0; font-size:.875rem; font-weight:520; line-height:1.35; overflow-wrap:anywhere }
+.sc-grade .sc-grade-field :is(input,select) { width:100%; min-width:0; border:1px solid var(--sc-edge); padding:.6rem .72rem; border-radius:9px; font-family:inherit; font-size:1rem; min-height:44px; color:var(--sc-ink); background:var(--sc-surface) }
+.sc-grade-field small { font-weight:400 }
+.sc-grade-check { display:flex; gap:9px; align-items:center; min-height:44px; font-size:.9rem }
+.sc-grade-check input { appearance:auto; width:18px; height:18px; accent-color:var(--sc-accent) }
+.sc-grade-item,.sc-grade-bonus { min-width:0; margin:10px 0; padding:10px 0; border:none; border-top:1px solid var(--sc-line) }
+.sc-grade-bonus legend { padding:0 5px; font-weight:550 }
+.sc-grade-switch summary,.sc-grade-disclosure summary { cursor:pointer; padding-block:10px; min-height:44px; line-height:1.45; color:var(--sc-accent); font-weight:600 }
+.sc-grade-switch { margin-top:8px; font-size:.85rem }
+.sc-grade-switch .sc-action { margin:2px }
+.sc-grade-disclosure { padding-block:5px }
+.sc-grade-disclosure[open] { padding-bottom:var(--grade-space) }
+.sc-grade-disclosure p { margin-block:8px; line-height:1.45 }
+.sc-grade-review ul { padding-left:20px }
+.sc-grade-review li { margin:6px 0 }
+.sc-grade-review li small { display:block; color:var(--sc-muted) }
+.sc-grade :is(button,summary,input,select):focus-visible { outline:3px solid var(--sc-focus,var(--sc-accent)); outline-offset:2px }
+.sc-grade-summary .sc-grade-total { display:flex; align-items:baseline; gap:8px; flex-wrap:wrap; color:var(--sc-accent); margin-top:12px }
+.sc-grade-total strong { font-size:clamp(2rem,4vw,3.2rem); line-height:1.1; letter-spacing:-.05em }
+.sc-grade-total span,.sc-grade-summary dt { color:var(--sc-muted); font-size:.875rem }
+.sc-grade-summary progress { margin:8px 0!important; height:7px; width:100%; accent-color:var(--sc-accent) }
+.sc-grade-summary dl { margin:10px 0 }
+.sc-grade-summary dl>div { display:flex; align-items:baseline; justify-content:space-between; gap:10px; padding-block:6px }
+.sc-grade-summary dd { margin:0; font-weight:650 }
+.sc-grade-goal { margin-top:15px; padding-top:14px; border-top:1px solid var(--sc-edge) }
+.sc-grade-target-result { margin:10px 0 0; line-height:1.4 }
+.sc-grade-footer,.sc-grade-actions { display:flex; gap:9px; align-items:center; flex-wrap:wrap }
+.sc-grade-footer { margin-top:18px }
+.sc-grade-footer span { font-size:.875rem }
+.sc-grade-error { margin:12px 0; padding:12px; border:1px solid var(--sc-danger); color:var(--sc-ink); border-radius:10px }
+.sc-grade-error ul { margin-bottom:0; padding-left:18px }
+.sc-grade .sc-action { white-space:normal; overflow-wrap:anywhere; min-height:44px }
+@media(max-width:780px){
+  .sc-grade-layout { grid-template-columns:minmax(0,1fr) }
+  .sc-grade-summary { order:-1; display:grid; grid-template-columns:1fr 1fr; gap:0 16px }
+  .sc-grade-summary>*,.sc-grade-summary>.sc-grade-total { grid-column:1 }
+  .sc-grade-goal { grid-column:2; grid-row:1/span 8; border-top:none; margin:0; padding:0 }
+}
+@media(max-width:480px){
+  .sc-grade-summary { display:block }
+  .sc-grade-goal { padding-top:12px; margin-top:12px; border-top:1px solid var(--sc-edge) }
+  .sc-grade-summary dl { display:flex; flex-wrap:wrap; gap:2px 15px; margin:6px 0 }
+  .sc-grade-summary dl>div { gap:4px }
+  .sc-grade-card,.sc-grade-summary { padding:12px }
+  .sc-grade-group { padding:9px }
+}
+
+@media(max-width:780px){
+  /* Keep the inputs before the detailed breakdown in the narrow layout. */
+  .sc-grade-main { display:contents }
+  .sc-grade-card { order:0 }
+  .sc-grade-summary { order:1 }
+  .sc-grade-main>.sc-grade-disclosure { order:2 }
+}
+@media(max-width:760px){
+  .sc-study:has(#work-grades)>.sc-tabs .sc-action { overflow-wrap:normal; word-break:normal; padding-inline:2px; font-size:clamp(11px,3.35vw,14px); flex:1 1 auto }
+}
+/* The native tab underline animates from its previous position. Clip only its
+   inline overhang during viewport changes, not the keyboard focus block area. */
+.sc-study:has(#work-grades)>.sc-tabs { overflow-x:clip; overflow-y:visible }

@@ -19,7 +19,7 @@ from .validate import (
     local_course_overview_scope_quote_safe,
 )
 from ..course_facts import week_topics
-from ..course_overview import LABELS, overview as structured_overview
+from ..course_overview import overview as structured_overview
 from ..grading import grades
 from ..syllabus_evidence import passages
 
@@ -147,7 +147,7 @@ def _rows(source):
     return [dict(document_id=str(source.document_id),chunk_id=str(s.chunk_id),page_or_section=s.locator,quote=s.excerpt)
             for s in source.spans]
 
-def _current_scope(source):
+def _current_scope(source,*,contact_column=False):
     if not isinstance(source,FullSyllabusContext) or source.coverage!="manifest_verified" or _focused_stale_section(source.full_text):
         return None
     previous=""; previous_start=0; titles=set(); codes=set(); pending=False
@@ -169,6 +169,14 @@ def _current_scope(source):
         # original chunks; recognize the joined structural identifier while
         # retaining the first line's actual boundary offset.
         standalone=_code_header(line)
+        # An instructor handle in the contact column can resemble a second
+        # course code. Only the explicit PDF grade proof uses this distinction.
+        if (contact_column and standalone and not standalone[1] and start<1200
+                and line.islower() and re.fullmatch(r"[a-z]{4,10}\d{2,4}",raw.strip())
+                and "contact information" in source.full_text[:start].casefold()
+                and re.match(r"contact me\s+here 24/7\s+[\w.+-]+@[\w.-]+\.[a-z]{2,}\s+course duration:",
+                             source.full_text[offset:],re.I)):
+            standalone=None
         split=(_code_header(joined) if not standalone and previous and
                re.fullmatch(r"[a-z]{2,10}",previous) and re.match(r"^\d{2,4}",line) else None)
         h=standalone or split; code_start=start if standalone else previous_start
@@ -245,19 +253,7 @@ def _safe_ref(source, ref, by_id, end):
     except (KeyError,TypeError,ValueError):
         return None
 
-_KK_LABELS = {"description": "Пәннің сипаттамасы", "outcomes": "Оқу нәтижелері", "aims": "Пәннің мақсаттары"}
-
-
-def _localized_overview(text, locale):
-    # Translate only the generated heading. Keep the literal body and
-    # original evidence intact, even when the source language differs.
-    for key, (ru, en) in LABELS.items():
-        if text.startswith(en + " — «"):
-            return {"ru": ru, "en": en, "kk": _KK_LABELS[key]}[locale] + text[len(en):]
-    return text
-
-
-def _overview(source,blocks,scope,locale):
+def _overview(source,blocks,scope):
     boundary=local_course_overview_scope_end(source)
     if boundary is None:return []
     end=min(boundary,scope)
@@ -269,7 +265,7 @@ def _overview(source,blocks,scope,locale):
     for fact in structured_overview(blocks,"","",False):
         refs=tuple(ref for evidence in fact.evidence for ref in evidence.refs)
         if refs and all(_safe_ref(source,r,by_id,end) is not None for r in refs):
-            old.append(_Candidate(_localized_overview(fact.text, locale),refs,"overview"))
+            old.append(_Candidate(fact.text,refs,"overview"))
     if old:return old[:2]
     literal=local_course_overview_excerpt(source)
     if literal:
@@ -420,8 +416,8 @@ def local_focused_answer(source: FullSyllabusContext, *, question: str, locale: 
     scope=_current_scope(source)
     if scope is None:return None
     rows=_rows(source);blocks=list(passages(rows))
-    if kind=="overview": candidates=_overview(source,blocks,scope,locale)
-    elif kind=="topics": candidates=_week_rows(source,blocks,scope,midterm=False) or _overview(source,blocks,scope,locale)
+    if kind=="overview": candidates=_overview(source,blocks,scope)
+    elif kind=="topics": candidates=_week_rows(source,blocks,scope,midterm=False) or _overview(source,blocks,scope)
     elif kind=="attendance": candidates=_attendance_policy(source,blocks,scope)+_table_grade(source,blocks,scope)
     else:candidates=_week_rows(source,blocks,scope,midterm=True) or _intermediate_schedule(source,blocks,scope)
     if not candidates:return None

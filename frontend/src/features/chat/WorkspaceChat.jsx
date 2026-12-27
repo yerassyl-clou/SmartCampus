@@ -3,7 +3,7 @@ import {createPortal} from 'react-dom'
 import {AnswerText,ChatSheet,CopyAnswer,v3text} from './ChatV3.jsx'
 import {CompactAiBudget,AiBudgetDetails} from './ChatAiBudget.jsx'
 import {budgetClock,budgetWindowCurrent,captureBudgetReceipt} from './budgetFreshness.js'
-import {localChoice,statusFor} from './chatV3State.js'
+import {autoChoice,localChoice,statusFor} from './chatV3State.js'
 import {openChatMode,promoteChatMode,mayShareChatMode,closeChatMode,chatModeChannel,matchesChatModeKey} from './chatModePreference.js'
 import { Glyph } from '../../app/Glyph.jsx'
 import { Action, Loading, Reader } from '../../app/components.jsx'
@@ -294,19 +294,25 @@ export function CourseChat({client, courseId, requested, t, locale, draftRef, ma
   const retrying = !!pending && !sending
   const assistantProblem = turn?.issue?.assistant ? turn.issue.key : ''
   const titles=useMemo(()=>new Map(materials?.documents?.map(doc=>[doc.id,doc.title])),[materials?.documents])
-  const readyVersion = JSON.stringify(ready.map(row=>[row.id,row.version,row.is_syllabus]).sort())
+  const readyVersion = JSON.stringify(ready.map(row=>[row.id,row.version,row.is_syllabus,row.title]).sort())
   const liveScope=useRef(null)
-  liveScope.current={requested,ready,readyVersion}
   const assistant = useAssistant({client,courseId,preferenceUser,thread:active,conversation:slot.current,readRows,readyVersion,readyDocuments:ready,
     pendingSourceId:pending?.fullSyllabus ? pending.input.document_id : undefined,
     pendingOrdinary:!!pending && !pending.autoCandidate && pending.fullSyllabus===false})
-  const localDocument=localChoice(ready,assistant.localSelected,assistant.selectedDoc)
+  const {sourcePin,sourceChanged}=assistant
+  const localDocument=localChoice(ready,sourcePin,assistant.selectedDoc)
   const autoBuild=autoTurnsEnabled && assistant.status?.qaOnly!==true
   const autoReady=autoBuild && !assistant.checking
   // The choice belongs to this conversation's in-memory unsent draft.
   // It is not an inference about the question, nor a permission grant.
   const explicitFull=autoBuild && !assistant.scopeLocal && slot.current?.answerMode==='full'
   const autoCandidate=autoReady && !explicitFull
+  const staleAutoSource=autoCandidate && sourceChanged
+  // The primary Ready list remains authoritative while the secondary
+  // assistant inventory is reloading. Never infer a substitute for a pin.
+  const autoDocument=sourceChanged?'':autoChoice(ready,assistant.active,
+    assistant.eligible(assistant.selectedDoc)?assistant.selectedDoc:null,sourcePin)
+  liveScope.current={requested,ready,readyVersion,sourcePin,sourceChanged}
   const autoProbe=slot.current?.autoProbe
   const autoReadbackSettled=autoProbe?.id===active && autoProbe.settled===true
   // Recover any earlier Auto receipt independent of the next chosen
@@ -320,7 +326,7 @@ export function CourseChat({client, courseId, requested, t, locale, draftRef, ma
     assistant.status.qaOnly!==true && (active?autoReadbackSettled&&autoProbe.enabled===true&&(!requested||active===requested):requested===null)
   const gemini=useGeminiReadiness({client,scope:geminiScope,discover:geminiCanCheck&&(sheet==='settings'||!assistant.scopeLocal&&!explicitFull),
     visible:sheet==='settings',suspended:sending||autoHydrating||assistant.checking})
-  const cfAutoMayShare=!!assistant.status?.available && assistant.active && !assistant.localOnly
+  const cfAutoMayShare=!!assistant.status?.available && assistant.status.consent.current && assistant.active && !assistant.localOnly
   const geminiAutoMayShare=geminiCanCheck && !assistant.scopeLocal && !explicitFull && gemini.current
 
 
@@ -446,8 +452,8 @@ export function CourseChat({client, courseId, requested, t, locale, draftRef, ma
     setProblem('')
   }
 
-  function noteTurn(operation,key,assistant=false,{terminal=false,status=false,sourceReview=null}={}) {
-    operation.issue={key,assistant,status,...(sourceReview?{sourceReview}:{})}
+  function noteTurn(operation,key,assistant=false,{terminal=false,status=false}={}) {
+    operation.issue={key,assistant,status}
     operation.terminal=terminal
     redrawTurn()
   }
@@ -642,14 +648,7 @@ export function CourseChat({client, courseId, requested, t, locale, draftRef, ma
     const hasSource=!!(operation.autoInput?.document_id || row.documentId)
     const display=hasSource && hint==='autoChooseSource' ? 'autoSourceUnresolved' :
       hasSource && hint==='autoNoEvidence' ? 'autoSelectedNoEvidence' : hint
-    // Presentation only: the exact non-metered native refusal may offer
-    // navigation to existing materials, never another question or a route.
-    // Conflict deliberately keeps its original separate behavior.
-    const sourceReview=row.state==='needs_input' && row.route==='none' && row.budget==='none' &&
-      (row.errorCode==='auto_no_evidence' && row.nextAction==='new_question' ||
-        row.errorCode==='auto_source_ambiguous' && row.nextAction==='choose_source')
-      ? {code:row.errorCode,documentId:row.documentId} : null
-    if (display) return noteTurn(operation,display,false,{terminal:true,sourceReview})
+    if (display) return noteTurn(operation,display,false,{terminal:true})
     const typed=({upload_original:'unverifiedSource',grant_consent:'needConsent'})[row.nextAction] ??
       assistantFailure({status:409,code:row.errorCode}).key
     return noteTurn(operation,typed,true,{terminal:true})
@@ -961,9 +960,8 @@ export function CourseChat({client, courseId, requested, t, locale, draftRef, ma
     if (assistant.status?.qaOnly && (!fullSyllabus || !drillKey || usedDrills.current.has(drillKey))) return
     // All required inputs and both keys exist before the first await. The
     // composer owns a separate ref-backed draft that a receipt cannot clear.
-    const explicitAutoSource=assistant.active?assistant.explicitSyllabus:assistant.localSelected
-    const autoSource=explicitAutoSource?.id ??
-      (assistant.active && selectedReady ? assistant.selectedDoc.id : localDocument||undefined)
+    if (sendAuto && (sourceChanged || (sourcePin && autoDocument!==sourcePin.id))) return
+    const autoSource=autoDocument||undefined
     // Auto admission is decided by the server per recipient (including
     // independently consented Gemini); a missing syllabus consent is not a
     // blanket provider veto. A scoped Local choice is always a hard veto.
@@ -973,6 +971,7 @@ export function CourseChat({client, courseId, requested, t, locale, draftRef, ma
       modeGrant:mayShare?entry.chatMode.grant:null,
       autoMayShare:sendAuto && !autoLocal,
       geminiRequired:sendAuto && !autoLocal && !cfAutoMayShare && geminiAutoMayShare,
+      sourcePin:sendAuto?sourcePin:undefined,
       autoSourceVersion:sendAuto&&autoSource?ready.find(row=>row.id===autoSource)?.version:undefined,
       autoReadyVersion:sendAuto?readyVersion:undefined,
       autoInput:sendAuto ? Object.freeze({question:text,locale,
@@ -1000,10 +999,6 @@ export function CourseChat({client, courseId, requested, t, locale, draftRef, ma
     follow.current=true
     redrawTurn()
     if ((fullSyllabus || sendAuto) && assistant.includeRecent) assistant.choose({includeRecent:false})
-    if (sendAuto && explicitAutoSource &&
-        !ready.some(row=>row.id===explicitAutoSource.id && row.version===explicitAutoSource.version)) {
-      return noteTurn(operation,'autoChangedSource',false,{terminal:true})
-    }
     void dispatchTurn(entry,operation,signal)
   }
 
@@ -1037,11 +1032,15 @@ export function CourseChat({client, courseId, requested, t, locale, draftRef, ma
     }
     const beforeDispatch=({geminiLocalFallback=false}={})=>{
       checkModeBeforeWire()
-      if(geminiLocalFallback){
-        if(operation.autoReadyVersion!==liveScope.current.readyVersion||
-            operation.autoInput?.document_id && !liveScope.current.ready.some(row=>
+      if(operation.autoCandidate){
+        const live=liveScope.current
+        if(live.sourceChanged || live.sourcePin!==operation.sourcePin ||
+            (!operation.sourcePin && operation.autoReadyVersion!==live.readyVersion) ||
+            operation.autoInput?.document_id && !live.ready.some(row=>
             row.id===operation.autoInput.document_id&&row.version===operation.autoSourceVersion))
           throw Object.assign(new Error('Source changed before local dispatch'),{code:'mode_source_hold'})
+      }
+      if(geminiLocalFallback){
         operation.autoRoute='local'
         noteTurn(operation,'geminiLocalFallback',true,{status:true})
       }
@@ -1114,7 +1113,11 @@ export function CourseChat({client, courseId, requested, t, locale, draftRef, ma
       await refreshHistory(id)
     } catch (error) {
       if (signal.aborted) return
-      if(!operation.dispatched&&error?.code==='mode_source_hold')return noteTurn(operation,'autoChangedSource',false,{terminal:true})
+      if (!operation.dispatched && error?.code==='mode_source_hold') {
+        // Keep a newer draft intact if the user typed during thread creation.
+        if (entry===slot.current && !entry.text) editQuestion(operation.input.question)
+        return noteTurn(operation,'autoChangedSource',false,{terminal:true})
+      }
       if (!operation.dispatched && ['mode_local_hold','mode_consent_hold','gemini_preflight_unavailable'].includes(error?.code))
         return noteTurn(operation,error.code==='mode_local_hold'?'modeLocalHold':error.code==='gemini_preflight_unavailable'?'geminiPreflightHold':'needConsent',true,{terminal:true})
       const access=accessProblem(error)
@@ -1216,7 +1219,7 @@ export function CourseChat({client, courseId, requested, t, locale, draftRef, ma
     armedDrill.notice===assistant.status.noticeVersion && armedDrill.epoch===assistant.consentEpoch.current &&
     armedDrill.version===assistant.selectedDoc.version && scopedDrill.operations[armedDrill.mode]===armedDrill.key &&
     question.trim()===scopedDrill.question && !usedDrills.current.has(armedDrill.key) ? armedDrill.key : null
-  const submitBlocked = !ready.length || composerLocked ||
+  const submitBlocked = staleAutoSource || !ready.length || composerLocked ||
     (assistant.status?.qaOnly && !pending && !drillKey) ||
     !!pending || autoHydrating || autoReadbackFailed || (autoBuild && assistant.checking) ||
     assistant.resolvingDefault || (!autoCandidate && (explicitFull || assistant.active) && (!assistant.canSend || !selectedReady))
@@ -1234,28 +1237,21 @@ export function CourseChat({client, courseId, requested, t, locale, draftRef, ma
   const v=key=>v3text(locale,key)
   const undeclaredReady=ready.length>0 && ready.every(row=>row.is_syllabus===false)
   const sourceBadge=row=>row?.is_syllabus===true?v('sourceSyllabus'):row?.is_syllabus===false?v('sourceMaterial'):null
-  const selectedSourceRow=ready.find(row=>row.id===assistant.selectedDoc?.id)
-  const declarationIssue=issue=>undeclaredReady && ['autoChooseSource','autoSourceUnresolved','autoNoEvidence','autoSelectedNoEvidence'].includes(issue?.key)
-  function canReviewRefusal(operation) {
-    const review=operation?.issue?.sourceReview
-    if(!operation?.terminal || !review || !materials || materials.error) return false
-    const frozen=operation.autoInput?.document_id
-    if(frozen && review.documentId && frozen!==review.documentId) return false
-    const id=frozen??review.documentId
-    // A restored receipt has no frozen inventory. A sole file today may
-    // have been added after the refusal and cannot identify its source.
-    if(!id && operation.autoReadyVersion===undefined) return false
-    const source=id?ready.find(row=>row.id===id):ready.length===1?ready[0]:null
-    if(!source || source.is_syllabus!==true) return false
-    // A known selection must still identify the same Ready version. An
-    // unbound live operation must not acquire a new inventory after sending.
-    return frozen?source.version===operation.autoSourceVersion:
-      operation.autoReadyVersion===undefined || operation.autoReadyVersion===readyVersion
+  const selectedSourceRow=ready.find(row=>row.id===(autoCandidate?autoDocument:assistant.selectedDoc?.id))
+  const toolbarRow=autoCandidate || (assistant.active && selectedReady) ? selectedSourceRow : ready.length===1 ? ready[0] : null
+  const toolbarTitle=toolbarRow?.title || t('documents')+' ('+ready.length+')'
+  const useSyllabusPicker=assistant.active && assistant.status?.available && sourcePin?.syllabus!==false &&
+    (!staleAutoSource || assistant.readySyllabuses.length>0)
+  const showAutoPicker=showEditor && autoCandidate && useSyllabusPicker && (assistant.readySyllabuses.length>1 || staleAutoSource)
+  const setupAI=showEditor && autoCandidate && !pending && !sending && assistant.status?.available &&
+    !assistant.status.consent.current && !assistant.write.pending && !assistant.write.revokedRequested
+  function openSyllabusSettings(event) {
+    if (syllabusDisclosure.current) syllabusDisclosure.current.open=true
+    openSheet('settings',event)
   }
-  const reviewRefusal=canReviewRefusal(turn)
+  const declarationIssue=issue=>undeclaredReady && ['autoChooseSource','autoSourceUnresolved','autoNoEvidence','autoSelectedNoEvidence'].includes(issue?.key)
   const issueText=issue=>{
     if (declarationIssue(issue)) return v('autoDeclareSyllabus')
-    if(reviewRefusal && issue===turn.issue) return v(issue.sourceReview.code==='auto_no_evidence'?'autoReviewNoEvidence':'autoReviewAmbiguous')
     // A cold turn may arrive before the ready inventory. Update only its
     // presentation as that inventory loads; never change the saved receipt.
     const key=ready.length===1 && issue.key==='autoChooseSource' ? 'autoSourceUnresolved' :
@@ -1382,9 +1378,8 @@ export function CourseChat({client, courseId, requested, t, locale, draftRef, ma
                     onClick={retryBeforeDispatch}>{t('retry')}</Action>)}
                 {!turn.terminal && turn.localReady &&
                   <Action onClick={()=>void checkTurn({finishLocal:true})}>{v('finishLocal')}</Action>}
-                {turn.terminal && turn.issue?.key==='needConsent' && <Action onClick={event=>openSheet('settings',event)}>{v('aiPrivacy')}</Action>}
+                {turn.terminal && turn.issue?.key==='needConsent' && <Action onClick={openSyllabusSettings}>{v('aiPrivacy')}</Action>}
                 {turn.terminal && (declarationIssue(turn.issue) || turn.issue?.key==='unverifiedSource') && <Action onClick={openMaterials}>{t('viewFiles')}</Action>}
-                {reviewRefusal && <Action onClick={()=>openMaterials(true)}>{t('viewFiles')}</Action>}
                 {!turn.receipt && <Action onClick={()=>dismissTurn(slot.current,turn)}>{a('localDismiss')}</Action>}
               </div>}
             </div>
@@ -1412,7 +1407,7 @@ export function CourseChat({client, courseId, requested, t, locale, draftRef, ma
       {(showEditor || messages && assistant.status?.consent.hasUnrevoked) && <div className="sc-dock sc-v3-footer" data-sending={sending}>
         <div className="sc-v3-context">
           <Action className="sc-v3-status" aria-haspopup="dialog" data-state={statusKey}
-            title={v('settings')} onClick={event=>openSheet('settings',event)}>
+            title={v('settings')} onClick={openSyllabusSettings}>
             <Glyph n="settings"/><span>{v(statusLabel)}</span>
           </Action>
           {showEditor && autoBuild && <span className="sc-v3-mode">
@@ -1428,32 +1423,45 @@ export function CourseChat({client, courseId, requested, t, locale, draftRef, ma
           </span>}
           {showEditor && !pending && !sending && assistant.status?.available && !assistant.status.consent.current && !assistant.status.qaOnly && !composerNote &&
             <Action className="sc-v3-privacy-shortcut" aria-label={v('aiPrivacy')} title={v('aiPrivacy')}
-              aria-haspopup="dialog" onClick={event=>openSheet('settings',event)}>
+              aria-haspopup="dialog" onClick={openSyllabusSettings}>
               <Glyph n="shield"/>
             </Action>}
-          {!!ready.length && !(assistant.active && selectedReady) && <button type="button" className="sc-v3-document" onClick={openMaterials}
-            title={ready.length===1 ? [sourceBadge(ready[0]),ready[0].title,ready[0].is_syllabus===false?v('needDeclaration'):null].filter(Boolean).join(' · ') : v('courseMaterials')}>
-            <Glyph n="file"/>{ready.length===1 && sourceBadge(ready[0]) && <small className="sc-v3-doc-kind">{sourceBadge(ready[0])}</small>}<bdi>
-              {ready.length===1 ? ready[0].title : t('documents')+' ('+ready.length+')'}</bdi></button>}
-          {assistant.active && selectedReady && <button type="button" className="sc-v3-document"
-            onClick={event=>openSheet('settings',event)} title={[sourceBadge(selectedSourceRow),assistant.selectedDoc.title].filter(Boolean).join(' · ')}>
-            <Glyph n="file"/>{sourceBadge(selectedSourceRow) && <small className="sc-v3-doc-kind">{sourceBadge(selectedSourceRow)}</small>}<bdi>{assistant.selectedDoc.title}</bdi></button>}
+          {showAutoPicker ? <label className="sc-v3-document sc-v3-auto-picker">
+            <Glyph n="file"/><bdi>{selectedSourceRow?.title || v('chooseSyllabus')}</bdi>
+            <select aria-label={v('chooseSyllabus')} value={autoDocument}
+              disabled={composerLocked || !!pending || autoHydrating || retrying || assistant.write.pending}
+              onChange={event=>{
+                const row=assistant.readySyllabuses.find(item=>item.id===event.target.value)
+                assistant.selectSource(row)
+              }}>
+              <option value="" disabled={!!sourcePin}>{v('chooseSyllabus')}</option>
+              {assistant.readySyllabuses.map(row=><option key={row.id} value={row.id}>{row.title}</option>)}
+            </select>
+          </label> : !!ready.length && <button type="button" className="sc-v3-document"
+              onClick={assistant.active && selectedReady ? openSyllabusSettings : openMaterials}
+              title={[sourceBadge(toolbarRow),toolbarTitle,toolbarRow?.is_syllabus===false?v('needDeclaration'):null].filter(Boolean).join(' · ')}>
+              <Glyph n="file"/>{sourceBadge(toolbarRow) && <small className="sc-v3-doc-kind">{sourceBadge(toolbarRow)}</small>}<bdi>{toolbarTitle}</bdi></button>}
         </div>
+        {setupAI && !composerNote && <button type="button" className="sc-v3-ai-setup" aria-haspopup="dialog"
+          onClick={openSyllabusSettings}><Glyph n="shield"/>{v('setupAI')}</button>}
         {showEditor && <CompactAiBudget value={assistant} locale={locale}/>}
+        {showEditor && staleAutoSource && !pending &&
+          <p className="sc-v3-composer-note" role="status">{v('autoConfirmChange')}</p>}
         {showEditor && composerNote && <div className="sc-v3-composer-note">
           <span id="sc-v3-composer-note" role="status">{a(autoReadbackFailed?'autoReadbackFailed':
             sendWaiting?'composerChecking':'fullModeSetup')}</span>
           {autoReadbackFailed && <Action disabled={composerLocked || assistant.checking}
             onClick={assistant.recheck}>{v('checkTurn')}</Action>}
           {fullSetup && <Action aria-haspopup="dialog"
-            onClick={event=>openSheet('settings',event)}>{v('settings')}</Action>}
+            onClick={openSyllabusSettings}>{v('settings')}</Action>}
         </div>}
-        {showEditor && !explicitFull && (assistant.localOnly || autoCandidate && !assistant.active) && !pending && ready.length>1 && <label className="sc-v3-source-choice">
-          <span>{a('localSource')}</span><select value={localDocument} onChange={event=>{
-            const row=ready.find(item=>item.id===event.target.value)
-            assistant.choose({localSelected:row?{id:row.id,version:row.version}:null})
-          }}>
-            <option value="">{a('localSourceChoose')}</option>
+        {showEditor && !explicitFull && (assistant.localOnly || autoCandidate && !useSyllabusPicker) && !pending && (ready.length>1 || staleAutoSource) && <label className="sc-v3-source-choice">
+          <span>{a('localSource')}</span><select value={autoCandidate?autoDocument:localDocument}
+            disabled={composerLocked || autoHydrating || assistant.write.pending} onChange={event=>{
+              const row=ready.find(item=>item.id===event.target.value)
+              assistant.selectSource(row)
+            }}>
+            <option value="" disabled={!!sourcePin}>{a('localSourceChoose')}</option>
             {ready.map(row=><option key={row.id} value={row.id}>{row.title}</option>)}
           </select></label>}
         {showEditor && slot.current?.groqHelpDraft===true && locale==='en' && question===ordinaryGroqHelpQuestion &&
