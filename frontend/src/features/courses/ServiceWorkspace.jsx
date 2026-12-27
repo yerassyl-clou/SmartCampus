@@ -10,7 +10,11 @@ import { workspaceTranslator } from './workspaceCopy.js'
 import {useUploadDraft} from '../documents/UploadDraft.jsx'
 import ServiceUpload, {documentTranslator} from '../documents/ServiceUpload.jsx'
 import NewCourse from './NewCourse.jsx'
+import {gradesEnabled} from '../grades/gradeRoutes.js'
+import {gradeCopy} from '../grades/gradeCopy.js'
 import './workspace.css'
+
+const GradePlanner = gradesEnabled ? React.lazy(()=>import('../grades/GradePlanner.jsx')) : null
 
 const uuid = /^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/i
 const deadlineGroups = { overdue: 'overdue', due_today: 'today', upcoming: 'upcoming', completed: 'completed' }
@@ -74,7 +78,9 @@ function ServiceWorkspaceView({ client, route, paneRef, locale, translate, inspe
   const [materials, setMaterials] = useState(null)
   const [pane,selectPane] = useState(() => courseId && paneRef?.current?.courseId === courseId
     ? paneRef.current.pane : 'chat')
+  const [openedGrades,setOpenedGrades]=useState(gradesEnabled && pane==='grades')
   function setPane(value) {
+    if (gradesEnabled && value==='grades') setOpenedGrades(true)
     if (value!==pane) cancelToggleFocus()
     if (paneRef && courseId) paneRef.current = {courseId, pane:value}
     if (courseId && value==='deadlines' && pane!=='deadlines') setDatesState('loading')
@@ -440,8 +446,14 @@ function ServiceWorkspaceView({ client, route, paneRef, locale, translate, inspe
     {course && draft.status==='duplicate' && <p role="status" className="sc-muted">{t('duplicate')}</p>}
     {course && pane==='deadlines' && draft.status && ready.length>0 && !hasHistory &&
       <div className="sc-ready" role="status">{t('ready')}<Action onClick={ask}>{t('askNow')}</Action></div>}
-    {course && <CourseTabs value={pane} change={setPane} prefix="work-" t={t}/>}
+    {course && <CourseTabs value={pane} change={setPane} prefix="work-" t={t}
+      extraTab={gradesEnabled?{id:'grades',icon:'edit',label:gradeCopy(locale).tab}:null}/>}
     <div className={course ? 'sc-course-grid' : undefined}>
+    {course && gradesEnabled && <div id="work-grades" data-active={pane==='grades'}>
+      {openedGrades && <React.Suspense fallback={<Loading>{t('loading')}</Loading>}>
+        <GradePlanner key={course.id} {...{client,courseId,locale,deny}} documents={ready}/>
+      </React.Suspense>}
+    </div>}
     {course && <div id="work-documents" data-active={pane==='documents'}>
       {inspectDocuments && <ServiceCourseDocuments {...documentProps} key={course.id} client={client}
         courseId={course.id} locale={locale} t={t} denied={deny} perform={perform} pending={pending}

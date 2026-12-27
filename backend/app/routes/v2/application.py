@@ -44,6 +44,10 @@ if service:
     api.include_router(pg_chat_router)
     api.include_router(assistant_router)
     api.include_router(auto_turns_router)
+    # Optional student worksheet only; no change to default hosted routes.
+    if os.getenv("SMARTCAMPUS_COURSE_GRADES") == "1":
+        from .course_grades import router as course_grades_router
+        api.include_router(course_grades_router)
     if os.getenv("VERCEL_ENV") == "production" and os.getenv("VERCEL_TARGET_ENV") == "production":
         from ...services.assistant.production_bootstrap import FunctionIdentityBoundary
         api.add_middleware(FunctionIdentityBoundary)

@@ -1,3 +1,4 @@
+import {gradePathAllowed, gradesEnabled} from '../grades/gradeRoutes.js'
 import { authState, safeOrigin } from './config.js'
 import { phase2AxForgePreview, phase2GroqPreview } from '../../app/v2Routes.js'
 import { publicAxForgeEnabled } from '../../app/v2Routes.js'
@@ -94,6 +95,7 @@ function requireOwnedPath(method, path) {
   if (typeof path !== 'string' || /[^!-~]|#/.test(path)) {
     throw new WorkspaceApiError('invalid-input')
   }
+  if (gradesEnabled && gradePathAllowed(method,path,uuidSegment)) return
   const [pathname] = path.split('?', 1)
   if (documentPartialSourcePattern.test(pathname) && pathname !== path &&
       !/^\?offset=(?:0|[1-9][0-9]?|[1-4][0-9]{2})$/.test(path.slice(pathname.length))) {
