@@ -12,6 +12,7 @@ from uuid import UUID
 from unicodedata import normalize
 
 from .assistant import validate as v
+from .assistant.grade_context import excluded_rows
 from .assistant.local_natural_intents import natural_intent
 from .assistant.local_focus import _code_header, _COURSE_CODE_LABEL, _TITLE_CELL, _APPENDIX
 
@@ -119,9 +120,13 @@ _OBJECTIVE = re.compile(r"^(?:course (?:objectives?|goals?|aims?)|(?:цель|ц
 _TOPICS = re.compile(r"^(?:course topics|topics|темы(?: курса| дисциплины)?|тақырыптар|пәннің тақырыптары)\s*[:—]|^"
                      r"(?:week\s+[0-9]{1,2}|неделя\s+[0-9]{1,2}|[0-9]{1,2}[- ]?апта)\s*[:|—].*\b(?:topic|тема|тақырып)\b",re.I)
 _ASSIGNMENTS = re.compile(r"^(?:assignments?|coursework|term project|final project|задания?|итогов\w* проект|курсов\w* работ\w*|тапсырма\w*|қорытынды жоба\w*)\s*[:—]\s*\S",re.I)
-_GRADE = re.compile(r"^(?:labs?|laboratory work|project|final exam|midterm|quizzes?|homework|attendance|"
-                    r"лабораторн\w* работ\w*|проект|финальн\w* экзамен|мидтерм|домашн\w* задан\w*|посещаемость|"
-                    r"зертхан\w* жұмыс\w*|жоба|емтихан|қатысу)\s*[:|—–-]\s*[0-9]{1,3}(?:[.,][0-9]{1,2})?\s*%\s*[.]?$",re.I)
+_GRADE = re.compile(r"^(?:labs?|laboratory work|practice|project|final exam|midterm|quizzes?|homework|attendance|"
+                    r"лабораторн\w* работ\w*|проект|(?:итогов\w*|финальн\w*) экзамен|мидтерм|домашн\w* задан\w*|посещаемость|"
+                    r"зертхан\w* жұмыс\w*|жоба|(?:қорытынды )?емтихан|қатысу)\s*[:|—–-]\s*[0-9]{1,3}(?:[.,][0-9]{1,2})?\s*%\s*[.]?$",re.I)
+# One literal, explicitly labelled list. Do not extract a percentage
+# substring from arbitrary prose or silently drop an explanatory suffix.
+_ITEM = r"[^\W\d_]+(?:[ -][^\W\d_]+){0,6} +(?:100|[0-9]{1,2}) *%"
+_GRADE_LIST = re.compile(rf"^(?:assessment|grading|оценивание|бағалау): +{_ITEM}(?:; +{_ITEM}){{1,5}}[.]?$",re.I)
 _ATTENDANCE = re.compile(r"^(?:attendance (?:policy|rules|requirements)|правила посещаемости|требования к посещаемости|қатысу ережелері)\s*[:—]\s*\S",re.I)
 _VETO = re.compile(r"\b(?:example|sample|(?:for )?reference only|(?:for )?illustration only|prerequisite|previous course|other course|another course|"
                    r"old version|cancelled|canceled|obsolete|superseded|archived|no longer|not (?:current|used|required|held|tested|due)|"
@@ -209,7 +214,7 @@ def _qualifying_line(line):
     return bool(_VETO.search(line) or _APPENDIX.match(line) or _QUALIFIER_HEADING.match(line))
 
 
-def _scope_lines(lines, course_title, alive):
+def _scope_lines(lines, course_title, alive, *, grading):
     """Identify explicit foreign roots and quarantine qualified sections.
 
     Retained gaps are not new roots. A qualifier persists until a positively
@@ -226,6 +231,7 @@ def _scope_lines(lines, course_title, alive):
         target_name=_name_key(name)
         if not target_name:return None  # code only cannot prove a named root
     known_code=target_code
+    excluded = excluded_rows((row[3] for row in lines), target_name, alive=alive) if grading else set()
     blocked=False;epoch=0;current_marker_page=None;consumed=set();qualified=[]
 
     def exact_name(name):
@@ -311,7 +317,7 @@ def _scope_lines(lines, course_title, alive):
         # A current-syllabus marker requires its immediately following
         # exact named title, not an unrelated passage followed much later.
         current_marker_page=None
-        qualified.append((page,index,start,line,epoch,not blocked))
+        qualified.append((page,index,start,line,epoch,not blocked and i not in excluded))
     return qualified
 
 
@@ -329,17 +335,23 @@ def _query(question,locale,course_title):
     intent=natural_intent(question,course_title)
     if intent.blocked:return None
     clean=" ".join(question.casefold().strip().rstrip(".?!").split())
-    if _OBJECTIVE_QUERY.fullmatch(clean):return "objective",None
+    if _OBJECTIVE_QUERY.fullmatch(clean):return ("objective",),None
     if match:=_WHEN.fullmatch(clean):
         role=next(value for value in match.groups() if value is not None)
         roles=_roles(role)
-        if len(roles)==1:return "deadline",next(iter(roles))
+        if len(roles)==1:return ("deadline",),next(iter(roles))
         return None
-    if intent.unknown or len(intent.fields)!=1:return None
+    if intent.unknown and clean.endswith("бағалау жүйесі қандай"):
+        intent=natural_intent(clean.removesuffix(" қандай"),course_title)
+        if intent.blocked:return None
+    if intent.unknown:return None
+    if set(intent.fields)=={"overview","grading"}:return intent.fields,None
+    if len(intent.fields)!=1:return None
     field=intent.fields[0]
-    if field=="midterm":return "deadline","midterm"
-    if field in {"deadlines","overview","topics","assignments","grading","attendance"}:
-        return "deadline" if field=="deadlines" else field,None
+    if field=="midterm":return ("deadline",),"midterm"
+    if field=="deadlines":return ("deadline",),None
+    if field in {"overview","topics","assignments","grading","attendance"}:
+        return intent.fields,None
     return None
 
 
@@ -362,6 +374,7 @@ def _relevant(line,kind,role):
         # project date or a general date elsewhere on the same page.
         return bool(roles and roles<={"exam","final_exam","midterm"} and
                     (_EXAM_SCHEDULE.search(line) or re.search(r"[:|—–]",line)))
+    if kind=="grading" and _GRADE_LIST.fullmatch(line):return True
     return bool({"objective":_OBJECTIVE,"overview":_OVERVIEW,"topics":_TOPICS,"assignments":_ASSIGNMENTS,
                  "grading":_GRADE,"attendance":_ATTENDANCE}[kind].search(line))
 
@@ -406,24 +419,33 @@ def search(source,question,locale,course_title):
                 return _result(source,locale,"no_matching_excerpt")
             start=m.start()+len(raw)-len(raw.lstrip())
             lines.append((int(_LOCATOR.fullmatch(locator)[1]),index,start,line))
-    scoped=_scope_lines(lines,course_title,alive)
+    kinds,role=lookup
+    scoped=_scope_lines(lines,course_title,alive,grading="grading" in kinds)
     if not alive():return _result(source,locale,"search_limited")
     if scoped is None:return _result(source,locale,"no_matching_excerpt")
-    kind,role=lookup; citations=[]; seen=set()
+    # Reserve one overview and two weights for the only permitted pair.
+    # Repeated headings must not crowd out the other independently proven field.
+    matches={kind:[] for kind in kinds}
+    seen=set()
     for i,(page,index,start,line,epoch,allowed) in enumerate(scoped):
         if not alive():return _result(source,locale,"search_limited")
-        if not allowed or not _safe_line(line) or not _relevant(line,kind,role):continue
+        if not allowed or line in seen or not _safe_line(line):continue
+        kind=next((k for k in kinds if _relevant(line,k,role)),None)
+        if kind is None:continue
+        if len(kinds)>1:
+            if kind=="overview" and line.endswith((":", "—")):continue
+            if len(matches[kind])>=(1 if kind=="overview" else _MAX_CITES-1):continue
         # Never trim a nearby cancellation or qualifier in the same current
         # segment. Only a positively re-established named current root can
         # separate its context from an earlier quarantined example. A missing
         # page or arbitrary intervening lines cannot reset the epoch.
         context=" ".join(x[3] for x in scoped[max(0,i-2):i+3] if x[0]==page and x[4]==epoch)
         if _VETO.search(context) or any(_qualifying_line(x[3]) for x in scoped[max(0,i-2):i+3] if x[0]==page and x[4]==epoch):continue
-        if line in seen:continue
         seen.add(line)
-        citations.append(_proof(source,index,start,start+len(line)))
-        if len(citations)>=_MAX_CITES:break
-    return _result(source,locale,"partial_excerpt" if citations else "no_matching_excerpt",citations)
+        matches[kind].append(_proof(source,index,start,start+len(line)))
+        if len(seen)>=_MAX_CITES:break
+    if not all(matches.values()):return _result(source,locale,"no_matching_excerpt")
+    return _result(source,locale,"partial_excerpt",[cite for group in matches.values() for cite in group])
 
 
 def open_citation(source,index,start,end,expected,*,question,locale,course_title):

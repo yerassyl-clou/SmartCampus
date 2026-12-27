@@ -14,6 +14,7 @@ from ..services.assistant.validate import (
     _safe_quote_for_text, local_course_overview_excerpt, local_course_overview_scope_end,
     local_course_overview_scope_quote_safe,
 )
+from ..services.assistant.grade_context import contradicted_grades
 from ..services.syllabus_answers import plan, structured_assessment
 from ..services.syllabus_evidence import Fact, Passage, References
 
@@ -430,7 +431,8 @@ def _compose_assessment(intent, selected, source, rows, body, locale, *, db=None
     from ..services.assistant.local_legacy_grade_shape import recognizable_legacy_grade_layout
     proof = local_outline_proof(source)
     grade_hold=(source.coverage=="manifest_verified" and
-                (recognizable_legacy_grade_layout(source) or _grade_role_conflict(source)))
+                (recognizable_legacy_grade_layout(source) or _grade_role_conflict(source)
+                 or contradicted_grades(source,(active or {}).get("course_title"))))
     if proof.state in {"legacy", "conflict", "unproved"}:
         # A valid selected-course summary may outgrow the closed outline
         # grammar. Try the same existing broad CF-only route on a hard-safe
@@ -832,7 +834,7 @@ def evaluate_local(db, actor, active, body):
             if grade_scope is None or source_conflict(source,local_prefix=True):
                 return LocalAssessment("conflict",document,requested=fields,missing=fields)
             legacy_hold=recognizable_legacy_grade_layout(source)
-            if legacy_hold or _grade_role_conflict(source):
+            if legacy_hold or _grade_role_conflict(source) or contradicted_grades(source,active["course_title"]):
                 if not legacy_hold and (local:=_scoped_current_grade_after_role_hold(
                         source,rows,clean,locale,body,planned,fields,grade_scope,active["course_title"])):
                     return local

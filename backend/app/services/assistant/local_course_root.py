@@ -1124,6 +1124,8 @@ def local_table_grade_answer(source,locale,course_title=None,*,incomplete_fields
     title_label={"en":"Course named in the document","ru":"Название курса в документе","kk":"Құжаттағы пән атауы"}[locale]
     if root.name is not None:output.insert(0,(title_label+": «"+root.name+"»",root.anchor.refs))
     answer=_emit(source,locale,heading,output,root.scope)
+    from .grade_context import contradicted_grades
+    if answer is not None and contradicted_grades(source,course_title,answer):return None
     if answer is not None and course_percent and complete_percent_fields is not None:
         complete_percent_fields.add("grading")
     if (answer is not None and incomplete_fields is not None and signature

@@ -533,12 +533,14 @@ def _week_block(source,field,locale):
 
 
 def _grading_block(source,locale,course_title,*,allow_partial=False,incomplete_fields=None,complete_percent_fields=None):
+    from .grade_context import contradicted_grades
     answer=_outline_block(source,"grading",locale)
     if answer is None:
         answer=_scoped_weight_block(source,locale)
     if answer is None:
         from .local_explicit_paragraph_grade import explicit_paragraph_grade_answer
         answer=explicit_paragraph_grade_answer(source,locale)
+    if answer is not None and contradicted_grades(source,course_title,answer):return None
     if answer is None and course_title:
         from .local_course_root import local_table_grade_answer
         answer=local_table_grade_answer(source,locale,course_title,incomplete_fields=incomplete_fields,
