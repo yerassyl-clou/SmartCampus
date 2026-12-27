@@ -148,8 +148,17 @@ def _attendance(text, end):
         r"Lab #\d+\n", text[end:], re.IGNORECASE
     ) and not source_conflict_for_policy(text[end:]):
         policy = _unique(r"^Grading policy:$", text)
-        if policy and policy.start() > end:
-            prefix = text
+        if (
+            policy
+            and policy.start() > end
+            and not re.search(
+                r"^(?:lab(?:oratory)?|project|assignment|week)\b",
+                text[policy.end() :],
+                _FLAGS,
+            )
+        ):
+            # Keep original offsets and exclude lab-local rules in the gap.
+            prefix = text[:end] + " " * (policy.start() - end) + text[policy.start() :]
     policy = _unique(
         r"^Attention!\n(?:1[.)] )?If ?(?:the )?student miss(?:ed|es) "
         r"(?:without plausible reason )?more than \d{1,2}% of lessons"
@@ -449,7 +458,7 @@ def student_answer(source, title, fields, locale, *, excerpt=None):
             if block := _quote(_interval(source, m), source, items):
                 facts.append(block)
                 used.add(m.span())
-                if field in {"overview", "objective"}:
+                if field == "objective" or (field == "overview" and len(fields) > 1):
                     break
         if field in {"scale", "exam_date"} and len(facts) != len(evidence):
             items[:] = previous

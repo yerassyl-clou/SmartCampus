@@ -148,3 +148,24 @@ def test_assignment_and_deadline_are_distinct(monkeypatch):
     assert result.covered == ("assignments",)
     assert result.missing == ("deadlines",)
     assert "Wave report" in result.result["text"]
+
+
+def test_overview_retains_separate_learning_outcomes():
+    from backend.app.services.assistant.local_student_evidence import student_answer
+    from backend.tests.test_local_course_root import snapshot
+
+    rows = (
+        ("paragraph:1", "SYLLABUS"),
+        ("paragraph:2", "Discipline: Coastal Physics"),
+        (
+            "paragraph:3",
+            "COURSE DESCRIPTION\nThis course introduces wave measurements.",
+        ),
+        (
+            "paragraph:4",
+            "COURSE OUTCOMES\nStudents will be able to compare tidal amplitudes.",
+        ),
+    )
+    result = student_answer(snapshot(rows), "Coastal Physics", ("overview",), "en")[3]
+    assert "wave measurements" in result["text"]
+    assert "tidal amplitudes" in result["text"]
