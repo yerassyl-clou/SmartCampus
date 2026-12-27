@@ -587,10 +587,14 @@
 @media (max-width: 400px) {
   .sc-chat-v3 .sc-v3-mode-face {
     box-sizing: border-box;
-    max-width: 98px;
+    max-width: 104px;
+    padding: 2px 4px;
     white-space: normal;
+    word-break: normal;
+    overflow-wrap: normal;
+    hyphens: none;
     text-align: center;
-    line-height: 1.2;
+    line-height: 1.1;
   }
 }
 .sc-chat-v3 .sc-v3-mode-face::after {
