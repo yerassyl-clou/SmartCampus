@@ -2,7 +2,7 @@
 import re
 from unicodedata import normalize
 
-from .local_compound import _quote, disputed_document, _MISSING, _NAMES
+from .local_compound import _quote, disputed_document, _CHANGE, _MISSING, _NAMES
 from .local_course_root import catalogue_identity_conflict
 from .local_focus import _current_scope
 from .local_natural_answer import source_conflict
@@ -11,8 +11,10 @@ from .validate import known_prompt_directive
 _FLAGS = re.I | re.M
 _LABELS = {
     **_NAMES,
+    "exam_date": ("Final exam schedule, exact date unverified", "План экзамена, точная дата не подтверждена", "Емтихан кестесі, нақты күні расталмады"),
+    "midterm": ("Midterm schedule", "Неделя мидтерма", "Межелік бақылау аптасы"),
     "outcomes": ("Learning outcomes", "Результаты обучения", "Оқу нәтижелері"),
-    "scale": ("Grade scale", "Шкала оценивания", "Бағалау шкаласы"),
+    "scale": ("Grade ranges only, other conditions may apply", "Диапазоны оценок, возможны дополнительные условия", "Баға аралықтары, қосымша шарттар болуы мүмкін"),
     "assignments": ("Examples of coursework", "Примеры работ, список неполный", "Тапсырма мысалдары, толық тізім емес"),
     "objective": ("Course aims", "Цели курса", "Курстың мақсаты"),
     "attendance": ("Attendance policy", "Посещаемость", "Сабаққа қатысу"),
@@ -82,7 +84,7 @@ def _goal(front, title):
     front = re.split(r"^(?:lab(?:oratory)?|module|week|assignment|project|задание|лабораторная)\b",
                      front, maxsplit=1, flags=_FLAGS)[0]
     return (_unique(r"^GENERAL COURSE AIMS:? *(?:The course aims to)?\n(?:1\. |\(1\) )?"
-                    r"(?:To |This course aims to )[^.;]{20,500}(?:\.|(?=\n\(2\)))",front)
+                    r"(?:To |This course aims to )[^.;]{20,500}?(?:\.|(?=\n\(2\)))",front)
             or _unique(rf'^"{re.escape(title)}" course aims to [^.\n]{{20,500}}\.',front)
             or _unique(r"^Цели практики:\n– [^;]{20,300};",front)
             or _unique(r"^Course objectives?: (?:Learn|Understand|Develop|To) [^.\n]{12,400}\.",front))
@@ -142,10 +144,81 @@ def _outcomes(front):
                    r"students will (?:be able to:?\s*(?:1\. )?|be exposed to )[^.;]{15,420}[.;]",front)
 
 
+def _scale(text,end):
+    # A and A-minus must occur together under an explicit percentage scale.
+    # Some PDF tables carry the second row over to the next physical page.
+    header = _unique(r"^(?:Grade(?: \| | )Achievement\s+percentage(?: \| |\n)Assessment criterion"
+                     r"|Баллы в % Традиционная\s+оценка)$",text)
+    if not header:
+        return []
+    if header.start()>=end:
+        # A single inline example inside the AI policy is not a grading
+        # authority. Require a new top-level scale outside that policy.
+        if not (re.match(r"Example: [“\"].{1,100}[”\"]\.?$",text[end:],_FLAGS)
+                and re.search(r"^\d+\. .*Generative AI Use\.",text[end:header.start()],_FLAGS)
+                and not source_conflict_for_policy(text[end:].split("\n",1)[-1])):
+            return []
+    rows = []
+    for sign in ("",r" *-"):
+        row = _unique(r"^(?:«Excellent» \| )?[AА]"+sign+r" (?:\| |\d,\d{1,2} )?"
+                      r"(\d{1,3})[-–](\d{1,3})(?:%| Отлично)(?= \||$)",text)
+        if not row or not header.end() < row.start() < header.end()+1600:
+            return []
+        if not 0 <= int(row[1]) <= int(row[2]) <= 100:
+            return []
+        rows.append(row)
+    if rows[1].start()<rows[0].end() or int(rows[1][2])>=int(rows[0][1]):
+        return []
+    return rows
+
+
+def _schedule(field,text):
+    if field=="deadlines":
+        return [_unique(r"^Допускается самостоятельный поиск [^.]{30,280}не позднее чем за \d+ недели до начала практики\.",text),
+                _unique(r"^В течение недели после окончания [^\n]{8,100} студент\nпредставляет на кафедру следующие документы:"
+                        r"\n– дневник [^;]{15,200};\n– отч[её]т [^;]{15,200};",text)]
+    event = "Midterm" if field=="midterm" else r"Final Exam(?:ination)?"
+    week = r"(?:[1-9]|1\d|2[0-5])"
+    if re.search(event+r"[^.\n]{0,35}(?:cancelled|TBD|postponed|\d{1,2}/\d{1,2}/)",text,re.I):
+        return []
+    matches = list(re.finditer(r"\b(?:The )?"+event+r" (?:is scheduled for|is held in|– conducted in) Week ("+week+r")\b",text,re.I))
+    if matches and len({m[1] for m in matches})==1:
+        return matches[:1]
+    if matches or field!="exam_date":
+        return []
+    row = _unique(r"^("+week+r")-("+week+r") \| Final Examination \| Final Examination \|",text)
+    if row and int(row[1])<int(row[2]) and re.search(r"^Session\n\(Day, Date\)[\s\S]{1,100}\bweek\b",text[:row.start()],_FLAGS):
+        return [row]
+    table = _unique(r"^Course assessment schedule\nNo \| Assessment criteria \| (?:\d+ \| )*\d+ \|$",text)
+    exam = _unique(r"^\d+ \| Final exam \| (?:\| |\* )+\d+%$",text)
+    if table and exam and 0<exam.start()-table.end()<750:
+        weeks = [x.strip() for x in table[0].splitlines()[-1].split("|")[2:-1]]
+        cells = [x.strip() for x in exam[0].split("|")[2:-1]]
+        if (weeks==list(map(str,range(1,len(weeks)+1))) and len(cells)==len(weeks)
+                and cells.count("*")==1 and all(v in ("","*") for v in cells)):
+            return [table,exam]
+    return []
+
+
+def _staff(front):
+    # End at the job title. Never include phone, handle or email columns.
+    return _unique(r"^Inst(?:r)?uctor[’']s full name:\nPersonal Information\nabout the Instructor\n"
+                   r"Time and place of classes Contact information\nLessons Office Hours Telegram: e-mail\n"
+                   r"[A-Z][a-z-]+ [A-Z][a-z-]+,\n(?:Professor|Lecturer)\b",front)
+
+
 def _evidence(field,text,end,title):
     front = text[:min(end,4000)]
+    if field == "instructor":
+        return [_staff(front)]
+    if field in {"scale","midterm","exam_date","deadlines"}:
+        if _CHANGE.search(text) or re.search(r"(?im)^(?:assignment rubric|workload|previous|revoked|draft|example syllabus)\b",text):
+            return []
+        if field=="scale":
+            return _scale(text,end)
+        return _schedule(field,text[:end])
     if field == "objective":
-        return [_goal(front,title)]
+        return [_goal(front,title), _unique(r"^COURSE OBJECTIVES\nThe main objective of the course is to [^.]{15,400}\.", front)]
     if field == "outcomes":
         return [_outcomes(front)]
     if field == "overview":
@@ -159,7 +232,7 @@ def _evidence(field,text,end,title):
 
 def student_answer(source, title, fields, locale, *, excerpt=None):
     if not fields or (len(fields)==1 and fields[0] not in
-                      {"objective","outcomes","attendance","assignments","overview"}):
+                      {"objective","outcomes","attendance","assignments","overview","instructor","exam_date","midterm","deadlines","scale"}):
         return None
     if fields == ("grading",):
         return None
@@ -182,15 +255,23 @@ def student_answer(source, title, fields, locale, *, excerpt=None):
                 blocks.append(grade)
             continue
         facts = []
-        for m in _evidence(field,source.full_text,end,title):
+        evidence = _evidence(field,source.full_text,end,title)
+        previous = list(items)
+        for m in evidence:
             if not m or m.span() in used:
                 continue
             if block:=_quote(_interval(source,m),source,items):
                 facts.append(block)
                 used.add(m.span())
-                if field=="overview":
+                if field in {"overview","objective"}:
                     break
+        if field in {"scale","exam_date"} and len(facts)!=len(evidence):
+            items[:] = previous
+            continue
         if facts:
+            if field=="exam_date" and len(evidence)==2:
+                week = [v.strip() for v in evidence[1][0].split("|")[2:-1]].index("*")
+                facts.insert(0,("Week ","Неделя ","Апта ")[lang]+str(week+1))
             blocks.append(_LABELS[field][lang]+"\n"+"\n".join(facts))
             covered.append(field)
     if not blocks:
@@ -208,6 +289,15 @@ def student_answer(source, title, fields, locale, *, excerpt=None):
 
 
 def restricted_student_source(source, title, fields):
+    if fields in (("exam_date",),("midterm",)):
+        event = r"final exam(?:ination)?" if fields==("exam_date",) else "midterm"
+        weeks = re.findall(r"\b"+event+r" (?:is scheduled for|is held in|– conducted in) Week (\d+)\b", source.full_text,re.I)
+        if len(set(weeks))>1:
+            return True
+        # A flattened marks-only calendar can otherwise fall through to
+        # a generic sentence match and masquerade as a date.
+        if not weeks and re.search(r"\| "+event+r" (?:\| *){5,}\d+ \| \d+$",source.full_text,_FLAGS):
+            return not re.search(event+r".{0,20}\d{4}\b",source.full_text,re.I)
     # Do not let lexical fallback revive an unverified named syllabus.
     return (bool(set(fields) & {"attendance", "scale", "assignments", "objective"})
             and re.search(r"^(?:syllabus|силлабус практики)\s*$",source.full_text,_FLAGS)

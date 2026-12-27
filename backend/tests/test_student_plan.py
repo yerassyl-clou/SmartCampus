@@ -42,3 +42,24 @@ def test_disjoint_fields_and_missing(monkeypatch):
     assert set(result.covered)=={"attendance","objective"} and len(result.result["citations"])==2
     partial = ask(monkeypatch,"Course aims and required coursework?",rows=rows)
     assert partial.missing==("assignments",) and partial.covered==("objective",)
+
+
+def test_scale_requires_the_actual_scale(monkeypatch):
+    from backend.tests.test_local_compound import ask
+    rows = (("paragraph:1","SYLLABUS"),("paragraph:2","Discipline: Coastal Physics"),
+            ("paragraph:3","Grade | Achievement percentage | Assessment criterion"),
+            ("paragraph:4","«Excellent» | A | 93-100% | Complete"),
+            ("paragraph:5","«Excellent» | A - | 89-92% | Good"))
+    assert "93-100%" in ask(monkeypatch,"What score do I need for an A?",rows=rows).result["text"]
+    for bad in (rows[:2]+rows[3:],rows+(("paragraph:6","Grades withdrawn"),),rows[:-1]):
+        assert not ask(monkeypatch,"What score do I need for an A?",rows=bad).result
+
+
+def test_event_is_not_a_percentage(monkeypatch):
+    from backend.tests.test_local_compound import ask
+    rows = (("paragraph:1","SYLLABUS"),("paragraph:2","Discipline: Coastal Physics"),
+            ("paragraph:3","Final exam 40%"))
+    assert not ask(monkeypatch,"Which week is the final exam?",rows=rows).result
+    positive = rows+(("paragraph:4","The Final Exam is held in Week 13."),)
+    assert "Week 13" in ask(monkeypatch,"Which week is the final exam?",rows=positive).result["text"]
+    assert not ask(monkeypatch,"Which week is the final exam?",rows=positive+(("paragraph:5","The Final Exam is held in Week 14."),)).result
