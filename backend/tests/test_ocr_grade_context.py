@@ -81,7 +81,11 @@ def test_compound_reopens_only_current_rows(locale, question):
 
 
 @pytest.mark.parametrize("note", ["", "These weights apply only to Forest Studies.",
-                                  "These percentages describe workload, not grade weights."])
+                                  "These percentages describe workload, not grade weights.",
+                                  "These weights are obsolete.", "The grading table was replaced.",
+                                  "These weights are no longer valid.", "Эта разбалловка устарела.",
+                                  "Бұл бағалау кестесі ескірген.",
+                                  "Laboratory work 35%\nProject 25%\nFinal exam 40%"])
 def test_ready_pdf_ignores_attendance_threshold(note):
     parts = (("page:1", "Course title: River Studies\nCourse objective: Compare the seasonal flow patterns of rivers."),
              ("page:2", "Course grading"),
@@ -101,3 +105,23 @@ def test_foreign_note_before_generic_heading_and_current_table_after_workload():
     assert not partial.search(foreign, QUESTION, "en", TITLE)["citations"]
     own = receipt("Workload\nPractice: 60%\nGrading weights:", "These weights apply only to River Studies.")
     assert [c["quote"] for c in partial.search(own, QUESTION, "en", TITLE)["citations"]] == ROWS.splitlines()
+
+
+@pytest.mark.parametrize("tail", [
+    "These weights are obsolete.", "The above grading scheme was replaced.",
+    "Эта разбалловка устарела.", "Бұл бағалау кестесі ескірген.",
+    "These weights are no longer valid.", "Practice: 60%\nProject: 40%",
+    "Final exam: 40%\nMidterm: 60%",
+])
+def test_later_revision_is_checked_before_the_compound_citation_limit(tail):
+    source = receipt("Course overview: This course explores rivers.", tail)
+    for question in (QUESTION, "What is this course about and how is the final grade calculated?"):
+        assert not partial.search(source, question, "en", TITLE)["citations"]
+
+
+def test_express_replacement_and_repeated_copy_do_not_mix_weights():
+    replacement = "Practice: 60%\nProject: 40%"
+    source = receipt("", "The above grading scheme was replaced.\nGrading weights:\n" + replacement)
+    assert [c["quote"] for c in partial.search(source, QUESTION, "en", TITLE)["citations"]] == replacement.splitlines()
+    repeated = receipt("", ROWS)
+    assert [c["quote"] for c in partial.search(repeated, QUESTION, "en", TITLE)["citations"]] == ROWS.splitlines()

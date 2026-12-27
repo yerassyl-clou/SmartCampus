@@ -24,6 +24,15 @@ _DENIAL = re.compile(
     r"not (?:the |final |course )*(?:grade|grading|assessment)\b|"
     r"не (?:учитыва\w*|вход\w*|влия\w*|относ(?:я|и)тся|применя\w*|вес\w* оцен\w*)|"
     r"есептелмейді|ескерілмейді|қатысты емес|бағалау салмағы емес)\b")
+# Withdrawals can follow the last row on a later page. Require an
+# assessment reference so an obsolete textbook does not revoke a grade.
+_GRADE_REF = re.compile(
+    r"\b(?:weights?|percentages|figures|grading|assessment|grade|table|breakdown|"
+    r"разбалловк\w*|вес[аы]?|оцен\w*|таблиц\w*|бағалау|кесте\w*|салмақ\w*|пайыз\w*)\b")
+_RETIRED = re.compile(
+    r"\b(?:obsolete|superseded|replaced|outdated|withdrawn|no longer (?:valid|current|applicable|used)|"
+    r"old|previous|archived|устаре\w*|замен[её]н\w*|отмен[её]н\w*|утратил\w* силу|"
+    r"ескір\w*|ауыстырыл\w*|күші жой\w*)\b")
 _OTHER = re.compile(
     r"\b(?:work\s?load|(?:study|contact|teaching|credit) hours|time allocation|rubrics?|attendance (?:thresholds?|requirements?)$|"
     r"(?:ects|credits?) (?:distribution|allocation|breakdown|weights?|split|shares?)|(?:distribution|allocation) of credits|"
@@ -69,10 +78,11 @@ def excluded_rows(lines, title, *, alive=None):
             target, "this course", "the current course", "the course", "осы пән"}
         other = _OTHER.search(line) or line in {"credits", "ects", "hours", "кредиты", "часы", "кредиттер"}
         denial = _DENIAL.search(context)
-        if foreign or denial or other:
+        retired = _RETIRED.search(context) and _GRADE_REF.search(context)
+        if foreign or denial or other or retired:
             # A bare workload heading has forward scope. A note about
             # "these percentages" also reaches back to the previous rows.
-            note = foreign or denial or _BACK_REFERENCE.search(context)
+            note = foreign or denial or retired or _BACK_REFERENCE.search(context)
             pending = bool(note and not group)
             if note:
                 excluded.update(group)
@@ -86,7 +96,7 @@ def excluded_rows(lines, title, *, alive=None):
                 group.append(index)
             previous = ""
         else:
-            previous = "" if owner or other or denial else context[-240:]
+            previous = "" if owner or other or denial or retired else context[-240:]
     return excluded
 
 

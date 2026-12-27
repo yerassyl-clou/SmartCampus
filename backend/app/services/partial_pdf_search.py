@@ -4,6 +4,7 @@ Never construct FullSyllabusContext, ordinary chunks, deadline suggestions,
 message receipts or AI prompts from these data. Missing pages remain missing.
 """
 from dataclasses import dataclass, field
+from decimal import Decimal
 from hashlib import sha256
 import json
 import re
@@ -398,6 +399,38 @@ def _result(source,locale,status,citations=()):
                 source_kind="partial_pdf_ocr",complete=False,saved=False,citations=list(citations))
 
 
+def _conflicting_weights(scoped, alive):
+    """Check every eligible literal before the response citation cap."""
+    values = {}
+    total = Decimal(0)
+    for _, _, _, line, _, allowed in scoped:
+        if not alive():
+            return True
+        if not allowed:
+            continue
+        if _GRADE.fullmatch(line):
+            items = (line,)
+        elif _GRADE_LIST.fullmatch(line):
+            items = line.split(":", 1)[1].split(";")
+        else:
+            continue
+        for item in items:
+            number = re.search(r"([0-9]+(?:[.,][0-9]+)?)\s*%", item)
+            if number is None:
+                return True
+            key = _name_key(item[:number.start()].rstrip(" :|—–-"))
+            value = Decimal(number[1].replace(",", "."))
+            if key in values:
+                if values[key] != value:
+                    return True
+                continue
+            values[key] = value
+            total += value
+            if total > 100:
+                return True
+    return False
+
+
 def search(source,question,locale,course_title):
     """Return only original recovered PDF lines, never a derived answer."""
     lookup=_query(question,locale,course_title)
@@ -423,6 +456,8 @@ def search(source,question,locale,course_title):
     scoped=_scope_lines(lines,course_title,alive,grading="grading" in kinds)
     if not alive():return _result(source,locale,"search_limited")
     if scoped is None:return _result(source,locale,"no_matching_excerpt")
+    if "grading" in kinds and _conflicting_weights(scoped,alive):
+        return _result(source,locale,"no_matching_excerpt" if alive() else "search_limited")
     # Reserve one overview and two weights for the only permitted pair.
     # Repeated headings must not crowd out the other independently proven field.
     matches={kind:[] for kind in kinds}
