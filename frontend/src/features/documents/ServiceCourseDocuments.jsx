@@ -344,7 +344,7 @@ export default function ServiceCourseDocuments({
   return <Card className="sc-work-pane" id="documents">
     <div className="sc-heading">
       <h2 ref={materialsHeading} tabIndex={-1}>{t('documents')}{snapshot && ' (' + count + ')'}</h2>
-      {!!count && !draft.file && !draft.problem && <Action aria-expanded={!!adding} onClick={()=>{closePartial(false);draft.setExpanded(!adding)}}>
+      {!!count && !draft.file && !draft.problem && <Action aria-expanded={!!adding} onClick={()=>{closePartial(false);if(adding&&draft.recoveryMaterial)draft.clear();else draft.setExpanded(!adding)}}>
         <Glyph n="plus"/>{t(adding?'cancel':'addMaterial')}
       </Action>}
     </div>
@@ -377,7 +377,9 @@ export default function ServiceCourseDocuments({
             </MoreActions>
           </div>
           {row.partial_ocr && <div className="sc-partial-ocr">
-            <p>{t('partialOcrMissing')}: {row.partial_ocr.missing_pages.join(', ')}. {t('partialOcrUnavailable')}</p>
+            <p className="sc-partial-coverage"><strong>{t('partialOcrRecovered')}: {row.partial_ocr.page_count-row.partial_ocr.missing_pages.length}/{row.partial_ocr.page_count}</strong><br/>
+              <span>{t('partialOcrMissing')}: {row.partial_ocr.missing_pages.join(', ')}</span></p>
+            <p>{t(scope&&!blocked?'partialOcrLookupAvailable':'partialOcrUnavailable')}</p>
             {active&&!selectedPartial && <PartialDocumentExcerpts {...{client,row,t,denied}} onSelected={()=>closePartial(false)}/>}
             {scope&&!blocked&&<Action id={'sc-partial-launch-'+scope.id} className="sc-partial-launch" aria-expanded={selected}
               onClick={event=>selected?closePartial(true):launchPartial(event,scope)}>
@@ -390,6 +392,16 @@ export default function ServiceCourseDocuments({
             {selected&&<PartialOcrLookup key={scope.viewKey} {...{client,courseId,scope,locale,denied}}
               onClose={closePartial} onRefresh={()=>refreshPartial(scope)}
               onInvalidated={kind=>setInvalidPartial(previous=>new Map(previous).set(scope.sourceKey,kind))}/>}
+            {active&&!selected&&<details className="sc-partial-recovery">
+              <summary>{t('partialOcrRecoveryTitle')}</summary>
+              <p>{t('partialOcrRecoveryHint')}</p>
+              {!pending&&!draft.file&&!draft.problem&&!draft.transfer.current&&
+                <Action onClick={()=>{
+                  if(!draft.startMaterialRecovery())return
+                  closePartial(false)
+                  requestAnimationFrame(()=>document.querySelector('#documents [data-document-picker]')?.focus())
+                }}>{t('partialOcrRecoveryAction')}</Action>}
+            </details>}
           </div>}
         </li>})}
       </ul>

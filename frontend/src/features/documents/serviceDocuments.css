@@ -75,3 +75,12 @@
 #documents .sc-partial-excerpts figure { margin:12px 0 }
 #documents .sc-partial-excerpts figcaption { font-weight:650 }
 #documents .sc-partial-excerpts blockquote { margin:4px 0; white-space:pre-wrap }
+
+.sc-upload .sc-upload-recovery-tip { overflow-wrap:anywhere }
+.sc-upload-help summary { cursor:pointer; min-height:44px; padding-block:10px }
+#documents .sc-partial-ocr > p + p { margin-top:6px }
+#documents .sc-partial-coverage strong { color:var(--sc-ink) }
+#documents .sc-partial-recovery { margin-top:10px; font-size:14px }
+#documents .sc-partial-recovery summary { cursor:pointer; min-height:44px; padding-block:10px }
+#documents .sc-partial-recovery p { margin-block:6px }
+#documents .sc-partial-recovery .sc-action { white-space:normal; text-align:start }
