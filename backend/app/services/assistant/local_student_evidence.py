@@ -2,7 +2,7 @@
 import re
 from unicodedata import normalize
 
-from .local_compound import _quote, disputed_document
+from .local_compound import _quote, disputed_document, _MISSING, _NAMES
 from .local_course_root import catalogue_identity_conflict
 from .local_focus import _current_scope
 from .local_natural_answer import source_conflict
@@ -10,6 +10,9 @@ from .validate import known_prompt_directive
 
 _FLAGS = re.I | re.M
 _LABELS = {
+    **_NAMES,
+    "outcomes": ("Learning outcomes", "Результаты обучения", "Оқу нәтижелері"),
+    "scale": ("Grade scale", "Шкала оценивания", "Бағалау шкаласы"),
     "assignments": ("Examples of coursework", "Примеры работ, список неполный", "Тапсырма мысалдары, толық тізім емес"),
     "objective": ("Course aims", "Цели курса", "Курстың мақсаты"),
     "attendance": ("Attendance policy", "Посещаемость", "Сабаққа қатысу"),
@@ -127,29 +130,80 @@ def _assignments(prefix):
     return [m for m in matches if m]
 
 
-def student_answer(source, title, fields, locale):
-    if fields not in (("objective",),("attendance",),("assignments",)):
+def _overview(front,title):
+    return (_unique(r"^COURSE DESCRIPTION:?\n(?:This (?:[\w-]+ )?course|The [\w -]+ is )[^.]{12,350}\.",front)
+            or _unique(rf"^The \d{{1,2}}-week {re.escape(title)} course introduces [^.\n]{{10,360}}\.",front)
+            or _unique(r"^Введение\n[А-Яа-я -]+ является обязательным компонентом [^.]{10,350}\.",front)
+            or _goal(front,title))
+
+
+def _outcomes(front):
+    return _unique(r"^COURSE OUTCOMES:?\s+(?:(?:By the end of this course|After completing the course), )?"
+                   r"students will (?:be able to:?\s*(?:1\. )?|be exposed to )[^.;]{15,420}[.;]",front)
+
+
+def _evidence(field,text,end,title):
+    front = text[:min(end,4000)]
+    if field == "objective":
+        return [_goal(front,title)]
+    if field == "outcomes":
+        return [_outcomes(front)]
+    if field == "overview":
+        return [_overview(front,title),_outcomes(front)]
+    if field == "attendance":
+        return _attendance(text,end)
+    if field == "assignments":
+        return _assignments(text[:end])
+    return []
+
+
+def student_answer(source, title, fields, locale, *, excerpt=None):
+    if not fields or (len(fields)==1 and fields[0] not in
+                      {"objective","outcomes","attendance","assignments","overview"}):
+        return None
+    if "grading" in fields and not excerpt:
         return None
     end = _scope(source,title)
     if not end:
         return None
     lang = ("en","ru","kk").index(locale)
-    text = source.full_text
-    matches = [_goal(text[:min(end,4000)],title)] if fields[0]=="objective" else _attendance(text,end)
-    if fields == ("assignments",):
-        matches = _assignments(text[:end])
-    items, blocks = [], []
-    for match in matches:
-        if match and (block:=_quote(_interval(source,match),source,items)):
-            blocks.append(block)
+    items, blocks, covered = [], [], []
+    # Preserve the validated table atomically, including its identity quote.
+    # Another field may not replace a non-adjacent quote in the same chunk.
+    if excerpt:
+        grade = _quote((excerpt["text"],excerpt["citations"]),source,items)
+        if not grade:
+            return None
+        covered.append("grading")
+    used = set()
+    for field in fields:
+        if field=="grading":
+            blocks.append(grade)
+            continue
+        facts = []
+        for m in _evidence(field,source.full_text,end,title):
+            if not m or m.span() in used:
+                continue
+            if block:=_quote(_interval(source,m),source,items):
+                facts.append(block)
+                used.add(m.span())
+                if field=="overview":
+                    break
+        if facts:
+            blocks.append(_LABELS[field][lang]+"\n"+"\n".join(facts))
+            covered.append(field)
     if not blocks:
         return None
+    missing = tuple(f for f in fields if f not in covered)
+    if missing:
+        blocks.append(_MISSING[lang]+" — "+", ".join(_LABELS[f][lang] for f in missing)+".")
     from .local_assessment_excerpt import _identity
     identity = _identity(source,title)
     intro = _DRAFT[lang]+" · " if identity and identity[2] else ""
-    heading = intro + _LABELS[fields[0]][lang]+" · "+_PARTIAL[lang]
-    result = dict(kind="grounded",locale=locale,text="\n".join([heading,*blocks]),citations=items)
-    return fields,fields,(),result
+    result = dict(kind="grounded",locale=locale,text="\n\n".join([intro+_PARTIAL[lang],*blocks]),citations=items)
+    if len(result["text"])<=9000:
+        return fields,tuple(covered),missing,result
+    return None
 
 
 def restricted_student_source(source, title, fields):
