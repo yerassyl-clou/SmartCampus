@@ -226,12 +226,12 @@ def lab(monkeypatch, request):
         if state.get("quote_overflow"):
             claims = [{"text": " ".join(text.rstrip(".") + "." for text, _ in PROOFS[:4]),
                        "quotes": [proof for _, proof in PROOFS[:4]]}, *claims[4:]]
+        content = json.dumps({"status": "grounded", "note": "", "claims": claims})
+        if state.get("encoded"):
+            content = json.dumps(content)
         return WireReply(200, {"success": True, "result": {"model": row["model"],
             "usage": {"prompt_tokens": 1000, "completion_tokens": 140},
-            "choices": [{"finish_reason": "stop", "message": {"role": "assistant", "content": json.dumps({
-                "status": "grounded", "note": "",
-                "claims": claims,
-            })}}]}})
+            "choices": [{"finish_reason": "stop", "message": {"role": "assistant", "content": content}}]}})
 
     def mock_publish(**kw):
         checked = kw["checked"]
@@ -694,3 +694,28 @@ def test_compact_transport_body_fence_rechecks_proof_and_never_retries(lab):
     assert ("settle","uncertain") in events
     assert all(x not in events for x in ("send","publish","abandon"))
     assert mount._compact_marked_request.get() is None
+
+
+def test_http_single_dispatch_and_replay_with_compact_wrapper(lab, monkeypatch):
+    from runpy import run_path
+    from backend.app.routes.v2 import application
+    from fastapi.testclient import TestClient
+    from backend.app.routes.v2 import assistant as api
+
+    _, row, _, state, events, _, assistant, payload = lab
+    state["encoded"] = "prompt_version" in row
+    monkeypatch.setenv("SMARTCAMPUS_WORKSPACE_SERVICE", "1")
+    app = run_path(application.__file__, run_name="backend.app.routes.v2.test_application")["api"]
+    app.dependency_overrides[api.require_actor] = lambda: OWNER
+    app.dependency_overrides[api.get_assistant_service] = lambda: assistant
+    with TestClient(app) as client:
+        for _ in range(2):
+            response = client.post(f"/threads/{THREAD}/assistant/messages",
+                                   headers={"Idempotency-Key": str(KEY)},
+                                   json=payload.model_dump(mode="json"))
+            assert response.status_code == 200
+            data = response.json()["data"]
+            assert data["provider"] == "cloudflare" and data["outcome"] == "grounded"
+            assert len(data["citations"]) == 6
+            assert all(c["quote"] in SOURCE for c in data["citations"])
+    assert events == ["prepare", "read_policy", "claim", "hold", "mark", "send", "publish", "prepare", "replay"]

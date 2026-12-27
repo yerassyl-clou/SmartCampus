@@ -11,6 +11,7 @@ from unicodedata import normalize
 
 from . import validate as v
 from .cf_quote_delivery import _safe_input
+from .diagnostics import diagnostic
 from .local_natural_answer import source_conflict
 from .local_natural_intents import natural_intent
 
@@ -62,6 +63,37 @@ _OVERFLOW_PARTIAL = {
 }
 
 
+def _recover_wrapper(content, source, *, locale, question):
+    """Remove one whole wrapper only. No schema or evidence salvage inside."""
+    if type(content) is not str or len(content.encode()) > 48_000:
+        return None
+    clean = content.strip(" \t\r\n")
+    if clean.startswith("\ufeff"):
+        label = "json_bom"
+        inner = clean[1:]
+    elif clean.startswith('"'):
+        label = "json_string"
+        inner = json.loads(clean)
+    elif clean.startswith("```"):
+        label = "json_fence"
+        header, _, rest = clean.partition("\n")
+        inner, separator, footer = rest.rpartition("\n")
+        if (not separator or footer.strip(" \t") != "```"
+                or not re.fullmatch(r"```[ \t]*(?:json)?[ \t]*\r?", header, re.ASCII | re.I)):
+            return None
+    else:
+        return None
+    inner = inner.strip(" \t\r\n")
+    if not inner.startswith("{") or not inner.endswith("}"):
+        return None
+    body = v.validate_answer(inner, source, locale=locale, question=question)
+    if (body.status in ("grounded", "partial") and body.kind == "grounded"
+            and body.citations and body.withheld is None):
+        diagnostic("cloudflare", "verified_wrapper", label, usage_known=True)
+        return body
+    return None
+
+
 def recover_formatting(content, source, *, question, locale, validation_question, rejected):
     """Normalize only bounded, complete JSON with the existing proof rules.
 
@@ -75,6 +107,14 @@ def recover_formatting(content, source, *, question, locale, validation_question
     rejected=None is used solely when the old overflow parser returned an
     all-missing result; it cannot change an ordinary <=12-claim answer.
     """
+    if rejected is not None and (rejected.reason is v.AnswerRejection.JSON
+                                 or rejected.schema_detail is v.AnswerSchemaDetail.ROOT_TYPE):
+        if not _safe_scope(source, question, locale):
+            return None
+        try:
+            return _recover_wrapper(content, source, locale=locale, question=validation_question)
+        except (ValueError, RecursionError):
+            return None
     quote_shape = (rejected is not None and rejected.reason is v.AnswerRejection.QUOTE
                    and rejected.quote_detail in (v.QuoteDetail.ABSENT, v.QuoteDetail.AMBIGUOUS))
     if (rejected is not None and rejected.reason not in (v.AnswerRejection.SCHEMA, v.AnswerRejection.DEFAULT)
