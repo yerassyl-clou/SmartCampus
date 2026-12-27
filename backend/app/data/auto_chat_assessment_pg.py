@@ -743,7 +743,7 @@ def _compound_local(source, rows, body, clean, title):
     if restricted_student_source(source, title, student_fields):
         return LocalAssessment("clarify", source.document_id, requested=student_fields, missing=student_fields)
     proof = verified_grade = None
-    if not proof and (body.document_id and str(body.document_id) == str(source.document_id) and "grading" in fields
+    if (body.document_id and str(body.document_id) == str(source.document_id) and "grading" in fields
             and set(fields) <= {"grading", "objective", "overview", "midterm", "exam_date"}
             and (len(fields)>1 or _exact_requirements(clean)==("grading",)
                  or _WEIGHT_CALCULATION.fullmatch(clean.strip(" ?.!"))
@@ -761,11 +761,14 @@ def _compound_local(source, rows, body, clean, title):
     if not proof:
         proof = compound_answer(source, clean, locale, title)
     if student_fields and (not proof or proof[2]):
-        if not proof and len(student_fields)>1 and "grading" in student_fields and body.document_id:
+        if (not proof and len(student_fields)>1 and body.document_id
+                and set(student_fields).intersection({"grading", "exam_weight"})):
             from ..services.assistant.local_natural_answer import local_natural_answer
             from ..services.assistant.local_natural_intents import NaturalIntent
-            grade, _ = local_natural_answer(source, NaturalIntent(("grading",)), locale, course_title=title)
-            if (grade and _verified_local(grade, rows, source=source, scope_end=_current_scope(source))
+            table = assessment_excerpt(source, title, locale) if "exam_weight" in student_fields else None
+            grade, _ = ((table[1], None) if table else
+                        local_natural_answer(source, NaturalIntent(("grading",)), locale, course_title=title))
+            if (grade and _verified_local(grade, rows, source=source, scope_end=_current_scope(source, contact_column=bool(table)))
                     and not _grade_role_conflict(source, grade) and not contradicted_grades(source, title)):
                 verified_grade = grade
         candidate = student_answer(source, title, student_fields, locale, excerpt=verified_grade)
