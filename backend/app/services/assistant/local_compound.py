@@ -199,6 +199,11 @@ def disputed_document(source):
 
 
 def requested_fields(question, title):
+    from .local_student_plan import student_plan
+    return _legacy_fields(question, title) or student_plan(question, title)
+
+
+def _legacy_fields(question, title):
     """Require whole clauses, including the target. A fragment never authorizes a send."""
     if natural_intent(question, title).blocked:
         return ()
@@ -526,7 +531,7 @@ def _grade_proof(source, title, locale, lines):
 
 
 def compound_answer(source, question, locale, title):
-    fields = requested_fields(question, title)
+    fields = _legacy_fields(question, title)
     due = _NAMED_DUE.fullmatch(question.strip())
     if not fields or not due and len(fields) < 2 and fields not in (("objective",), ("overview",)):
         return None
