@@ -48,6 +48,7 @@ _LABELS = {
 # Additional exact Cloudflare enum categories. Never emit token counts,
 # byte lengths, raw finish values, source text, IDs, or provider error data.
 _CF_PRODUCTION_LABELS = {
+    "verified_wrapper": frozenset({"json_string", "json_fence", "json_bom"}),
     "quote_delivery": frozenset({"verified_subset", "unverified_overview", "local_source_excerpt"}),
     "validation_quote": frozenset({"quote_unsafe", "quote_absent", "quote_ambiguous",
                                    "quote_token_boundary", "quote_unmapped", "quote_unsafe_merged_range",

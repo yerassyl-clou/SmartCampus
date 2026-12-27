@@ -1,3 +1,4 @@
+import {gradeOperations, gradesEnabled} from '../grades/gradeRoutes.js'
 import { documentOperations } from '../documents/documentOperations.js'
 import { WorkspaceApiError, openWorkspaceTransport, requireWorkspaceUuid as uuid } from '../auth/verifiedWorkspace.js'
 
@@ -57,6 +58,7 @@ export async function createWorkspaceClient(config, session, options) {
 
 export function workspaceClient(call) {
   return {
+    ...(gradesEnabled ? gradeOperations({call,uuid}) : {}),
     ...documentOperations({ call, uuid, pagination, invalidInput: () => new WorkspaceApiError('invalid-input') }),
     async listCourses(options = {}) {
       return call('GET', '/courses' + pagination(options), { signal: options.signal })

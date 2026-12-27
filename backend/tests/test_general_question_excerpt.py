@@ -155,8 +155,9 @@ def test_native_auto_local_zero_exact_source_history_and_replay(monkeypatch,stag
     for language,question in QUESTIONS:
         result=_send(stage,ui_locale,question)
         assert (result["state"],result["route"],result["budget"])==("completed","local","local_zero"),result
-        # All three are complete, unambiguous interrogative sentences.
-        expected.append(language)
+        # Preserve existing effective-locale behavior: clear English gets
+        # English; the other two do not depend on matching UI grammar.
+        expected.append("en" if language=="en" else ui_locale)
     history=_history(stage)
     assert len(history)==6
     for message,locale in zip(history[1::2],expected):

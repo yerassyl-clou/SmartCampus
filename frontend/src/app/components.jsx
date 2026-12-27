@@ -12,7 +12,7 @@ export function Card({ children, narrow, className = '', ...props }) {
   return <section className={`sc-card ${narrow ? 'sc-narrow' : ''} ${className}`} {...props}>{children}</section>
 }
 
-export function CourseTabs({ value, change, t, prefix }) {
+export function CourseTabs({ value, change, t, prefix, extraTab=null }) {
   const tabs = useRef(null)
   useLayoutEffect(() => {
     const row = tabs.current
@@ -26,11 +26,13 @@ export function CourseTabs({ value, change, t, prefix }) {
     observer.observe(row)
     for (const button of row.children) observer.observe(button)
     return () => observer.disconnect()
-  }, [value, t])
+  }, [value, t, extraTab?.label])
   return <div className="sc-tabs" ref={tabs} role="group" aria-label={t('courseDetails')}>
     {['chat','documents','deadlines'].map(id=>
       <Action key={id} aria-pressed={value===id} aria-controls={prefix+id}
         onClick={()=>change(id)}><Glyph n={id==='documents'?'file':id}/>{t(id==='deadlines'?'courseDates':id)}</Action>)}
+    {extraTab && <Action aria-pressed={value===extraTab.id} aria-controls={prefix+extraTab.id}
+      onClick={()=>change(extraTab.id)}><Glyph n={extraTab.icon}/>{extraTab.label}</Action>}
   </div>
 }
 

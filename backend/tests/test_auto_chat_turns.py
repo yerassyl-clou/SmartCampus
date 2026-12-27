@@ -326,7 +326,12 @@ def test_native_partial_no_consent_timeout_and_no_replay(monkeypatch, stage):
         assert db.execute("SELECT count(*) FROM smartcampus_private.assistant_attempts").fetchone() == (0,)
 
 
-def test_native_auto_pre_wire_local_recovery_preserves_single_parent(monkeypatch, stage):
+@pytest.mark.parametrize("denial", [
+    "assistant_provider_limit", "assistant_provider_minute_limit", "assistant_provider_daily_limit",
+    "assistant_personal_budget_limit", "assistant_unavailable", "assistant_timeout",
+    "assistant_disabled", "context_too_large",
+])
+def test_native_auto_pre_wire_local_recovery_preserves_single_parent(monkeypatch, stage, denial):
     import psycopg
     dsn, client, owner, _, _, ident, _, _, _, _ = stage
     called = []
@@ -334,7 +339,7 @@ def test_native_auto_pre_wire_local_recovery_preserves_single_parent(monkeypatch
     class Sender:
         def ask(self, *, actor, key, thread_id, payload):
             called.append(key)
-            raise AssistantFailure("assistant_provider_limit")
+            raise AssistantFailure(denial)
 
     monkeypatch.setattr(auto_turns, "get_assistant_service", lambda *_: Sender())
     endpoint, headers = f"/threads/{ident}/turns", {"Idempotency-Key":str(uuid4())}
@@ -371,7 +376,7 @@ def test_native_auto_pre_wire_local_recovery_preserves_single_parent(monkeypatch
 
 
 @pytest.mark.parametrize("scenario", ["succeeded", "uncertain", "source_changed", "failed_metered",
-                                     "failed_unknown_usage", "blocked", "prewire_claimed", "failed_metered_source_changed"])
+                                     "failed_unknown_usage", "blocked", "prewire_claimed", "prewire_context", "failed_metered_source_changed"])
 def test_native_external_child_has_one_durable_dispatch_and_atomic_pair(monkeypatch, stage, scenario):
     """Use actual claim/reserve/mark/settle; provider sends are synthetic."""
     from concurrent.futures import ThreadPoolExecutor
@@ -428,6 +433,9 @@ def test_native_external_child_has_one_durable_dispatch_and_atomic_pair(monkeypa
             assert state == "pending" and created
             runtime = ExternalRuntime(actor=actor,key=key,operation=operation,thread=thread_id,
                 payload=payload,prepared=prepared,approved_notices=notices)
+            if scenario == "prewire_context":
+                runtime.terminal("provider_context_limit")
+                raise AssistantFailure("context_too_large")
             if scenario == "prewire_claimed":
                 runtime.terminal("provider_limit")
                 raise AssistantFailure("assistant_provider_limit")
@@ -500,13 +508,13 @@ def test_native_external_child_has_one_durable_dispatch_and_atomic_pair(monkeypa
     elif scenario == "uncertain":
         assert result["state"] == "uncertain" and result["budget"] == "unknown", result
         assert not history and attempts == [("uncertain",)]
-    elif scenario in {"failed_metered", "prewire_claimed"}:
+    elif scenario in {"failed_metered", "prewire_claimed", "prewire_context"}:
         assert result["state"] == "completed" and result["route"] == "local", result
-        assert result["budget"] == ("local_zero" if scenario=="prewire_claimed" else "external_metered")
+        assert result["budget"] == ("local_zero" if scenario.startswith("prewire_") else "external_metered")
         assert result["question"] is None and result["error_code"] is None and result["next_action"] is None
         assert [r["id"] for r in history] == [result["user_message_id"],result["assistant_message_id"]]
         assert "no new AI request" in history[-1]["text"] and history[-1]["citations"]
-        assert attempts == ([] if scenario=="prewire_claimed" else [("invalid",)])
+        assert attempts == ([] if scenario.startswith("prewire_") else [("invalid",)])
         with psycopg.connect(dsn) as db:
             assert db.execute("SELECT count(*) FROM smartcampus_private.assistant_operations").fetchone() == (1,)
             assert db.execute("SELECT state FROM smartcampus_private.assistant_operations").fetchone() == ("failed",)
@@ -517,10 +525,11 @@ def test_native_external_child_has_one_durable_dispatch_and_atomic_pair(monkeypa
     else:
         assert result["state"] == "needs_input" and result["error_code"] == "text_incomplete", result
         assert not history and not attempts
-    assert len(synthetic_wires) == (0 if scenario in {"source_changed","prewire_claimed"} else 1)
+    assert len(synthetic_wires) == (0 if scenario in {"source_changed","prewire_claimed", "prewire_context"} else 1)
 
 
-def test_native_compact_overflow_auto_child_persists_partial_and_meter_once(monkeypatch,stage):
+@pytest.mark.parametrize("encoded", [False, True])
+def test_native_compact_overflow_auto_child_persists_partial_and_meter_once(monkeypatch,stage,encoded):
     """Synthetic compact validation admission + actual local PG receipt/history.
 
     The native lab is not the production release. Mock the signed admission
@@ -538,8 +547,8 @@ def test_native_compact_overflow_auto_child_persists_partial_and_meter_once(monk
     from backend.app.services.assistant.contracts import ProviderResult
     from backend.app.services.assistant.providers.cloudflare import MODEL
     from backend.tests.test_auto_compose import _replace_source,_history,ROWS,_source
-    from backend.tests.test_auto_natural import _cf_consent
-    from backend.tests.test_assistant_cf_compact_claim_overflow import LINES,reply,claim,QUESTION
+    from backend.tests.test_auto_natural import _cf_consent,ARBITRARY
+    from backend.tests.test_assistant_cf_compact_claim_overflow import LINES,reply,claim
 
     dsn,client,owner,_,_,ident,_,doc,_,_=stage
     rows=(*ROWS,*LINES[:13])
@@ -552,7 +561,7 @@ def test_native_compact_overflow_auto_child_persists_partial_and_meter_once(monk
     def sender(_request,*,actor,key,thread_id,payload):
         pin=auto_source_pin.get()
         assert pin and pin.broad_cf_only is True and pin.document==doc and pin.child==key
-        assert payload.question==QUESTION
+        assert payload.question==ARBITRARY
         invoked.append(key)
         prep=prepare_request(actor=actor,key=key,thread_id=thread_id,payload=payload,
                              approved_notices=notices,dispatch_ready=True)
@@ -570,20 +579,23 @@ def test_native_compact_overflow_auto_child_persists_partial_and_meter_once(monk
             assert mark["how"]=="ok",mark
         result=ProviderResult("cloudflare",MODEL,finish_reason="stop",usage_known=True,
             input_tokens=190,output_tokens=40,content=reply(list(map(claim,LINES[:13]))))
+        if encoded:
+            content = json.dumps(reply([claim(LINES[0])], status="partial"))
+            result = replace(result, content=content)
         # Native fixture simulates a metered authorized compact CF result.
         # Use the exact gate shape for validation only, never install or
         # impersonate a live release in the native workspace.
         admitted=replace(prep,production_scope=True,
                           release_pin=ReleaseSequencePin("dpl_UnitOnly123",1,1,int(time())+600))
         checked=validate_delivery(admitted,payload,result,allow_compact_quote_overflow=True)
-        assert checked.body.status=="partial" and len(checked.body.citations)==12
+        assert checked.body.status=="partial" and len(checked.body.citations)==(1 if encoded else 12)
         return publish_external(actor=actor,key=key,operation=op,thread=thread_id,payload=payload,
             prepared=prep,checked=checked,approved_notices=notices,latency_ms=50,countdown_timeout_ms=3000)
 
     monkeypatch.setattr(auto_broad_cf,"ask_auto_cf_only",sender)
     path=f"/threads/{ident}/turns"
     headers={"Idempotency-Key":str(uuid4())}
-    query=dict(question=QUESTION,locale="en",document_id=str(doc))
+    query=dict(question=ARBITRARY,locale="en",document_id=str(doc))
     first=client.post(path,json=query,headers=headers)
     assert first.status_code==200,first.text
     saved=first.json()["data"]
@@ -591,9 +603,12 @@ def test_native_compact_overflow_auto_child_persists_partial_and_meter_once(monk
     history=_history(stage)
     assert len(invoked)==1 and len(history)==2
     assert [m["id"] for m in history]==[saved["user_message_id"],saved["assistant_message_id"]]
-    assert history[0]["text"]==QUESTION and history[-1]["outcome"]=="partial"
-    assert len(history[-1]["citations"])==12
-    assert all(line in history[-1]["text"] for line in LINES[:12])
+    assert history[0]["text"]==ARBITRARY and history[-1]["outcome"]=="partial"
+    count = 1 if encoded else 12
+    assert len(history[-1]["citations"]) == count
+    assert all(line in history[-1]["text"] for line in LINES[:count])
+    if encoded:
+        assert history[-1]["citations"][0]["quote"] == LINES[0]
     assert LINES[12] not in history[-1]["text"]
     assert all(c["document_id"]==str(doc) for c in history[-1]["citations"])
     with psycopg.connect(dsn) as db:

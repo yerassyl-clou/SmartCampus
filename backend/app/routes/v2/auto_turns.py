@@ -74,11 +74,10 @@ def post_turn(request: Request, ident: UUID, body: AutoQuestion, key: Key, actor
     data, new_child = open_turn(actor, ident, key, body)
     if new_child is None:
         return _receipt_response(request, data)
-    child_key, payload, source_fp, child_fp, broad_cf_only, *evidence = new_child
-    compact_rows, = evidence or [()]
+    child_key, payload, source_fp, child_fp, broad_cf_only = new_child
     turn = UUID(data["turn_id"])
     pin = AutoSourcePin(UUID(str(actor)), turn, ident, child_key, payload.document_id, source_fp, child_fp,
-                        broad_cf_only=broad_cf_only, compact_rows=compact_rows)
+                        broad_cf_only=broad_cf_only)
 
     # This is after the positively acknowledged parent transaction.
     # A local completion, duplicate or rejected source never resolves a sender.

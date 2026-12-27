@@ -34,3 +34,15 @@ export function localChoice(ready,explicit,priorAI) {
   const candidate=explicit===undefined ? priorAI : explicit
   return ready.find(row=>row.id===candidate?.id && row.version===candidate?.version)?.id??''
 }
+
+// Only fresh, version-matched selections can become new Auto requests.
+// The conversation's explicit choice wins across mode changes and reloads
+// of the assistant list. A missing pin must not fall through to a default.
+export function autoChoice(ready,active,selected,explicit) {
+  const prior=explicit===undefined && active ? selected : explicit
+  if (prior) return ready.find(row=>row.id===prior.id && row.version===prior.version)?.id??''
+  if (ready.length===1) return ready[0].id
+  if (prior===null && !active) return ''
+  const syllabuses=ready.filter(row=>row.is_syllabus===true)
+  return syllabuses.length===1 ? syllabuses[0].id : ''
+}

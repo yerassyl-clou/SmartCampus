@@ -366,13 +366,6 @@ def local_current_percent_answer(source,locale,course_title,*,allow_partial=Fals
     scope=_current_scope(source)
     if scope is None:return None
     if bounded is not None:scope=min(scope,bounded)
-    if allow_partial is True and before_benign_suffix is False:
-        # A narrow local grade proof over original Kazakh page text. Do not
-        # change generic course root/overview grammar or candidate send rules.
-        from .local_kazakh_page_grade import local_kazakh_page_grade_answer
-        kk=local_kazakh_page_grade_answer(source,locale,course_title,scope=scope,
-                                          incomplete_fields=incomplete_fields)
-        if kk is not None:return kk
     blocks=tuple(passages(_rows(source)))
     existing=_current_root(source,course_title,allow_untitled=True)
     records=list(_structural_lines(source,blocks,by_id))
@@ -510,6 +503,8 @@ def local_current_percent_answer(source,locale,course_title,*,allow_partial=Fals
              "ru":"Подтверждённые доли оценивания из силлабуса (сумма 100%):",
              "kk":"Силлабустағы расталған бағалау үлестері (жалпы 100%):"})[locale]
     answer=_emit(source,locale,heading,output,scope)
+    from .grade_context import contradicted_grades
+    if answer is not None and contradicted_grades(source,course_title,answer):return None
     if answer is not None:
         if not course_percent and incomplete_fields is not None:
             incomplete_fields.add("grading")

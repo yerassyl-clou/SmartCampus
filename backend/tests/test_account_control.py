@@ -266,6 +266,19 @@ def test_student_account_cleanup(account_lab, monkeypatch):
     assert db.execute("select count(*) from metric_report_snapshot_accounts where owner_key=%s",(student,)).fetchone()==(0,)
     assert db.execute("select count(*) from metric_report_snapshots where snapshot_id=%s",(snapshot,)).fetchone()==(1,)
 
+    db.execute("SET smartcampus.account_worker_install='account-worker-held-v1'")
+    db.execute(guard.with_name("account_worker_held.sql").read_text())
+    for role in ("anon", "authenticated", "smartcampus_workspace_api"):
+        assert db.execute("""SELECT has_function_privilege(%s,'public.next_account_cleanup()','execute'),
+            has_function_privilege(%s,'public.account_cleanup_step(uuid,uuid,uuid,text)','execute')""",
+            (role,role)).fetchone()==(False,False)
+
+    def next_account():
+        with db.transaction():
+            db.execute("SET LOCAL ROLE service_role")
+            return db.execute("SELECT public.next_account_cleanup()").fetchone()[0]
+    assert next_account()==job
+
     class LabWorker:
         fail_auth=True
         lose_auth_ack=False
@@ -278,6 +291,18 @@ def test_student_account_cleanup(account_lab, monkeypatch):
                 cur.execute("SET LOCAL ROLE service_role")
                 cur.execute(f"SELECT * FROM public.{name}(" + ",".join(["%s"]*len(params)) + ")", tuple(params.values()))
                 row = cur.fetchone()
+                if name=="claim_cleanup" and row["state"]=="claimed" and row["job_id"]==job:
+                    def step(owner, path):
+                        return cur.execute("SELECT public.account_cleanup_step(%s,%s,%s,%s) AS action",
+                              (job,row["lease_token"],owner,path)).fetchone()["action"]
+                    assert step(other,object_key)=="hold"
+                    assert step(student,"unregistered")=="hold"
+                    if not self.storage_calls:
+                        assert step(student,None)=="hold"
+                        assert step(student,object_key)=="storage"
+                    else:
+                        assert step(student,object_key)=="absent"
+                        assert step(student,None)==("auth" if self.auth_calls==1 else "absent")
             data = [dict(row, owner_key=str(row["owner_key"]))] if name == "claim_cleanup" else row[name]
             return SimpleNamespace(execute=lambda: SimpleNamespace(data=data))
 
@@ -309,6 +334,7 @@ def test_student_account_cleanup(account_lab, monkeypatch):
         repo.process(job)
     assert db.execute("select state from cleanup_jobs where id=%s",(job,)).fetchone()==('failed',)
     assert db.execute("select count(*) from auth.users where id=%s",(student,)).fetchone()==(1,)
+    assert next_account() is None  # retry cool-down
     worker.fail_auth=False
     worker.lose_auth_ack=True
     with pytest.raises(CleanupDependencyError):
@@ -347,6 +373,7 @@ def test_student_account_cleanup(account_lab, monkeypatch):
     delayed_job=UUID(reply.json()["data"]["receipt_id"])
     cutoff=db.execute("select not_before from smartcampus_private.account_lifecycle_jobs where job_id=%s",(delayed_job,)).fetchone()[0]
     from datetime import timedelta
+    assert next_account() is None
     assert cutoff>=admitted+timedelta(hours=48)
     assert db.execute("select count(*) from auth.users where id=%s",(deferred,)).fetchone()==(1,)
     assert db.execute("select account_status from auth_profiles where owner_key=%s",(deferred,)).fetchone()==('deleting',)
