@@ -339,3 +339,31 @@ def test_reject_ambiguously_reassigned_prose(monkeypatch, note):
         monkeypatch, "Какая цель курса и какая разбалловка?", "ru", FRONT + TABLE + (("paragraph:7", note),)
     )
     assert not a.result
+
+
+@pytest.mark.parametrize(
+    "declaration",
+    [
+        "Assessment from a different department.",
+        "Updated breakdown",
+        "New grading: Final exam 80%, Projects 20%.",
+        "The grading percentages above are just an example.",
+        "The tables above do not affect your course grade.",
+        "This assessment concerns only a lab.",
+        "Эта таблица относится к другому курсу.",
+        "These grades are superseded.",
+        "The weights above belong to another semester.",
+        "The weights have been withdrawn.",
+        "New grade: Final 20%, Project 80%.",
+        "These percentages allocate study hours.",
+        "The above is not part of the course assessment.",
+        "These numbers are illustrative.",
+        "This table is not for this class.",
+        "Обновлённая таблица оценок.",
+        "Жаңа бағалау жүйесі.",
+    ],
+)
+def test_later_revision_or_role_change(monkeypatch, declaration):
+    rows = FRONT + TABLE + (("paragraph:10", "Calendar"), ("paragraph:11", declaration))
+    a = ask(monkeypatch, "Какая цель курса и какая разбалловка?", "ru", rows)
+    assert a.result and a.covered == ("objective",) and "37%" not in a.result["text"]

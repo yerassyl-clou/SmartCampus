@@ -122,7 +122,24 @@ _CHANGE = re.compile(
     r"revised|postponed|moved|invalid|перенес\w*|отмен\w*|замен\w*|өзгер\w*|ауыст\w*)\b",
     re.IGNORECASE,
 )
+# A conflicting declaration can be split across rows and can follow
+# intervening sections. Bind the qualifier to an assessment reference.
+_QUALIFIER = (
+    r"(?:new|revised|updated|alternative|corrected|former|prior|previous|illustrative|"
+    r"unofficial|outdated|inactive|invalid|withdrawn|superseded|cancelled|deprecated|draft|"
+    r"(?:an?|just|only) example|not for|does not|do not|not used|not valid|not applicable|"
+    r"another|a different|belongs?|concerns?|relates? to|applies? to|intended for|assigned to)"
+)
+_ASSESSMENT = (
+    r"(?:weights?|percentages?|figures|numbers|values?|split|tables?|grades?|grading|"
+    r"assessment|breakdown|evaluation|distribution|allocations?)"
+)
 _GRADE_HOLD = re.compile(
+    rf"\b{_QUALIFIER}\s+(?:(?:course|final|overall|assessment|grading) )?{_ASSESSMENT}\b|"
+    rf"\b{_ASSESSMENT}\b[^.?!;]{{0,40}}\b{_QUALIFIER}\b|"
+    r"\bproposed (?:grading|assessment|weights?|breakdown|table)\b|"
+    r"\b(?:нов\w*|обновл\w*|стар\w*|предыдущ\w*|неактуальн\w*) (?:вес\w*|разбалловк\w*|таблиц\w*|оцен\w*)|"
+    r"\b(?:жаңа|бұрынғы|өзгертілген) (?:бағалау|салмақ\w*|кесте\w*)|"
     r"\b(?:workload|effort allocation|rubric|hours allocation|учебн\w* нагрузк\w*|жүктеме\w*|"
     r"(?:these|those|table|weights?|figures|values?|percentages?|distribution|split|allocation) "
     r".{0,48}(?:study|credit|contact|teaching|class) (?:time|hours)|(?:time|credit) allocation|"
@@ -168,6 +185,7 @@ _COURSE_HOLD = re.compile(
     r"(?:all of )?the above (?:is|are|belongs?) (?:for|to) (?:a different|another|other) course|"
     r"(?:абзац|силлабус|материал) относится к (?:дисциплине|курсу)|"
     r"(?:ақпарат|мәтін|материал) .{1,60}пәніне (?:арналған|тиесілі)|"
+    r"(?:this|it|that|the above) is not (?:the )?(?:current|applicable|valid) (?:version|syllabus|document)|"
     r"күшін жой\w*|к какому курсу|which course|unrelated course|another course only)\b|"
     r"(?:материал|информаци\w*|абзац|ақпарат\w*|мәтін\w*).{0,55}(?:чуж\w*|друг\w* курс\w*|басқа пән\w*)",
     re.IGNORECASE,
@@ -351,9 +369,10 @@ def _literal(field, lines, prose, title, target):
         if _CHANGE.search(prose) or re.search(
             r"\b(?:tentative|draft|unconfirmed|not confirmed|subject to|pending|не подтвержден\w*|"
             r"(?:all of )?the above (?:is|are|belongs?) (?:for|to) (?:a different|another|other) course|"
-    r"(?:абзац|силлабус|материал) относится к (?:дисциплине|курсу)|"
-    r"(?:ақпарат|мәтін|материал) .{1,60}пәніне (?:арналған|тиесілі)|"
-    r"күшін жой\w*|расталмаған|отозван\w*)\b",
+            r"(?:абзац|силлабус|материал) относится к (?:дисциплине|курсу)|"
+            r"(?:ақпарат|мәтін|материал) .{1,60}пәніне (?:арналған|тиесілі)|"
+            r"(?:this|it|that|the above) is not (?:the )?(?:current|applicable|valid) (?:version|syllabus|document)|"
+            r"күшін жой\w*|расталмаған|отозван\w*)\b",
             prose,
             re.IGNORECASE,
         ):
