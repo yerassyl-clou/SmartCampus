@@ -33,7 +33,7 @@ export function useAssistant({client,courseId,preferenceUser,thread,conversation
   const checking = statusView?.scope!==scope || statusView.checking
   const primaryOffered = statusView?.scope===scope && statusView.primaryOffered===true
   const prefs = preference?.scope===scope ? preference : {}
-  const {allowRecent=false,includeRecent=false,localSelected}=prefs
+  const {allowRecent=false,includeRecent=false}=prefs
   const scopeLocal = !mayShareChatMode(conversation,preferenceUser,courseId,thread)
   const {active,localOnly} = assistantMode({status,checking,preferred:scopeLocal?false:prefs.active,primaryOffered,
     pendingSourceId,pendingOrdinary})
@@ -148,7 +148,36 @@ export function useAssistant({client,courseId,preferenceUser,thread,conversation
   },[client,courseId,scope,active,status?.available,docsCycle,readRows,readyVersion])
 
   const eligible=(row)=>row?.status==='ready' && readyDocuments.some(current=>current.id===row.id && current.version===row.version)
-  const selected = syllabusChoice(docs.items,prefs,pendingSourceId,eligible)
+  // This belongs to the conversation, not to the current consent or status.
+  // Only a picker gesture can replace it, never an inventory default.
+  const sourcePin=conversation?.sourcePin
+  function selectSource(row) {
+    if (!row || !conversation) return
+    conversation.sourcePin={
+      id:row.id,version:row.version,title:row.title,syllabus:row.is_syllabus ?? row.syllabus,
+    }
+    choose({includeRecent:false})
+  }
+  const matchesPin=row=>row.id===sourcePin.id && row.version===sourcePin.version &&
+    row.title===sourcePin.title && row.status==='ready' &&
+    (row.is_syllabus ?? row.syllabus ?? true)===(sourcePin.syllabus ?? true)
+  // During refresh use the primary Ready list. A contradictory completed
+  // assistant inventory requires confirmation before sending again.
+  const sourceChanged=!!sourcePin && !!(sourcePin.invalid ||
+    !readyDocuments.some(matchesPin) ||
+    (active && status?.available && sourcePin.syllabus!==false && docs.items &&
+      !docs.items.some(matchesPin)))
+  // Block synchronously on the first mismatch. Remember it even if the old
+  // ID later returns or the assistant switches to local-only mode.
+  useEffect(()=>{
+    if (sourceChanged && !sourcePin.invalid && conversation.sourcePin===sourcePin) {
+      conversation.sourcePin={...sourcePin,invalid:true}
+    }
+  },[conversation,sourcePin,sourceChanged])
+
+  const selected = sourcePin && !pendingSourceId
+    ? (sourceChanged || sourcePin.syllabus===false ? '' : sourcePin.id)
+    : syllabusChoice(docs.items,prefs,pendingSourceId,eligible)
   const readySyllabuses=docs.items?.filter(eligible)??[]
   const staleInventory=!!docs.items?.some(row=>row.status==='ready' && !eligible(row))
   const selectedDoc = docs.items?.find(row=>row.id===selected) ?? null
@@ -172,7 +201,7 @@ export function useAssistant({client,courseId,preferenceUser,thread,conversation
     setWrite({scope,pending:true})
     if (!accepted) {
       consentEpoch.current++
-      choose({active:false,selected:'',allowRecent:false,includeRecent:false})
+      choose({active:false,allowRecent:false,includeRecent:false})
     }
     try {
       const reply = await client.assistantConsent(body,{idempotencyKey:operation.key,signal:controller.signal})
@@ -198,9 +227,9 @@ export function useAssistant({client,courseId,preferenceUser,thread,conversation
   }
 
   return {
-    eligible, readySyllabuses, staleInventory, status, budgetReceipt, checking, active, localOnly:localOnly||scopeLocal, scopeLocal, modeStorageError:conversation?.chatMode?.error, localSelected, resolvingDefault, choose, docs, selectedDoc, selected, allowRecent, includeRecent,
+    eligible, readySyllabuses, staleInventory, status, budgetReceipt, checking, active, localOnly:localOnly||scopeLocal, scopeLocal, modeStorageError:conversation?.chatMode?.error, resolvingDefault, choose, docs, selectedDoc, selected, allowRecent, includeRecent,
     recheck, consent, write, consentEpoch,
-    explicitSyllabus:prefs.selected ? {id:prefs.selected,version:prefs.selectedVersion} : null,
+    sourcePin,selectSource,sourceChanged,
     clearDocs:()=>{
       setDocuments({scope,readyVersion,loading:true})
       refreshDocs(value=>value+1)
@@ -288,9 +317,9 @@ export function AssistantPanel({value,locale,locked,auto=false,autoAvailable=fal
         <span className={compact?'sc-sr':undefined}>{a('document')}</span>
         <select value={selectedDoc?.id??selected} disabled={locked || !docs.items?.length}
           onChange={event=>{const row=docs.items.find(item=>item.id===event.target.value)
-            choose({selected:row?.id??'',selectedVersion:row?.version,includeRecent:false})
+            value.selectSource(row)
           }}>
-          <option value="">{a('choose')}</option>
+          <option value="" disabled={!!value.sourcePin}>{a('choose')}</option>
           {docs.items?.map(row=><option key={row.id} value={row.id} disabled={row.status==='ready' && !value.eligible(row)}>{row.title} · {a(row.status==='ready' && !value.eligible(row)?'changed':docState(row.status))}</option>)}
         </select>
       </label>}
