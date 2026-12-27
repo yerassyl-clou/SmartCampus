@@ -10,6 +10,7 @@ from .validate import known_prompt_directive
 
 _FLAGS = re.I | re.M
 _LABELS = {
+    "assignments": ("Examples of coursework", "Примеры работ, список неполный", "Тапсырма мысалдары, толық тізім емес"),
     "objective": ("Course aims", "Цели курса", "Курстың мақсаты"),
     "attendance": ("Attendance policy", "Посещаемость", "Сабаққа қатысу"),
 }
@@ -107,8 +108,27 @@ def source_conflict_for_policy(suffix):
                      r"приложение|пример|модуль)\b",suffix,_FLAGS)
 
 
+def _assignments(prefix):
+    # Only designated work lists and submission rows, never lecture topics.
+    patterns = (
+        r"^TASKS \(laboratory works(?:/practice|, project)\)\nWeek TSIS Cost \(in points\)"
+        r"(?:\n\d{1,2}(?:-\d{1,2})? (?:Lab\d+|Project [A-Z])(?: \([^\n]+\))? \d{1,2}){1,8}",
+        r"^Week \| SIS \| Cost \(in points\)(?:\n\d{1,2} \| [^|\n]{2,70} \| \d{1,2}){1,8}",
+        r"^SIS / TSIS [–-] comprises [^.:]{5,100} assignments [^:]{5,100}:\n[^.]{1,150}(?:\.[a-z]{2})?[^.]{1,180}\.",
+        r"^представляет на кафедру следующие документы:\n– дневник [^;]{20,170};\n– отч[её]т [^;]{20,150};",
+        r"^- Active and productive participation in practical exercises\n- Study of [^\n]{5,90}\n- Homework$",
+    )
+    matches = [_unique(pattern,prefix) for pattern in patterns]
+    # Duplicate task names across several attestations describe the same
+    # type of deliverable. Do not infer a count, deadline or course weight.
+    for pattern in (r"^\| Research Report \| Research Report submission",
+                    r"^\| Project / [^|\n]+ \| PPT preparation Oral presentation"):
+        matches.append(re.search(pattern,prefix,_FLAGS))
+    return [m for m in matches if m]
+
+
 def student_answer(source, title, fields, locale):
-    if fields not in (("objective",),("attendance",)):
+    if fields not in (("objective",),("attendance",),("assignments",)):
         return None
     end = _scope(source,title)
     if not end:
@@ -116,6 +136,8 @@ def student_answer(source, title, fields, locale):
     lang = ("en","ru","kk").index(locale)
     text = source.full_text
     matches = [_goal(text[:min(end,4000)],title)] if fields[0]=="objective" else _attendance(text,end)
+    if fields == ("assignments",):
+        matches = _assignments(text[:end])
     items, blocks = [], []
     for match in matches:
         if match and (block:=_quote(_interval(source,match),source,items)):

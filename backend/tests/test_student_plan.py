@@ -23,3 +23,11 @@ def test_policy_and_aims_are_local(monkeypatch):
     assert "measure waves" in ask(monkeypatch,"Какая цель дисциплины?", "ru",rows).result["text"]
     assert not ask(monkeypatch,"Attendance policy?",rows=rows,title="Biology").result
     assert not ask(monkeypatch,"Attendance policy?",rows=rows+(("paragraph:5","Previous syllabus"),)).result
+
+
+def test_task_list_is_not_a_lecture_schedule(monkeypatch):
+    from backend.tests.test_local_compound import ask
+    rows = (("paragraph:1","SYLLABUS"),("paragraph:2","Discipline: Coastal Physics"),
+            ("paragraph:3","Week | SIS | Cost (in points)"),("paragraph:4","2 | Tide map | 5"))
+    assert "Tide map" in ask(monkeypatch,"Deliverables?",rows=rows).result["text"]
+    assert not ask(monkeypatch,"Deliverables?",rows=rows[:2]+(("paragraph:3","Week | Topic | Hours"),rows[3])).result
